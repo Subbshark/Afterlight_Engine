@@ -156,6 +156,9 @@ jobs:
         # violations deep; triaged and clean, so it is enforced now.
         run: bash Engine/Tools/check_panel_includes.sh
 
+      - name: Render Debug Panel smoke test
+        run: python3 Engine/Plugins/Graphics/RenderDebug/Tests/run_smoke.py
+
       - name: Build with AEBT
         run: |
           set -o pipefail
@@ -167,6 +170,12 @@ jobs:
           ./aebt build AEditor Linux ${{ matrix.mode }} -j"$(nproc)" 2>&1 | tee -a build-output.log
           ./aebt build AEPrismTests Linux ${{ matrix.mode }} -j"$(nproc)" 2>&1 | tee -a build-output.log
           ccache -s
+
+      - name: Asset Doctor saved-scene smoke test
+        run: python3 Engine/Plugins/Editor/AssetDoctor/Tests/run_smoke.py
+
+      - name: Level Diff saved-scene smoke test
+        run: python3 Engine/Plugins/Editor/LevelDiff/Tests/run_smoke.py
 
       - name: Save the compiler cache
         if: always()
@@ -420,6 +429,11 @@ jobs:
             ./aebt build "$target" Windows Release -j4
           done
           ccache -s
+      - name: Test the staged Windows Render Debug DLL
+        shell: msys2 {0}
+        run: >-
+          python Engine/Plugins/Graphics/RenderDebug/Tests/run_smoke.py
+          --windows-dll .aebt/bin/Windows/Release/Plugins/RenderDebug/RenderDebugLibrary.dll
       - name: Save the compiler cache
         if: always()
         uses: actions/cache/save@v4
@@ -465,10 +479,14 @@ jobs:
       - name: Verify executable starts
         shell: msys2 {0}
         run: |
+          set -euo pipefail
           cd package/AfterlightEngine-Editor
-          objdump -p ./ae_editor.exe > /tmp/editor-pe.txt && grep -q 'Subsystem.*Windows GUI' /tmp/editor-pe.txt
-          objdump -p ./ae_runtime.exe > /tmp/runtime-pe.txt && grep -q 'Subsystem.*Windows GUI' /tmp/runtime-pe.txt
-          objdump -p ./ae_pack.exe > /tmp/pack-pe.txt && grep -q 'Subsystem.*Windows CUI' /tmp/pack-pe.txt
+          objdump -p ./ae_editor.exe > /tmp/editor-pe.txt
+          grep -q 'Subsystem.*Windows GUI' /tmp/editor-pe.txt
+          objdump -p ./ae_runtime.exe > /tmp/runtime-pe.txt
+          grep -q 'Subsystem.*Windows GUI' /tmp/runtime-pe.txt
+          objdump -p ./ae_pack.exe > /tmp/pack-pe.txt
+          grep -q 'Subsystem.*Windows CUI' /tmp/pack-pe.txt
           ./ae_editor.exe --bridge-stdio < /dev/null
           ./ae_asset_workload.exe --create-fixture ../cook-source
           ./ae_pack.exe --project ../cook-source/sample.aeproject --runtime ./ae_runtime.exe --output ../cooked --cook windows

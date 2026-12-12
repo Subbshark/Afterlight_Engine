@@ -486,7 +486,14 @@ void WireEvents(const std::shared_ptr<Listeners>& listeners, prism::Widget& widg
             event.text = text.c_str();
             Fire(listeners, event);
         };
-        input->onCommit = commit;
+        input->onCommit = [listeners, commit](const std::string& text) {
+            // Activation is Enter only. A blur must never submit an action.
+            const std::string value = text;
+            commit(value);
+            AeUiEvent event = Event(AE_EVENT_ACTIVATE);
+            event.text = value.c_str();
+            Fire(listeners, event);
+        };
         // Focus lost commits what the field holds.
         input->onBlur = [commit, field = std::weak_ptr<prism::Widget>(widget.shared_from_this())] {
             if (const auto strong = field.lock()) {
@@ -579,6 +586,7 @@ bool EventFits(const AeWidgetKind kind, const AeEventKind event) {
     case AE_WIDGET_TOOL_BUTTON:
         return event == AE_EVENT_CLICK || event == AE_EVENT_CHANGED;
     case AE_WIDGET_TEXT_INPUT:
+        return event == AE_EVENT_CHANGED || event == AE_EVENT_COMMIT || event == AE_EVENT_ACTIVATE;
     case AE_WIDGET_SLIDER:
         return event == AE_EVENT_CHANGED || event == AE_EVENT_COMMIT;
     case AE_WIDGET_TIMELINE:
@@ -958,6 +966,13 @@ AeResult SetNumber(const AeHost* host, const AeWidget handle, const AeNumberProp
             segmented->setSelected(index);
         } else if (auto* stack = dynamic_cast<prism::StackSwitcher*>(&widget)) {
             stack->setActiveIndex(index);
+        } else if (auto* table = dynamic_cast<prism::TableView*>(&widget)) {
+            if (index < -1 || index >= table->rowCount()) return AE_ERR_INVALID_ARGUMENT;
+            if (index == -1) table->select({});
+            else {
+                table->select({index});
+                table->ensureVisible(table->viewRow(index));
+            }
         } else {
             return AE_ERR_UNSUPPORTED;
         }
@@ -1072,6 +1087,8 @@ AeResult GetNumber(const AeHost* host, const AeWidget handle, const AeNumberProp
             *value = segmented->selected();
         } else if (auto* stack = dynamic_cast<prism::StackSwitcher*>(&widget)) {
             *value = stack->activeIndex();
+        } else if (auto* table = dynamic_cast<prism::TableView*>(&widget)) {
+            *value = table->selection().size() == 1U ? *table->selection().begin() : -1;
         } else {
             return AE_ERR_UNSUPPORTED;
         }

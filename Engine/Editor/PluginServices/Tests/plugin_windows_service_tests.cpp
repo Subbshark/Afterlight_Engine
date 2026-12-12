@@ -1,7 +1,11 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 
 #include "../Internal/plugin_services_internal.h"
+#include "ae_level_diff.h"
+#include "ae_outliner_search.h"
+#include "editor_outliner_search.h"
 #include "native_plugin_host.h"
+#include "plugin_host_context.h"
 #include "plugin_services_editor.h"
 #include "prism/Controls.h"
 #include "prism/Menu.h"
@@ -35,6 +39,66 @@ ReportService& Report() {
 
 bool Noted(const std::string& line) {
     return std::ranges::find(Notes(), line) != Notes().end();
+}
+
+TEST(PluginWindowsService, OutlinerSearchIsExclusiveCapabilityGatedAndRemovedOnUnload) {
+    Plugins::PluginServiceRegistry services;
+    ASSERT_TRUE(RegisterEditorPluginServices(services));
+    const auto entry = services.Find(AE_SERVICE_OUTLINER_SEARCH);
+    const auto* search = static_cast<const AeOutlinerSearchService*>(entry.table);
+    ASSERT_NE(search, nullptr);
+    EXPECT_EQ(search->header.version, 1U);
+    EXPECT_EQ(entry.requiredCapability, AE_CAPABILITY_EDITOR_OUTLINER_SEARCH);
+    Plugins::PluginHostContext owner("ae.find", {AE_CAPABILITY_EDITOR_OUTLINER_SEARCH}, &services, nullptr);
+    Plugins::PluginHostContext denied("ae.no", {}, &services, nullptr);
+    const auto install = [&](const AeHost* host) {
+        return search->registerMatcher(host, "Find", "Search", "Help",
+            [](const char*, const char*, const char*, const char*, const char* const*, uint32_t) -> int32_t {
+                return 1;
+            });
+    };
+    EXPECT_EQ(install(denied.Host()), AE_ERR_DENIED);
+    EXPECT_EQ(search->registerMatcher(owner.Host(), "Find", "", "", nullptr), AE_ERR_INVALID_ARGUMENT);
+    EXPECT_EQ(install(owner.Host()), AE_OK);
+    EXPECT_EQ(install(owner.Host()), AE_ERR_BUSY);
+    EXPECT_EQ(Editor::OutlinerSearch().title, "Find");
+    owner.RunUnload();
+    EXPECT_EQ(Editor::OutlinerSearch().matches, nullptr);
+    EXPECT_EQ(install(owner.Host()), AE_ERR_SHUTTING_DOWN);
+    UnregisterEditorPluginServices(services);
+    EXPECT_EQ(services.Find(AE_SERVICE_OUTLINER_SEARCH).table, nullptr);
+}
+
+TEST(PluginWindowsService, LevelCameraIsCapabilityGatedAndUnregistered) {
+    Plugins::PluginServiceRegistry services;
+    ASSERT_TRUE(RegisterEditorPluginServices(services));
+    const auto entry = services.Find(AE_SERVICE_LEVEL_CAMERA);
+    const auto* camera = static_cast<const AeLevelCameraService*>(entry.table);
+    ASSERT_NE(camera, nullptr);
+    EXPECT_EQ(camera->header.version, AE_LEVEL_CAMERA_INTERFACE);
+    EXPECT_EQ(entry.requiredCapability, AE_CAPABILITY_EDITOR_LEVEL_CAMERA);
+    AeLevelCamera view{};
+    view.structSize = sizeof(view);
+    EXPECT_EQ(camera->capture(nullptr, &view), AE_ERR_DENIED);
+    EXPECT_EQ(camera->restore(nullptr, &view), AE_ERR_DENIED);
+    UnregisterEditorPluginServices(services);
+    EXPECT_EQ(services.Find(AE_SERVICE_LEVEL_CAMERA).table, nullptr);
+}
+
+TEST(PluginWindowsService, RegistersAndUnregistersTheVersionedLevelDiffService) {
+    Plugins::PluginServiceRegistry services;
+    ASSERT_TRUE(RegisterEditorPluginServices(services));
+    const auto entry = services.Find(AE_SERVICE_LEVEL_DIFF);
+    const auto* levelDiff = static_cast<const AeLevelDiffService*>(entry.table);
+    EXPECT_NE(levelDiff, nullptr);
+    if (levelDiff) {
+        EXPECT_EQ(levelDiff->header.version, AE_LEVEL_DIFF_INTERFACE);
+        EXPECT_EQ(levelDiff->state(nullptr, nullptr), AE_ERR_INVALID_ARGUMENT);
+        EXPECT_EQ(levelDiff->compare(nullptr), AE_ERR_DENIED);
+    }
+    EXPECT_EQ(entry.requiredCapability, AE_CAPABILITY_EDITOR_LEVEL_DIFF);
+    UnregisterEditorPluginServices(services);
+    EXPECT_EQ(services.Find(AE_SERVICE_LEVEL_DIFF).table, nullptr);
 }
 
 TEST(PluginWindowsService, APluginOpensEntityTabsAndMenuEntriesAndTheyGoWithIt) {
@@ -88,6 +152,33 @@ TEST(PluginWindowsService, APluginOpensEntityTabsAndMenuEntriesAndTheyGoWithIt) 
     EXPECT_FALSE(Noted("entity closed")) << "the unloaded plugin is not called again";
     EXPECT_EQ(prism::MenuExtensions::global().size(), 0U) << "the menu entry goes with the plugin";
     UnregisterEditorPluginServices(services);
+}
+
+TEST(PluginRenderDiagnosticsService, RegistersCapabilityAndDeniesUndeclaredCallers) {
+    Plugins::PluginServiceRegistry services;
+    ASSERT_TRUE(RegisterEditorPluginServices(services));
+    const Plugins::PluginServiceEntry entry = services.Find(AE_SERVICE_RENDER_DIAGNOSTICS);
+    const auto* table = static_cast<const AeRenderDiagnosticsService*>(entry.table);
+    EXPECT_NE(table, nullptr);
+    if (table != nullptr) {
+        EXPECT_EQ(entry.requiredCapability, AE_CAPABILITY_EDITOR_RENDER_DIAGNOSTICS);
+        EXPECT_EQ(table->header.version, 1U);
+        EXPECT_EQ(table->header.structSize, sizeof(AeRenderDiagnosticsService));
+
+        Plugins::PluginHostContext denied("ae.test-denied", {}, &services, nullptr);
+        EXPECT_EQ(denied.Host()->getService(denied.Host(), AE_SERVICE_RENDER_DIAGNOSTICS), nullptr);
+        AeLevelRenderSnapshot snapshot{};
+        snapshot.structSize = sizeof(snapshot);
+        snapshot.width = 123U;
+        EXPECT_EQ(table->readLevelViewport(denied.Host(), &snapshot), AE_ERR_DENIED);
+        EXPECT_EQ(snapshot.width, 123U);
+
+        Plugins::PluginHostContext allowed("ae.test-allowed", {AE_CAPABILITY_EDITOR_RENDER_DIAGNOSTICS},
+                                           &services, nullptr);
+        EXPECT_EQ(allowed.Host()->getService(allowed.Host(), AE_SERVICE_RENDER_DIAGNOSTICS), table);
+    }
+    UnregisterEditorPluginServices(services);
+    EXPECT_EQ(services.Find(AE_SERVICE_RENDER_DIAGNOSTICS).table, nullptr);
 }
 
 TEST(PluginViewportService, IsRegisteredWithItsCapabilityAndMakesNoViewWithoutAnEditor) {

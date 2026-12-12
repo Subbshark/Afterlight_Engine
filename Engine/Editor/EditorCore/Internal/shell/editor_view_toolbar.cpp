@@ -26,6 +26,9 @@
 namespace AE::Editor {
 namespace {
 
+const std::string kBookmarksMenu = "Tools/Level Bookmarks";
+const std::string kLevelDiffMenu = "Tools/Level Diff";
+
 [[nodiscard]] prism::Color ToPrismColor(const float r, const float g, const float b) {
     const auto c = [](const float v) { return static_cast<std::uint8_t>(std::lround(std::clamp(v, 0.0F, 1.0F) * 255.0F)); };
     return prism::Color(c(r), c(g), c(b), 255);
@@ -85,6 +88,20 @@ prism::Ref<prism::Widget> EditorViewToolbar::Build(const bool gizmoOnly, prism::
         return FinishBar(settings);
     }
     settings->add(HSeparator());
+    const auto pluginButton = [&](const std::string& menu, prism::Icon icon, const char* tooltip) {
+        auto button = ToolButton(icon, tooltip);
+        button->setVisible(prism::MenuExtensions::global().find(menu) != nullptr);
+        button->onClick = [menu] {
+            if (const auto* item = prism::MenuExtensions::global().find(menu)) {
+                const auto invoke = item->action;
+                invoke();
+            }
+        };
+        settings->add(button, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Center});
+        return button;
+    };
+    m_levelDiffButton = pluginButton(kLevelDiffMenu, prism::Icon::DiffView, "Level Diff: compare saved versions");
+    m_bookmarksButton = pluginButton(kBookmarksMenu, prism::Icon::Camera, "Level Bookmarks: save and restore personal views");
 
     // Projection and facing: the engine's own setters (SetViewportOrthographic /
     // RequestViewportView), the same entries the previous toolbar had.
@@ -327,6 +344,17 @@ void EditorViewToolbar::ShowSnapLevels() {
 }
 
 void EditorViewToolbar::Refresh() {
+    const auto refreshPlugin = [](const auto& button, const std::string& menu, const char* label) {
+        if (!button) return;
+        const bool visible = prism::MenuExtensions::global().find(menu) != nullptr;
+        button->setVisible(visible);
+        if (visible) {
+            const auto layout = prism::Application::get().layoutClass();
+            button->setText(layout == prism::LayoutClass::Expanded ? label : "");
+        }
+    };
+    refreshPlugin(m_levelDiffButton, kLevelDiffMenu, "Level Diff");
+    refreshPlugin(m_bookmarksButton, kBookmarksMenu, "Bookmarks");
     if (m_snapButton) {
         m_snapButton->setChecked(m_editor.m_transformSnappingSettings.enabled);
     }

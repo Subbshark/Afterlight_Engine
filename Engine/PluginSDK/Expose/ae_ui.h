@@ -102,7 +102,7 @@ typedef int32_t AeEventKind;
 #define AE_EVENT_CHANGED 2  /* input text edited (text), checkbox (value 0/1), combo / segmented (row = index), slider (value) */
 #define AE_EVENT_COMMIT 3   /* input: Enter or focus lost (text); slider: released (value) */
 #define AE_EVENT_SELECT 4   /* table: selection changed; v3 timeline: track index and stable id in text */
-#define AE_EVENT_ACTIVATE 5 /* table: double click / Enter on a row (row; column when it was a click, else -1) */
+#define AE_EVENT_ACTIVATE 5 /* input: Enter only (text); table: double click / Enter on a row (row; column when it was a click, else -1) */
 #define AE_EVENT_CONTEXT 6  /* table: right click (row, column, x, y) */
 #define AE_EVENT_CELL 7     /* table: left click on a cell (row, column, x, y) */
 

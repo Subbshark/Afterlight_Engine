@@ -1976,6 +1976,10 @@ public:
     [[nodiscard]] const std::string& GetAssetFilter() const noexcept;
     [[nodiscard]] const std::filesystem::path& GetActiveScenePath() const noexcept;
     void SetActiveScenePath(std::filesystem::path path);
+    /// True only after a successful load or save, independent of subsequent unsaved edits.
+    [[nodiscard]] bool HasSavedLevel() const noexcept { return m_hasSavedLevel && !m_entityDocumentActive; }
+    [[nodiscard]] const std::filesystem::path& GetProjectFilePath() const noexcept { return m_projectFilePath; }
+    [[nodiscard]] bool IsGameWorkspaceActive() const noexcept { return m_activeWorkspace == EditorWorkspace::Game; }
     /// Opens the Godot-style "Create Shader" modal dialog for configuring and creating a new shader.
     void OpenCreateShaderModal(const std::filesystem::path& targetDirectory,
                                   std::function<void(const std::filesystem::path&)> onCreated = nullptr);
@@ -2066,6 +2070,7 @@ public:
     void SetPrimaryPointerToolActive(bool active) noexcept { m_primaryPointerToolActive = active; }
     [[nodiscard]] bool IsPrimaryPointerToolActive() const noexcept { return m_primaryPointerToolActive; }
     [[nodiscard]] bool IsViewportOrthographic() const noexcept { return m_viewportOverlayState.orthographic; }
+    [[nodiscard]] bool IsViewportOrthographicAutomatic() const noexcept { return m_viewportOrthographicIsAutomatic; }
     [[nodiscard]] ViewportView GetViewportView() const noexcept { return m_viewportOverlayState.view; }
     [[nodiscard]] std::uint32_t GetViewportViewRequestSerial() const noexcept {
         return m_viewportOverlayState.viewRequestSerial;
@@ -3271,6 +3276,7 @@ private:
     std::vector<Scene::Entity> m_selectedEntities;
     Scene::Entity m_selectedEntity = Scene::kInvalidEntity;
     std::filesystem::path m_activeScenePath;
+    bool m_hasSavedLevel = false;
     std::size_t m_historyCapacity = 100U;
     EditorReparentTransformMode m_reparentTransformMode = EditorReparentTransformMode::KeepLocal;
     EditorTransformSnappingSettings m_transformSnappingSettings{};

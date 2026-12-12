@@ -1,0 +1,14 @@
+{
+  "id": "ae.levelbookmarks",
+  "displayName": "Level Bookmarks",
+  "version": "1.0.0",
+  "description": "Save and recall personal camera views for each Level.",
+  "category": "Editor",
+  "libraries": {
+    "windows": "LevelBookmarksLibrary.dll",
+    "linux": "libLevelBookmarksLibrary.so",
+    "android": "libLevelBookmarksLibrary.so"
+  },
+  "experimental": true,
+  "enabledByDefault": false
+}

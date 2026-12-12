@@ -513,7 +513,7 @@ int AE::App::RunEditor(const int argc, char** argv, const EditorPlatform& platfo
         }
 
         AE::Editor::Editor editor(engine.GetServices(), options.scenePath, 100U, &engine);
-        AE::PluginServices::BindEditor(&editor);
+        AE::PluginServices::BindEditor(&editor, project.has_value() ? project->projectRoot : std::filesystem::path{});
         struct UnbindEditor final {
             ~UnbindEditor() { AE::PluginServices::BindEditor(nullptr); }
         } unbindEditor;

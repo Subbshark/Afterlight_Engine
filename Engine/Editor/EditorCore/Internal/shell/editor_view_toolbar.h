@@ -42,6 +42,8 @@ private:
     std::string m_shownSnapLevels;
     std::shared_ptr<prism::Button> m_gridButton;
     std::shared_ptr<prism::Button> m_collisionButton;
+    std::shared_ptr<prism::Button> m_levelDiffButton;
+    std::shared_ptr<prism::Button> m_bookmarksButton;
     std::shared_ptr<prism::Button> m_projectionButton;
     std::shared_ptr<prism::Button> m_shadingButton;
     std::shared_ptr<prism::Button> m_sunButton;
