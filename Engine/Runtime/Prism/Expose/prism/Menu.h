@@ -47,6 +47,7 @@ public:
   void remove(int owner);                       // unload a plugin: drops everything it added
   void clear() { m_entries.clear(); }
   size_t size() const { return m_entries.size(); }
+  const MenuItem* find(const std::string& path) const; // borrowed until the registry changes
   std::vector<std::string> topLevelMenus() const;                          // first path elements (sorted, unique)
   void merge(const std::string& menu, std::vector<MenuItem>& items) const; // appends entries below `menu`
 private:

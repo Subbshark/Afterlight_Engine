@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 
 #include "../Internal/plugin_services_internal.h"
+#include "ae_level_diff.h"
 #include "native_plugin_host.h"
 #include "plugin_host_context.h"
 #include "plugin_services_editor.h"
@@ -36,6 +37,22 @@ ReportService& Report() {
 
 bool Noted(const std::string& line) {
     return std::ranges::find(Notes(), line) != Notes().end();
+}
+
+TEST(PluginWindowsService, RegistersAndUnregistersTheVersionedLevelDiffService) {
+    Plugins::PluginServiceRegistry services;
+    ASSERT_TRUE(RegisterEditorPluginServices(services));
+    const auto entry = services.Find(AE_SERVICE_LEVEL_DIFF);
+    const auto* levelDiff = static_cast<const AeLevelDiffService*>(entry.table);
+    EXPECT_NE(levelDiff, nullptr);
+    if (levelDiff) {
+        EXPECT_EQ(levelDiff->header.version, AE_LEVEL_DIFF_INTERFACE);
+        EXPECT_EQ(levelDiff->state(nullptr, nullptr), AE_ERR_INVALID_ARGUMENT);
+        EXPECT_EQ(levelDiff->compare(nullptr), AE_ERR_DENIED);
+    }
+    EXPECT_EQ(entry.requiredCapability, AE_CAPABILITY_EDITOR_LEVEL_DIFF);
+    UnregisterEditorPluginServices(services);
+    EXPECT_EQ(services.Find(AE_SERVICE_LEVEL_DIFF).table, nullptr);
 }
 
 TEST(PluginWindowsService, APluginOpensEntityTabsAndMenuEntriesAndTheyGoWithIt) {

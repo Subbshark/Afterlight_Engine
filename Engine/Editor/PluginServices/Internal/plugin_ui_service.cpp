@@ -958,6 +958,13 @@ AeResult SetNumber(const AeHost* host, const AeWidget handle, const AeNumberProp
             segmented->setSelected(index);
         } else if (auto* stack = dynamic_cast<prism::StackSwitcher*>(&widget)) {
             stack->setActiveIndex(index);
+        } else if (auto* table = dynamic_cast<prism::TableView*>(&widget)) {
+            if (index < -1 || index >= table->rowCount()) return AE_ERR_INVALID_ARGUMENT;
+            if (index == -1) table->select({});
+            else {
+                table->select({index});
+                table->ensureVisible(table->viewRow(index));
+            }
         } else {
             return AE_ERR_UNSUPPORTED;
         }
@@ -1072,6 +1079,8 @@ AeResult GetNumber(const AeHost* host, const AeWidget handle, const AeNumberProp
             *value = segmented->selected();
         } else if (auto* stack = dynamic_cast<prism::StackSwitcher*>(&widget)) {
             *value = stack->activeIndex();
+        } else if (auto* table = dynamic_cast<prism::TableView*>(&widget)) {
+            *value = table->selection().size() == 1U ? *table->selection().begin() : -1;
         } else {
             return AE_ERR_UNSUPPORTED;
         }
