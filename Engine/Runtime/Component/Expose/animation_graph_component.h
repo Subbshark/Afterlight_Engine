@@ -609,6 +609,12 @@ struct AnimationGraphRootWarp final {
 // Low Vault's runtime-only reservation. The mover verifies every segment against the current
 // world. A missing graph or controller drops the reservation rather than leaving a movement lock.
 enum class LowVaultPhase : std::uint8_t { Idle, Flying, Landed, Blocked };
+struct MantleHand final {
+    std::uint32_t shoulder{}, elbow{}, wrist{};
+    Math::Vector3 position{};
+    Math::Quaternion rotation{};
+    [[nodiscard]] bool operator==(const MantleHand&) const = default;
+};
 struct AnimationLowVault final {
     Entity actor = kInvalidEntity;
     Entity obstacle = kInvalidEntity;
@@ -616,6 +622,9 @@ struct AnimationLowVault final {
     Asset::AssetGuid clip{};
     Math::Vector3 start{}, landing{}, expected{};
     float apexY{}, duration{}, time{}, poseTime{};
+    // Optional authored grip, in clip-normalized time and static world-space wrist frames.
+    float gripStart{}, gripEnd{}, gripBlend{};
+    std::array<MantleHand,2> gripHands{};
     bool pressed{};
     LowVaultPhase phase = LowVaultPhase::Idle;
     [[nodiscard]] bool operator==(const AnimationLowVault&) const = default;

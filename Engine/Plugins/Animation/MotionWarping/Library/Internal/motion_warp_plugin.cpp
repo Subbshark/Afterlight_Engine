@@ -115,6 +115,13 @@ uint32_t DescribeVault(void*, const AeGraphNodeView*, char* out, uint32_t cap) {
         "number\tduration\tVault duration (s)\tMaps the in-place clip onto the swept route\t0.4\t3\t0.01\t0.9\t\n"
         "number\tmantle_height\tMax mantle height (m)\tRequires a separate mantle clip and room to land on top\t0.1\t2.5\t0.01\t1.65\t\n"
         "number\tmantle_duration\tMantle duration (s)\tMaps the mantle clip onto the swept route\t0.4\t4\t0.01\t1.3\t\n"
+        "bool\tgrip_enabled\tAdapt mantle grip\tUse the input mantle clip's Grip Start and Grip End events\t0\t1\t1\t0\t\n"
+        "bone\tgrip_left\tLeft wrist\tWrist under its direct forearm and upper arm\t\t\t\t\t\n"
+        "bone\tgrip_right\tRight wrist\tWrist under its direct forearm and upper arm\t\t\t\t\t\n"
+        "number\tgrip_blend\tGrip blend (clip s)\tSmooth approach before Grip Start and release after Grip End\t0.01\t1\t0.01\t0.08\t\n"
+        "number\tgrip_depth\tGrip inset (m)\tContact offset from the detected front face onto the ledge\t0.01\t0.30\t0.01\t0.06\t\n"
+        "number\tgrip_lift\tWrist lift (m)\tClearance above the contact surface for this rig's wrist pivot\t0\t0.20\t0.01\t0.04\t\n"
+        "number\tgrip_adjust\tMax wrist adjustment (m)\tRefuse the mantle if either wrist needs a greater correction\t0.02\t0.70\t0.01\t0.30\t\n"
         "bool\tdebug_gizmo\tDebug gizmo\tShow the last real traversal attempt in Play-in-Editor\t0\t1\t1\t0\t\n",out,cap);
 }
 AeResult VaultPose(void*, void*, const AeGraphStepContext*, float, AeGraphPose*) { return AE_OK; }

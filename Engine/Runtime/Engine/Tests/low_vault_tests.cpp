@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "../Internal/low_vault.h"
+#include "../Internal/mantle_contact.h"
 #include <gtest/gtest.h>
 #include <limits>
 #include <utility>
@@ -191,3 +192,97 @@ TEST(LowVaultTest, RefusesInvalidParameters) {
 }
 }
 }
+
+namespace AE::Core {
+namespace {
+
+Asset::AnimationClipAsset GripClip() {
+    Asset::AnimationClipAsset clip;
+    clip.durationSeconds = 2;
+    clip.events = {{.4,"Grip Start"},{.8,"Grip End"}};
+    return clip;
+}
+
+TEST(MantleContactTest, UsesAuthoredContactAndSmoothRelease) {
+    const auto w = MantleContact::ReadWindow(GripClip(),.2F);
+    ASSERT_TRUE(w);
+    EXPECT_FLOAT_EQ(w->Weight(.05F),0.F);
+    EXPECT_NEAR(w->Weight(.15F),.5F,.0001F);
+    EXPECT_FLOAT_EQ(w->Weight(.2F),1.F);
+    EXPECT_FLOAT_EQ(w->Weight(.4F),1.F);
+    EXPECT_NEAR(w->Weight(.45F),.5F,.0001F);
+    EXPECT_FLOAT_EQ(w->Weight(.51F),0.F);
+}
+
+TEST(MantleContactTest, RejectsMissingDuplicateAndUnorderedEvents) {
+    auto clip = GripClip();
+    EXPECT_FALSE(MantleContact::ReadWindow(clip,.5F));
+    EXPECT_FALSE(MantleContact::ReadWindow(clip,std::numeric_limits<float>::quiet_NaN()));
+    clip.events.push_back({1,"Grip End"});
+    EXPECT_FALSE(MantleContact::ReadWindow(clip,.2F));
+    clip.events = {{.3,"Grip End"},{.4,"Grip Start"}};
+    EXPECT_FALSE(MantleContact::ReadWindow(clip,.2F));
+    clip.events.pop_back();
+    EXPECT_FALSE(MantleContact::ReadWindow(clip,.2F));
+}
+
+TEST(MantleContactTest, CapsuleDoesNotBeginLiftingUntilFullPlant) {
+    auto v = VaultWorld(.25F).Plan();
+    ASSERT_TRUE(v);
+    const auto old = *v;
+    v->gripStart = .25F;
+    EXPECT_EQ(LowVault::At(*v,.25F),v->start);
+    EXPECT_GT(LowVault::At(*v,.30F).y,v->start.y);
+    EXPECT_NEAR(Math::Length(LowVault::At(*v,.625F)-LowVault::At(old,.5F)),0.F,.0001F);
+    EXPECT_EQ(LowVault::At(*v,1.F),LowVault::At(old,1.F));
+}
+
+Scene::Skeleton3DComponent TwoArms() {
+    Scene::Skeleton3DComponent s;
+    s.bones = {{"chest",-1,{}}, {"left",0,{-.2F,0,0}}, {"elbow L",1,{0,0,-.36F}},
+               {"wrist L",2,{0,-.18F,-.3F}}, {"right",0,{.2F,0,0}},
+               {"elbow R",4,{0,0,-.36F}}, {"wrist R",5,{0,-.18F,-.3F}}};
+    s.pose = Scene::GetSkeletonCurrentPose(s);
+    return s;
+}
+
+TEST(MantleContactTest, ContactsStayFixedAsBodyRisesWithoutAlteringArmLengths) {
+    const auto base = TwoArms();
+    Scene::AnimationLowVault v;
+    v.gripStart = .2F; v.gripEnd = .45F; v.gripBlend = .12F;
+    const auto left = MantleContact::ResolveHand(base,"wrist L");
+    const auto right = MantleContact::ResolveHand(base,"wrist R");
+    ASSERT_TRUE(left && right);
+    v.gripHands = {*left,*right};
+    v.gripHands[0].position = {-.2F,-.15F,-.54F};
+    v.gripHands[1].position = {.2F,-.15F,-.54F};
+    for (float n : {0.F,.06F,.15F,.25F}) {
+        auto arm = base;
+        const Scene::ObjectWorldFrame body{{0,n,0}};
+        ASSERT_TRUE(MantleContact::Apply(arm,body,v,.35F));
+        for (const auto& hand : v.gripHands) {
+            Scene::ObjectWorldFrame wrist, elbow, shoulder;
+            ASSERT_TRUE(Scene::TryResolveSkeletonBoneWorldFrame(arm,hand.wrist,body,wrist));
+            ASSERT_TRUE(Scene::TryResolveSkeletonBoneWorldFrame(arm,hand.elbow,body,elbow));
+            ASSERT_TRUE(Scene::TryResolveSkeletonBoneWorldFrame(arm,hand.shoulder,body,shoulder));
+            EXPECT_NEAR(Math::Length(wrist.position-hand.position),0.F,1.e-4F);
+            EXPECT_NEAR(Math::Length(elbow.position-shoulder.position),.36F,1.e-4F);
+            EXPECT_NEAR(Math::Length(wrist.position-elbow.position),std::hypot(.18F,.3F),1.e-4F);
+        }
+    }
+}
+
+TEST(MantleContactTest, UnreachableHandDoesNotPartiallyWritePoseAndReleaseRestoresClip) {
+    auto arms = TwoArms();
+    const auto original = arms.pose;
+    Scene::AnimationLowVault v;
+    v.gripStart = .2F; v.gripEnd = .45F; v.gripBlend = .12F;
+    v.gripHands = {*MantleContact::ResolveHand(arms,"wrist L"),*MantleContact::ResolveHand(arms,"wrist R")};
+    v.gripHands[0].position = {-.2F,-.15F,-.55F};
+    v.gripHands[1].position = {.2F,0,-5.F};
+    EXPECT_FALSE(MantleContact::Apply(arms,{},v,.25F));
+    EXPECT_TRUE(MantleContact::Apply(arms,{},v,.6F));
+    for (std::size_t i = 0; i < original.size(); ++i) EXPECT_EQ(arms.pose[i].rotation,original[i].rotation);
+}
+} // namespace
+} // namespace AE::Core

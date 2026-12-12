@@ -103,3 +103,27 @@ The overlay is opt-in and records only Play-in-Editor observations. It uses the
 same queries already required by Adaptive Traversal; it does not add gameplay
 collision bodies, extra sweep queries, or runtime debug overlays to a shipped
 game.
+
+### Adapt an existing mantle grip
+
+The mantle clip still owns the fingers, body pose, and timing. Build an in-place clip
+with a real reach, plant, pull, and release. In the clip event track, add one
+`Grip Start` at full hand contact and one `Grip End` when the hands start coming
+off. Leave time before and after those events for the **Grip blend (clip s)**.
+
+On **Adaptive Traversal**, enable **Adapt mantle grip** and select the two wrist bones.
+For each wrist, the node uses its direct parent as the forearm and the next parent as
+the upper arm. The clip's wrist positions determine the spacing of the contacts;
+the node finds the obstacle's front face and flat top with collider rays. Adjust
+**Grip inset** to move contact farther onto the top and **Wrist lift** to fit the
+rig's wrist pivot. **Max wrist adjustment** limits the correction at the plant frame.
+
+Approach and release blend wrist positions; the body does not lift until the plant
+frame, and the two wrist frames stay fixed in world space through the hold. The solver
+doesn't stretch either arm. If the clip, the wrist chains or the planned path cannot
+sustain the grip, traversal is refused rather than snapping to the ledge. Use
+**Debug gizmo** to see the refusal in Play-in-Editor. Old mantle graphs and low vaults
+are unchanged when this option is off. This version supports static, near-square
+ledges with a flat collider top and uniform arm scale. It does not move finger
+joints, infer a grip from posed geometry, track moving ledges or switch to another
+mantle clip automatically.

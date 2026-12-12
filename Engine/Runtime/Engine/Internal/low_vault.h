@@ -30,6 +30,8 @@ struct Settings {
 // Complete horizontal movement before descending into the landing patch. Both functions have
 // zero velocity at the joins; the conservative sweep verifies the curved route before launch.
 [[nodiscard]] inline Math::Vector3 At(const Scene::AnimationLowVault& v, float t) noexcept {
+    // With an authored grip, the capsule stays grounded until both hands have planted.
+    if (v.gripStart > 0) t = std::clamp((t-v.gripStart)/(1.F-v.gripStart),0.F,1.F);
     auto p = v.start + (v.landing - v.start) * Ease((t-.30F)/.48F);
     p.y = t < .32F ? v.start.y + (v.apexY-v.start.y)*Ease(t/.32F)
         : t > .74F ? v.apexY + (v.landing.y-v.apexY)*Ease((t-.74F)/.26F) : v.apexY;

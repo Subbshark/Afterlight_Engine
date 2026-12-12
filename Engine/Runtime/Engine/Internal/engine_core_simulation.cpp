@@ -203,6 +203,7 @@
 #include "character_controller.h"
 #include "character_world_query.h"
 #include "low_vault.h"
+#include "mantle_contact.h"
 #include "predicted_character_component.h"
 #include "interaction_area.h"
 #include "kinematic_body.h"
@@ -1380,7 +1381,107 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
                                 if ((collider.shapeType == Scene::ColliderShapeType::Capsule ||
                                      collider.shapeType == Scene::ColliderShapeType::Sphere)
                                     && Math::RotateVector(pose->worldRotation,{0,1,0}).y > .99999F) {
-                                    if (const auto proposal = LowVault::Plan(world,world.GetHalfExtents(),forward,settings,bounds,support,allowMantle,&rejection,trace)) {
+                                    auto proposal = LowVault::Plan(world,world.GetHalfExtents(),forward,settings,bounds,
+                                                                   support,allowMantle,&rejection,trace);
+                                    bool gripRefused = false;
+                                    if (proposal && proposal->support == proposal->obstacle && setting("grip_enabled",0.F) >= .5F) {
+                                        // Use the same clip sampler as the actual graph (including retargeting), without
+                                        // running live nodes, dispatching events, writing the real skeleton or moving the body.
+                                        const auto fitGrip = [&] {
+                                            const auto skel = currentWorld(skeletonEntity);
+                                            const auto surface = bounds(proposal->obstacle);
+                                            const auto window = MantleContact::ReadWindow(*mantle,setting("grip_blend",.08F));
+                                            const float inset = setting("grip_depth",.06F);
+                                            const float lift = setting("grip_lift",.04F);
+                                            const float adjust = setting("grip_adjust",.30F);
+                                            if (!skel || !surface || !window || !mixer.animateRotation ||
+                                                !MantleContact::Uniform(skel->worldScale) ||
+                                                !(inset >= .01F && inset <= .30F && lift >= 0.F && lift <= .20F &&
+                                                  adjust >= .02F && adjust <= .70F)) return false;
+
+                                            auto& trial = *proposal;
+                                            trial.gripStart = window->start;
+                                            trial.gripEnd = window->end;
+                                            trial.gripBlend = window->blend;
+                                            Scene::AnimationGraphComponent sampleGraph;
+                                            sampleGraph.nodes[1] = *vaultNodes->mantle;
+                                            sampleGraph.nodes[1].id = 2U;
+                                            Scene::Skeleton3DComponent sampled = skeleton;
+                                            const auto sampleAt = [&](float t) {
+                                                sampleGraph.nodeStates.clear();
+                                                sampled.pose = skeleton.pose;
+                                                return Scene::StepSkeletalAnimationGraph(sampleGraph,clipFor,
+                                                    static_cast<float>(mantle->durationSeconds)*t,sampled,mixer);
+                                            };
+                                            if (!sampleAt(window->start)) return false;
+                                            const Scene::ObjectWorldFrame startFrame{skel->worldPosition,skel->worldRotation,skel->worldScale};
+                                            const auto bone = [&](std::string_view key) -> std::string_view {
+                                                for (const auto& p : parameters)
+                                                    if (p.name == key && p.kind == Scene::AnimationExternalValueKind::Text) return p.text;
+                                                return {};
+                                            };
+                                            const auto left = MantleContact::ResolveHand(sampled,bone("grip_left"));
+                                            const auto right = MantleContact::ResolveHand(sampled,bone("grip_right"));
+                                            if (!left || !right) return false;
+                                            for (auto a : {left->shoulder,left->elbow,left->wrist})
+                                                for (auto b : {right->shoulder,right->elbow,right->wrist})
+                                                    if (a == b) return false;
+                                            trial.gripHands = {*left,*right};
+                                            const std::array omitted{shape};
+                                            const Math::Vector3 side{-forward.z,0,forward.x};
+                                            for (auto& hand : trial.gripHands) {
+                                                Scene::ObjectWorldFrame authored;
+                                                if (!Scene::TryResolveSkeletonBoneWorldFrame(sampled,hand.wrist,startFrame,authored))
+                                                    return false;
+                                                auto from = trial.start + side*Math::Dot(authored.position-trial.start,side);
+                                                constexpr float edgeProbe = .04F;
+                                                from.y = surface->max.y-edgeProbe;
+                                                const auto face = m_raycastSystem->Raycast(*m_entityManager,
+                                                    Physics::RaycastQuery{{from,forward},settings.reach+Math::Length(world.GetHalfExtents()),
+                                                                          collider.collisionMask,actor,omitted});
+                                                if (!face || face->entity != trial.obstacle ||
+                                                    Math::Dot(face->normal,forward) > -.85F) return false;
+                                                auto above = face->point+forward*inset;
+                                                above.y = surface->max.y+edgeProbe;
+                                                const auto top = m_raycastSystem->Raycast(*m_entityManager,
+                                                    Physics::RaycastQuery{{above,{0,-1,0}},2.F*edgeProbe,
+                                                                          collider.collisionMask,actor,omitted});
+                                                if (!top || top->entity != trial.obstacle || top->normal.y < .97F) return false;
+                                                hand.position = top->point + Math::Vector3{0,lift,0};
+                                                hand.rotation = authored.rotation;
+                                                if (Math::LengthSquared(hand.position-authored.position) > adjust*adjust) return false;
+                                            }
+
+                                            // Exercise the whole blend/hold/release against the planned capsule route,
+                                            // including exact authored boundaries even if they fall between samples.
+                                            const auto check = [&](float t) {
+                                                if (!sampleAt(t)) return false;
+                                                auto frame = startFrame;
+                                                frame.position += LowVault::At(trial,t)-trial.start;
+                                                return MantleContact::Apply(sampled,frame,trial,t);
+                                            };
+                                            if (!check(window->start) || !check(window->end)) return false;
+                                            constexpr int intervals = 40;
+                                            for (int i = 1; i < intervals; ++i) {
+                                                const float begin = window->start-window->blend;
+                                                const float end = window->end+window->blend;
+                                                if (!check(begin + (end-begin)*static_cast<float>(i)/intervals)) return false;
+                                            }
+                                            return true;
+                                        };
+                                        if (!fitGrip()) {
+                                            gripRefused = true;
+                                            proposal.reset();
+                                            if (trace) {
+                                                trace->state = Scene::TraversalDebugState::Refused;
+                                                trace->reason = "Authored grip needs two reachable wrists and a valid Grip Start / Grip End";
+                                                trace->blockedCenter = trace->obstacleCenter;
+                                            }
+                                        }
+                                    }
+                                    if (gripRefused)
+                                        AE_INFO("Mantle grip refused: invalid markers, wrist mapping, contact surface or reach");
+                                    if (proposal) {
                                         v = *proposal;
                                         v.actor = actor;
                                         const bool climbing = v.support == v.obstacle;
@@ -1414,6 +1515,18 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
                 const bool posed = Scene::StepSkeletalAnimationGraph(tree,clipFor,
                     std::max(0.F,nextPose-v.poseTime),skeleton,mixer,liveOwner,resolvePrimitive);
                 v.poseTime = nextPose;
+                if (posed && usingMantle && v.gripStart > 0 && v.duration > 0 && v.phase == V::Flying) {
+                    const auto frame = currentWorld(skeletonEntity);
+                    if (!frame || !MantleContact::Apply(skeleton,
+                        {frame->worldPosition,frame->worldRotation,frame->worldScale},v,v.time/v.duration)) {
+                        v.phase = V::Blocked;
+                        if (trace) {
+                            trace->state = Scene::TraversalDebugState::Interrupted;
+                            trace->reason = "Wrist contact became unreachable";
+                        }
+                        AE_INFO("Mantle stopped: wrist contact became unreachable");
+                    }
+                }
                 if (posed && posedSkeletonSet.insert(skeletonEntity).second) posedSkeletons.push_back(skeletonEntity);
                 continue;  // Only the swept vault owns travel; a rejected vault has no root motion or clip events.
             }
@@ -1789,7 +1902,10 @@ void EngineCore::SyncCharacterControllers(const float fixedDeltaTimeSeconds) {
             const auto shape = Scene::ResolveCharacterShapeEntity(*m_entityManager,*m_sceneGraph,entity);
             Physics::CharacterWorldQuery world(*m_entityManager,*m_collisionSystem,entity,shape);
             const auto actual = world.GetCenter();
-            const float next = std::min(v.time+fixedDeltaTimeSeconds,v.duration);
+            float next = std::min(v.time+fixedDeltaTimeSeconds,v.duration);
+            // Give the pose pass one tick exactly at full plant before allowing any lift.
+            const float plant = v.gripStart*v.duration;
+            if (v.time < plant && next > plant) next = plant;
             auto end = LowVault::At(v,next/v.duration);
             const bool arrival = next >= v.duration;
             // Confirm the actual full-body landing after the final flight segment. The short
