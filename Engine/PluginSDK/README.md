@@ -14,6 +14,16 @@ How a plugin, in this repository or outside it, reaches the engine: through one 
 
 A plugin includes `ae_plugin_abi.h` and the service headers it uses. It never includes an engine header, never links an engine library and never sees a C++ type of the engine.
 
+AEBT compiles native plugins against a staged copy of only the public `ae_*.h` headers and `ae_plugin.hpp`.
+The module may include its own sources and depend on `PluginCore` modules of the same plugin. The build also
+checks the compiler-reported dependencies, so a relative include of an engine or host header fails the build.
+The editor and game link the engine-only Rust archive. PoseDrive's Rust core stays in the PoseDrive library;
+only the separate white-box test archive links both cores.
+
+The optional manifest field `"editorOnly": true` keeps editor tools out of a game host, including
+when the same project's enable list names them. Mixed plugins such as PoseDrive keep their
+runtime services available in-game and use the editor services only when the host offers them.
+
 ## ABI rules
 
 - Plain C: fixed-width integers, pointers, structs of function pointers. No exceptions, no standard-library types across the boundary.
@@ -27,7 +37,7 @@ A plugin includes `ae_plugin_abi.h` and the service headers it uses. It never in
 ## Services
 
 1. **Core** (done): `AeHost` with log, memory, time, `getService`, `onUnload`; descriptor ABI 3; per-plugin context with capability checks and cleanups; the engine's service registry.
-2. **ae.assets.v1** (done, editor): register an asset type (extension, label, Add-menu group, create, open) and write the files of the plugin's own types (`writeAssetFile`; a write to any other extension is `AE_ERR_DENIED`).
+2. **ae.assets.v1** (done, editor): register an asset type (extension, label, Add-menu group, create, open) and write the files of the plugin's own types (`writeAssetFile`; a write to any other extension is `AE_ERR_DENIED`). Minor v3 adds a no-replace create-and-index operation for an owned typed asset inside the project content root.
    **ae.project.v1** (done, runtime: editor and game): the project's content root, its files with their GUIDs, an asset's file from its GUID, and the payload of an `.ae*` file by kind (`copyContentRoot`, `listFiles`, `resolveGuid`, `readAssetFile`). Capability `ae.project.read`; the engine binds it to its file index and asset database before plugins load.
    **ae.character.v1** (done, runtime): act on a character by its entity id: `isCharacter`, `pose` / `setPose` (position and yaw; unparented characters only), `playClip` / `releaseClip` / `clipState` (the host plays a clip on the character over its graph, even a bare one, with fade in and out). Capability `ae.character.control`.
 

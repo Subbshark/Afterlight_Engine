@@ -93,21 +93,29 @@ public:
     }
 
     /// Called by AE_DEFINE_PLUGIN before the plugin's own initialize: finds the services the plugin declared.
-    static void Bind(const AeHost* host) {
+    static void Bind(const AeHost* host, const char* const* capabilities = nullptr,
+                     const std::size_t count = 0U) {
+        const auto declared = [capabilities, count](const char* name) {
+            if (capabilities == nullptr) return true; // Preserve explicit legacy Bind(host) callers.
+            for (std::size_t i = 0; i < count; ++i) {
+                if (capabilities[i] != nullptr && std::strcmp(capabilities[i], name) == 0) return true;
+            }
+            return false;
+        };
         Context& state = State();
         state.host = host;
-        state.ui = Find<AeUiService>(host, AE_SERVICE_UI);
-        state.windows = Find<AeWindowsService>(host, AE_SERVICE_WINDOWS);
-        state.assets = Find<AeAssetsService>(host, AE_SERVICE_ASSETS);
-        state.project = Find<AeProjectService>(host, AE_SERVICE_PROJECT);
-        state.physics = Find<AePhysicsService>(host, AE_SERVICE_PHYSICS);
-        state.character = Find<AeCharacterService>(host, AE_SERVICE_CHARACTER);
-        state.update = Find<AeUpdateService>(host, AE_SERVICE_UPDATE);
-        state.ragdoll = Find<AeRagdollService>(host, AE_SERVICE_RAGDOLL);
-        state.commands = Find<AeCommandsService>(host, AE_SERVICE_COMMANDS);
-        state.viewport = Find<AeViewportService>(host, AE_SERVICE_VIEWPORT);
-        state.graph = Find<AeGraphService>(host, AE_SERVICE_GRAPH);
-        state.animation = Find<AeAnimationService>(host, AE_SERVICE_ANIMATION);
+        state.ui = declared(AE_CAPABILITY_EDITOR_UI) ? Find<AeUiService>(host, AE_SERVICE_UI) : nullptr;
+        state.windows = declared(AE_CAPABILITY_EDITOR_WINDOWS) ? Find<AeWindowsService>(host, AE_SERVICE_WINDOWS) : nullptr;
+        state.assets = declared(AE_CAPABILITY_EDITOR_ASSETS) ? Find<AeAssetsService>(host, AE_SERVICE_ASSETS) : nullptr;
+        state.project = declared(AE_CAPABILITY_PROJECT_READ) ? Find<AeProjectService>(host, AE_SERVICE_PROJECT) : nullptr;
+        state.physics = declared(AE_CAPABILITY_PHYSICS_QUERY) ? Find<AePhysicsService>(host, AE_SERVICE_PHYSICS) : nullptr;
+        state.character = declared(AE_CAPABILITY_CHARACTER_CONTROL) ? Find<AeCharacterService>(host, AE_SERVICE_CHARACTER) : nullptr;
+        state.update = declared(AE_CAPABILITY_RUNTIME_UPDATE) ? Find<AeUpdateService>(host, AE_SERVICE_UPDATE) : nullptr;
+        state.ragdoll = declared(AE_CAPABILITY_RAGDOLL_CONTROL) ? Find<AeRagdollService>(host, AE_SERVICE_RAGDOLL) : nullptr;
+        state.commands = declared(AE_CAPABILITY_RUNTIME_COMMANDS) ? Find<AeCommandsService>(host, AE_SERVICE_COMMANDS) : nullptr;
+        state.viewport = declared(AE_CAPABILITY_EDITOR_VIEWPORT) ? Find<AeViewportService>(host, AE_SERVICE_VIEWPORT) : nullptr;
+        state.graph = declared(AE_CAPABILITY_RUNTIME_GRAPH) ? Find<AeGraphService>(host, AE_SERVICE_GRAPH) : nullptr;
+        state.animation = declared(AE_CAPABILITY_RUNTIME_ANIMATION) ? Find<AeAnimationService>(host, AE_SERVICE_ANIMATION) : nullptr;
     }
 
     /// Called by AE_DEFINE_PLUGIN after the plugin's own shutdown: frees what the callbacks pointed at.
@@ -177,7 +185,8 @@ private:
     }
     template <class T>
     static const T* Find(const AeHost* host, const char* id) {
-        return static_cast<const T*>(host->getService(host, id));
+        return host != nullptr && host->getService != nullptr
+                   ? static_cast<const T*>(host->getService(host, id)) : nullptr;
     }
 };
 
@@ -1141,9 +1150,28 @@ struct ProjectFile final {
 /// Indexes an already-written native asset and assigns it a project GUID. Not available on v1 service hosts.
 [[nodiscard]] inline bool RegisterWrittenProjectAsset(const std::string& absolutePath, const std::uint32_t kind) {
     const AeAssetsService* const assets = Plugin::Assets();
-    return assets != nullptr && assets->header.version >= 2U && assets->header.structSize >= sizeof(AeAssetsService) &&
+    constexpr auto end = offsetof(AeAssetsService, registerProjectAsset) + sizeof(AeAssetsService::registerProjectAsset);
+    return assets != nullptr && assets->header.version >= 2U && assets->header.structSize >= end &&
            assets->registerProjectAsset != nullptr &&
            assets->registerProjectAsset(Plugin::Host(), absolutePath.c_str(), kind) == AE_OK;
+}
+
+/// Publishes and registers a new typed asset. Absence of this service is never a reason to bypass the host.
+[[nodiscard]] inline AeResult CreateProjectAssetExclusive(const std::string& absolutePath, const std::uint32_t kind,
+                                                           const std::string& payload) {
+    const AeAssetsService* const assets = Plugin::Assets();
+    constexpr auto end = offsetof(AeAssetsService, createProjectAssetExclusive) +
+                         sizeof(AeAssetsService::createProjectAssetExclusive);
+    if (assets == nullptr || assets->header.version < 3U || assets->header.structSize < end ||
+        assets->createProjectAssetExclusive == nullptr) {
+        return AE_ERR_UNSUPPORTED;
+    }
+    if (payload.size() > UINT32_MAX) {
+        return AE_ERR_INVALID_ARGUMENT;
+    }
+    return assets->createProjectAssetExclusive(Plugin::Host(), absolutePath.c_str(), kind,
+                                               reinterpret_cast<const std::uint8_t*>(payload.data()),
+                                               static_cast<std::uint32_t>(payload.size()));
 }
 
 /// Writes `payload` as an asset file of `kind`. Only the extensions the plugin registered as its own asset types.
@@ -1805,7 +1833,7 @@ inline bool RegisterGraphNodeType(std::shared_ptr<GraphNodeType> type) {
 #define AE_DEFINE_PLUGIN(ID, NAME, MAJOR, MINOR, PATCH, CAPABILITIES, INIT, SHUTDOWN)                                         \
     namespace {                                                                                                               \
     int32_t AePluginInitialize(const AeHost* host) {                                                                          \
-        ::ae::Plugin::Bind(host);                                                                                             \
+        ::ae::Plugin::Bind(host, CAPABILITIES, sizeof(CAPABILITIES) / sizeof(CAPABILITIES[0]));                                                                                             \
         return (INIT)();                                                                                                      \
     }                                                                                                                         \
     void AePluginShutdown(const AeHost*) {                                                                                    \

@@ -56,8 +56,9 @@ struct ClipFileSummary final {
     std::size_t morphTrackCount = 0U;
 };
 
-/// Where the document finds and keeps things. The editor plugin fills it from the engine's services; a test fills it
-/// with files of its own. Every member is needed except `resolve` and `loadClip` for a document that is never built.
+enum class ExclusiveAssetCreateResult { Created, AlreadyExists, Unavailable, Failed, PublishedIndexFailed };
+
+/// Where the document finds and keeps things. The editor fills it from host services; tests can inject fakes.
 struct DocumentIo final {
     /// The payload of the `.ae*` file at `path` when it is of `kind`, or nothing.
     std::function<std::optional<std::string>(const std::string& path, std::uint32_t kind)> read;
@@ -69,6 +70,9 @@ struct DocumentIo final {
     std::function<std::shared_ptr<const PoseClip>(const std::string& path)> loadClip;
     /// Host-side metadata inspection; Runtime does not depend on engine asset internals.
     std::function<bool(const std::string& path, ClipFileSummary& out)> inspectClip;
+    /// Publishes a complete asset without replacing an existing destination and registers it with the project.
+    std::function<ExclusiveAssetCreateResult(const std::string& path, std::uint32_t kind, const std::string& payload)>
+        createExclusive;
 };
 
 /// A new, valid `.asset` at `path`: the id taken from the file name, the starter schema, no library yet.

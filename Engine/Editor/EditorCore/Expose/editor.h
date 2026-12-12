@@ -1968,6 +1968,11 @@ public:
     [[nodiscard]] EditorToolSessionOutcome GetLastToolSessionOutcome() const noexcept;
     /// Registers an existing file inside project content and refreshes the Asset Table index. Never writes the file.
     [[nodiscard]] bool RegisterExistingProjectAsset(const std::filesystem::path& path, std::uint32_t kind);
+    enum class ExclusiveAssetCreateResult { Created, AlreadyExists, InvalidPath, Failed, PublishedIndexFailed };
+    /// Creates only inside canonical project content and never overwrites. Indexing follows publication.
+    [[nodiscard]] ExclusiveAssetCreateResult CreateProjectAssetExclusive(const std::filesystem::path& path,
+                                                                          std::uint32_t kind,
+                                                                          std::span<const std::byte> payload);
     /// Returns the selected registered asset record when the selected project-file entry is a currently
     /// correlated file. Directories and unregistered files return std::nullopt.
     [[nodiscard]] const std::optional<Asset::AssetRecord>& GetSelectedAsset() const noexcept;

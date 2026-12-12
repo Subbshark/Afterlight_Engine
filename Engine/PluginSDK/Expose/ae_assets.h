@@ -26,6 +26,7 @@ extern "C" {
 #define AE_CAPABILITY_EDITOR_ASSETS "ae.editor.assets"
 
 #define AE_ASSET_TYPE_HIDE_FROM_ADD 1u
+#define AE_ERR_ASSET_NOT_INDEXED 9
 
 typedef struct AeAssetTypeDesc {
     uint32_t structSize;
@@ -53,12 +54,19 @@ typedef struct AeAssetsService {
      * when the extension + asset kind pair is taken. The type goes away when the plugin unloads. */
     AeResult (*registerAssetType)(const AeHost* host, const AeAssetTypeDesc* type);
 
-    /* Writes `data` as the payload of an envelope of `kind` at `absolutePath` (whole, or not at all). Only a file of
-     * an asset type this plugin registered may be written: AE_ERR_DENIED for any other. */
+    /* Writes `data` as the payload of an envelope of `kind` at `absolutePath`. May replace the file.
+     * Only an asset type this plugin registered may be written: AE_ERR_DENIED for any other. */
     AeResult (*writeAssetFile)(const AeHost* host, const char* absolutePath, uint32_t kind, const uint8_t* data, uint32_t size);
     /* Minor version 2: register an already-written native asset owned by this plugin, inside the open project's
      * content root. The file is checked before registration. Does not create, move, or overwrite a file. */
     AeResult (*registerProjectAsset)(const AeHost* host, const char* absolutePath, uint32_t kind);
+
+    /* Minor version 3: create and index a project asset owned by this plugin.
+     * Publishes a complete typed envelope without replacing any existing destination, even a symlink.
+     * AE_ERR_BUSY means it already exists. AE_ERR_ASSET_NOT_INDEXED means the file was published
+     * but the editor could not finish updating its asset index. No other result creates the file. */
+    AeResult (*createProjectAssetExclusive)(const AeHost* host, const char* absolutePath, uint32_t kind,
+                                            const uint8_t* data, uint32_t size);
 } AeAssetsService;
 
 #ifdef __cplusplus

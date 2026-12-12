@@ -9,6 +9,7 @@
     "linux": "libLevelBookmarksLibrary.so",
     "android": "libLevelBookmarksLibrary.so"
   },
+  "editorOnly": true,
   "experimental": true,
   "enabledByDefault": false
 }

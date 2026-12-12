@@ -55,6 +55,67 @@ class SelectForPlatformTest(unittest.TestCase):
         self.assertNotIn("window_manager.cpp", android)
 
 
+class PluginBoundaryTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="plugin sdk ")
+        self.addCleanup(temp.cleanup)
+        self.builder = aebt.EngineBuilder(Path(temp.name))
+        self.root = self.builder.repo_root / "Engine"
+        self.sdk = self.root / "PluginSDK" / "Expose"
+        self.sdk.mkdir(parents=True)
+        for name in ("ae_plugin_abi.h", "ae_plugin.hpp", "native_plugin_host.h"):
+            (self.sdk / name).write_text("", encoding="utf-8")
+        self.plugin = self.root / "Plugins" / "Example"
+        self.plugin.mkdir(parents=True)
+        (self.plugin / "Example.plugin").write_text("{}", encoding="utf-8")
+        self.library = aebt.ModuleInfo("ExampleLibrary", self.plugin / "Library", "Plugin")
+        self.core = aebt.ModuleInfo("ExampleCore", self.plugin / "Core", "PluginCore")
+        self.builder.modules[self.core.name] = self.core
+        self.library.public_includes = [self.sdk]
+        self.library.private_deps = [self.core.name]
+        self.core.public_includes = [self.core.directory / "Expose"]
+        self.staged = self.builder.stage_plugin_sdk(self.builder.repo_root / ".aebt")
+
+    def test_plugin_only_gets_staged_public_sdk_and_its_own_core(self):
+        paths = self.builder.plugin_include_paths(self.library, self.staged)
+        self.assertIn(self.staged, paths)
+        self.assertNotIn(self.sdk, paths)
+        self.assertIn(self.core.public_includes[0], paths)
+        self.assertEqual({p.name for p in self.staged.iterdir()},
+                         {"ae_plugin_abi.h", "ae_plugin.hpp"})
+
+    def test_direct_editor_include_path_is_rejected(self):
+        self.library.private_includes = [self.root / "Editor" / "EditorCore" / "Expose"]
+        with self.assertRaisesRegex(RuntimeError, "outside its plugin and SDK"):
+            self.builder.plugin_include_paths(self.library, self.staged)
+
+    def test_transitive_engine_dependency_is_rejected(self):
+        editor = aebt.ModuleInfo("EditorCore", self.root / "Editor" / "EditorCore")
+        self.builder.modules[editor.name] = editor
+        self.core.private_deps = [editor.name]
+        with self.assertRaisesRegex(RuntimeError, "cannot depend on EditorCore"):
+            self.builder.plugin_include_paths(self.library, self.staged)
+
+    def test_game_cannot_link_plugin_core_but_white_box_tests_can(self):
+        game = aebt.TargetInfo("Game", self.plugin / "Game.Target.cs")
+        game.extra_modules = [self.core.name]
+        with self.assertRaisesRegex(RuntimeError, "cannot link plugin module ExampleCore"):
+            self.builder.resolve_host_modules(game, white_box_tests=False)
+        tests = aebt.TargetInfo("AETests", self.plugin / "Tests.Target.cs", "Test")
+        tests.extra_modules = [self.core.name]
+        self.assertEqual(self.builder.resolve_host_modules(tests, white_box_tests=True), [self.core])
+
+    def test_private_host_header_in_actual_dependency_file_is_rejected(self):
+        src = self.library.directory / "entry.cpp"
+        dep = self.plugin / "entry.d"
+        quote = lambda p: p.as_posix().replace(" ", r"\ ")
+        dep.write_text(f"entry.o: {quote(src)} {quote(self.staged / 'ae_plugin_abi.h')}\n", encoding="utf-8")
+        self.builder.validate_plugin_compiler_deps(self.library, self.plugin, src, dep, self.staged)
+        dep.write_text(f"entry.o: {quote(src)} {quote(self.sdk / 'native_plugin_host.h')}\n", encoding="utf-8")
+        with self.assertRaisesRegex(RuntimeError, "must reach the engine via the PluginSDK"):
+            self.builder.validate_plugin_compiler_deps(self.library, self.plugin, src, dep, self.staged)
+
+
 class ShipPluginsTest(unittest.TestCase):
     def test_a_plugin_under_a_category_ships_flat_with_its_manifest_and_config(self) -> None:
         with tempfile.TemporaryDirectory() as raw:

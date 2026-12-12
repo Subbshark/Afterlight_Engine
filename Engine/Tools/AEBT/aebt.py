@@ -149,8 +149,9 @@ LINUX_GLEW_REPO = ("glew", "https://github.com/Perlmint/glew-cmake.git", "glew-c
 # Rust: the engine's Rust code is one crate built into a static library (Engine/Rust/ae_rust) and linked like the
 # other third-party static libraries. Each platform's Rust target triple (Android's come from ANDROID_ABI_TRIPLES).
 RUST_CRATE_DIRECTORY = ("Engine", "Rust", "ae_rust")
-POSEDRIVE_RUST_CRATE_DIRECTORY = ("Engine", "Plugins", "Animation", "PoseDrive", "Rust")
+TEST_RUST_CRATE_DIRECTORY = ("Engine", "Tests", "RustLink")
 RUST_LIBRARY_NAME = "libae_rust.a"
+TEST_RUST_LIBRARY_NAME = "libae_tests_rust.a"
 RUST_PLATFORM_TRIPLES = {"Linux": "x86_64-unknown-linux-gnu", "Windows": "x86_64-pc-windows-gnu"}
 
 
@@ -588,6 +589,15 @@ class EngineBuilder:
             dfs(name)
         return resolved
 
+    def resolve_host_modules(self, target, white_box_tests):
+        """Return only modules linked into the executable, not separately-built native plugins."""
+        modules = self.resolve_dependencies(target.extra_modules)
+        for mod in modules:
+            if mod.module_type in PLUGIN_MODULE_TYPES and not (
+                    white_box_tests and mod.module_type == "PluginCore"):
+                raise RuntimeError(f"[AEBT] {target.name} cannot link plugin module {mod.name} into the host.")
+        return modules
+
     def generate_prebuild_artifacts(self, aebt_root: Path, bin_dir: Path = None):
         gen_dir = aebt_root / "generated"
         gen_dir.mkdir(parents=True, exist_ok=True)
@@ -766,14 +776,15 @@ class EngineBuilder:
 
         return [gen_dir, retarget_gen, ui_gen, editor_gen, vp_render_gen.parent, vp_render_gen]
 
-    def ensure_rust(self, toolchain, configuration: str) -> bool:
-        """Builds the engine's Rust crate into tp_lib/<platform>/libae_rust.a. Returns whether the library is there.
+    def ensure_rust(self, toolchain, configuration: str, white_box_tests: bool = False) -> bool:
+        """Stages the engine-only archive, or the separate engine + PoseDrive test archive.
 
         Without a Rust toolchain (or the target for this platform) the build goes on without Rust and says so, unless
         AEBT_REQUIRE_RUST=1 (CI sets it) makes that an error. C++ code that uses the library is compiled only when
         this returns True (AE_HAS_RUST=1).
         """
-        crate = self.repo_root.joinpath(*RUST_CRATE_DIRECTORY)
+        crate = self.repo_root.joinpath(*(TEST_RUST_CRATE_DIRECTORY if white_box_tests else RUST_CRATE_DIRECTORY))
+        library_name = TEST_RUST_LIBRARY_NAME if white_box_tests else RUST_LIBRARY_NAME
         if not (crate / "Cargo.toml").is_file():
             return False
         required = os.environ.get("AEBT_REQUIRE_RUST", "").strip() in ("1", "true", "yes")
@@ -798,13 +809,10 @@ class EngineBuilder:
         command = [cargo, "build", "--target", triple, "--target-dir", str(target_dir)]
         if release:
             command.append("--release")
-        # PoseDrive's Rust core is linked into this same static library (one Rust runtime in the program).
-        if (self.repo_root.joinpath(*POSEDRIVE_RUST_CRATE_DIRECTORY) / "Cargo.toml").is_file():
-            command.extend(["--features", "posedrive"])
         if (crate / "Cargo.lock").is_file():
             command.append("--locked")
         env = dict(os.environ, CARGO_TERM_COLOR="never", CARGO_NET_OFFLINE="true")
-        print(f"[AEBT] Building Rust crate ae_rust ({triple}, {'release' if release else 'dev'})...", flush=True)
+        print(f"[AEBT] Building {library_name} ({triple}, {'release' if release else 'dev'})...", flush=True)
         # Run in the crate's folder so its rust-toolchain.toml picks the pinned compiler.
         result = subprocess.run(command, cwd=str(crate), env=env, capture_output=True, text=True)
         if result.returncode != 0:
@@ -814,12 +822,12 @@ class EngineBuilder:
                 print(output, flush=True)
             last_line = output.splitlines()[-1] if output else "no output"
             return unavailable(f"cargo failed{hint}: {last_line}")
-        built = target_dir / triple / ("release" if release else "debug") / RUST_LIBRARY_NAME
+        built = target_dir / triple / ("release" if release else "debug") / library_name
         if not built.is_file():
             return unavailable(f"cargo did not produce {built}")
         tp_lib_dir = self.repo_root / ".aebt" / "tp_lib" / toolchain.output_dir
         tp_lib_dir.mkdir(parents=True, exist_ok=True)
-        installed = tp_lib_dir / RUST_LIBRARY_NAME
+        installed = tp_lib_dir / library_name
         if not installed.is_file() or installed.read_bytes() != built.read_bytes():
             shutil.copyfile(built, installed)
         return True
@@ -830,6 +838,65 @@ class EngineBuilder:
             if is_plugin_root(folder):
                 return folder
         raise RuntimeError(f"[AEBT] Plugin module {module.name} is not inside a plugin folder (no .plugin).")
+
+    def stage_plugin_sdk(self, aebt_root):
+        """Publish only the documented C ABI and its header-only C++ wrapper for plugins."""
+        source = self.repo_root / "Engine" / "PluginSDK" / "Expose"
+        destination = aebt_root / "generated" / "plugin_sdk"
+        destination.mkdir(parents=True, exist_ok=True)
+        headers = {p.name: p for p in source.glob("ae_*.h") if p.is_file()}
+        headers["ae_plugin.hpp"] = source / "ae_plugin.hpp"
+        for old in destination.iterdir():
+            if old.name not in headers and old.is_file():
+                old.unlink()
+        for name, header in headers.items():
+            staged = destination / name
+            if not staged.is_file() or staged.read_bytes() != header.read_bytes():
+                shutil.copyfile(header, staged)
+        return destination.resolve()
+
+    def plugin_include_paths(self, module, staged_sdk):
+        root = self.plugin_root_of(module)
+        sdk_source = self.repo_root / "Engine" / "PluginSDK" / "Expose"
+        json_headers = self.repo_root / "ThirdParty" / "nlohmann_json" / "include"
+        includes = [staged_sdk, json_headers]
+
+        def append_private_path(path):
+            path = path.resolve()
+            if path == sdk_source:  # SDK Build.cs declaration, redirected to staged public headers
+                return
+            if not path.is_relative_to(root):
+                raise RuntimeError(f"[AEBT] {module.name} has an include path outside its plugin and SDK: {path}.")
+            includes.append(path)
+
+        for path in module.public_includes + module.private_includes:
+            append_private_path(path)
+        for dep in self.resolve_dependencies(module.public_deps + module.private_deps):
+            if dep.module_type != "PluginCore" or self.plugin_root_of(dep) != root:
+                raise RuntimeError(f"[AEBT] {module.name} cannot depend on {dep.name}; "
+                                   "only PluginCore modules owned by the same plugin are allowed.")
+            for path in dep.public_includes:
+                append_private_path(path)
+        return includes
+
+    def validate_plugin_compiler_deps(self, module, root, source, dep_file, staged_sdk):
+        """Reject private headers pulled in by absolute or relative includes, including cache hits."""
+        json_headers = (self.repo_root / "ThirdParty" / "nlohmann_json" / "include").resolve()
+        if not source.resolve().is_relative_to(root):
+            raise RuntimeError(f"[AEBT] {module.name} cannot compile source outside its plugin: {source}.")
+        raw = dep_file.read_text(encoding="utf-8").replace("\\\n", " ")
+        # Split at the target colon, not a Windows drive letter, and keep Make-escaped spaces.
+        parts = re.split(r":(?=\s)", raw, maxsplit=1)
+        if len(parts) != 2:
+            raise RuntimeError(f"[AEBT] {module.name} has unreadable compiler dependencies for {source}.")
+        for item in re.findall(r"(?:\\[ #\\]|[^\s])+", parts[1]):
+            path = Path(re.sub(r"\\([ #\\])", r"\1", item).replace("$$", "$")).resolve()
+            if (path.is_relative_to(root) or path.is_relative_to(json_headers) or
+                    (path.parent == staged_sdk and
+                     (path.name == "ae_plugin.hpp" or (path.name.startswith("ae_") and path.suffix == ".h")))):
+                continue
+            raise RuntimeError(f"[AEBT] {module.name} must reach the engine via the PluginSDK; "
+                               f"{source.name} pulls in {path}.")
 
     def build_plugin_rust(self, module, toolchain, configuration):
         """Builds the module's own Rust crate as a static library and returns its path (None without a crate).
@@ -1184,7 +1251,9 @@ class EngineBuilder:
             d.mkdir(parents=True, exist_ok=True)
 
         self.ensure_third_party(toolchain)
-        rust_ready = self.ensure_rust(toolchain, configuration)
+        white_box_tests = target.target_type == "Test" and "CoreTests" in target.extra_modules
+        rust_library = TEST_RUST_LIBRARY_NAME if white_box_tests else RUST_LIBRARY_NAME
+        rust_ready = self.ensure_rust(toolchain, configuration, white_box_tests)
         # Host-side test tools and fixtures are only built for the desktop.
         generated_includes = self.generate_prebuild_artifacts(aebt_root, None if toolchain.is_android else bin_dir)
         cache = BuildCache(cache_file)
@@ -1225,8 +1294,9 @@ class EngineBuilder:
         print(f"[AEBT] Root Modules: {', '.join(target.extra_modules)}")
         print(f"[AEBT] ================================================================\n")
 
-        ordered_modules = self.resolve_dependencies(target.extra_modules)
-        # Plugin modules are libraries of their own, never a dependency: a target that ships plugins builds them too.
+        ordered_modules = self.resolve_host_modules(target, white_box_tests)
+        host_module_names = {mod.name for mod in ordered_modules}
+        # Build native plugin libraries alongside the host, not into it.
         plugin_modules = []
         if any(m.name == "PluginSDK" for m in ordered_modules) and should_build_plugin_modules(target, toolchain):
             plugin_modules = [m for m in self.modules.values() if m.module_type == "Plugin"]
@@ -1350,6 +1420,9 @@ class EngineBuilder:
             else:
                 print(f"[AEBT] Compiler launcher '{launcher_name}' not found; compiling without it")
 
+        staged_sdk = self.stage_plugin_sdk(aebt_root) if plugin_modules or white_box_tests else None
+        restricted_dependencies = []
+
         # Compile tasks
         compile_tasks = []
         module_objects = {}
@@ -1364,13 +1437,15 @@ class EngineBuilder:
             # - Public includes of all direct and transitive dependencies
             # A plugin sees only its own folders and the SDK: that is all an outside plugin has.
             restricted = mod.module_type in PLUGIN_MODULE_TYPES
-            mod_includes = [self.repo_root / "ThirdParty" / "nlohmann_json" / "include"] if restricted else list(global_includes)
-            mod_includes.extend(mod.public_includes)
-            mod_includes.extend(mod.private_includes)
-
-            dep_modules = self.resolve_dependencies(mod.public_deps + mod.private_deps)
-            for dm in dep_modules:
-                mod_includes.extend(dm.public_includes)
+            if restricted:
+                plugin_root = self.plugin_root_of(mod)
+                mod_includes = self.plugin_include_paths(mod, staged_sdk)
+            else:
+                mod_includes = list(global_includes)
+                mod_includes.extend(mod.public_includes)
+                mod_includes.extend(mod.private_includes)
+                for dm in self.resolve_dependencies(mod.public_deps + mod.private_deps):
+                    mod_includes.extend(dm.public_includes)
 
             # Deduplicate includes
             seen_inc = set()
@@ -1395,6 +1470,10 @@ class EngineBuilder:
                 out_obj = mod_obj_dir / (src.stem + ".o")
                 out_dep = mod_obj_dir / (src.stem + ".d")
                 module_objects[mod.name].append(out_obj)
+                if restricted:
+                    if not src.resolve().is_relative_to(plugin_root):
+                        raise RuntimeError(f"[AEBT] {mod.name} cannot compile source outside its plugin: {src}.")
+                    restricted_dependencies.append((mod, plugin_root, src, out_dep))
 
                 cmd = launcher + [cxx] + mod_cflags + inc_flags + def_flags + [
                     "-MMD", "-MF", str(out_dep),
@@ -1451,10 +1530,16 @@ class EngineBuilder:
         else:
             print("[AEBT] All module object files are up to date.")
 
-        # Archive static libraries
+        # The actual compiler dependencies catch absolute/relative private includes too, even
+        # when an object came from cache. Perform this before linking or staging any binaries.
+        for mod, plugin_root, source, deps in restricted_dependencies:
+            self.validate_plugin_compiler_deps(mod, plugin_root, source, deps, staged_sdk)
+
+        # Archive host static libraries only. PluginCore has its own object link below; a host
+        # archive is needed solely when CoreTests declares it for white-box testing.
         module_libs = {}
         for mod in ordered_modules:
-            if mod.module_type in ("StaticLibrary", "Executable", "PluginCore"):
+            if mod.name in host_module_names and mod.module_type in ("StaticLibrary", "Executable", "PluginCore"):
                 lib_file = lib_dir / f"lib{mod.name}.a"
                 module_libs[mod.name] = lib_file
                 objs = module_objects[mod.name]
@@ -1491,7 +1576,9 @@ class EngineBuilder:
                     all_libs.append(str(glib))
 
         # Third-party libraries
-        for tlib_name in ["libae_ufbx.a", "libae_basisu_encoder.a", "libae_basisu_transcoder.a", "libspirv-reflect-static.a", RUST_LIBRARY_NAME]:
+        rust_archives = [rust_library] if rust_ready else []
+        for tlib_name in ["libae_ufbx.a", "libae_basisu_encoder.a", "libae_basisu_transcoder.a",
+                          "libspirv-reflect-static.a", *rust_archives]:
             tlib = tp_lib_dir / tlib_name
             if not tlib.exists() and platform == "Linux":
                 tlib = self.repo_root / "ThirdParty" / "lib" / tlib_name
@@ -1518,6 +1605,8 @@ class EngineBuilder:
                 all_sys_libs.append("GLEW")
 
         for mod in ordered_modules:
+            if mod.name not in host_module_names:
+                continue
             for sys_lib in mod.public_sys_libs + mod.private_sys_libs:
                 # "win:<lib>" / "linux:<lib>" restrict a system library to one platform.
                 # Platform qualifiers ("win:", "linux:", ...) were applied when the Build.cs was read.

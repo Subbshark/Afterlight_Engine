@@ -9,6 +9,7 @@
     "linux": "libLevelDiffLibrary.so",
     "android": "libLevelDiffLibrary.so"
   },
+  "editorOnly": true,
   "experimental": true,
   "enabledByDefault": false
 }

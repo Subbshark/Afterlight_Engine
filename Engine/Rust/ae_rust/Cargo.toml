@@ -7,14 +7,7 @@ publish = false
 
 [lib]
 # A static library with a plain C ABI: no Rust allocations or types cross it, and C++ owns every buffer.
-crate-type = ["staticlib"]
-
-[dependencies]
-# PoseDrive's core is built into this one static library, so the engine never links two Rust runtimes.
-posedrive_core = { path = "../../Plugins/Animation/PoseDrive/Rust", optional = true }
-
-[features]
-posedrive = ["dep:posedrive_core"]
+crate-type = ["staticlib", "rlib"]
 
 [profile.dev]
 # A panic stops the process on the spot; there is no unwinding through the C++ frames above.

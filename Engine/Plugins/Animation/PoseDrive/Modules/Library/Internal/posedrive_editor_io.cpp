@@ -13,6 +13,15 @@ DocumentIo MakeEditorIo() {
     io.write = [](const std::string& path, const std::uint32_t kind, const std::string& payload) {
         return ae::WriteAssetFile(path, kind, payload);
     };
+    io.createExclusive = [](const std::string& path, const std::uint32_t kind, const std::string& payload) {
+        switch (ae::CreateProjectAssetExclusive(path, kind, payload)) {
+        case AE_OK: return ExclusiveAssetCreateResult::Created;
+        case AE_ERR_BUSY: return ExclusiveAssetCreateResult::AlreadyExists;
+        case AE_ERR_UNSUPPORTED: return ExclusiveAssetCreateResult::Unavailable;
+        case AE_ERR_ASSET_NOT_INDEXED: return ExclusiveAssetCreateResult::PublishedIndexFailed;
+        default: return ExclusiveAssetCreateResult::Failed;
+        }
+    };
     io.resolve = [](const AssetId guid) { return ae::ResolveGuid(guid); };
     io.loadClip = [](const std::string& path) { return LoadPoseClip(path); };
     io.inspectClip = [](const std::string& path, ClipFileSummary& out) {

@@ -257,6 +257,13 @@ void PluginManager::DiscoverFolder(const std::filesystem::path& folder, const st
             info.icon = folder / name;
         }
     }
+    if (const auto editorOnly = json.find("editorOnly"); editorOnly != json.end()) {
+        if (!editorOnly->is_boolean()) {
+            fail("\"editorOnly\" must be true or false");
+            return;
+        }
+        info.editorOnly = editorOnly->get<bool>();
+    }
     info.experimental = json.contains("experimental") && json["experimental"].is_boolean() && json["experimental"].get<bool>();
     info.enabledByDefault = !(json.contains("enabledByDefault") && json["enabledByDefault"].is_boolean() && !json["enabledByDefault"].get<bool>());
     if (json.contains("platforms") && json["platforms"].is_array()) {
@@ -341,12 +348,19 @@ void PluginManager::SetEnabledIds(std::set<std::string> ids) {
 }
 
 void PluginManager::LoadAll(const NativePluginCapabilityPolicy& policy) {
+    LoadAll(policy, false);
+}
+
+void PluginManager::LoadAll(const NativePluginCapabilityPolicy& policy, const bool editorHost) {
     // First, the ones that will not be opened at all.
     for (PluginInfo& info : m_plugins) {
         if (info.state != PluginState::Found) {
             continue;
         }
-        if (!info.enabled) {
+        if (info.editorOnly && !editorHost) {
+            info.state = PluginState::Unsupported;
+            info.reason = "This plugin is available only in the editor host.";
+        } else if (!info.enabled) {
             info.state = PluginState::Disabled;
             info.reason = "Switched off for this project.";
         } else if (info.library.empty()) {

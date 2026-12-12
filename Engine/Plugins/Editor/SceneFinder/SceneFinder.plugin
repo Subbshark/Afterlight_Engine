@@ -9,6 +9,7 @@
     "linux": "libSceneFinderLibrary.so",
     "android": "libSceneFinderLibrary.so"
   },
+  "editorOnly": true,
   "experimental": true,
   "enabledByDefault": false
 }
