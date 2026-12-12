@@ -2135,6 +2135,7 @@ struct Renderer3D::Impl {
     std::optional<std::pair<std::uint32_t, std::uint32_t>> destinationTextureSizeOverride;
 
     /// Set via SetUIRuntime(); read fresh by the "UIOverlay" pass every RenderFrame* call.
+    std::optional<Math::Vector2> screenUiExtentOverride;
     const UI::UIRuntime* uiRuntimeForFrame = nullptr;
     /// Built-in UI overlay program (engine/render/shader/built_in/ui_overlay.glsl) - position +
     /// texcoord + vertex color, alpha-blended, samples whichever texture is bound (the font atlas

@@ -13,10 +13,11 @@ namespace AE::Editor {
 
 class Editor;
 
-/// Reads an engine GL texture back into ARGB pixels (top row first). `bottomUp` for render targets
-/// (material and mesh previews). False when there is no readable texture.
-bool ReadTexturePixels(std::uintptr_t texture, bool bottomUp, int& width, int& height,
-                          std::vector<std::uint32_t>& pixels);
+/// Reads width by height mip-zero pixels into ARGB, using the extent supplied by the producer.
+/// Set bottomUp when the texture's first row is its visual bottom (material previews).
+/// Returns false without replacing pixels if no thumbnail can be read.
+bool ReadTexturePixels(std::uintptr_t texture, int width, int height, bool bottomUp,
+                       std::vector<std::uint32_t>& pixels);
 
 /// The thumbnail beside an asset slot in Details, as editors show one: the engine's own preview of
 /// the asset in the slot - a material on its lit PBR sphere, a model, a texture - small, and a click

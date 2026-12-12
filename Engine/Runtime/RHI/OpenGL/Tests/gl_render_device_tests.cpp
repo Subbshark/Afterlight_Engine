@@ -625,6 +625,32 @@ TEST_F(GlRenderDeviceTest, BufferMemoryHintsBecomeTheGlUsageTokenAndEveryPlaceme
     EXPECT_EQ(glGetError(), static_cast<GLenum>(GL_NO_ERROR));
 }
 
+TEST_F(GlRenderDeviceTest, CreateBuffer_PartialInitialDataKeepsFullCapacityAndRestoresBinding) {
+    GLuint previous = 0U;
+    glGenBuffers(1, &previous);
+    glBindBuffer(GL_ARRAY_BUFFER, previous);
+    const std::array<std::uint32_t, 2> prefix{7U, 35U};
+    const BufferHandle buffer = renderDevice->CreateBuffer(
+        BufferDesc{4U * sizeof(std::uint32_t), BufferUsage::Vertex}, std::as_bytes(std::span(prefix)));
+    GLint bound = 0;
+    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &bound);
+    EXPECT_EQ(static_cast<GLuint>(bound), previous);
+    glDeleteBuffers(1, &previous);
+    ASSERT_NE(buffer, kInvalidBufferHandle);
+
+    std::array<std::uint32_t, 2> observed{};
+    EXPECT_TRUE(renderDevice->ReadbackBuffer(buffer, std::as_writable_bytes(std::span(observed))));
+    EXPECT_EQ(observed, prefix);
+    const std::array<std::uint32_t, 2> suffix{54U, 198U};
+    EXPECT_TRUE(renderDevice->UpdateBuffer(buffer, std::as_bytes(std::span(suffix)), sizeof(prefix)));
+    std::array<std::uint32_t, 4> all{};
+    EXPECT_TRUE(renderDevice->ReadbackBuffer(buffer, std::as_writable_bytes(std::span(all))));
+    EXPECT_EQ(all, (std::array<std::uint32_t, 4>{7U, 35U, 54U, 198U}));
+    EXPECT_EQ(glGetError(), static_cast<GLenum>(GL_NO_ERROR));
+    renderDevice->DestroyBuffer(buffer);
+    EXPECT_EQ(renderDevice->GetLiveResourceCount(), 0U);
+}
+
 TEST_F(GlRenderDeviceTest, CreateBuffer_SizeExceedsGlsizeiptr_ReturnsInvalidBeforeAllocation) {
     ASSERT_EQ(renderDevice->GetLiveResourceCount(), 0U);
     const BufferDesc oversizedDesc{

@@ -6,7 +6,9 @@
 #include "i_entity_manager.h"
 #include "mesh_asset.h"
 #include "mesh_component.h"
+#include "project_file_index.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <memory>
 #include <stdexcept>
@@ -46,11 +48,29 @@ void Editor::CancelHeavyMeshOperation() {
 
 bool Editor::TryQueueHeavyMeshOperation(
     const std::filesystem::path& sourcePath, Scene::Entity parent, const bool assign) {
-    // This stage is for published meshes. Raw sources use their existing import path; a
-    // conversion must not be run off-thread using editor/document-owned state.
+    // Decode only a published mesh, never a conversion using editor-owned state. When the
+    // gesture names a raw model with a finished bake, prepare that bake off-thread and keep the
+    // original content-relative source for placement (names, hierarchy and animation stay intact).
     if (sourcePath.empty()) return false;
     std::error_code error;
-    const auto path = std::filesystem::absolute(sourcePath, error).lexically_normal();
+    const auto requestedPath = std::filesystem::absolute(sourcePath, error).lexically_normal();
+    if (error || !std::filesystem::is_regular_file(requestedPath, error)) return false;
+    std::filesystem::path cacheKey = requestedPath;
+    std::filesystem::path placementSource;
+    if (!assign && IsModelSourcePath(requestedPath)) {
+        const auto projectContent = m_services->GetProjectFileIndex().GetContentRoot();
+        if (projectContent.empty()) return false;
+        const auto contentRoot = std::filesystem::absolute(projectContent, error).lexically_normal();
+        if (error) return false;
+        placementSource = requestedPath.lexically_relative(contentRoot);
+        if (placementSource.empty() || placementSource.has_root_path() ||
+            std::find(placementSource.begin(), placementSource.end(), std::filesystem::path("..")) !=
+                placementSource.end() || m_modelImportJobs.contains(placementSource.generic_string())) {
+            return false;
+        }
+        cacheKey = GetImportedModelPath(placementSource);
+    }
+    const auto path = std::filesystem::absolute(cacheKey, error).lexically_normal();
     if (error || !std::filesystem::is_regular_file(path, error)) return false;
     const auto bytes = std::filesystem::file_size(path, error);
     if (error || bytes < kHeavyMeshBytes) return false;
@@ -84,9 +104,14 @@ bool Editor::TryQueueHeavyMeshOperation(
         m_contentStatusMessage = "Could not inspect " + path.filename().string() + ".";
         return true;
     }
+    const auto requestStamp = placementSource.empty() ? stamp : std::filesystem::last_write_time(requestedPath, error);
+    if (error) {
+        m_contentStatusMessage = "Could not inspect " + requestedPath.filename().string() + ".";
+        return true;
+    }
     const auto mesh = std::make_shared<Asset::MeshAsset>();
     const EditorLoadSessionId session = m_loadingManager->CreateSession();
-    const std::string name = path.filename().string();
+    const std::string name = requestedPath.filename().string();
     const auto sourceIdentity = sourcePath.lexically_normal();
     const auto request = m_loadingManager->Submit(
         session, 110,
@@ -100,8 +125,8 @@ bool Editor::TryQueueHeavyMeshOperation(
                 progress.Report(EditorLoadStage::Finalizing, 0.9F, "Preparing placement");
             }
         },
-        [this, path, sourceIdentity, mesh, name, session, target, parent, oldGuid, assign, entityDocument, entitySession,
-         dropPoint, stamp, bytes](const EditorLoadResult& result) {
+        [this, path, cacheKey, requestedPath, placementSource, sourceIdentity, mesh, name, session,
+         target, parent, oldGuid, assign, entityDocument, entitySession, dropPoint, stamp, requestStamp, bytes](const EditorLoadResult& result) {
             if (m_heavyMeshSession != session || m_heavyMeshRequest == 0U) return;
             m_heavyMeshRequest = 0U;
             m_heavyMeshSession = 0U;
@@ -134,7 +159,13 @@ bool Editor::TryQueueHeavyMeshOperation(
                     m_contentStatusMessage = name + " changed while loading. Please retry.";
                     return;
                 }
-                m_inspectorMeshAssetCache = EntityEditorMeshCacheEntry{assign ? sourceIdentity : path, stamp, mesh};
+                if (!placementSource.empty() &&
+                    (std::filesystem::last_write_time(requestedPath, fileError) != requestStamp || fileError ||
+                     m_modelImportJobs.contains(placementSource.generic_string()))) {
+                    m_contentStatusMessage = name + " changed while loading. Please retry.";
+                    return;
+                }
+                m_inspectorMeshAssetCache = EntityEditorMeshCacheEntry{assign ? sourceIdentity : cacheKey, stamp, mesh};
                 m_contentStatusMessage.clear();
                 if (assign) {
                     const auto guid = m_services->GetAssetDatabase().Register(sourceIdentity);
@@ -146,7 +177,8 @@ bool Editor::TryQueueHeavyMeshOperation(
                 } else {
                     // The original gesture's point belongs to this operation, not the next action.
                     const auto prior = std::exchange(m_nextPlacementPoint, dropPoint);
-                    if (PlaceModelSource(path, parent) == Scene::kInvalidEntity && m_contentStatusMessage.empty()) {
+                    const auto& model = placementSource.empty() ? path : placementSource;
+                    if (PlaceModelSource(model, parent) == Scene::kInvalidEntity && m_contentStatusMessage.empty()) {
                         m_contentStatusMessage = "Could not place " + name + ".";
                     }
                     m_nextPlacementPoint = prior;

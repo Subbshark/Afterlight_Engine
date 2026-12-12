@@ -520,6 +520,13 @@ class EditorViewportGizmos;
 /// The Entity Editor's running Simulate (editor_entity_window.cpp).
 struct EntitySimulation;
 
+// A rendered thumbnail's texture and exact mip-zero extent travel together.
+struct ThumbnailTexture final {
+    std::uintptr_t id = 0U;
+    int width = 0;
+    int height = 0;
+};
+
 class Editor final {
     friend struct Tests::EditorAccess;
     friend class EditorBridge;
@@ -837,6 +844,8 @@ public:
 
         /// Viewport render quality preset: 0=Auto, 1=Low, 2=Medium, 3=High, 4=Ultra.
         int qualityPreset = 0;
+        /// Session-only A/B switch; only the authoring Level viewport consumes it.
+        bool skipPreviewPostAa = false;
         /// Output: effective 3D render resolution scale (0.5..1.0; 0.0 until first resolved).
         mutable float resolvedRenderScale = 0.0F;
 
@@ -1881,7 +1890,7 @@ public:
                                                                      const std::string& name,
                                                                      VFX::ParticleTemplateKind kind);
     /// The Asset Table thumbnail of a `.asset`: its particles at 60% of the duration.
-    [[nodiscard]] std::uintptr_t GetVfxThumbnail(const std::filesystem::path& relativePath);
+    [[nodiscard]] ThumbnailTexture GetVfxThumbnail(const std::filesystem::path& relativePath);
     void ClearVfxThumbnailCache() noexcept;
     void InvalidateVfxThumbnailCache(const std::filesystem::path& absolutePath);
 
@@ -3011,25 +3020,24 @@ private:
     [[nodiscard]] ContentFileFacts GetContentFileFacts(const std::filesystem::path& contentRoot,
                                                              const Asset::ProjectFileEntry& entry,
                                                              std::uint64_t refreshGeneration);
-    /// Returns a GL texture id showing relativePath's own decoded image content. File read/decode
-    /// runs asynchronously; the first request and any request still in flight return 0 so callers
-    /// can show the generic per-type icon until the editor-thread GPU upload completes. Failed
-    /// or unsupported images are cached as 0 rather than retried every frame.
-    [[nodiscard]] std::uintptr_t GetTextureThumbnail(const std::filesystem::path& relativePath);
+    /// Returns the GL texture and extent of a decoded image. While loading, callers receive an
+    /// empty thumbnail and can show the generic icon. Failed or unsupported images are cached
+    /// as empty rather than retried every frame.
+    [[nodiscard]] ThumbnailTexture GetTextureThumbnail(const std::filesystem::path& relativePath);
     void ClearTextureThumbnailCache() noexcept;
-    /// Returns a GL texture id previewing relativePath's own mesh geometry (fixed camera angle,
-    /// no material), rendering and caching it on first request. Returns 0 if the file cannot be
-    /// loaded as a mesh asset or has no vertices/indices - callers should fall back to the
-    /// generic per-type icon in that case.
-    [[nodiscard]] std::uintptr_t GetMeshThumbnail(const std::filesystem::path& relativePath);
+    /// Renders and caches a mesh preview on first request. An invalid or empty mesh returns
+    /// an empty thumbnail so callers can show the generic icon.
+    [[nodiscard]] ThumbnailTexture GetMeshThumbnail(const std::filesystem::path& relativePath);
+    /// Version of this image, independent of other meshes (GL texture names can be reused).
+    [[nodiscard]] std::uint64_t GetMeshThumbnailRevision(const std::filesystem::path& relativePath) const;
     void ClearMeshThumbnailCache() noexcept;
-    /// Returns a GL texture id previewing relativePath's material: its albedo, normal,
+    /// Returns a GL texture and its extent previewing relativePath's material: its albedo, normal,
     /// metallic-roughness, occlusion and emissive inputs shaded with a physically based model on a
     /// fixed preview sphere, rendered and cached on first request. Texture references resolve
     /// through the asset database; an unset or unresolvable slot falls back to the material's flat
-    /// value. Returns 0 if the file cannot be loaded as a material asset - callers should fall
-    /// back to the generic per-type icon in that case.
-    [[nodiscard]] std::uintptr_t GetMaterialThumbnail(const std::filesystem::path& relativePath);
+    /// value. A file that cannot be loaded as a material returns an empty thumbnail; callers
+    /// can show the generic icon.
+    [[nodiscard]] ThumbnailTexture GetMaterialThumbnail(const std::filesystem::path& relativePath);
     void ClearMaterialThumbnailCache() noexcept;
     /// Drops every material's cached preview without touching GL now (textures are retired and freed
     /// with the rest at shutdown), for a change that can affect more than one material at once - a
@@ -3345,8 +3353,8 @@ private:
     std::filesystem::path m_contentFileFactsRoot;
     /// Texture thumbnail requests share the editor loading scheduler. Workers only read/decode
     /// CPU pixels; the completion callback uploads the resulting texture on the editor/render thread.
-    /// A cached 0 means the decode failed and callers should use the generic asset icon.
-    std::map<std::string, std::uintptr_t> m_textureThumbnailCache;
+    /// An empty cached entry means the decode failed and callers should use the generic asset icon.
+    std::map<std::string, ThumbnailTexture> m_textureThumbnailCache;
     std::map<std::string, EditorLoadRequestId> m_textureThumbnailRequests;
     EditorLoadSessionId m_thumbnailLoadingSession = 0U;
     /// GPU uploads and thumbnail renders are drained on the editor thread under a strict per-frame budget.
@@ -3358,6 +3366,7 @@ private:
     /// picture that could not be drawn yet (an import still running) is tried again.
     struct MeshThumbnailEntry final {
         std::uintptr_t texture = 0U;
+        std::uint64_t revision = 0U;
         /// The files the picture was drawn from, and when each was last written then.
         std::vector<std::pair<std::filesystem::path, std::filesystem::file_time_type>> sources;
         std::chrono::steady_clock::time_point checkedAt{};
@@ -3367,8 +3376,7 @@ private:
     /// The last animation pose shown on a model in the Entity Editor, by bone name, keyed by the
     /// model's file name. Entity and character thumbnails stand in it instead of the rest pose.
     std::map<std::string, std::unordered_map<std::string, Scene::SkeletonBonePose>> m_thumbnailPoses;
-    /// Bumped whenever a mesh picture is drawn again or the pictures are dropped: views that copy
-    /// pictures by texture id copy again (an id can be reused for a new picture).
+    /// Bumped when mesh pictures change so the listing refreshes; each cache entry versions its own pixels.
     std::uint64_t m_meshThumbnailGeneration = 0U;
     /// Content-derived thumbnail textures for Asset Table material entries, rendered on demand
     /// by m_materialThumbnailRenderer. Same caching contract as m_textureThumbnailCache, plus

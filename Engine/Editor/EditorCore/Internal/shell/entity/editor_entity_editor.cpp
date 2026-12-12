@@ -3540,7 +3540,8 @@ void EditorEntityEditor::Refresh() {
         if (m_widgetMode) {
             RefreshDesigner();
         }
-        m_dockPanels.Refresh(m_dockVisible && m_dockPages && m_dockPages->activeIndex() == kConsolePage, false);
+        const int dockPage = m_dockVisible && m_dockPages ? m_dockPages->activeIndex() : -1;
+        m_dockPanels.Refresh(dockPage == kOutputLogPage, dockPage == kConsolePage, false);
         SyncWorkspaces();
         if (m_contentFrame && (m_drawerPopup || (m_contentDocked && m_dockVisible && m_dockPages && m_dockPages->activeIndex() == kContentPage))) {
             m_assetTable.Refresh();

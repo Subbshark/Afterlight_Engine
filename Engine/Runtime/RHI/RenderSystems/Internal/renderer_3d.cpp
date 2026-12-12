@@ -877,6 +877,25 @@ void Renderer3D::RenderFrameToTarget(Scene::IEntityManager& entityManager, Scene
     RenderFrame(entityManager, cameraEntity);
 }
 
+void Renderer3D::RenderFrameToTargetWithUiExtent(Scene::IEntityManager& entityManager,
+                                                  const Scene::Entity cameraEntity,
+                                                  const TextureHandle colorTarget,
+                                                  const std::uint32_t width, const std::uint32_t height,
+                                                  const Math::Vector2& screenUiExtent) {
+    struct UiExtentScope final {
+        std::optional<Math::Vector2>& slot;
+        std::optional<Math::Vector2> previous;
+        ~UiExtentScope() { slot = previous; }
+    } scope{m_impl->screenUiExtentOverride, m_impl->screenUiExtentOverride};
+    if (std::isfinite(screenUiExtent.x) && std::isfinite(screenUiExtent.y) &&
+        screenUiExtent.x > 0.0F && screenUiExtent.y > 0.0F) {
+        m_impl->screenUiExtentOverride = screenUiExtent;
+    } else {
+        m_impl->screenUiExtentOverride.reset();
+    }
+    RenderFrameToTarget(entityManager, cameraEntity, colorTarget, kInvalidTextureHandle, width, height);
+}
+
 void Renderer3D::SetPostProcessSettings(const PostProcessSettings& settings) {
     m_impl->postProcessSettings = settings;
     m_impl->postProcessSettings.ssaoRadius =

@@ -6,10 +6,8 @@
 #include <cstdint>
 #include <optional>
 #include <string>
-#include <vector>
 
 #include "editor.h"
-#include "ae/render/shader_program.h"
 #include "vector2.h"
 #include "viewport_scene_interaction.h"
 #include "viewport_surface.h"
@@ -19,10 +17,6 @@ class EngineCore;
 class EngineServices;
 }
 
-namespace AE::UI {
-class UIFontAtlas;
-}
-
 namespace AE::App::Viewports {
 
 /// Main Level Editor 3D viewport (`level_viewport`).
@@ -30,7 +24,7 @@ namespace AE::App::Viewports {
 /// Composes `ViewportSurface` and `ViewportSceneInteraction` and exclusively owns all
 /// Play-in-Editor engine bindings (UI pointer origin, UI viewport size, mouse cursor capture,
 /// focus provider, Quit Game / Open Level handlers), Play-mode spectator / player-follow camera
-/// control, pre-Play camera pose restoration, and the runtime Game HUD overlay pass.
+/// control, and pre-Play camera pose restoration.
 class LevelViewport final {
 public:
     LevelViewport(Editor::Editor& editor,
@@ -61,10 +55,6 @@ private:
     void SyncPlayCameraPose();
     void UpdatePlayCapturedCamera(const Editor::EditorViewportInput& input);
 
-    void EnsureUIFontAtlasTexture(const UI::UIFontAtlas& fontAtlas);
-    [[nodiscard]] bool EnsureUIOverlayResources();
-    void DrawUIOverlay(int width, int height, float renderScale);
-
     Editor::Editor& m_editor;
     Core::EngineCore& m_engine;
     ViewportSurface m_surface;
@@ -73,12 +63,6 @@ private:
     bool m_pieCallbacksRegistered = false;
     std::optional<GameRequest> m_gameRequest;
     std::optional<ViewportCameraPose> m_poseBeforePlay;
-
-    GLuint m_uiFontAtlasTexture = 0U;
-    std::optional<ae::render::ShaderProgram> m_uiOverlayProgram;
-    GLuint m_uiOverlayVao = 0U;
-    GLuint m_uiOverlayVbo = 0U;
-    std::vector<float> m_uiOverlayVertices;
 };
 
 } // namespace AE::App::Viewports

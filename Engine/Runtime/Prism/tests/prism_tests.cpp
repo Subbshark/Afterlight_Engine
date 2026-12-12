@@ -2388,6 +2388,21 @@ static void testLogView(Application& app) {
   CHECK(lv->visibleText().find("spawn cube") != std::string::npos);
   lv->clear();
   CHECK(lv->total() == 0 && lv->categories().empty());
+
+  int updates = 0;
+  lv->onCountsChanged = [&] { ++updates; };
+  const std::time_t retainedTimestamp = 86401;
+  std::vector<LogView::Message> lines(4001, {LogLevel::Warning, "[Render] queued", "", retainedTimestamp});
+  lines.front().text = "oldest removed by cap";
+  lines.back() = {LogLevel::Error, "last retained line", "Mesh", retainedTimestamp};
+  lv->addBatch(lines);
+  CHECK(updates == 1 && lv->total() == 4000);
+  CHECK(lv->count(LogLevel::Warning) == 3999 && lv->count(LogLevel::Error) == 1);
+  CHECK(lv->categories().size() == 2);
+  CHECK(lv->visibleText().find("oldest removed") == std::string::npos);
+  lv->setTextFilter("last retained");
+  CHECK(lv->visibleCount() == 1 && lv->visibleText().find("[Mesh]") != std::string::npos);
+  lv->onCountsChanged = {};
 }
 
 // Deterministic mutation fuzzing: every loader must reject or accept hostile input without crashing, hanging or

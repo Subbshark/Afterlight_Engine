@@ -8,7 +8,6 @@
 
 #include <array>
 #include <bitset>
-#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -155,8 +154,8 @@ public:
     using CollectWindowViews = std::function<void(std::vector<ViewImage>&)>;
     void RenderWindowWithViews(int id, const CollectWindowViews& collect);
     /// Times the GPU work the main context gets between these two calls; the result is read a few
-    /// frames later, never waited for. GpuFrameMs: the latest one, 0 where the GL cannot time.
-    void BeginGpuTimer();
+    /// frames later, never waited for. GpuFrameMs: the latest one, negative when unavailable.
+    void BeginGpuTimer(bool requested);
     void EndGpuTimer();
     [[nodiscard]] float GpuFrameMs() const noexcept;
 
@@ -229,7 +228,6 @@ private:
     std::function<bool(int, int)> m_keyHook;
     /// The main window's UI was last painted at this paint generation and time (see Render).
     std::uint64_t m_mainPaintedGen = ~0ULL;
-    std::chrono::steady_clock::time_point m_mainPaintedAt{};
 };
 
 } // namespace AE::Editor

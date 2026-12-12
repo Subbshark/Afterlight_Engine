@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -24,8 +25,11 @@ public:
     [[nodiscard]] bool IsEnabled() const noexcept { return m_enabled; }
     [[nodiscard]] std::size_t FrameCount() const noexcept { return m_records.size(); }
 
-    void Record(std::uint64_t frameNumber, double frameSeconds, double deltaSeconds,
-                double updateSeconds, double lateUpdateSeconds, double renderSeconds);
+    /// Records CPU work and the raw start-to-start interval separately. The simulation delta
+    /// may be clamped; neither interval is a display presentation timestamp.
+    void Record(std::uint64_t frameNumber, std::chrono::steady_clock::time_point frameStart,
+                double frameSeconds, double deltaSeconds, double updateSeconds,
+                double lateUpdateSeconds, double renderSeconds);
 
     /// Writes the buffered rows. Returns false when a path was requested but could not be
     /// written; a second call after a successful write does nothing and returns true. A trace
@@ -40,6 +44,7 @@ private:
         double updateSeconds = 0.0;
         double lateUpdateSeconds = 0.0;
         double renderSeconds = 0.0;
+        double intervalSeconds = 0.0;
     };
 
     FrameTrace();
@@ -51,6 +56,7 @@ private:
     bool m_written = false;
     std::size_t m_maximumFrames = kDefaultMaximumFrames;
     std::string m_path;
+    std::chrono::steady_clock::time_point m_previousFrameStart{};
     std::vector<FrameRecord> m_records;
 };
 

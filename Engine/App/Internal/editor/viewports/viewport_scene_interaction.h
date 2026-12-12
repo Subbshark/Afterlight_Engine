@@ -143,6 +143,7 @@ private:
         Scene::Entity entity = Scene::kInvalidEntity;
         Math::Vector3 position{};
         Math::Quaternion rotation{};
+        Math::Vector3 scale{1.0F, 1.0F, 1.0F};
     };
 
     static constexpr float kCameraFlightSeconds = 0.45F;
@@ -189,6 +190,7 @@ private:
     void UpdateViewportBookmarkHotkeys(const Editor::EditorViewportInput& input);
 
     [[nodiscard]] bool EnsureHostDepth(ViewportSurface& surface, int width, int height);
+    void PollHostDepthReadbacks();
     [[nodiscard]] bool AnySelectedEntityMoved() const;
 
     Editor::Editor& m_editor;
@@ -252,19 +254,22 @@ private:
     bool m_hostDepthFailed = false;
     GLuint m_hostDepthFbo = 0U;
     GLuint m_hostDepthTexture = 0U;
-    std::array<GLuint, 2> m_hostDepthPbo{};
-    std::array<GLsizeiptr, 2> m_hostDepthPboBytes{};
-    std::array<bool, 2> m_hostDepthPboFilled{};
-    std::array<GLsync, 2> m_hostDepthFence{};   // set after each PBO's glReadPixels; mapped only once signalled
-    std::size_t m_hostDepthPboNext = 0U;
+    struct HostDepthReadback {
+        GLuint buffer = 0U;
+        GLsync fence = nullptr;
+        GLsizeiptr bytes = 0;
+        std::uint64_t key = 0U;
+        std::uint64_t frame = 0U;
+        std::uint64_t targetGeneration = 0U;
+    };
+    std::array<HostDepthReadback, 2> m_hostDepthReadbacks{};
     int m_hostDepthWidth = 0;
     int m_hostDepthHeight = 0;
+    std::uint64_t m_hostDepthTargetGeneration = 0U;
     std::shared_ptr<const std::vector<float>> m_cachedHostDepth;
-    std::array<std::uint64_t, 2> m_hostDepthPboKey{};
-    int m_cachedHostDepthWidth = 0;
-    int m_cachedHostDepthHeight = 0;
     std::uint64_t m_cachedHostDepthKey = 0U;
-    std::uint32_t m_hostDepthFrameCounter = 0U;
+    std::uint64_t m_cachedHostDepthFrame = 0U;
+    std::uint64_t m_hostDepthFrameCounter = 0U;
 };
 
 } // namespace AE::App::Viewports

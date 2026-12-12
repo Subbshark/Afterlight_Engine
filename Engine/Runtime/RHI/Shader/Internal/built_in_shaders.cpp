@@ -87,7 +87,11 @@ uniform sampler2D uSourceTexture;
 uniform highp sampler2D uSceneDepthTexture;
 #if !defined(AE_TM_LEAN)
 // shadow maps (volumetric fog only)
+#if AE_MOBILE && defined(AE_BACKEND_GL)
+uniform highp sampler2D uShadowMapTextures[3];
+#else
 uniform sampler2D uShadowMapTextures[3];
+#endif
 #endif
 uniform sampler2D uLutTexture;
 uniform sampler2D uSsaoTexture;
@@ -2578,12 +2582,20 @@ uniform int uPackIndirectWeightAlpha;
 uniform int uPackIndirectWeightAlpha = 0;
 #endif
 // Legacy Increment 27 pair retained for project-authored shaders and direct single-map tests.
+#if AE_MOBILE && defined(AE_BACKEND_GL)
+uniform highp sampler2D uShadowMapTexture;
+#else
 uniform sampler2D uShadowMapTexture;
+#endif
 uniform mat4 uLightSpaceMatrix;
 uniform mat4 uLightSpaceMatrices[3];
 uniform int uShadowPcfKernelRadius;
 // Increment 30 fixed three-cascade directional shadow contract.
+#if AE_MOBILE && defined(AE_BACKEND_GL)
+uniform highp sampler2D uShadowMapTextures[3];
+#else
 uniform sampler2D uShadowMapTextures[3];
+#endif
 uniform float uShadowCascadeSplits[3];
 uniform int uShadowCascadeCount;
 // Increment 31: fraction of each non-final cascade depth interval used to cross-fade into the next.
@@ -2613,7 +2625,11 @@ uniform vec3 uGiIndirectIrradiance;
 //
 // Every array here is indexed by the light's slot in uLights[], not by "nth shadowed light": a light
 // whose tile was dropped this frame simply has uLightShadowEnabled == 0 and its own slot stays empty.
+#if AE_MOBILE && defined(AE_BACKEND_GL)
+uniform highp sampler2D uShadowAtlasTexture;
+#else
 uniform sampler2D uShadowAtlasTexture;
+#endif
 // Spot lights: one perspective tile each, sampled through this light's own matrix and rect.
 uniform mat4 uLightShadowMatrices[4];
 uniform vec4 uLightShadowTileRects[4];

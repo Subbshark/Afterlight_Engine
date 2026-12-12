@@ -19,7 +19,11 @@ uniform sampler2D uSourceTexture;
 uniform highp sampler2D uSceneDepthTexture;
 #if !defined(AE_TM_LEAN)
 // shadow maps (volumetric fog only)
+#if AE_MOBILE && defined(AE_BACKEND_GL)
+uniform highp sampler2D uShadowMapTextures[3];
+#else
 uniform sampler2D uShadowMapTextures[3];
+#endif
 #endif
 uniform sampler2D uLutTexture;
 uniform sampler2D uSsaoTexture;

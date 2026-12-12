@@ -224,6 +224,12 @@ void EditorViewToolbar::ShowPreviewSettings(const prism::Rect anchor) {
     };
     grid->addRow(sky, "", addEnv, "Creates a WorldEnvironment3D carrying these sky and ambient settings.");
 
+    const int profiling = grid->addCategory("Render profiling", true);
+    auto skipAa = prism::make<prism::CheckBox>("", state.skipPreviewPostAa);
+    skipAa->onChange = [this](const bool on) { m_editor.m_viewportOverlayState.skipPreviewPostAa = on; };
+    grid->addRow(profiling, "Skip FXAA / sharpening", skipAa,
+                 "Temporary Level viewport comparison. Does not change MSAA, render scale, or project settings.");
+
     auto header = prism::hbox(4.0F);
     header->add(prism::make<prism::Label>("Preview Lighting & Sky", prism::FontRole::Semibold),
                 prism::Slot{1.0F, {}, prism::HAlign::Fill, prism::VAlign::Center});
@@ -241,6 +247,7 @@ void EditorViewToolbar::ShowPreviewSettings(const prism::Rect anchor) {
         s.previewHorizonColor = defaults.previewHorizonColor;
         s.previewGroundColor = defaults.previewGroundColor;
         s.previewAmbientEnergy = defaults.previewAmbientEnergy;
+        s.skipPreviewPostAa = defaults.skipPreviewPostAa;
         prism::Application::get().closeAllPopups();
         ShowPreviewSettings(anchor); // reopen showing the defaults
     };

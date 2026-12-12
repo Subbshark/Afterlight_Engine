@@ -498,33 +498,51 @@ void LogView::rebuild() {
 }
 
 void LogView::add(LogLevel lv, std::string text, std::string category) {
-  bool stick = atBottom();
-  if (category.empty() && text.size() > 2 && text[0] == '[') {          // "[Renderer] message"
-    size_t close = text.find(']');
-    if (close != std::string::npos && close < 24) {
-      category = text.substr(1, close - 1);
-      size_t st = close + 1;
-      while (st < text.size() && text[st] == ' ') st++;
-      text = text.substr(st);
+  Message message{lv, std::move(text), std::move(category), std::time(nullptr)};
+  addBatch(std::span<Message>(&message, 1));
+}
+
+void LogView::addBatch(std::span<Message> messages) {
+  if (messages.empty()) return;
+  const bool stick = atBottom();
+  const int selectedEntry = m_sel >= 0 && m_sel < int(m_vis.size()) ? m_vis[size_t(m_sel)] : -1;
+  for (Message& message : messages) {
+    auto& text = message.text;
+    auto& category = message.category;
+    if (category.empty() && text.size() > 2 && text[0] == '[') {
+      const size_t close = text.find(']');
+      if (close != std::string::npos && close < 24) {
+        category = text.substr(1, close - 1);
+        size_t st = close + 1;
+        while (st < text.size() && text[st] == ' ') st++;
+        text = text.substr(st);
+      }
     }
-  }
-  if (!category.empty()) m_cats.emplace(category, true);
-  char buf[16];
-  std::time_t tt = std::time(nullptr);
-  std::tm tmv{};
+    if (!category.empty()) m_cats.emplace(category, true);
+    char buf[16]{};
+    std::tm tmv{};
 #if defined(_WIN32)
-  localtime_s(&tmv, &tt);
+    localtime_s(&tmv, &message.timestamp);
 #else
-  localtime_r(&tt, &tmv);
+    localtime_r(&message.timestamp, &tmv);
 #endif
-  std::strftime(buf, sizeof buf, "%H:%M:%S", &tmv);
-  m_entries.push_back({lv, buf, std::move(text), std::move(category)});
-  m_counts[int(lv)]++;
-  if (m_entries.size() > 4000) {
-    m_counts[int(m_entries.front().level)]--;
-    m_entries.erase(m_entries.begin());
+    std::strftime(buf, sizeof buf, "%H:%M:%S", &tmv);
+    m_entries.push_back({message.level, buf, std::move(text), std::move(category)});
+    m_counts[int(message.level)]++;
+  }
+  constexpr size_t maxEntries = 4000;
+  const size_t removed = m_entries.size() > maxEntries ? m_entries.size() - maxEntries : 0;
+  if (removed > 0) {
+    for (size_t i = 0; i < removed; ++i) m_counts[int(m_entries[i].level)]--;
+    m_entries.erase(m_entries.begin(), m_entries.begin() + static_cast<std::ptrdiff_t>(removed));
   }
   rebuild();
+  m_sel = -1;
+  if (selectedEntry >= 0 && static_cast<size_t>(selectedEntry) >= removed) {
+    const int entry = selectedEntry - static_cast<int>(removed);
+    const auto row = std::lower_bound(m_vis.begin(), m_vis.end(), entry);
+    if (row != m_vis.end() && *row == entry) m_sel = static_cast<int>(row - m_vis.begin());
+  }
   if (stick) scrollToEnd();
   if (onCountsChanged) onCountsChanged();
 }

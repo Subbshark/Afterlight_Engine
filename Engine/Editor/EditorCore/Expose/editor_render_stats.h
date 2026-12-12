@@ -34,6 +34,8 @@ struct EditorRenderStatRow final {
     /// it; the judgement of what counts as concerning is made here, once, next to the numbers
     /// that justify it rather than scattered through drawing code.
     bool isConcerning = false;
+
+    [[nodiscard]] bool operator==(const EditorRenderStatRow&) const noexcept = default;
 };
 
 /// Builds the rows for one frame's diagnostics. Pure: same input, same output, no engine access.

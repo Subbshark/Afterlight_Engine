@@ -4,10 +4,12 @@
 
 #include <GL/gl.h>
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <vector>
 
+#include "../../Internal/shell/editor_asset_thumbnail.h"
 #include "event_system.h"
 #include "material_asset.h"
 #include "material_graph_asset.h"
@@ -61,6 +63,44 @@ namespace {
     mesh.surfaces = {Asset::MeshSurface{0U, 6U, 0U}};
     mesh.localBounds = Math::Aabb{Math::Vector3{-0.5F, -0.5F, -0.05F}, Math::Vector3{0.5F, 0.5F, 0.05F}};
     return mesh;
+}
+
+TEST(PbrThumbnailRendererTest, AssetReadbackUsesExactExtentAndPreservesCallerState) {
+    Events::EventSystem eventSystem;
+    Window::WindowManager windowManager(eventSystem, MakeThumbnailGlWindowDesc());
+    if (!windowManager.IsValid()) {
+        GTEST_SKIP() << "No display available for thumbnail readback verification";
+    }
+
+    constexpr std::array<std::uint8_t, 24> kRgba{
+        255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255,
+        255, 255, 0, 255, 0, 255, 255, 255, 255, 0, 255, 255,
+    };
+    const std::vector<std::uint32_t> plain{0xffff0000, 0xff00ff00, 0xff0000ff, 0xffffff00, 0xff00ffff, 0xffff00ff};
+    const std::vector<std::uint32_t> flipped{0xffffff00, 0xff00ffff, 0xffff00ff, 0xffff0000, 0xff00ff00, 0xff0000ff};
+    GLuint textures[2]{};
+    glGenTextures(2, textures);
+    glBindTexture(GL_TEXTURE_2D, textures[0]);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 3, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, kRgba.data());
+    glBindTexture(GL_TEXTURE_2D, textures[1]);
+    glPixelStorei(GL_PACK_ALIGNMENT, 8);
+
+    std::vector<std::uint32_t> pixels;
+    EXPECT_TRUE(ReadTexturePixels(textures[0], 3, 2, false, pixels));
+    EXPECT_EQ(pixels, plain);
+    EXPECT_TRUE(ReadTexturePixels(textures[0], 3, 2, true, pixels));
+    EXPECT_EQ(pixels, flipped);
+    EXPECT_FALSE(ReadTexturePixels(textures[0], 2, 2, false, pixels));
+    EXPECT_EQ(pixels, flipped);
+
+    GLint bound = 0;
+    GLint alignment = 0;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
+    glGetIntegerv(GL_PACK_ALIGNMENT, &alignment);
+    EXPECT_EQ(bound, static_cast<GLint>(textures[1]));
+    EXPECT_EQ(alignment, 8);
+    EXPECT_EQ(glGetError(), static_cast<GLenum>(GL_NO_ERROR));
+    glDeleteTextures(2, textures);
 }
 
 TEST(PbrThumbnailRendererTest, MaterialAndMeshThumbnailsCompileAndRenderOnRealOpenGL33Core) {

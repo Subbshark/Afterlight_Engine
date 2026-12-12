@@ -2652,6 +2652,13 @@ void Renderer3D::RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity
             });
     }
 
+    // Use the same variant for pass dependencies and recording. The lean, fog-free shader
+    // has no cascade samplers; MainColor still keeps the normal scene shadow dependencies.
+    const bool leanToneMapping =
+        m_impl->toneMappingLeanProgram != nullptr && m_impl->toneMappingLeanProgram->IsValid() &&
+        m_impl->toneMappingLeanAllowed && !m_impl->environmentFrame.fogEnabled &&
+        m_impl->fogVolumeCount == 0U;
+    const bool toneMappingReadsShadows = shadowsReady && !leanToneMapping;
     // The default framebuffer is an external presentation surface, not a TextureHandle; the
     // scene color, depth, shadow cascades, and active post-process targets are declared explicitly
     // as Read dependencies while this unified pass writes that external output.
@@ -2661,7 +2668,7 @@ void Renderer3D::RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity
         RenderGraphResourceUse{toneMappingColorResource, RenderGraphResourceAccess::Read};
     toneMappingResources[toneMappingResourceCount++] =
         RenderGraphResourceUse{depthResource, RenderGraphResourceAccess::Read};
-    if (shadowsReady) {
+    if (toneMappingReadsShadows) {
         for (const RenderGraphResourceHandle shadowResource : shadowResources) {
             toneMappingResources[toneMappingResourceCount++] =
                 RenderGraphResourceUse{shadowResource, RenderGraphResourceAccess::Read};
@@ -2694,7 +2701,8 @@ void Renderer3D::RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity
         "ToneMapping",
         std::span<const RenderGraphResourceUse>{toneMappingResources.data(), toneMappingResourceCount},
         [this, toneMappingColorTexture, inverseProjection, previousMotionBlurViewProjection, motionBlurHistoryReady,
-         shadowsReady, isOrthographic, orthoHalfHeight, sunDiscActive, capturingProbe, hasPostOverride,
+         shadowsReady, leanToneMapping, toneMappingReadsShadows, isOrthographic, orthoHalfHeight,
+         sunDiscActive, capturingProbe, hasPostOverride,
          ssaoActive, contactShadowActive, ssrActive, bloomActive, froxelFogActive,
          depthNdcScale, depthNdcBias, projA, projB, invProjX, invProjY, fastDepthReconstruct,
          &lightSpaceMatrices, &cascadeSplits](
@@ -2702,12 +2710,6 @@ void Renderer3D::RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity
             if (!m_impl->toneMappingProgram->IsValid()) {
                 return;
             }
-            // Fog is the only block the lean variant compiles out, so a fog-free frame gets the
-            // same math with far fewer registers; an unusable lean program falls back to full.
-            const bool leanToneMapping =
-                m_impl->toneMappingLeanProgram != nullptr && m_impl->toneMappingLeanProgram->IsValid() &&
-                m_impl->toneMappingLeanAllowed && !m_impl->environmentFrame.fogEnabled &&
-                m_impl->fogVolumeCount == 0U;
             const auto& toneMappingProgram =
                 leanToneMapping ? m_impl->toneMappingLeanProgram : m_impl->toneMappingProgram;
             m_impl->lastFrameDiagnostics.toneMappingPassRecorded = true;
@@ -2721,6 +2723,13 @@ void Renderer3D::RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity
             passDesc.depthAttachment = m_impl->destinationTextureOverride.has_value()
                                            ? m_impl->destinationTextureOverride->second
                                            : kInvalidTextureHandle;
+            if (m_impl->destinationTextureOverride.has_value() &&
+                passDesc.depthAttachment == kInvalidTextureHandle) {
+                // Color-only offscreen output has no depth attachment; internal scene depth
+                // remains a sampled input. Keep the presentation surface's clear policy intact.
+                passDesc.depthLoadOp = LoadOp::DontCare;
+                passDesc.depthStoreOp = StoreOp::DontCare;
+            }
             // Tier 2.3: the override target's rendered layers (explicit zeros when unset, so a
             // full-frame call keeps targeting layer 0 even if this desc object is ever reused).
             passDesc.colorLayer = m_impl->destinationTextureOverride.has_value()
@@ -2961,7 +2970,7 @@ void Renderer3D::RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity
             if (m_impl->shadowPointSampler != kInvalidSamplerHandle) {
                 commandBuffer.BindSampler(m_impl->shadowPointSampler, 1U);
             }
-            if (shadowsReady) {
+            if (toneMappingReadsShadows) {
                 for (std::size_t cascadeIndex = 0; cascadeIndex < kShadowCascadeCount; ++cascadeIndex) {
                     const std::uint32_t slot =
                         kShadowCascadeFirstTextureSlot + static_cast<std::uint32_t>(cascadeIndex);
@@ -3040,11 +3049,13 @@ void Renderer3D::RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity
                                                   m_impl->destinationViewportOverride->size.y)
                                             : m_impl->targetHeight;
         if (uiWidth > 0U && uiHeight > 0U) {
+            const Math::Vector2 uiExtent = m_impl->screenUiExtentOverride.value_or(
+                Math::Vector2{static_cast<float>(uiWidth), static_cast<float>(uiHeight)});
             const std::array<RenderGraphResourceUse, 1U> uiOverlayResources{
                 RenderGraphResourceUse{colorResource, RenderGraphResourceAccess::Read}};
             renderGraph.AddPass(
                 "UIOverlay", uiOverlayResources,
-                [this, &entityManager, uiWidth, uiHeight, worldCanvasesCount, &viewProjection, viewPosition](ICommandBuffer& commandBuffer) {
+                [this, &entityManager, uiExtent, worldCanvasesCount, &viewProjection, viewPosition](ICommandBuffer& commandBuffer) {
                     const UI::UIFontAtlas& fontAtlas = m_impl->uiRuntimeForFrame->GetFontAtlas();
                     if (m_impl->uiFontAtlasTexture == kInvalidTextureHandle && fontAtlas.IsValid()) {
                         m_impl->uiFontAtlasTexture = m_impl->renderDevice.CreateTexture(
@@ -3075,13 +3086,15 @@ void Renderer3D::RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity
                                                   ? m_impl->destinationDepthLayerOverride
                                                   : 0U;
                     passDesc.colorLoadOp = LoadOp::Load;
-                    // Must preserve MainColor's real depth values (RenderPassDesc's own default
-                    // is Clear->1.0) - this pass now writes its own 0.0 depth for visible UI pixels
-                    // (see uiOverlayProgramDesc's own comment), and clearing first would wipe every
-                    // 3D mesh's real depth back to "nothing drawn here" for any host compositing
-                    // against this depth buffer, exactly as colorLoadOp = Load already preserves the
-                    // color buffer's own prior content.
-                    passDesc.depthLoadOp = LoadOp::Load;
+                    // A color-only offscreen output has no depth to load/store. The UI
+                    // pipeline has depth test/writes disabled; the caller's color is preserved.
+                    if (m_impl->destinationTextureOverride.has_value() &&
+                        passDesc.depthAttachment == kInvalidTextureHandle) {
+                        passDesc.depthLoadOp = LoadOp::DontCare;
+                        passDesc.depthStoreOp = StoreOp::DontCare;
+                    } else {
+                        passDesc.depthLoadOp = LoadOp::Load;
+                    }
                     passDesc.viewportOverride = m_impl->destinationViewportOverride;
                     commandBuffer.BeginRenderPass(passDesc);
 
@@ -3105,7 +3118,7 @@ void Renderer3D::RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity
                     }
 
                     Math::Matrix4x4 uiProjection = Math::Matrix4x4::Orthographic(
-                        0.0F, static_cast<float>(uiWidth), static_cast<float>(uiHeight), 0.0F, -1.0F, 1.0F);
+                        0.0F, uiExtent.x, uiExtent.y, 0.0F, -1.0F, 1.0F);
                     if (m_impl->ClipSpaceYDown()) {
                         uiProjection = FlipProjectionClipY(uiProjection);
                     }

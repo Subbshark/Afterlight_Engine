@@ -51,11 +51,11 @@ std::uint64_t CameraPreviewViewport::Render(const Math::Vector2& availableSize,
 
     outUsedSize = Math::Vector2{static_cast<float>(width), static_cast<float>(height)};
 
-    const GLint previousFbo = m_surface.BeginPass(width, height);
+    const auto previousFbos = m_surface.BeginPass(width, height);
     const bool neutralFallback = !m_surface.HasActiveWorldEnvironment();
     m_surface.RenderPass().RenderBackground(neutralFallback);
     m_surface.BlitMeshLayer(meshResult, m_fallbackCamera, width, height);
-    return m_surface.EndPassAndResolve(width, height, previousFbo);
+    return m_surface.EndPassAndResolve(width, height, previousFbos);
 }
 
 } // namespace AE::App::Viewports

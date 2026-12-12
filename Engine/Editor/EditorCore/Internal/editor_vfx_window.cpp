@@ -857,12 +857,12 @@ std::filesystem::path Editor::CreateParticleSystemAsset(const std::filesystem::p
     return path;
 }
 
-std::uintptr_t Editor::GetVfxThumbnail(const std::filesystem::path& relativePath) {
+ThumbnailTexture Editor::GetVfxThumbnail(const std::filesystem::path& relativePath) {
     const std::string cacheKey = relativePath.generic_string();
     const auto cached = m_vfxThumbnailCache.find(cacheKey);
     if (cached != m_vfxThumbnailCache.end()) {
         if (cached->second != 0U) {
-            return cached->second;
+            return {cached->second, kVfxThumbnailSize, kVfxThumbnailSize};
         }
         const auto pixels = m_vfxThumbnailPixels.find(cacheKey);
         if (pixels != m_vfxThumbnailPixels.end()) {
@@ -874,20 +874,20 @@ std::uintptr_t Editor::GetVfxThumbnail(const std::filesystem::path& relativePath
             if (texture != 0U) {
                 m_vfxThumbnailPixels.erase(pixels);
             }
-            return texture;
+            return texture == 0U ? ThumbnailTexture{} : ThumbnailTexture{texture, kVfxThumbnailSize, kVfxThumbnailSize};
         }
-        return 0U;
+        return {};
     }
 
     m_vfxThumbnailCache.emplace(cacheKey, 0U);
     if (LowerExtension(relativePath) != ".aefx" && LowerExtension(relativePath) != ".avfx") {
-        return 0U;
+        return {};
     }
     if (m_vfxThumbnailSession == 0U) {
         m_vfxThumbnailSession = m_loadingManager->CreateSession();
     }
     if (m_vfxThumbnailSession == 0U) {
-        return 0U;
+        return {};
     }
 
     const std::filesystem::path absolute =
@@ -927,7 +927,7 @@ std::uintptr_t Editor::GetVfxThumbnail(const std::filesystem::path& relativePath
     } else {
         m_vfxThumbnailCache.erase(cacheKey);
     }
-    return 0U;
+    return {};
 }
 
 void Editor::ClearVfxThumbnailCache() noexcept {

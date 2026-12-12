@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <thread>
 #include <utility>
 
@@ -16,6 +17,7 @@
 #include "i_entity_manager.h"
 #include "mesh_asset.h"
 #include "mesh_component.h"
+#include "name_component.h"
 #include "scene_object_type.h"
 #include "vector2.h"
 
@@ -115,6 +117,7 @@ TEST(EditorViewportsTest, HeavyMeshAssignmentWaitsForLoadAndCannotMutateAnotherS
     auto config = MakeViewportTestConfig();
     config.projectContentRoot = content;
     config.projectRootDirectory = root;
+    config.derivedArtifactCacheRoot = root / "Derived" / "Import";
     config.assetDatabaseFilePath = root / "assets.json";
     Core::EngineCore engine(config);
     engine.Init();
@@ -154,6 +157,30 @@ TEST(EditorViewportsTest, HeavyMeshAssignmentWaitsForLoadAndCannotMutateAnotherS
         EXPECT_EQ(editor.GetSelectedEntity(), first);
         ASSERT_TRUE(pump());
         EXPECT_NE(editor.GetSelectedEntity(), first);
+
+        // The asset browser normally names the raw source, not the baked model. Queue its
+        // finished heavy bake without changing the placed object's source name.
+        const auto rawSource = content / "OriginalName.obj";
+        {
+            std::ofstream source(rawSource);
+            source << "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
+            ASSERT_TRUE(source.good());
+        }
+        EXPECT_FALSE(editor.TryQueueHeavyMeshPlacement(rawSource, Scene::kInvalidEntity));
+        const auto baked = root / "Derived" / "Imported" / "OriginalName.obj.asset";
+        ASSERT_TRUE(std::filesystem::create_directories(baked.parent_path()));
+        ASSERT_TRUE(std::filesystem::copy_file(asset, baked));
+        const auto previousSelection = editor.GetSelectedEntity();
+        ASSERT_TRUE(editor.TryQueueHeavyMeshPlacement(rawSource, Scene::kInvalidEntity));
+        EXPECT_EQ(editor.GetSelectedEntity(), previousSelection);
+        EXPECT_FALSE(editor.GetHeavyMeshLoadingStatus().empty());
+        ASSERT_TRUE(pump());
+        const auto placed = editor.GetSelectedEntity();
+        ASSERT_NE(placed, previousSelection);
+        ASSERT_TRUE(entities.HasComponent<Scene::NameComponent>(placed));
+        EXPECT_EQ(entities.GetComponent<Scene::NameComponent>(placed).name, "OriginalName");
+        ASSERT_TRUE(entities.HasComponent<Scene::MeshComponent>(placed));
+        EXPECT_NE(entities.GetComponent<Scene::MeshComponent>(placed).meshGuid, Asset::kInvalidAssetGuid);
 
         editor.Shutdown();
     }

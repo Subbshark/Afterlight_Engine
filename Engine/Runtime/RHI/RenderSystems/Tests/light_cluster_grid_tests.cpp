@@ -35,6 +35,57 @@ TEST(LightClusterGridTest, LogarithmicSliceBoundsAreMonotonicAndClamped) {
     }
 }
 
+TEST(LightClusterGridTest, SingleDirectionalLightSharesIndexAndResetsForOtherLights) {
+    const Math::Matrix4x4 view = Math::Matrix4x4::Identity();
+    const Math::Matrix4x4 proj =
+        Math::Matrix4x4::Perspective(Math::DegToRad(60.0F), 16.0F / 9.0F, 0.1F, 100.0F);
+    std::array<LightData, 1U> lights{};
+    lights[0].type = Scene::LightType::Directional;
+    lights[0].direction = Math::Vector3{0.0F, -1.0F, 0.0F};
+    lights[0].color.r = 0.25F;
+    lights[0].intensity = 2.0F;
+    LightClusterGridData grid;
+    const auto build = [&] { BuildLightClusterGrid(lights, nullptr, view, proj, 0.1F, 100.0F, grid); };
+
+    build();
+    ASSERT_EQ(grid.lights.size(), 1U);
+    EXPECT_EQ(grid.activeLightCount, 1U);
+    EXPECT_FLOAT_EQ(grid.lights.front().colorAndIntensity[0], 0.25F);
+    EXPECT_FLOAT_EQ(grid.lights.front().colorAndIntensity[3], 2.0F);
+    EXPECT_FALSE(grid.overflowed);
+    EXPECT_EQ(grid.lightIndices, (std::vector<std::uint32_t>{0U}));
+    for (const LightClusterCell& cell : grid.cells) {
+        EXPECT_EQ(cell.offset, 0U);
+        EXPECT_EQ(cell.count, 1U);
+    }
+
+    for (const float intensity : {0.0F, -1.0F}) {
+        lights[0].intensity = intensity;
+        build();
+        EXPECT_TRUE(grid.lightIndices.empty());
+        for (const LightClusterCell& cell : grid.cells) {
+            EXPECT_EQ(cell.count, 0U);
+        }
+    }
+
+    lights[0].intensity = 2.0F;
+    build();
+    lights[0].type = Scene::LightType::Point;
+    lights[0].position = Math::Vector3{0.0F, 0.0F, -10.0F};
+    lights[0].range = 2.0F;
+    build();
+    std::size_t nonEmptyClusters = 0U;
+    for (const LightClusterCell& cell : grid.cells) {
+        if (cell.count == 0U) continue;
+        ++nonEmptyClusters;
+        ASSERT_EQ(cell.count, 1U);
+        ASSERT_LT(cell.offset, grid.lightIndices.size());
+        EXPECT_EQ(grid.lightIndices[cell.offset], 0U);
+    }
+    EXPECT_GT(nonEmptyClusters, 0U);
+    EXPECT_LT(nonEmptyClusters, kTotalLightClusters / 4U);
+}
+
 TEST(LightClusterGridTest, PointLightIsLocalizedAndBehindCameraLightIsCulled) {
     const Math::Matrix4x4 view = Math::Matrix4x4::Identity();
     const Math::Matrix4x4 proj =

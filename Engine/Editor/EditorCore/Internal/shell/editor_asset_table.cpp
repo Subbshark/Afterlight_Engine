@@ -2808,12 +2808,14 @@ void EditorAssetTable::BeginDrag(const std::size_t entryIndex) {
 
 const EditorAssetTable::Preview* EditorAssetTable::PreviewFor(
     const Asset::ProjectFileEntry& entry, const ItemType type) {
-    std::uintptr_t texture = 0U;
+    ThumbnailTexture texture;
+    std::uint64_t generation = m_editor.m_meshThumbnailGeneration;
     bool renderTarget = false;
     switch (type) {
         case ItemType::Texture: texture = m_editor.GetTextureThumbnail(entry.relativePath); break;
         case ItemType::Material:
             texture = m_editor.GetMaterialThumbnail(entry.relativePath);
+            generation = m_editor.m_materialThumbnailGeneration;
             renderTarget = true;
             break;
         case ItemType::ParticleSystem:
@@ -2848,24 +2850,25 @@ const EditorAssetTable::Preview* EditorAssetTable::PreviewFor(
             // The mesh preview is drawn upright already (its projection is flipped for top-down
             // images), so it is read as it is; reading it bottom-up stood the model on its head.
             texture = m_editor.GetMeshThumbnail(entry.relativePath);
+            generation = m_editor.GetMeshThumbnailRevision(entry.relativePath);
             renderTarget = false;
             break;
         default: return nullptr;
     }
-    if (texture == 0U) {
+    if (texture.id == 0U) {
         return nullptr;
     }
     Preview& preview = m_previews[entry.relativePath.generic_string()];
-    const std::uint64_t generation =
-        type == ItemType::Material ? m_editor.m_materialThumbnailGeneration : m_editor.m_meshThumbnailGeneration;
-    if (preview.texture == texture && preview.generation == generation && !preview.pixels.empty()) {
+    if (preview.texture == texture.id && preview.generation == generation && !preview.pixels.empty()) {
         return &preview;
     }
     // Read the engine's GL texture back once; PRISM draws CPU-side pixels.
-    if (!ReadTexturePixels(texture, renderTarget, preview.width, preview.height, preview.pixels)) {
+    if (!ReadTexturePixels(texture.id, texture.width, texture.height, renderTarget, preview.pixels)) {
         return nullptr;
     }
-    preview.texture = texture;
+    preview.texture = texture.id;
+    preview.width = texture.width;
+    preview.height = texture.height;
     preview.generation = generation;
     return &preview;
 }

@@ -358,6 +358,17 @@ Scene::Entity Editor::PlaceModelSource(const std::filesystem::path& relativeSour
     };
     const Asset::AssetGuid meshGuid =
         hasMesh ? RegisterImportedModelArtifacts(importedModel) : Asset::kInvalidAssetGuid;
+    const auto registerPart = [&](const std::filesystem::path& partPath) {
+        // The main import registers typed artifacts beside it once. A part in that folder
+        // only needs its GUID; rescanning the folder for each child is quadratic.
+        if (partPath.parent_path() != importedModel.parent_path()) {
+            return RegisterImportedModelArtifacts(partPath);
+        }
+        std::error_code partError;
+        return std::filesystem::is_regular_file(partPath, partError)
+            ? m_services->GetAssetDatabase().Register(partPath)
+            : Asset::kInvalidAssetGuid;
+    };
     const bool isParentCharacterOrEntityRoot =
         parent != Scene::kInvalidEntity &&
         (Scene::ResolveSceneObjectKind(entityManager, parent) == Scene::Objects::SceneObjectKind::Character3D ||
@@ -465,7 +476,7 @@ Scene::Entity Editor::PlaceModelSource(const std::filesystem::path& relativeSour
                     obj.parent >= 0 ? built[static_cast<std::size_t>(obj.parent)] : rootContainer;
                 if (obj.mesh) {
                     Scene::MeshInstance3DObjectDefinition mesh;
-                    mesh.mesh.meshGuid = obj.partPath.empty() ? meshGuid : RegisterImportedModelArtifacts(obj.partPath);
+                    mesh.mesh.meshGuid = obj.partPath.empty() ? meshGuid : registerPart(obj.partPath);
                     built[index] = make(obj.name, Kind::MeshInstance3D, mesh, Scene::ApplyMeshInstance3DObjectDefinition, under);
                 } else {
                     built[index] = make(obj.name, Kind::Object3D, Scene::Object3DObjectDefinition{},
@@ -479,7 +490,7 @@ Scene::Entity Editor::PlaceModelSource(const std::filesystem::path& relativeSour
         } else if (parts.size() >= 2U) {
             for (const auto& [partName, partPath] : parts) {
                 Scene::MeshInstance3DObjectDefinition mesh;
-                mesh.mesh.meshGuid = RegisterImportedModelArtifacts(partPath);
+                mesh.mesh.meshGuid = registerPart(partPath);
                 static_cast<void>(
                     make(partName, Kind::MeshInstance3D, mesh, Scene::ApplyMeshInstance3DObjectDefinition, rootContainer));
             }
