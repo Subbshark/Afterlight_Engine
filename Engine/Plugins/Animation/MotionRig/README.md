@@ -246,3 +246,70 @@ authors narrow eye ranges. In the fixture's imported joint frames, head forward 
 +Y, head up is +X, and both optical axes are +Z. Set a small shared yaw/pitch
 (e.g. 9° here) and verify side, near and rear-target sweeps in the viewport. The
 skinned iris may clip behind its eyelids long before a mathematical bound is reached.
+
+### Adaptive Grip (sphere)
+
+Add `motionrig.adaptive_grip` after any wrist/arm IK. Select only the **Hand**
+bone and drag **Adaptive Grip Sphere** in the Animation Graph preview. Set its
+radius in meters to match the prop. The node opens a clenched pose ahead of
+contact, then curls each detected digit independently against the sphere.
+Steering is eased when the sphere slides across the hand; the thumb has its
+own bend profile for opposition. Named end/tip bones provide a more accurate
+contact capsule when available.
+The wrist and bone lengths are not changed; drive wrist placement upstream.
+
+Standard thumb/index/middle/ring/pinky (or little) names are detected below
+the selected hand. The node's live explanation lists mapped digits and
+contacts. **Show finger overrides** exposes optional root bone fields for
+unusual rigs. The neutral/open pose comes from the rig's bind pose, so a
+rig authored closed at rest needs an open bind pose for full range.
+
+For a moving prop at runtime, bind a Vector3 position and optional float
+radius graph parameter, and supply the sphere in skeleton space. This first
+version uses capsules around finger segments rather than render-mesh contact;
+it does not move the scene item, wrist, or forearm. If the sphere is pushed
+into the palm/finger roots, wrist placement must resolve that overlap. A rig
+without valid fingers or bind-pose data keeps its input animation.
+
+### Prop Grip (scene object)
+
+Use `motionrig.prop_grip` after wrist positioning or arm IK, before Output.
+Choose the wrist in **Hand**, then choose a **Target Object** from the same
+scene or entity document. A supported **Sphere**, **Box**, **Capsule**, or
+**Cylinder** collider is the fast path. If there is no supported primitive,
+Prop Grip uses the object's loaded static render mesh. Turn on **Mesh surface**
+to choose triangles even when the prop also has a primitive physics collider.
+The prop's live transform is sampled in the skeleton's pose space. Run the
+Animation Graph preview or the game to see the grip react as the prop moves.
+
+Mesh mode works on concave shapes and open holes, rather than wrapping
+the object in a hull. Finger capsules query the nearest triangles through
+a cached acceleration tree. Open meshes are two-sided surfaces. For closed,
+edge-manifold meshes, buried segments are also flagged as penetrating.
+Use a single static mesh (up to 65,536 triangles); skinned and morphing targets
+are not supported. Use a simpler asset or a primitive collider when appropriate.
+
+A saved document resolves the object link by its local entity reference,
+not its name. Removing the collider, deleting the prop, or copying the
+graph without the target leaves the input animation alone. The skeleton
+must have positive, uniform world scale. Unselected scene surfaces,
+compound-only physics, attachment, and global collision are not part of Prop Grip.
+
+Enable **Palm clearance** to let Prop Grip correct wrist placement before its
+finger solve. Choose only the Hand; it uses its two direct parent joints as
+forearm and upper arm. Put it after your existing Arm IK or animation. The
+correction keeps segment lengths, wrist orientation and the incoming elbow
+bend as its guide, and never moves the prop. **Max wrist travel**, **Palm
+thickness** and **Skin margin (mm)** control the proxy and correction limit;
+the grip's Response also controls how the wrist eases back after contact.
+Weight zero bypasses the node, and partial weight reduces permitted travel.
+Existing graphs keep finger-only behavior until the option is enabled.
+
+The selected object's relative translation is swept between evaluations,
+including a moving prop against a stationary hand. This covers fixed-shape,
+fixed-orientation translation with an unchanged palm proxy. Rotation, scale
+changes and a first evaluation already in contact use bounded pose recovery,
+not a continuous sweep. The palm is a set of wrist-to-knuckle capsule proxies,
+not the skinned hand mesh; this does not check the rest of the arm or body.
+A blocked reach, inadequate wrist travel or incompatible hierarchy is reported
+rather than stretching the rig or claiming successful clearance.

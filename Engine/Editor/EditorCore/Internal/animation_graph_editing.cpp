@@ -33,6 +33,7 @@ void UpdateAnimationGraphPlaybackAfterEdit(const Scene::AnimationGraphComponent&
             }
             Scene::AnimationGraphNode withNewSettings = oldNode;
             withNewSettings.externalParameters = newNode.externalParameters;
+            withNewSettings.externalSceneTarget = newNode.externalSceneTarget;
             return withNewSettings == newNode;
         });
     if (!sameNodesExceptExternalSettings) {

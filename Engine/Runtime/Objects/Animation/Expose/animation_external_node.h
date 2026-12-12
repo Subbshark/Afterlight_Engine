@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <span>
 #include <mutex>
@@ -16,6 +17,7 @@
 #include "animation_graph_component.h"
 #include "asset_guid.h"
 #include "entity.h"
+#include "quaternion.h"
 
 namespace AE::Core {
 struct TransformPose;
@@ -29,6 +31,22 @@ struct SkeletonBone;
 // the way it does for a Clip node: it samples the clip, conforms it to the skeleton, mixes root motion, fires the clip's
 // events and fades from the animation it leaves. An optional modifier instead transforms the pose of its single input.
 
+/// Snapshot of the selected collider in skeletal pose space. No live scene pointers may escape into a plugin.
+struct AnimationSceneGripTarget final {
+    Math::Vector3 center{};
+    float radius = 0.0F;
+    Math::Quaternion rotation{};
+    Math::Vector3 halfExtents{};
+    float height = 0.0F;
+    std::uint32_t shape = 1U;
+    // Optional two-sided triangle contact (signed where the mesh encloses a volume).
+    // Arguments and distance are in skeletal pose meters. Owns the immutable geometry for this step.
+    std::function<float(Math::Vector3, Math::Vector3, Math::Vector3*)> sampleMesh;
+    Entity sourceEntity = kInvalidEntity;
+    std::uint64_t meshRevision = 0;
+    float meshBasis[9]{};
+};
+
 /// What a type is told each step.
 struct AnimationExternalContext final {
     const AnimationGraphNode& node;
@@ -41,6 +59,8 @@ struct AnimationExternalContext final {
     bool playing = false;
     /// The actual AnimationGraph component's entity while the game runs; never supplied by preview playback.
     Entity liveOwner = kInvalidEntity;
+    std::optional<AnimationSceneGripTarget> targetPrimitive;
+
 };
 
 /// What a type asks the node to play. Returned only when it wants a change; no answer means "keep going".

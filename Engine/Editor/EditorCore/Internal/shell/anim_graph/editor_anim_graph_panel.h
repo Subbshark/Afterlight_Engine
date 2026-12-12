@@ -103,6 +103,7 @@ private:
     [[nodiscard]] static float BodyHeight(const Node& node);
     [[nodiscard]] static std::string Summary(const Node& node);
     [[nodiscard]] prism::Ref<prism::Widget> BuildBody(const Node& node);
+    [[nodiscard]] prism::Ref<prism::Widget> BuildPropTarget(const Node& node);
     [[nodiscard]] std::vector<std::string> ParameterNames(std::initializer_list<Scene::AnimationParameterType> types) const;
     [[nodiscard]] std::vector<Asset::AssetGuid> ClipChoices() const;
     /// The MontageSequencers whose montages reach this graph: the linked one, else every one in the

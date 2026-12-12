@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #pragma once
 #include "ae_graph.h"
+#include <array>
 #include <string>
 
 namespace AE::MotionRig {
@@ -37,7 +38,7 @@ struct ArmSettings final {
     float aimAxis[3]{0, 0, 1};             // Configurable forward direction in anchor-local space.
     float aimDistance = 0.4F;              // Preferred distance in anchor-local meters.
 };
-enum class SolveStatus { Applied, Clamped, Disabled, InvalidSettings, InvalidSkeleton, MissingBone, UnsupportedScale, AimUnreachable, ClearanceLimited };
+enum class SolveStatus { Applied, Clamped, Disabled, InvalidSettings, InvalidSkeleton, MissingBone, UnsupportedScale, AimUnreachable, ClearanceLimited, MissingTarget };
 // Reentrant, allocation-free, bounded to 256 bones. Failure never mutates the input.
 // Positive uniform scale is supported; shear, negative and nonuniform scale pass through unchanged.
 [[nodiscard]] SolveStatus ApplyArm(AeGraphPose &pose, const ArmSettings &settings,
@@ -101,5 +102,45 @@ struct EyeFocusState final {
 };
 [[nodiscard]] SolveStatus ApplyEyeFocus(AeGraphPose &pose, const EyeFocusSettings &settings,
                                         EyeFocusState &state, float deltaSeconds) noexcept;
+// Thumb, index, middle, ring and pinky, rooted strictly below the selected hand.
+constexpr int GripDigits = 5;
+constexpr int GripJoints = 3;
+struct GripSettings final {
+    std::string hand = "hand_l";
+    std::array<std::string, GripDigits> roots; // optional overrides for unusual names
+    float center[3]{};                         // skeleton-space sphere center
+    float radius = 0.055F;                     // skeleton-space meters
+    float approach = 0.18F;                    // range outside the hand's reach
+    float padRatio = 0.20F;                    // finger capsule radius / segment length
+    float response = 12.0F;                   // per-second easing
+    float weight = 1.0F;
+    bool avoidPalm = false;                   // opt in for Prop Grip, after upstream arm/clip
+    float palmTravel = 0.12F;                  // maximum wrist correction in skeleton meters
+    float palmPadRatio = 0.20F;                // capsule radius relative to wrist-to-knuckle span
+    float palmClearance = 0.002F;             // skin margin, in skeleton meters
+};
+struct PalmClearanceState final {
+    AeGraphTargetMotion target{};
+    float wrist[3]{};
+    std::array<std::array<float, 3>, GripDigits> tip{};
+    std::array<float, GripDigits> radius{};
+    bool ready{}, corrected{};
+};
+struct GripState final {
+    float influence{};
+    std::array<float, GripDigits> curl{};
+    std::array<std::array<std::array<float, 3>, GripJoints>, GripDigits> flex{};
+    std::array<std::array<int, GripJoints>, GripDigits> joints{};
+    unsigned mapped{};
+    unsigned contacts{};
+    PalmClearanceState palm;
+    bool palmCorrected{}, palmLimited{};
+    bool ready{};
+};
+[[nodiscard]] bool ValidGrip(const GripSettings &settings) noexcept;
+[[nodiscard]] SolveStatus ApplyGrip(AeGraphPose &pose, const GripSettings &settings,
+                                    GripState &state, float deltaSeconds,
+                                    const AeGraphTargetPrimitive *primitive = nullptr,
+                                    const AeGraphTargetMesh *mesh = nullptr) noexcept;
 [[nodiscard]] const char *DescribeStatus(SolveStatus status) noexcept;
 } // namespace AE::MotionRig

@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <cstdint>
 #include <gtest/gtest.h>
 #include <limits>
 #include <numbers>
@@ -762,4 +763,361 @@ TEST(MotionRigEye, MissingOrUnsafeBindingsAndZeroWeightPassThrough) {
     EXPECT_EQ(std::memcmp(rig.input.data(), rig.result.data(), sizeof(rig.input)), 0);
 }
 } // namespace
+struct GripRig {
+    std::array<AeGraphPoseBone, 10> names{{{"root", -1}, {"LeftHand", 0}, {"LeftIndex1", 1},
+        {"LeftIndex2", 2}, {"LeftIndex3", 3}, {"LeftMiddle1", 1}, {"LeftMiddle2", 5},
+        {"LeftMiddle3", 6}, {"RightHand", 0}, {"RightIndex1", 8}}};
+    std::array<AeBoneTransform, 10> rest{};
+    std::array<AeBoneTransform, 10> local{};
+    GripSettings settings;
+    GripState state;
+    GripRig() {
+        for (auto &b : rest) {
+            b.rotation[3] = 1;
+            std::fill_n(b.scale, 3, 1.0F);
+        }
+        rest[2].position[0] = 0.043F;
+        rest[2].position[2] = 0.013F;
+        rest[5].position[0] = 0.046F;
+        rest[5].position[2] = -0.022F;
+        for (int b : {3, 4, 6, 7}) {
+            rest[b].position[0] = b == 3 || b == 6 ? 0.038F : 0.027F;
+        }
+        settings.hand = "LeftHand";
+        settings.center[0] = 0.10F;
+        settings.center[1] = 0.063F;
+        settings.radius = 0.04F;
+        local = rest;
+    }
+    void Clench() {
+        local = rest;
+        for (int b : {2, 3, 4, 5, 6, 7}) {
+            local[b].rotation[2] = 0.4794255F;
+            local[b].rotation[3] = 0.8775826F;
+        }
+    }
+    SolveStatus Test(float dt = 1.0F / 60.0F, bool hasRest = true) {
+        AeGraphPose pose{sizeof(pose), static_cast<std::uint32_t>(names.size()), names.data(),
+                         local.data(), hasRest ? rest.data() : nullptr};
+        return ApplyGrip(pose, settings, state, dt);
+    }
+    std::array<Matrix, 10> Frames() const {
+        std::array<Matrix, 10> frames{};
+        for (std::size_t n = 0; n < names.size(); ++n) {
+            frames[n] = MatrixOf(local[n]);
+            if (names[n].parent >= 0)
+                frames[n] = Product(frames[names[n].parent], frames[n]);
+        }
+        return frames;
+    }
+    double Clearance(int root, int mid, int distal) const {
+        const auto frames = Frames();
+        std::array<std::array<double, 3>, 4> points{};
+        for (int k = 0; k < 3; ++k) {
+            points[0][k] = frames[root][k][3];
+            points[1][k] = frames[mid][k][3];
+            points[2][k] = frames[distal][k][3];
+            points[3][k] = points[2][k];
+            for (int j = 0; j < 3; ++j)
+                points[3][k] += frames[distal][k][j] * rest[distal].position[j] * 0.75;
+        }
+        double nearest = std::numeric_limits<double>::max();
+        for (int p = 0; p < 3; ++p) {
+            double projection = 0, len2 = 0;
+            for (int k = 0; k < 3; ++k) {
+                const double axis = points[p + 1][k] - points[p][k];
+                projection += axis * (settings.center[k] - points[p][k]);
+                len2 += axis * axis;
+            }
+            const double t = std::clamp(projection / len2, 0., 1.);
+            double d2 = 0;
+            for (int k = 0; k < 3; ++k)
+                d2 += std::pow(std::lerp(points[p][k], points[p + 1][k], t) - settings.center[k], 2);
+            nearest = std::min(nearest, std::sqrt(d2) - settings.radius - std::sqrt(len2) * settings.padRatio);
+        }
+        return nearest;
+    }
+};
+TEST(MotionRigGrip, OpensAClenchedHandBeforeContactAndReturnsSmoothly) {
+    GripRig f;
+    f.settings.center[0] = 0.6F;
+    f.Clench();
+    const auto closed = f.local;
+    ASSERT_EQ(f.Test(), SolveStatus::Applied);
+    EXPECT_EQ(std::memcmp(f.local.data(), closed.data(), sizeof(closed)), 0);
+    float prev = f.local[2].rotation[2];
+    float strongest = prev;
+    for (int i = 1; i <= 100; ++i) {
+        f.Clench();
+        f.settings.center[0] = std::lerp(0.48F, 0.225F, i / 100.0F);
+        ASSERT_EQ(f.Test(), SolveStatus::Applied);
+        EXPECT_EQ(f.state.contacts, 0U);
+        EXPECT_LT(std::abs(f.local[2].rotation[2] - prev), 0.045F);
+        strongest = std::min(strongest, f.local[2].rotation[2]);
+        prev = f.local[2].rotation[2];
+    }
+    EXPECT_LT(strongest, 0.18F);
+    for (int i = 0; i < 90; ++i) {
+        f.Clench();
+        f.settings.center[0] = 0.6F;
+        ASSERT_EQ(f.Test(), SolveStatus::Applied);
+        EXPECT_LT(std::abs(f.local[2].rotation[2] - prev), 0.10F);
+        prev = f.local[2].rotation[2];
+    }
+    EXPECT_EQ(std::memcmp(f.local.data(), closed.data(), sizeof(closed)), 0);
+}
+TEST(MotionRigGrip, IndependentCapsulesTouchSphereWithoutMovingWristOrOtherHand) {
+    GripRig f;
+    ASSERT_EQ(f.Test(), SolveStatus::Applied);
+    EXPECT_EQ(f.state.mapped, 0b00110U);
+    EXPECT_EQ(f.state.contacts, 0b00110U);
+    EXPECT_GT(f.state.curl[1], 0.05F);
+    EXPECT_GT(std::abs(f.state.curl[1] - f.state.curl[2]), 0.01F);
+    EXPECT_NEAR(f.Clearance(2, 3, 4), 0.0, 0.001);
+    EXPECT_NEAR(f.Clearance(5, 6, 7), 0.0, 0.001);
+    for (int i : {0, 1, 8, 9})
+        EXPECT_EQ(std::memcmp(&f.local[i], &f.rest[i], sizeof(AeBoneTransform)), 0);
+    for (std::size_t i = 0; i < f.local.size(); ++i) {
+        EXPECT_EQ(std::memcmp(f.local[i].position, f.rest[i].position, sizeof(f.rest[i].position)), 0);
+        EXPECT_EQ(std::memcmp(f.local[i].scale, f.rest[i].scale, sizeof(f.rest[i].scale)), 0);
+    }
+}
+TEST(MotionRigGrip, LargerSphereOpensEarlierAndLimitsCurl) {
+    GripRig small, large;
+    small.settings.radius = 0.028F;
+    large.settings.radius = 0.048F;
+    for (auto *f : {&small, &large}) {
+        f->Clench();
+        f->settings.center[0] = 0.30F;
+        ASSERT_EQ(f->Test(), SolveStatus::Applied);
+    }
+    EXPECT_GT(large.state.influence, small.state.influence);
+    EXPECT_LT(large.local[2].rotation[2], small.local[2].rotation[2]);
+    small = GripRig{};
+    large = GripRig{};
+    small.settings.radius = 0.032F;
+    large.settings.radius = 0.048F;
+    ASSERT_EQ(small.Test(), SolveStatus::Applied);
+    ASSERT_EQ(large.Test(), SolveStatus::Applied);
+    EXPECT_LT(large.state.curl[1], small.state.curl[1]);
+}
+TEST(MotionRigGrip, OptionalOverridesAndMissingRestFailSafely) {
+    GripRig f;
+    ASSERT_EQ(f.Test(0, false), SolveStatus::InvalidSkeleton);
+    EXPECT_EQ(std::memcmp(f.local.data(), f.rest.data(), sizeof(f.local)), 0);
+    f.names[2].name = "jointA";
+    f.names[3].name = "jointB";
+    f.names[4].name = "jointC";
+    f.settings.roots[1] = "jointA";
+    ASSERT_EQ(f.Test(), SolveStatus::Applied);
+    EXPECT_EQ(f.state.mapped, 0b00110U);
+    f.local = f.rest;
+    f.settings.hand = "RightHand";
+    EXPECT_EQ(f.Test(), SolveStatus::MissingBone);
+    EXPECT_EQ(std::memcmp(f.local.data(), f.rest.data(), sizeof(f.local)), 0);
+}
+
+TEST(MotionRigGrip, RollingThroughFingerAxisDoesNotSnapTheDigitsOrMoveTheWrist) {
+    GripRig f;
+    f.settings.radius = 0.025F;
+    f.settings.center[0] = 0.17F;
+    std::array<AeBoneTransform, 10> last{};
+    float peak = 0;
+    for (int i = 0; i <= 180; ++i) {
+        f.Clench();
+        const float t = static_cast<float>(i) / 60.0F;
+        f.settings.center[1] = 0.045F * std::sin(t * 2.8F);
+        f.settings.center[2] = 0.013F + 0.006F * std::cos(t * 2.8F);
+        ASSERT_EQ(f.Test(), SolveStatus::Applied);
+        if (i > 0) {
+            for (int b : {2, 3, 4, 5, 6, 7}) {
+                float dot = 0;
+                for (int k = 0; k < 4; ++k)
+                    dot += last[b].rotation[k] * f.local[b].rotation[k];
+                peak = std::max(peak, 2 * std::acos(std::min(1.0F, std::abs(dot))) *
+                                            180.0F / std::numbers::pi_v<float>);
+            }
+        }
+        EXPECT_EQ(std::memcmp(&f.local[1], &f.rest[1], sizeof(AeBoneTransform)), 0);
+        last = f.local;
+    }
+    EXPECT_LT(peak, 6.0F);
+}
+
+TEST(MotionRigGrip, AuthoredTipExtendsTheContactProxyWithoutRotatingTheTipBone) {
+    GripRig rig;
+    rig.settings.radius = 0.032F;
+    rig.settings.center[0] = 0.139F;
+    std::array<AeGraphPoseBone, 11> bones;
+    std::copy(rig.names.begin(), rig.names.end(), bones.begin());
+    bones[10] = {"LeftIndex_tip", 4};
+    std::array<AeBoneTransform, 11> rest{}, current{};
+    std::copy(rig.rest.begin(), rig.rest.end(), rest.begin());
+    rest[10] = rest[3];
+    rest[10].position[0] = 0.038F;
+    current = rest;
+    ASSERT_EQ(rig.Test(), SolveStatus::Applied);
+    GripState withTip;
+    AeGraphPose pose{sizeof(pose), static_cast<std::uint32_t>(bones.size()), bones.data(),
+                     current.data(), rest.data()};
+    ASSERT_EQ(ApplyGrip(pose, rig.settings, withTip, 0), SolveStatus::Applied);
+    EXPECT_EQ(withTip.mapped, rig.state.mapped);
+    EXPECT_EQ(std::memcmp(&current[10], &rest[10], sizeof(AeBoneTransform)), 0);
+    EXPECT_GE(std::abs(withTip.curl[1] - rig.state.curl[1]), 0.025F);
+}
+
+
+namespace {
+// An open, thin sheet normal to Y. Both endpoints can be clear even when a
+// moving sheet passed all the way through the palm between evaluations.
+struct PalmRig {
+    GripRig grip;
+    std::array<AeGraphPoseBone, 12> names{};
+    std::array<AeBoneTransform, 12> input{}, local{};
+    AeGraphTargetMotion motion{1, 1, {}, {}};
+    float plane{};
+    AeGraphTargetMesh mesh{&plane, [](const void *raw, const float *a, const float *b, float *nearest) {
+        const float y = *static_cast<const float *>(raw);
+        if (nearest) {
+            nearest[0] = a[0]; nearest[1] = y; nearest[2] = a[2];
+        }
+        return (a[1] - y) * (b[1] - y) <= 0 ? 0.0F : std::min(std::abs(a[1] - y), std::abs(b[1] - y));
+    }};
+    PalmRig() {
+        names[0] = {"upper", -1};
+        names[1] = {"lower", 0};
+        input[0] = input[1] = grip.rest[0];
+        input[0].position[1] = 0.04F;
+        input[1].position[0] = 0.23F;
+        input[1].position[1] = -0.08F;
+        for (int i = 0; i < 10; ++i) {
+            names[i+2] = grip.names[i];
+            names[i+2].parent = grip.names[i].parent + 2;
+            input[i+2] = grip.rest[i];
+        }
+        names[2].parent = -1;
+        names[3].parent = 1;
+        input[3].position[0] = 0.23F;
+        input[3].position[1] = 0.04F;
+        grip.settings.avoidPalm = true;
+        grip.settings.response = 0;
+    }
+    SolveStatus Step(float y, float dt = 1.F / 60) {
+        plane = y;
+        motion.origin[1] = y;
+        local = input;
+        AeGraphPose pose{sizeof(pose), static_cast<uint32_t>(names.size()), names.data(), local.data(), input.data(),
+                         nullptr, nullptr, &mesh, &motion};
+        return ApplyGrip(pose, grip.settings, grip.state, dt, nullptr, &mesh);
+    }
+    Matrix Wrist() const {
+        auto m = MatrixOf(local[0]);
+        for (int i : {1, 3})
+            m = Product(m, MatrixOf(local[i]));
+        return m;
+    }
+    float MinimumMargin() const {
+        const auto wrist = Wrist();
+        float clearance = 1000;
+        for (int finger : {4, 7}) {
+            const auto tip = Product(wrist, MatrixOf(local[finger]));
+            const auto &v = input[finger].position;
+            const float radius = std::hypot(v[0], v[2]) * grip.settings.palmPadRatio + grip.settings.palmClearance;
+            clearance = std::min(clearance, static_cast<float>(std::min(wrist[1][3], tip[1][3]) - plane - radius));
+        }
+        return clearance;
+    }
+};
+} // namespace
+
+TEST(MotionRigPalm, SweepsRelativePropMotionEvenWhenBothEndpointsAreClear) {
+    PalmRig rig;
+    rig.Step(-0.028F);
+    ASSERT_FALSE(rig.grip.state.palmCorrected);
+    rig.Step(0.028F);
+    ASSERT_TRUE(rig.grip.state.palmCorrected);
+    ASSERT_FALSE(rig.grip.state.palmLimited);
+    EXPECT_GE(rig.MinimumMargin(), -1e-6);
+    EXPECT_NEAR(rig.Wrist()[1][3], 0.028F + std::hypot(0.046F, 0.022F) * 0.20F + 0.002F, 0.00012);
+    for (int i = 0; i < 12; ++i) {
+        for (int c = 0; c < 3; ++c) {
+            EXPECT_EQ(rig.local[i].position[c], rig.input[i].position[c]);
+            EXPECT_EQ(rig.local[i].scale[c], rig.input[i].scale[c]);
+            EXPECT_NEAR(rig.Wrist()[c][c], 1, 1e-6);
+        }
+    }
+    EXPECT_NEAR(rig.local[10].rotation[3], 1, 1e-6);
+    rig.Step(-0.028F);
+    EXPECT_FALSE(rig.grip.state.palmCorrected);
+    EXPECT_NEAR(rig.Wrist()[1][3], 0, 1e-6);
+}
+
+TEST(MotionRigPalm, CapturesWristMotionAndDoesNotInventHitsDuringComotion) {
+    PalmRig rig;
+    rig.Step(-0.028F);
+    rig.input[0].position[1] -= 0.056F;
+    rig.Step(-0.084F);
+    EXPECT_FALSE(rig.grip.state.palmCorrected);
+    EXPECT_NEAR(rig.Wrist()[1][3], -0.056F, 1e-6);
+    rig.input[0].position[1] -= 0.056F;
+    rig.Step(-0.084F);
+    EXPECT_TRUE(rig.grip.state.palmCorrected);
+    EXPECT_GE(rig.MinimumMargin(), -1e-6);
+}
+
+TEST(MotionRigPalm, TravelLimitReportsFailureAndChangingTargetResetsHistory) {
+    PalmRig rig;
+    rig.grip.settings.palmTravel = 0.019F;
+    rig.Step(-0.032F);
+    EXPECT_EQ(rig.Step(0.032F), SolveStatus::ClearanceLimited);
+    EXPECT_TRUE(rig.grip.state.palmLimited);
+    EXPECT_FALSE(rig.grip.state.palmCorrected);
+    EXPECT_NEAR(rig.Wrist()[1][3], 0, 1e-6);
+    ++rig.motion.entity;
+    rig.Step(0.032F);
+    EXPECT_FALSE(rig.grip.state.palmLimited);
+    EXPECT_FALSE(rig.grip.state.palmCorrected);
+}
+
+TEST(MotionRigPalm, EmbeddedStartRecoversWithoutMovingPropAndOptOutPreservesWrist) {
+    PalmRig rig;
+    rig.Step(-0.004F, 0);
+    EXPECT_TRUE(rig.grip.state.palmCorrected);
+    EXPECT_FALSE(rig.grip.state.palmLimited);
+    EXPECT_GE(rig.MinimumMargin(), -1e-6);
+    EXPECT_EQ(rig.plane, -0.004F);
+    rig.grip.settings.avoidPalm = false;
+    rig.Step(-0.004F);
+    EXPECT_FALSE(rig.grip.state.palmCorrected);
+    EXPECT_NEAR(rig.Wrist()[1][3], 0, 1e-6);
+}
+
+TEST(MotionRigPalm, PreviewZeroDeltaStillClearsContactAndTimedReleaseEases) {
+    PalmRig rig;
+    rig.grip.settings.response = 12;
+    rig.Step(-0.028F, 0);
+    rig.Step(0.028F, 0);
+    ASSERT_TRUE(rig.grip.state.palmCorrected);
+    const double pushed = rig.Wrist()[1][3];
+    rig.Step(-0.05F);
+    EXPECT_LT(rig.Wrist()[1][3], pushed);
+    EXPECT_GT(rig.Wrist()[1][3], 0.0);
+    for (int i = 0; i < 70; ++i)
+        rig.Step(-0.05F);
+    EXPECT_NEAR(rig.Wrist()[1][3], 0, 1e-6);
+}
+
+TEST(MotionRigPalm, AFullExtensionPoseSlidesAlongTheReachShellDuringADeepPush) {
+    PalmRig rig;
+    rig.input[0].position[1] = rig.input[1].position[1] = rig.input[3].position[1] = 0;
+    rig.Step(-0.04F);
+    for (int i = -39; i <= 70; ++i) {
+        rig.Step(static_cast<float>(i) * 0.001F);
+        ASSERT_FALSE(rig.grip.state.palmLimited) << i;
+        EXPECT_GE(rig.MinimumMargin(), -1e-6) << i;
+    }
+    EXPECT_GT(rig.Wrist()[1][3], 0.08);
+    EXPECT_LT(rig.Wrist()[0][3], 0.46);
+}
+
 } // namespace AE::MotionRig

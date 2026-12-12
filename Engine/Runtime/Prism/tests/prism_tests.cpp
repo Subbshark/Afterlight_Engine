@@ -42,6 +42,7 @@
 #include <prism/StyleSheet.h>
 #include <prism/RuntimeProfile.h>
 #include <prism/BlueprintGraph.h>
+#include "../Internal/BlueprintInternal.h"
 #include <vector>
 #include <cmath>
 #include <cstdio>
@@ -2205,6 +2206,32 @@ static void testBlueprintEmbedded(Application& app) {
   CHECK(std::abs(g->findNode(11)->pos.y - (beforeDrag.y + 32.f)) < 0.5f);
 }
 
+static void testBlueprintOverviewTitle() {
+  SECTION("blueprint_overview_title");
+  auto graph = make<BlueprintGraph>();
+  graph->clear();
+  BlueprintNode plain;
+  plain.id = 81;
+  plain.category = BlueprintNodeCategory::Animation;
+  plain.title = "Two-Bone Arm IK";
+  plain.subtitle = "MotionRig";
+  plain.icon = Icon::TwoBoneIK;
+  graph->addNode(plain);
+  auto wide = plain;
+  wide.id = 82;
+  wide.keepOverviewTitle = true;
+  graph->addNode(wide);
+  const auto* before = graph->findNode(plain.id);
+  const auto* overview = graph->findNode(wide.id);
+  CHECK(before != nullptr && overview != nullptr);
+  if (!before || !overview) return;
+  CHECK(overview->size.x > before->size.x);
+  const float width = bp::textWidth(wide.title, bp::kOverviewTitlePx, bp::Weight::Medium);
+  const float required = width + bp::kOverviewIconPx + bp::kOverviewGapPx + 2 * bp::kOverviewSidePx;
+  CHECK(overview->size.x * BlueprintGraph::kMinimumZoom >= required);
+  CHECK(overview->size.y == before->size.y);
+}
+
 static void testBlueprintGraphTypes(Application& app) {
   SECTION("blueprint_graph_types");
   app.hostResize(1200, 700);
@@ -2784,7 +2811,7 @@ static void testGoldenImages(Application& app, const std::string& assets) {
   CHECK(goldenCheck(dir, "icons", ic.pixels(), ic.width(), ic.height(), ic.width()));
   // one glyph per concept: every dedicated icon draws something, and no two icons in the set draw the same picture
   {
-    const int first = int(Icon::AnimClip), last = int(Icon::PoseEnvironment);
+    const int first = int(Icon::AnimClip), last = int(Icon::AdaptiveGrip);
     std::vector<uint64_t> hashes;
     for (int i = 1; i <= last; i++) {
       Canvas one; one.resize(32, 32);
@@ -4626,6 +4653,7 @@ int main(int argc, char** argv) {
   testStyleSheet();
   testRuntimeProfile();
   testBlueprintGraph();
+  testBlueprintOverviewTitle();
   testBlueprintGraphZoomAnchor();
   testBlueprintGraphPinchWhilePanning();
   testBlueprintEditing();

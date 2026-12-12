@@ -143,6 +143,7 @@ std::vector<AnimationExternalField> ParseAnimationExternalFields(const std::stri
 
 std::string AnimationExternalDisplayName(const std::string_view typeName) {
     if (typeName == "posedrive.takedown_role") return "Legacy Interaction Role"; // Keep the serialized name.
+    if (typeName == "motionrig.two_bone_arm_ik") return "Two-Bone Arm IK";
     const std::size_t dot = typeName.rfind('.');
     std::string name{dot == std::string_view::npos ? typeName : typeName.substr(dot + 1U)};
     if (name.empty()) {
@@ -233,6 +234,7 @@ bool InitializeAnimationExternalNode(AnimationGraphNode& node, const std::string
     node.kind = AnimationGraphNodeKind::External;
     node.externalType = std::string{typeName};
     node.externalParameters.clear();
+    node.externalSceneTarget = kInvalidEntity;
     node.inputs.assign(type->IsPoseModifier() ? 1U : 0U, 0U);
     // Fields can depend on the settings set so far (for example, roles can depend on the selected interaction), so each is set in turn
     // and the description asked for again.

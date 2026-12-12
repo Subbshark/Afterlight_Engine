@@ -449,6 +449,8 @@ struct AnimationGraphNode final {
     /// External: the plugin's node type (for example "posedrive.pose_search") and its settings.
     std::string externalType;
     std::vector<AnimationExternalParameter> externalParameters;
+    /// Optional document-local object chosen for a scene-aware modifier. Saved as a remapped entity reference.
+    Entity externalSceneTarget = kInvalidEntity;
 
     [[nodiscard]] bool operator==(const AnimationGraphNode&) const = default;
 };
@@ -517,6 +519,7 @@ struct AnimationGraphNodeState final {
     std::string externalConfiguredType;
     std::string externalConfiguredName;
     std::vector<AnimationExternalParameter> externalConfiguredParameters;
+    Entity externalConfiguredSceneTarget = kInvalidEntity;
     std::uint64_t externalRegistryRevision = 0U;
     bool externalConfigured = false;
     bool externalCanCreate = false;
