@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "ae_plugin.hpp"
 #include "motionrig.h"
+#include "quick_setup_solver.h"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -607,6 +608,62 @@ uint32_t DescribeGrip(void *mode, const AeGraphNodeView *node, char *out, uint32
         return Copy(hand, out, capacity);
     }
 }
+void GuideKeys(AeGraphTargetGuide& out) {
+    Copy("target_x",out.offsetKeys[0],sizeof(out.offsetKeys[0]));
+    Copy("target_y",out.offsetKeys[1],sizeof(out.offsetKeys[1]));
+    Copy("target_z",out.offsetKeys[2],sizeof(out.offsetKeys[2]));
+}
+int32_t ArmGuide(void* mode,const AeGraphNodeView* node,AeGraphTargetGuide* out) {
+    try {
+        if (!out || !Text(node,"target_parameter","").empty()) return 0;
+        auto& g=*out; g={}; GuideKeys(g);
+        const bool anchored=mode!=nullptr;
+        const bool aiming=anchored && Number(node,"head_aim",0)>=.5F;
+        Copy(aiming ? "MotionRig Head Aim Target" : "MotionRig Hand Target",g.label,sizeof(g.label));
+        if (anchored) Copy(Text(node,"anchor","head").c_str(),g.frameBone,sizeof(g.frameBone));
+        Copy(Text(node,"upper","upperarm_l").c_str(),g.measureBones[0],sizeof(g.measureBones[0]));
+        Copy(Text(node,"hand","hand_l").c_str(),g.measureBones[1],sizeof(g.measureBones[1]));
+        Copy(Text(node,aiming ? "anchor" : "measure_head","head").c_str(),g.measureBones[2],sizeof(g.measureBones[2]));
+        g.offset[0]=Number(node,"target_x",.25F); g.offset[1]=Number(node,"target_y",-.25F);
+        g.offset[2]=Number(node,"target_z",.35F);
+        if (aiming) {
+            Copy("aim_distance",g.distanceKey,sizeof(g.distanceKey));
+            g.aimAxis[0]=Number(node,"aim_x",0); g.aimAxis[1]=Number(node,"aim_y",0);
+            g.aimAxis[2]=Number(node,"aim_z",1); g.aimDistance=Number(node,"aim_distance",.4F);
+        }
+        return 1;
+    } catch (...) { return 0; }
+}
+void ArmGuideLines(void* mode,const AeGraphNodeView* node,AeGraphGuideLines* out) {
+    if (!out) return;
+    const bool aiming=mode!=nullptr && Number(node,"head_aim",0)>=.5F;
+    out->count=4;
+    out->lines[0]={2,0,0,0,AE_GRAPH_GUIDE_DIM,0,0.F,""};
+    out->lines[1]={2,aiming ? AE_GRAPH_GUIDE_TARGET : 1U,2,1,AE_GRAPH_OVERLAY_INFO,
+                   AE_GRAPH_GUIDE_DASHED|AE_GRAPH_GUIDE_DOT_FROM,0.F,"Head to hand"};
+    out->lines[2]={0,1,0,1,AE_GRAPH_OVERLAY_GOOD,AE_GRAPH_GUIDE_DOT_FROM|AE_GRAPH_GUIDE_DOT_TO,0.F,"Arm reach"};
+    out->lines[3]={1,AE_GRAPH_GUIDE_TARGET,1,AE_GRAPH_GUIDE_TARGET,AE_GRAPH_OVERLAY_WARN,
+                   AE_GRAPH_GUIDE_DASHED,.005F,"Target gap"};
+}
+int32_t PreferPropMesh(void*,const AeGraphNodeView* node) {
+    return Number(node,"mesh_surface",0)>=.5F ? 1 : 0;
+}
+int32_t GripGuide(void*,const AeGraphNodeView* node,AeGraphTargetGuide* out) {
+    try {
+        if (!out || !Text(node,"target_parameter","").empty()) return 0;
+        auto& g=*out; g={}; GuideKeys(g);
+        Copy("Adaptive Grip Sphere",g.label,sizeof(g.label));
+        g.offset[0]=Number(node,"target_x",0); g.offset[1]=Number(node,"target_y",0);
+        g.offset[2]=Number(node,"target_z",0); g.sphereRadius=Number(node,"sphere_radius",.055F);
+        return g.sphereRadius>0 ? 1 : 0;
+    } catch (...) { return 0; }
+}
+void SetupArm(void* anchor, const AeGraphSetupRig* rig, uint32_t action, AeGraphSetupOutput* out) {
+    if (rig && out) QuickSetup(*rig,anchor ? QuickSetupKind::HandAnchor : QuickSetupKind::Arm,action,*out);
+}
+void SetupStance(void*, const AeGraphSetupRig* rig, uint32_t action, AeGraphSetupOutput* out) {
+    if (rig && out) QuickSetup(*rig,QuickSetupKind::Stance,action,*out);
+}
 int Initialize() {
     const auto *graph = ae::Plugin::Graph();
     if (!graph || graph->header.version < AE_GRAPH_POSE_MODIFIER_VERSION ||
@@ -618,6 +675,9 @@ int Initialize() {
         AeGraphNodeType type{};
         type.structSize = sizeof(type);
         type.typeName = i == 0 ? "motionrig.hand_anchor" : "motionrig.two_bone_arm_ik";
+        type.displayName = i == 0 ? "Hand Anchor" : "Two-Bone Arm IK";
+        type.category = "MotionRig";
+        type.editorIcon = i == 0 ? AE_GRAPH_ICON_HAND_ANCHOR : AE_GRAPH_ICON_TWO_BONE_IK;
         type.user = i == 0 ? &anchorMode : nullptr;
         type.validate = Validate;
         type.create = Create;
@@ -627,11 +687,17 @@ int Initialize() {
         type.explain = Explain;
         type.describe = Describe;
         type.modifyPose = Modify;
+        type.quickSetupActions = AE_GRAPH_SETUP_LEFT | AE_GRAPH_SETUP_RIGHT;
+        type.quickSetup = SetupArm;
+        type.targetGuide = ArmGuide;
+        type.targetGuideLines = ArmGuideLines;
         if (graph->registerNodeType(ae::Plugin::Host(), &type) != AE_OK)
             return 1;
     }
     AeGraphNodeType turn{};
     turn.structSize = sizeof(turn);
+    turn.category = "MotionRig";
+    turn.editorIcon = AE_GRAPH_ICON_TURN;
     turn.typeName = "motionrig.planted_turn";
     turn.validate = ValidateTurn;
     turn.create = CreateTurn;
@@ -641,10 +707,14 @@ int Initialize() {
     turn.explain = ExplainTurn;
     turn.describe = DescribeTurn;
     turn.modifyPose = ModifyTurn;
+    turn.quickSetupActions = AE_GRAPH_SETUP_STANCE;
+    turn.quickSetup = SetupStance;
     if (graph->registerNodeType(ae::Plugin::Host(), &turn) != AE_OK)
         return 1;
     AeGraphNodeType eye{};
     eye.structSize = sizeof(eye);
+    eye.category = "MotionRig";
+    eye.editorIcon = AE_GRAPH_ICON_EYE;
     eye.typeName = "motionrig.eye_focus";
     eye.validate = ValidateEye;
     eye.create = CreateEye;
@@ -658,6 +728,8 @@ int Initialize() {
         return 1;
     AeGraphNodeType grip{};
     grip.structSize = sizeof(grip);
+    grip.category = "MotionRig";
+    grip.editorIcon = AE_GRAPH_ICON_GRIP;
     grip.typeName = "motionrig.adaptive_grip";
     grip.validate = ValidateGrip;
     grip.create = CreateGrip;
@@ -667,12 +739,19 @@ int Initialize() {
     grip.explain = ExplainGrip;
     grip.describe = DescribeGrip;
     grip.modifyPose = ModifyGrip;
+    grip.targetGuide = GripGuide;
     if (graph->registerNodeType(ae::Plugin::Host(), &grip) != AE_OK)
         return 1;
     static int scenePropMode = 1;
     AeGraphNodeType prop = grip;
     prop.typeName = "motionrig.prop_grip";
     prop.user = &scenePropMode;
+    prop.flags = AE_GRAPH_NODE_WAIT_FOR_ROOT_WARP;
+    prop.targetGuide = nullptr;
+    prop.editorIcon = AE_GRAPH_ICON_COLLIDER;
+    prop.sceneTargetKind = AE_GRAPH_SCENE_TARGET_SURFACE;
+    prop.sceneTargetLabel = "Target Object";
+    prop.preferMeshSurface = PreferPropMesh;
     return graph->registerNodeType(ae::Plugin::Host(), &prop) == AE_OK ? 0 : 1;
 }
 void Shutdown() {}

@@ -268,6 +268,7 @@ namespace AE::Core {
 namespace {
 struct VaultGraphNodes {
     const Scene::AnimationGraphNode* node;
+    std::shared_ptr<const Scene::IAnimationExternalNodeType> type;
     const Scene::AnimationGraphNode* clip;
     const Scene::AnimationGraphNode* mantle{};
     std::string_view selectMantle{};
@@ -285,15 +286,15 @@ std::optional<VaultGraphNodes> FindLowVaultNodes(const Scene::AnimationGraphComp
     });
     if (out == tree.nodes.end() || out->inputs.size() != 1) return std::nullopt;
     const auto* vault = locate(out->inputs.front());
-    if (!vault || vault->kind != K::External || vault->externalType != "motionwarping.low_vault" ||
-        vault->inputs.size() != 1) return std::nullopt;
-    if (!Scene::AnimationExternalNodes().Find(vault->externalType)) return std::nullopt;
+    if (!vault || vault->kind != K::External || vault->inputs.size() != 1) return std::nullopt;
+    const auto type = Scene::AnimationExternalNodes().Find(vault->externalType);
+    if (!type || !type->CanPlanCharacterRoute()) return std::nullopt;
     const auto* input = locate(vault->inputs.front());
     const auto valid = [](const Scene::AnimationGraphNode* clip) {
         return clip && clip->kind == K::Clip && !clip->loop && clip->startSeconds == 0
             && clip->speed == 1 && clip->parameter.empty();
     };
-    if (valid(input)) return VaultGraphNodes{vault,input};
+    if (valid(input)) return VaultGraphNodes{vault,type,input};
     // Optional clip branch: True is mantle, False is vault. Choice is latched before playback.
     if (!input || input->kind != K::BlendByBool || input->inputs.size() != 2 ||
         input->fadeSeconds != 0.F || input->fadeBackSeconds != 0.F ||
@@ -304,7 +305,7 @@ std::optional<VaultGraphNodes> FindLowVaultNodes(const Scene::AnimationGraphComp
     const auto* mantle = locate(input->inputs[0]);
     const auto* clip = locate(input->inputs[1]);
     return valid(clip) && valid(mantle) && clip->clip != mantle->clip
-        ? std::optional{VaultGraphNodes{vault,clip,mantle,input->parameter}} : std::nullopt;
+        ? std::optional{VaultGraphNodes{vault,type,clip,mantle,input->parameter}} : std::nullopt;
 }
 
 bool IsStaticVaultSurface(Scene::IEntityManager& world, Scene::Entity surface) {
@@ -1292,11 +1293,8 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
             const auto vaultNodes = FindLowVaultNodes(tree);
             if (vaultNodes) {
                 auto& v = tree.lowVault;
-                const auto& parameters = vaultNodes->node->externalParameters;
-                const bool debugEnabled = m_transientSimulationSessionActive &&
-                    std::any_of(parameters.begin(),parameters.end(),[](const auto& p) {
-                        return p.name == "debug_gizmo" && p.value >= .5F;
-                    });
+                const auto policy=vaultNodes->type->RoutePolicy(*vaultNodes->node);
+                const bool debugEnabled = m_transientSimulationSessionActive && policy.debug;
                 auto* trace = debugEnabled ? &tree.traversalDebug : nullptr;
                 if (!trace && tree.traversalDebug.state != Scene::TraversalDebugState::None)
                     tree.traversalDebug = {};
@@ -1326,7 +1324,10 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
                         v = {};
                         v.pressed = true;
                         tree.nodeStates.clear();
-                        if (trace) *trace = {};
+                        if (trace) {
+                            *trace = {};
+                            trace->sourceType = vaultNodes->node->externalType;
+                        }
                         auto rejection = LowVault::Rejection::Invalid;
                         const auto& body = m_entityManager->GetComponent<Scene::CharacterControllerComponent>(actor);
                         if (body.grounded && body.motionMode == Scene::CharacterMotionMode::Grounded
@@ -1339,21 +1340,6 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
                                 && m_entityManager->HasComponent<Scene::ColliderComponent>(shape) && m_raycastSystem) {
                                 const auto& collider = m_entityManager->GetComponent<Scene::ColliderComponent>(shape);
                                 const auto forward = Math::RotateVector(pose->worldRotation,{0,0,-1});
-                                LowVault::Settings settings;
-                                const auto setting = [&](std::string_view key, float fallback) {
-                                    const auto& values = vaultNodes->node->externalParameters;
-                                    const auto it = std::find_if(values.begin(),values.end(),[&](const auto& x){ return x.name == key; });
-                                    return it != values.end() ? static_cast<float>(it->value) : fallback;
-                                };
-                                settings.reach = setting("reach",settings.reach);
-                                settings.minHeight = setting("min_height",settings.minHeight);
-                                settings.maxHeight = setting("max_height",settings.maxHeight);
-                                settings.maxDepth = setting("max_depth",settings.maxDepth);
-                                settings.landingGap = setting("landing_gap",settings.landingGap);
-                                settings.overhead = setting("clearance",settings.overhead);
-                                settings.duration = setting("duration",settings.duration);
-                                settings.mantleHeight = setting("mantle_height",settings.mantleHeight);
-                                settings.mantleDuration = setting("mantle_duration",settings.mantleDuration);
                                 const auto bounds = [&](Scene::Entity obstruction) -> std::optional<Math::Aabb> {
                                     if (!IsStaticVaultSurface(*m_entityManager,obstruction)) return std::nullopt;
                                     for (const auto& c : Physics::Detail::BuildColliderWorldAabbCache(*m_entityManager))
@@ -1382,18 +1368,26 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
                                 if ((collider.shapeType == Scene::ColliderShapeType::Capsule ||
                                      collider.shapeType == Scene::ColliderShapeType::Sphere)
                                     && Math::RotateVector(pose->worldRotation,{0,1,0}).y > .99999F) {
-                                    const bool rootMantle = setting("mantle_root_motion",0.F) >= .5F;
-                                    auto proposal = LowVault::Plan(world,world.GetHalfExtents(),forward,settings,bounds,
-                                                                   support,allowMantle,&rejection,trace,rootMantle);
-                                    const auto bone = [&](std::string_view key,std::string_view fallback = {}) -> std::string_view {
-                                        for (const auto& p : parameters)
-                                            if (p.name == key && p.kind == Scene::AnimationExternalValueKind::Text) return p.text;
-                                        return fallback;
-                                    };
+                                    const bool rootMantle = policy.authoredRoot;
+                                    const Scene::AnimationCharacterRouteRequest request{world.GetCenter(),
+                                        world.GetHalfExtents(),forward,allowMantle,
+                                        [&](Math::Vector3 p) { return !world.GetOverlapsAt(p).empty(); },
+                                        [&](Math::Vector3 p,Math::Vector3 step,float skin)->std::optional<Scene::AnimationCharacterRouteHit> {
+                                            const auto h=world.Sweep(p,step,skin);
+                                            return h ? std::optional{Scene::AnimationCharacterRouteHit{h->entity,h->position,h->normal,h->travel}}
+                                                     : std::nullopt;
+                                        },
+                                        [&](Scene::Entity e)->std::optional<std::array<Math::Vector3,2>> {
+                                            const auto b=bounds(e); return b ? std::optional{std::array{b->min,b->max}} : std::nullopt;
+                                        }, support};
+                                    const auto route=vaultNodes->type->PlanCharacterRoute(*vaultNodes->node,request);
+                                    const auto curve = route.mantle && rootMantle ? std::nullopt
+                                        : vaultNodes->type->RouteCurve(*vaultNodes->node);
+                                    auto proposal=LowVault::CheckProposal(world,request,route,curve,bounds,support,&rejection,trace,rootMantle);
                                     if (proposal && proposal->support == proposal->obstacle && rootMantle) {
                                         const auto fitRoot = [&] {
                                             const auto skel = currentWorld(skeletonEntity);
-                                            const auto name = bone("mantle_root_bone","Root");
+                                            const auto& name = policy.rootBone;
                                             std::uint32_t index{};
                                             if (!skel || !MantleContact::Uniform(skel->worldScale) ||
                                                 !Scene::TryFindSkeletonBoneIndex(skeleton,name,index) ||
@@ -1414,8 +1408,9 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
                                                     keys.push_back({static_cast<float>(sample.timeSeconds/length),
                                                                     worldOffset(sample.pose.position)});
                                             keys.push_back({1.F,worldOffset(Scene::SampleAnimationTrack(track->samples,length).position)});
-                                            if (!MantleRootRoute::Fit(*proposal,std::move(keys),forward,
-                                                                      setting("mantle_root_fit",1.5F))) return false;
+                                            proposal->mantleRoute = vaultNodes->type->FitRootRoute(*vaultNodes->node,
+                                                {keys,proposal->start,proposal->landing,forward});
+                                            if (proposal->mantleRoute.empty()) return false;
                                             proposal->mantleRootBone = index;
                                             proposal->mantleRootRest = skeleton.bones[index].localPosition;
                                             proposal->duration = static_cast<float>(length);
@@ -1435,20 +1430,21 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
                                         }
                                     }
                                     bool gripRefused = false;
-                                    if (proposal && proposal->support == proposal->obstacle && setting("grip_enabled",0.F) >= .5F) {
+                                    if (proposal && proposal->support == proposal->obstacle && policy.plantHands) {
                                         // Use the same clip sampler as the actual graph (including retargeting), without
                                         // running live nodes, dispatching events, writing the real skeleton or moving the body.
                                         const auto fitGrip = [&] {
                                             const auto skel = currentWorld(skeletonEntity);
                                             const auto surface = bounds(proposal->obstacle);
-                                            const auto window = MantleContact::ReadWindow(*mantle,setting("grip_blend",.08F));
-                                            const float inset = setting("grip_depth",.06F);
-                                            const float lift = setting("grip_lift",.04F);
-                                            const float adjust = setting("grip_adjust",.30F);
+                                            std::vector<Scene::AnimationContactMarker> markers;
+                                            if (mantle->events.size()>4096) return false;
+                                            markers.reserve(mantle->events.size());
+                                            for (const auto& event:mantle->events) markers.push_back({event.eventId,event.timeSeconds});
+                                            const auto window=vaultNodes->type->ContactWindow(*vaultNodes->node,mantle->durationSeconds,markers);
+                                            const float adjust=policy.maxAdjustment;
                                             if (!skel || !surface || !window || !mixer.animateRotation ||
                                                 !MantleContact::Uniform(skel->worldScale) ||
-                                                !(inset >= .01F && inset <= .30F && lift >= 0.F && lift <= .20F &&
-                                                  adjust >= .02F && adjust <= .70F)) return false;
+                                                !(adjust >= .02F && adjust <= .70F)) return false;
 
                                             auto& trial = *proposal;
                                             trial.gripStart = window->start;
@@ -1473,34 +1469,30 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
                                             const Scene::ObjectWorldFrame startFrame{skel->worldPosition,skel->worldRotation,skel->worldScale};
                                             auto plantFrame = startFrame;
                                             plantFrame.position += LowVault::At(trial,window->start)-trial.start;
-                                            const auto left = MantleContact::ResolveHand(sampled,bone("grip_left"));
-                                            const auto right = MantleContact::ResolveHand(sampled,bone("grip_right"));
+                                            const auto left = MantleContact::ResolveHand(sampled,policy.wrists[0]);
+                                            const auto right = MantleContact::ResolveHand(sampled,policy.wrists[1]);
                                             if (!left || !right) return false;
                                             for (auto a : {left->shoulder,left->elbow,left->wrist})
                                                 for (auto b : {right->shoulder,right->elbow,right->wrist})
                                                     if (a == b) return false;
                                             trial.gripHands = {*left,*right};
                                             const std::array omitted{shape};
-                                            const Math::Vector3 side{-forward.z,0,forward.x};
+                                            const auto raycast = [&](Math::Vector3 from,Math::Vector3 dir,float maxDistance)
+                                                    ->std::optional<Scene::AnimationSurfaceHit> {
+                                                const auto hit=m_raycastSystem->Raycast(*m_entityManager,
+                                                    Physics::RaycastQuery{{from,dir},maxDistance,collider.collisionMask,actor,omitted});
+                                                if (!hit || hit->entity!=trial.obstacle) return std::nullopt;
+                                                return Scene::AnimationSurfaceHit{hit->entity,hit->point,hit->normal};
+                                            };
                                             for (auto& hand : trial.gripHands) {
                                                 Scene::ObjectWorldFrame authored;
                                                 if (!Scene::TryResolveSkeletonBoneWorldFrame(sampled,hand.wrist,plantFrame,authored))
                                                     return false;
-                                                auto from = trial.start + side*Math::Dot(authored.position-trial.start,side);
-                                                constexpr float edgeProbe = .04F;
-                                                from.y = surface->max.y-edgeProbe;
-                                                const auto face = m_raycastSystem->Raycast(*m_entityManager,
-                                                    Physics::RaycastQuery{{from,forward},settings.reach+Math::Length(world.GetHalfExtents()),
-                                                                          collider.collisionMask,actor,omitted});
-                                                if (!face || face->entity != trial.obstacle ||
-                                                    Math::Dot(face->normal,forward) > -.85F) return false;
-                                                auto above = face->point+forward*inset;
-                                                above.y = surface->max.y+edgeProbe;
-                                                const auto top = m_raycastSystem->Raycast(*m_entityManager,
-                                                    Physics::RaycastQuery{{above,{0,-1,0}},2.F*edgeProbe,
-                                                                          collider.collisionMask,actor,omitted});
-                                                if (!top || top->entity != trial.obstacle || top->normal.y < .97F) return false;
-                                                hand.position = top->point + Math::Vector3{0,lift,0};
+                                                const auto contact = vaultNodes->type->SurfaceContact(*vaultNodes->node,
+                                                    {trial.obstacle,trial.start,forward,authored.position,surface->max.y,
+                                                     policy.reach+Math::Length(world.GetHalfExtents()),raycast});
+                                                if (!contact) return false;
+                                                hand.position = *contact;
                                                 hand.rotation = authored.rotation;
                                                 if (Math::LengthSquared(hand.position-authored.position) > adjust*adjust) return false;
                                             }

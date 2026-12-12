@@ -620,6 +620,10 @@ struct MantleRootKey final {
     Math::Vector3 center{};
     [[nodiscard]] bool operator==(const MantleRootKey&) const = default;
 };
+struct AnimationRouteCurve final {
+    float horizontalStart{}, horizontalEnd{}, riseEnd{}, descentStart{};
+    [[nodiscard]] bool operator==(const AnimationRouteCurve&) const = default;
+};
 struct AnimationLowVault final {
     Entity actor = kInvalidEntity;
     Entity obstacle = kInvalidEntity;
@@ -631,6 +635,7 @@ struct AnimationLowVault final {
     float gripStart{}, gripEnd{}, gripBlend{};
     std::array<MantleHand,2> gripHands{};
     std::vector<MantleRootKey> mantleRoute;
+    AnimationRouteCurve routeCurve;
     std::uint32_t mantleRootBone = kMaximumAnimationGraphNodes;
     Math::Vector3 mantleRootRest{};
     bool pressed{};
@@ -649,7 +654,7 @@ struct TraversalDebugTrace final {
     std::optional<Math::Vector3> obstacleCenter, landingCenter, blockedCenter;
     Math::Vector3 obstacleHalf{};
     std::vector<Math::Vector3> path;
-    std::string reason;
+    std::string reason, sourceType;
     [[nodiscard]] bool operator==(const TraversalDebugTrace&) const = default;
 };
 

@@ -143,8 +143,12 @@ std::vector<AnimationExternalField> ParseAnimationExternalFields(const std::stri
 
 std::string AnimationExternalDisplayName(const std::string_view typeName) {
     if (typeName == "posedrive.takedown_role") return "Legacy Interaction Role"; // Keep the serialized name.
-    if (typeName == "motionrig.two_bone_arm_ik") return "Two-Bone Arm IK";
-    if (typeName == "motionwarping.align") return "Motion Warping";
+    if (const auto registered = AnimationExternalNodes().Find(typeName);
+        registered && !registered->Presentation().displayName.empty())
+        return std::string{registered->Presentation().displayName};
+    return AnimationExternalFallbackName(typeName);
+}
+std::string AnimationExternalFallbackName(const std::string_view typeName) {
     const std::size_t dot = typeName.rfind('.');
     std::string name{dot == std::string_view::npos ? typeName : typeName.substr(dot + 1U)};
     if (name.empty()) {

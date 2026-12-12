@@ -2,25 +2,15 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <optional>
 #include "animation_graph_component.h"
+#include "animation_external_node.h"
 #include "character_world_query.h"
 #include "aabb.h"
 
 namespace AE::Core::LowVault {
-struct Settings {
-    float reach = .8F;
-    float minHeight = .30F;
-    float maxHeight = .85F;
-    float maxDepth = 1.10F;
-    float landingGap = .14F;
-    float overhead = .10F;
-    float duration = .9F;
-    float mantleHeight = 1.65F;
-    float mantleDuration = 1.3F;
-};
-
 [[nodiscard]] inline float Ease(float t) noexcept {
     t = std::clamp(t, 0.F, 1.F);
     return t*t*(3.F-2.F*t);
@@ -41,20 +31,13 @@ struct Settings {
     }
     // With an authored grip, the capsule stays grounded until both hands have planted.
     if (v.gripStart > 0) t = std::clamp((t-v.gripStart)/(1.F-v.gripStart),0.F,1.F);
-    auto p = v.start + (v.landing - v.start) * Ease((t-.30F)/.48F);
-    p.y = t < .32F ? v.start.y + (v.apexY-v.start.y)*Ease(t/.32F)
-        : t > .74F ? v.apexY + (v.landing.y-v.apexY)*Ease((t-.74F)/.26F) : v.apexY;
+    if (t <= 0.F) return v.start;
+    if (t >= 1.F) return v.landing;
+    const auto& c = v.routeCurve;
+    auto p = v.start + (v.landing - v.start) * Ease((t-c.horizontalStart)/(c.horizontalEnd-c.horizontalStart));
+    p.y = t < c.riseEnd ? v.start.y + (v.apexY-v.start.y)*Ease(t/c.riseEnd)
+        : t > c.descentStart ? v.apexY + (v.landing.y-v.apexY)*Ease((t-c.descentStart)/(1.F-c.descentStart)) : v.apexY;
     return p;
-}
-
-[[nodiscard]] inline bool Valid(const Settings& s) noexcept {
-    return s.reach >= .05F && s.reach <= 2.F && s.minHeight >= .10F &&
-        s.maxHeight >= s.minHeight && s.maxHeight <= 1.35F &&
-        s.maxDepth >= .08F && s.maxDepth <= 2.F && s.landingGap >= .05F &&
-        s.landingGap <= .65F && s.overhead >= .05F && s.overhead <= .40F &&
-        s.duration >= .40F && s.duration <= 3.F &&
-        s.mantleHeight >= s.maxHeight && s.mantleHeight <= 2.5F &&
-        s.mantleDuration >= .40F && s.mantleDuration <= 4.F;
 }
 
 inline constexpr float kSkin = .008F;
@@ -91,101 +74,103 @@ enum class Rejection { Invalid, NoObstacle, UnsupportedObstacle, OutsideReach, N
     return true;
 }
 
-// Use every authored root segment, or the legacy parametric path, for the same
-// conservative capsule checks. The live mover repeats clearance every step.
+// Sweep every fitted root key, or every procedural interval and its joins.
 [[nodiscard]] inline bool VerifyPath(const Scene::ICharacterWorldQuery& world,
                                     const Scene::AnimationLowVault& v,Scene::TraversalDebugTrace* debug) {
-    constexpr int legacySegments = 32;
-    const auto segments = v.mantleRoute.empty() ? legacySegments : static_cast<int>(v.mantleRoute.size())-1;
     if (debug) {
         debug->path.clear();
-        debug->path.reserve(segments+1);
         debug->path.push_back(v.start);
     }
-    for (int i=1; i<=segments; ++i) {
-        const auto a = v.mantleRoute.empty() ? At(v,static_cast<float>(i-1)/segments) : v.mantleRoute[i-1].center;
-        const auto b = v.mantleRoute.empty() ? At(v,static_cast<float>(i)/segments) : v.mantleRoute[i].center;
-        if (!Clear(world,a,b,debug ? &debug->blockedCenter : nullptr)) return false;
-        if (debug) debug->path.push_back(b);
+    auto previous = v.start;
+    const auto visit = [&](Math::Vector3 next) {
+        if (!Clear(world,previous,next,debug ? &debug->blockedCenter : nullptr)) return false;
+        if (debug) debug->path.push_back(next);
+        previous = next;
+        return true;
+    };
+    if (!v.mantleRoute.empty()) {
+        for (std::size_t i=1; i<v.mantleRoute.size(); ++i)
+            if (!visit(v.mantleRoute[i].center)) return false;
+    } else {
+        constexpr std::size_t intervals = 32;
+        std::array<float,intervals+4> phases{};
+        const auto& c = v.routeCurve;
+        for (std::size_t i=0;i<intervals;++i) phases[i]=float(i+1)/float(intervals);
+        phases[intervals]=c.horizontalStart;
+        phases[intervals+1]=c.horizontalEnd;
+        phases[intervals+2]=c.riseEnd;
+        phases[intervals+3]=c.descentStart;
+        std::ranges::sort(phases);
+        // Hand plant delays the procedural curve; keep every existing sample of the
+        // moving part with or without a contact window.
+        float prior=0;
+        for (const auto phase : phases) {
+            if (phase<=prior) continue;
+            if (!visit(At(v,v.gripStart+(1.F-v.gripStart)*phase))) return false;
+            prior=phase;
+        }
     }
     if (debug) debug->state = Scene::TraversalDebugState::Flying;
     return true;
 }
 
-// The physics backend supplies bounds for a static candidate and a footprint check. The same
-// full-size envelope is then swept during preflight and at every live character step.
-template<class Bounds, class SoundFootprint>
-[[nodiscard]] std::optional<Scene::AnimationLowVault> Plan(
-    const Scene::ICharacterWorldQuery& world, Math::Vector3 half, Math::Vector3 forward,
-    const Settings& settings, Bounds&& bounds, SoundFootprint&& soundFootprint,
-    bool allowMantle = false, Rejection* rejection = nullptr, Scene::TraversalDebugTrace* debug = nullptr,
+// Validate the plugin's proposal against the actual world before allowing a route.
+template<class Bounds, class Footprint>
+[[nodiscard]] std::optional<Scene::AnimationLowVault> CheckProposal(const Scene::ICharacterWorldQuery& world,
+    const Scene::AnimationCharacterRouteRequest& request, const Scene::AnimationCharacterRoute& plan,
+    const std::optional<Scene::AnimationRouteCurve>& curve,
+    Bounds&& bounds, Footprint&& footprint, Rejection* rejection = nullptr, Scene::TraversalDebugTrace* debug = nullptr,
     bool authoredMantle = false) {
     const auto fail = [&](Rejection why) -> std::optional<Scene::AnimationLowVault> {
         if (rejection) *rejection = why;
         if (debug) { debug->state = Scene::TraversalDebugState::Refused; debug->reason = Reason(why); }
         return std::nullopt;
     };
-    const auto start = world.GetCenter();
-    if (!Valid(settings) || !Math::IsFinite(start) || !Math::IsFinite(half) ||
-        !Math::IsFinite(forward) || half.x <= kSkin || half.y <= kSkin || half.z <= kSkin ||
-        std::abs(forward.y) > .001F ||
-        std::abs(Math::LengthSquared(forward)-1.F) > .001F ||
-        !world.GetOverlapsAt(start).empty()) return fail(Rejection::Invalid);
-    const auto probeOrigin = start + Math::Vector3{0,2*kSkin,0};
-    const auto first = world.Sweep(probeOrigin,forward*settings.reach,kSkin);
     if (debug) {
-        debug->start = start;
-        debug->reached = start;
-        debug->halfExtents = half;
-        debug->probed = true;
-        debug->probeEnd = first ? first->position : probeOrigin + forward*settings.reach;
+        debug->mantle=plan.mantle;
+        debug->start=debug->reached=request.start; debug->halfExtents=request.half;
+        debug->probed=plan.probeEnd.has_value();
+        if (plan.probeEnd) debug->probeEnd=*plan.probeEnd;
+        debug->obstacleCenter=plan.obstacleCenter; debug->obstacleHalf=plan.obstacleHalf;
+        debug->landingCenter=plan.landing; if (!debug->blockedCenter) debug->blockedCenter=plan.blocked;
     }
-    if (!first || Math::Dot(first->normal, forward) > -.55F) return fail(Rejection::NoObstacle);
-    const auto barrier = bounds(first->entity);
-    if (!barrier) return fail(Rejection::UnsupportedObstacle);
-    if (debug) { debug->obstacleCenter = barrier->GetCenter(); debug->obstacleHalf = barrier->GetExtents(); }
-    const float floor = start.y - half.y;
-    const float height = barrier->max.y - floor;
-    const auto extent = [&](Math::Vector3 h) {
-        return std::abs(forward.x)*h.x + std::abs(forward.z)*h.z;
-    };
-    const float span = 2*extent(barrier->GetExtents());
-    if (!std::isfinite(height) || height < settings.minHeight) return fail(Rejection::OutsideReach);
-    const bool mantle = height > settings.maxHeight || span > settings.maxDepth;
-    if (debug) debug->mantle = mantle;
-    if (mantle && (!allowMantle || height > settings.mantleHeight ||
-                    span < 2.F*extent(half)+settings.landingGap)) return fail(Rejection::OutsideReach);
-    const float middle = Math::Dot(barrier->GetCenter()-start,forward);
-    const float finish = mantle
-        ? middle - span*.5F + extent(half) + settings.landingGap*.5F
-        : middle + span*.5F + extent(half) + settings.landingGap;
-    if (!std::isfinite(finish) || finish <= .05F || finish > 5.F) return fail(Rejection::OutsideReach);
-    auto above = start + forward*finish;
-    above.y = barrier->max.y + half.y + settings.overhead;
-    const auto down = world.Sweep(above, {0, -(height+settings.overhead+kSupportTravel), 0}, kSkin);
-    if (!down || (down->entity == first->entity) != mantle || down->normal.y < .99F) {
-        if (debug) debug->blockedCenter = down ? down->position : above - Math::Vector3{0,height+settings.overhead+kSupportTravel,0};
-        return fail(Rejection::NoLanding);
+    using Result=Scene::AnimationCharacterRouteResult;
+    switch (plan.result) {
+        case Result::NoObstacle: return fail(Rejection::NoObstacle);
+        case Result::Unsupported: return fail(Rejection::UnsupportedObstacle);
+        case Result::OutsideReach: return fail(Rejection::OutsideReach);
+        case Result::NoLanding: return fail(Rejection::NoLanding);
+        case Result::Accepted: break;
+        default: return fail(Rejection::Invalid);
     }
-    auto landing = above;
-    landing.y -= down->travel;
-    landing.y += kSkin;
-    if (debug) debug->landingCenter = landing;
-    const float intended = mantle ? barrier->max.y + half.y : start.y;
-    if (std::abs((landing.y - 2*kSkin) - intended) > kSupportTravel ||
-        !soundFootprint(down->entity,landing,half)) {
-        if (debug && !debug->blockedCenter) debug->blockedCenter = landing;
+    if (!plan.landing || !Math::IsFinite(request.start) || !Math::IsFinite(*plan.landing) ||
+        !std::isfinite(plan.apexY) || !(plan.duration >= .40F && plan.duration <= 4.F) ||
+        Math::LengthSquared(*plan.landing-request.start)>36.F ||
+        !(plan.apexY>=std::max(request.start.y,plan.landing->y) && plan.apexY-request.start.y<=3.F) ||
+        plan.obstacle==Scene::kInvalidEntity || plan.support==Scene::kInvalidEntity ||
+        (plan.support==plan.obstacle)!=plan.mantle || (plan.mantle && !request.canMantle) ||
+        !bounds(plan.obstacle)) return fail(Rejection::Invalid);
+    const bool useAuthored = plan.mantle && authoredMantle;
+    constexpr float minSpan = .02F;
+    if (!useAuthored && (!curve ||
+        !(curve->horizontalStart >= 0.F && curve->horizontalEnd <= 1.F &&
+          curve->horizontalEnd >= curve->horizontalStart + minSpan &&
+          curve->riseEnd >= minSpan && curve->riseEnd <= curve->descentStart &&
+          curve->descentStart <= 1.F-minSpan))) return fail(Rejection::Invalid);
+    const auto support=world.Sweep(*plan.landing,{0,-3*kSkin,0},.001F);
+    if (!support || support->entity!=plan.support || support->normal.y<.99F ||
+        !footprint(plan.support,*plan.landing,request.half)) {
+        if (debug && !debug->blockedCenter) debug->blockedCenter=*plan.landing;
         return fail(Rejection::NoLanding);
     }
     Scene::AnimationLowVault v;
-    v.start = v.expected = start;
-    v.landing = landing;
-    v.apexY = above.y;
-    v.duration = mantle ? settings.mantleDuration : settings.duration;
-    v.obstacle = first->entity;
-    v.support = down->entity;
-    v.phase = Scene::LowVaultPhase::Flying;
-    if (!(mantle && authoredMantle) && !VerifyPath(world,v,debug)) return fail(Rejection::BlockedPath);
+    v.start=v.expected=request.start; v.landing=*plan.landing;
+    v.apexY=plan.apexY; v.duration=plan.duration; v.obstacle=plan.obstacle; v.support=plan.support;
+    v.phase=Scene::LowVaultPhase::Flying;
+    if (!useAuthored) {
+        v.routeCurve = *curve;
+        if (!VerifyPath(world,v,debug)) return fail(Rejection::BlockedPath);
+    }
     return v;
 }
 } // namespace AE::Core::LowVault

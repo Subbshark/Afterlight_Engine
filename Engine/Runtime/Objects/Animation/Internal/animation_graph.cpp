@@ -317,20 +317,16 @@ public:
             warp.valid = true;
             return result;
         }
-        const bool preferMesh = std::any_of(node.externalParameters.begin(), node.externalParameters.end(),
-            [](const AnimationExternalParameter& parameter) {
-                return parameter.name == "mesh_surface" && parameter.value >= 0.5F;
-            });
         const auto primitive = instance->IsPoseModifier() && node.externalSceneTarget != kInvalidEntity &&
             m_resolvePrimitive && *m_resolvePrimitive
-            ? (*m_resolvePrimitive)(node.externalSceneTarget, preferMesh) : std::nullopt;
+            ? (*m_resolvePrimitive)(node.externalSceneTarget,state.externalDefinition && state.externalDefinition->PrefersMeshSurface(node))
+            : std::nullopt;
         const AnimationExternalContext context{node, m_tree.parameters, deltaSeconds, state.externalClip,
                                                state.externalTimeSeconds, state.externalStarted, m_liveOwner, primitive};
         if (instance->IsPoseModifier()) {
             Result input = EvaluateInput(node, 0U, deltaSeconds, weight, phase);
-            // An authored downstream Prop Grip may not engage until the previous
-            // physics step actually reached the warp marker. Other pose nodes run.
-            if (node.externalType == "motionrig.prop_grip" && input.warp.nodeIndex < m_tree.nodeStates.size() &&
+            // An opted-in modifier waits for an observed arrival, not just clip completion.
+            if (instance->WaitsForRootWarp() && input.warp.nodeIndex < m_tree.nodeStates.size() &&
                 (!input.warp.valid || input.warp.before < input.warp.end ||
                  !m_tree.nodeStates[input.warp.nodeIndex].rootWarpAligned)) return input;
             if (input.pose && m_skeleton && input.pose->size() == m_skeleton->bones.size()) {

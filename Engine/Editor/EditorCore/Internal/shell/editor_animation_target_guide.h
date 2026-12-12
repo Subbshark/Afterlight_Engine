@@ -2,19 +2,22 @@
 #pragma once
 
 #include "vector3.h"
+#include "animation_external_node.h"
+
+#include <array>
 
 #include <cstdint>
 #include <optional>
+#include <string>
 
 namespace AE::Editor {
 
 /// Current posed bone positions; distinct from the draggable requested target.
-struct EditorMotionRigGuide final {
-    Math::Vector3 shoulder;
-    Math::Vector3 hand;
-    std::optional<Math::Vector3> head;
-    bool aiming = false;
-    std::optional<Math::Vector3> gripRadii; // A sphere in skeleton space, transformed by the preview scale.
+struct EditorAnimationTargetGuide final {
+    std::array<std::optional<Math::Vector3>,3> points;
+    std::vector<Scene::AnimationGuideLine> lines;
+    std::string label;
+    std::optional<Math::Vector3> sphereRadii; // A sphere in skeleton space, transformed by the preview scale.
 };
 
 struct EditorLookAtMarker final {

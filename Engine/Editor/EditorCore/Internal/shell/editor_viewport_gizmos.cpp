@@ -10,6 +10,7 @@
 #include "camera_component.h"
 #include "camera_3d.h"
 #include "animation_graph_component.h"
+#include "animation_external_node.h"
 #include "children_index.h"
 #include "transform_component.h"
 #include "world_transform_component.h"
@@ -111,58 +112,61 @@ EditorViewportGizmos* g_activeTouchController = nullptr;
     return editorCamera;
 }
 
-void DrawTraversalTrace(prism::Canvas& c, const prism::Rect& view, const prism::GizmoCamera& camera,
-                        const Scene::TraversalDebugTrace& t) {
-    constexpr prism::Color amber{255,193,74}, cyan{95,199,248}, green{98,239,163}, red{255,104,100};
-    const auto vec = [](Math::Vector3 p) { return prism::Vec3{p.x,p.y,p.z}; };
-    const auto line = [&](Math::Vector3 a, Math::Vector3 b, prism::Color ink, float thickness) {
-        prism::drawWorldLine(c,camera,vec(a),vec(b),ink,thickness);
-    };
-    const auto box = [&](Math::Vector3 p, Math::Vector3 h, prism::Color ink, const float thickness) {
-        for (unsigned i=0; i<8; ++i) {
-            const auto corner = [&](unsigned q) {
-                return p + Math::Vector3{q&1 ? h.x : -h.x,q&2 ? h.y : -h.y,q&4 ? h.z : -h.z};
-            };
-            for (const unsigned bit : {1U,2U,4U})
-                if (!(i&bit)) line(corner(i),corner(i|bit),ink,thickness);
-        }
-    };
-    using D = Scene::TraversalDebugState;
-    const bool failed = t.state == D::Refused || t.state == D::Interrupted;
-    if (t.obstacleCenter) box(*t.obstacleCenter,t.obstacleHalf,amber,2.0F);
-    if (t.probed) line(t.start,t.probeEnd,amber,1.8F);
-    for (std::size_t i=1; i<t.path.size(); ++i) line(t.path[i-1],t.path[i],cyan,2.6F);
-    // The clearance backend sweeps the capsule's conservative AABB. Show the actual envelope,
-    // not a tighter capsule drawing that might suggest clearance the solver does not grant.
-    if (t.probed && !t.path.empty()) box(t.reached,t.halfExtents,cyan,1.4F);
-    if (t.landingCenter && (!failed || !t.path.empty())) {
-        const auto floor = *t.landingCenter - Math::Vector3{0,t.halfExtents.y-.012F,0};
-        box(floor,{t.halfExtents.x,.011F,t.halfExtents.z},failed ? red : green,2.5F);
-        constexpr float arm = .11F;
-        line(floor-Math::Vector3{arm,0,0},floor+Math::Vector3{arm,0,0},failed ? red : green,2.4F);
-        line(floor-Math::Vector3{0,0,arm},floor+Math::Vector3{0,0,arm},failed ? red : green,2.4F);
-    }
-    if (t.blockedCenter) {
-        box(*t.blockedCenter,t.halfExtents,red,2.1F);
-        prism::Vec2 p{};
-        if (camera.project(vec(*t.blockedCenter),p)) {
-            c.line({p.x-7,p.y-7},{p.x+7,p.y+7},red,2.5F);
-            c.line({p.x+7,p.y-7},{p.x-7,p.y+7},red,2.5F);
-        }
-    }
-    const std::string_view headline = t.state == D::Refused ? "TRAVERSAL  /  REFUSED"
-        : t.state == D::Interrupted ? "TRAVERSAL  /  STOPPED"
-        : t.state == D::Landed ? (t.mantle ? "MANTLE  /  LANDED" : "VAULT  /  LANDED")
-        : (t.mantle ? "MANTLE  /  PATH CLEAR" : "VAULT  /  PATH CLEAR");
+void DrawRouteOverlay(prism::Canvas& c, const prism::Rect& view, const prism::GizmoCamera& camera,
+                      const Scene::AnimationRouteOverlay& overlay) {
     const auto& theme = prism::theme();
-    const std::string_view detail = !t.reason.empty() ? std::string_view(t.reason)
-        : "Yellow: obstacle   Blue: swept body   Green: landing";
-    const float width = std::min(view.w-20.0F,std::max(theme.small->width(headline),theme.small->width(detail))+28.0F);
-    if (width <= 30.0F) return;
-    const prism::Rect panel{view.x+10.0F,view.y+10.0F,width,44.0F};
-    c.fillRoundRect(panel,6.0F,prism::Color{13,19,27,231});
-    c.textIn(*theme.small,{panel.x+11,panel.y+3,width-22,18},headline,failed ? red : green,prism::HAlign::Left,false);
-    c.textIn(*theme.small,{panel.x+11,panel.y+22,width-22,18},detail,theme.textBright,prism::HAlign::Left,false);
+    const auto ink = [&](Scene::AnimationOverlayTone tone) {
+        using Tone=Scene::AnimationOverlayTone;
+        switch (tone) {
+            case Tone::Good: return theme.success;
+            case Tone::Warn: return theme.warning;
+            case Tone::Error: return theme.error;
+            default: return theme.info;
+        }
+    };
+    const auto vec=[](Math::Vector3 p) { return prism::Vec3{p.x,p.y,p.z}; };
+    for (const auto& cmd:overlay.commands) {
+        const auto color=ink(cmd.tone);
+        const auto line=[&](Math::Vector3 a,Math::Vector3 b) {
+            prism::drawWorldLine(c,camera,vec(a),vec(b),color,cmd.pixels);
+        };
+        using Kind=Scene::AnimationOverlayCommand::Kind;
+        if (cmd.kind==Kind::Line) line(cmd.a,cmd.b);
+        else if (cmd.kind==Kind::Box) {
+            const auto corner=[&](unsigned q) {
+                const auto h=cmd.b;
+                return cmd.a+Math::Vector3{q&1 ? h.x : -h.x,q&2 ? h.y : -h.y,q&4 ? h.z : -h.z};
+            };
+            for (unsigned i=0;i<8;++i) for (const unsigned bit:{1U,2U,4U})
+                if (!(i&bit)) line(corner(i),corner(i|bit));
+        } else if (cmd.kind==Kind::Cross) {
+            prism::Vec2 p{};
+            if (camera.project(vec(cmd.a),p)) {
+                const auto s=cmd.size;
+                c.line({p.x-s,p.y-s},{p.x+s,p.y+s},color,cmd.pixels);
+                c.line({p.x+s,p.y-s},{p.x-s,p.y+s},color,cmd.pixels);
+            }
+        }
+    }
+    if (overlay.title.text.empty()) return;
+    constexpr float itemGap=12.F;
+    float detailWidth=0.F;
+    for (const auto& label:overlay.labels) detailWidth+=theme.small->width(label.text)+itemGap;
+    const float width=std::min(view.w-20.F,std::max(theme.small->width(overlay.title.text),detailWidth-itemGap)+28.F);
+    if (width<=30.F) return;
+    const prism::Rect panel{view.x+10.F,view.y+10.F,width,44.F};
+    c.fillRoundRect(panel,6.F,theme.popup);
+    c.textIn(*theme.small,{panel.x+11,panel.y+3,width-22,18},overlay.title.text,
+             ink(overlay.title.tone),prism::HAlign::Left,false);
+    float left=panel.x+11;
+    const float right=panel.x+width-11;
+    for (const auto& label:overlay.labels) {
+        if (left>=right) break;
+        const float labelWidth=theme.small->width(label.text);
+        c.textIn(*theme.small,{left,panel.y+22,std::min(right-left,labelWidth+2.F),18},label.text,
+                 ink(label.tone),prism::HAlign::Left,false);
+        left+=labelWidth+itemGap;
+    }
 }
 
 /// The facing a navigation ball snaps to: the camera moves to that side and looks back across the
@@ -665,6 +669,9 @@ void EditorViewportGizmos::Sync() {
             }
             for (const auto& p : trace->path) mixPoint(p);
             mix(trace->reason.data(),trace->reason.size());
+            mix(trace->sourceType.data(),trace->sourceType.size());
+            const bool hasOverlaySource=Scene::AnimationExternalNodes().Find(trace->sourceType)!=nullptr;
+            mix(&hasOverlaySource,sizeof(hasOverlaySource));
             if (const auto camera = TraversalCamera(em,m_camera,view,m_gameWorkspace)) {
                 mix(&camera->eye,sizeof(camera->eye));
                 mix(&camera->fwd,sizeof(camera->fwd));
@@ -680,18 +687,23 @@ void EditorViewportGizmos::Sync() {
     const bool rigGuide = m_rigGuide.has_value();
     mix(&rigGuide, sizeof(rigGuide));
     if (m_rigGuide) {
-        mixPoint(m_rigGuide->shoulder);
-        mixPoint(m_rigGuide->hand);
-        mix(&m_rigGuide->aiming, sizeof(m_rigGuide->aiming));
-        const bool grip = m_rigGuide->gripRadii.has_value();
+        for (const auto& p:m_rigGuide->points) {
+            const bool present=p.has_value();
+            mix(&present,sizeof(present));
+            if (p) mixPoint(*p);
+        }
+        for (const auto& line:m_rigGuide->lines) {
+            mix(&line.from,sizeof(line.from)); mix(&line.to,sizeof(line.to));
+            mix(&line.measureFrom,sizeof(line.measureFrom)); mix(&line.measureTo,sizeof(line.measureTo));
+            mix(&line.tone,sizeof(line.tone)); mix(&line.minimumLength,sizeof(line.minimumLength));
+            mix(&line.dashed,sizeof(line.dashed)); mix(&line.dotFrom,sizeof(line.dotFrom)); mix(&line.dotTo,sizeof(line.dotTo));
+            mix(line.label.data(),line.label.size());
+        }
+        mix(m_rigGuide->label.data(),m_rigGuide->label.size());
+        const bool grip = m_rigGuide->sphereRadii.has_value();
         mix(&grip, sizeof(grip));
         if (grip) {
-            mixPoint(*m_rigGuide->gripRadii);
-        }
-        const bool head = m_rigGuide->head.has_value();
-        mix(&head, sizeof(head));
-        if (head) {
-            mixPoint(*m_rigGuide->head);
+            mixPoint(*m_rigGuide->sphereRadii);
         }
     }
     const auto markerCount = m_lookAtMarkers.size();
@@ -1151,11 +1163,11 @@ void EditorViewportGizmos::DrawRigGuide(prism::Canvas& c) const {
         c.line(a, b, t.window, 4.0F);
         c.line(a, b, ink, 2.0F);
     };
-    if (guide.gripRadii) {
+    if (guide.sphereRadii) {
         // Three orthogonal rings give the collider depth without blocking the hand view.
         constexpr int segments = 48;
         constexpr float turn = 6.28318530718F;
-        const auto& r = *guide.gripRadii;
+        const auto& r = *guide.sphereRadii;
         for (int axis = 0; axis < 3; ++axis) {
             prism::Vec2 last{};
             bool hadLast = false;
@@ -1177,6 +1189,7 @@ void EditorViewportGizmos::DrawRigGuide(prism::Canvas& c) const {
         }
         return;
     }
+    if (guide.lines.empty()) return;
     const auto dashed = [&](const prism::Vec2 a, const prism::Vec2 b, const prism::Color ink) {
         const float len = std::hypot(b.x - a.x, b.y - a.y);
         if (!std::isfinite(len) || len < 1.0F) {
@@ -1203,43 +1216,35 @@ void EditorViewportGizmos::DrawRigGuide(prism::Canvas& c) const {
         c.fillRoundRect(tag, 3.0F, t.popup);
         c.textIn(*t.small, tag, text, t.text, prism::HAlign::Center, false);
     };
-    const prism::Color reach = t.success;
-    const prism::Color ruler = t.info;
-    const prism::Color gap = t.warning;
-    prism::Vec2 shoulder, hand, head, target;
-    const bool onShoulder = project(guide.shoulder, shoulder);
-    const bool onHand = project(guide.hand, hand);
-    const bool onHead = guide.head && project(*guide.head, head);
-    const float miss = Math::Length(*m_rigTarget - guide.hand);
-    const bool onTarget = project(*m_rigTarget, target);
-    const bool onGap = onHand && onTarget && miss >= 0.005F;
-    if (onHead && onShoulder) {
-        solid(head, shoulder, t.textDim);
-    }
-    if (onHead && guide.aiming && onTarget) {
-        dashed(head, target, ruler);
-    } else if (onHead && onHand) {
-        dashed(head, hand, ruler);
-    }
-    if (onShoulder && onHand) {
-        solid(shoulder, hand, reach);
-        c.fillCircle(shoulder, 3.5F, reach);
-        c.fillCircle(hand, 3.5F, reach);
-    }
-    if (onGap) {
-        dashed(hand, target, gap);
-    }
-    if (onHead) {
-        c.fillCircle(head, 3.5F, ruler);
-    }
-    if (onHead && onHand) {
-        label(12.0F, "Head to hand", Math::Length(*guide.head - guide.hand));
-    }
-    if (onShoulder && onHand) {
-        label(onHead ? 34.0F : 12.0F, "Arm reach", Math::Length(guide.shoulder - guide.hand));
-    }
-    if (onGap) {
-        label(onHead ? 56.0F : 34.0F, "Target gap", miss);
+    const auto point=[&](std::uint32_t index)->std::optional<Math::Vector3> {
+        return index<guide.points.size() ? guide.points[index] : m_rigTarget;
+    };
+    const auto ink=[&](Scene::AnimationOverlayTone tone) {
+        using Tone=Scene::AnimationOverlayTone;
+        switch (tone) {
+            case Tone::Dim: return t.textDim;
+            case Tone::Good: return t.success;
+            case Tone::Warn: return t.warning;
+            case Tone::Error: return t.error;
+            default: return t.info;
+        }
+    };
+    float row=12.F;
+    for (const auto& line:guide.lines) {
+        const auto a=point(line.from), b=point(line.to);
+        if (!a || !b || Math::LengthSquared(*b-*a)<line.minimumLength*line.minimumLength) continue;
+        prism::Vec2 from, to;
+        const auto color=ink(line.tone);
+        const bool aVisible=project(*a,from), bVisible=project(*b,to);
+        if (line.dotFrom && aVisible) c.fillCircle(from,3.5F,color);
+        if (line.dotTo && bVisible) c.fillCircle(to,3.5F,color);
+        if (!aVisible || !bVisible) continue;
+        if (line.dashed) dashed(from,to,color); else solid(from,to,color);
+        const auto m=point(line.measureFrom), n=point(line.measureTo);
+        if (!line.label.empty() && m && n) {
+            label(row,line.label.c_str(),Math::Length(*n-*m));
+            row+=22.F;
+        }
     }
 }
 
@@ -1348,8 +1353,10 @@ void EditorViewportGizmos::paint(prism::Canvas& c) {
     if (m_editor.m_services && m_editor.GetPlayModeState() != EditorPlayModeState::Edit) {
         auto& em = m_editor.m_services->GetEntityManager();
         if (const auto* trace = FindTraversalTrace(em)) {
-            if (const auto camera = TraversalCamera(em,m_camera,r,m_gameWorkspace))
-                DrawTraversalTrace(c,r,*camera,*trace);
+            const auto source=Scene::AnimationExternalNodes().Find(trace->sourceType);
+            if (source)
+                if (const auto camera=TraversalCamera(em,m_camera,r,m_gameWorkspace))
+                    DrawRouteOverlay(c,r,*camera,source->RouteOverlay(*trace));
         }
     }
     DrawLookAtMarkers(c);
@@ -1366,8 +1373,7 @@ void EditorViewportGizmos::paint(prism::Canvas& c) {
                 const bool lookAt = std::ranges::any_of(m_lookAtMarkers,
                     [](const EditorLookAtMarker& marker) { return marker.fixed && marker.selected; });
                 const std::string_view name = lookAt ? "Look At Target"
-                    : m_rigGuide && m_rigGuide->gripRadii ? "Adaptive Grip Sphere"
-                    : (m_rigGuide && m_rigGuide->aiming ? "MotionRig Head Aim Target" : "MotionRig Hand Target");
+                    : m_rigGuide && !m_rigGuide->label.empty() ? std::string_view{m_rigGuide->label} : "Animation Target";
                 const prism::Rect tag{p.x + 12.0F, p.y + 15.0F, t.small->width(name) + 12.0F, 18.0F};
                 c.fillRoundRect(tag, 3.0F, t.panel);
                 c.textIn(*t.small, tag, name, t.textBright, prism::HAlign::Center, false);

@@ -32,14 +32,37 @@ never writes the character's position to reach a marker. Each next step reads
 the controller's achieved position; encountering a blocked route, moving the
 marker, or exceeding correction limits prevents alignment. It does not try to
 replan around an obstacle. Author gameplay events one physics tick *after* the
-alignment time: the host withholds the warp branch's events and downstream
-Prop Grip until a physics step verifies arrival. Nodes on ordinary animation
-graphs are unchanged.
+alignment time: the host withholds the warp branch's events and any downstream
+pose modifier that opts to wait for observed arrival. Prop Grip opts in; other
+pose modifiers run normally. A graph without a root warp is unchanged.
 
 The v1 scope is a fixed, upright floor target, a grounded non-predicted
 Character3D and an upright rig with positive uniform scale. No moving target
 tracking, vertical warps, navigation, blending competing warp nodes, or foot
 planting. Keep post-arrival root translation stationary during the interaction hold. This feature is independent of PoseDrive and MotionRig.
+
+## Host boundary
+
+The shared library loading in the Editor and in a game is intentional. The
+Editor Play session hosts the same runtime; that does not mean the plugin
+links to EditorCore. Like PoseDrive, the library registers through the SDK.
+The two graph types supply their editor labels, category, icons and optional
+Outliner target picker through their descriptors. The graph host has no
+MotionRig-specific arrival rule.
+
+Adaptive Traversal supplies obstacle/landing selection, in-place timing, authored
+root fitting, hand contact targets and timing, and debug presentation through the
+graph SDK. The host validates landing and hand reach, sweeps the route and owns
+controller movement; no teleport API is used. Fixed-step playback, clip and
+skeleton sampling, two-joint pose application, and the generic viewport projection
+remain host responsibilities. The level debug overlay is optional and does not
+participate in runtime movement.
+
+Before calling that migration complete, verify the host has no feature IDs or
+private plugin includes, disabling/unloading the plugin leaves no registered
+node or active movement, and a host with no Editor services still runs a
+collision-checked vault and mantle. Compare blocked travel, planted hands and
+the final contact against the prior recorded Editor behavior.
 
 ## Tests
 
@@ -61,8 +84,10 @@ This separate graph node measures a barrier from its **solid collider**. It does
 not pick objects in the Outliner or search the render mesh's triangles. The same
 vault clip is re-timed along a route ending farther back for a deeper obstacle.
 A higher/deeper obstacle can select a separate mantle clip and land on its top
-instead. Travel, height, duration, and buffer settings are in meters/seconds.
-These limits represent the authored character's reach, not a prop whitelist.
+instead. Distances are in meters and durations in seconds. The in-place
+curve's Forward Start, Forward End, Rise End and Descent Start are normalized
+phases (0–1). The host refuses invalid or obstructed curves. These limits
+represent the authored character's reach, not a prop whitelist.
 
 1. On a locally possessed Character3D with an upright capsule and built-in ground
    movement, attach a dedicated Animation Graph running on **Physics Step**.
@@ -93,9 +118,9 @@ placement and locomotion transitions are distinct authoring work.
 Enable **Debug gizmo** on the **Adaptive Traversal** node, enter Play, and make
 an Interact attempt. The level viewport keeps the latest result until the next
 attempt or until you stop Play. The Game view supports normal perspective and
-orthographic cameras. Yellow is the detected collider's tested bounds and
-forward probe, blue is the checked route and conservative body envelope, and
-green is the destination footprint. A red envelope/X marks the last reported
+orthographic cameras. The themed legend identifies the detected collider and
+forward probe, checked route and conservative body envelope, and destination
+footprint. An error-colored envelope/X marks the last reported
 blocked position when the physics query can locate one. The on-screen reason
 distinguishes a refusal before takeoff from an interruption during movement.
 

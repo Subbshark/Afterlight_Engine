@@ -9,7 +9,7 @@ pose modifiers.
 1. Build the editor normally with AEBT. MotionRig's library and descriptor are shipped
    with the other plugins. Enable MotionRig for the project; it is disabled by default.
 2. Open an animation graph with a preview skeleton. Add **Hand Anchor**
-   (registered name `motionrig.hand_anchor`) or **Two Bone Arm Ik** (`motionrig.two_bone_arm_ik`).
+   (registered name `motionrig.hand_anchor`) or **Two-Bone Arm IK** (`motionrig.two_bone_arm_ik`).
 3. Connect an animated pose to the node's input, then its output to the graph output.
 4. Choose the upper arm, its direct child forearm, and the forearm's direct child hand
    in the bone pickers. Twist bones between these joints are not supported in this milestone.
@@ -33,6 +33,15 @@ The graph editor shows solver diagnostics. Missing plugins and failed instance c
 pass a modifier's input through. Bone selections use exact, case-sensitive names.
 
 ## Runtime contract
+
+Node presentation (name, category, semantic icon and applicable Outliner
+target control) is SDK metadata owned by the plugin. Prop Grip declares that
+it waits for any upstream root warp to arrive; the host does not special-case
+a MotionRig type. The plugin describes its Quick Setup actions and its
+editable rig guides, including measurement endpoints and labels. The editor
+provides a read-only rest-skeleton snapshot, standard humanoid role matching,
+pose transforms, generic projection and undo. A game can load the same library
+without supplying Editor services.
 
 - `Runtime/Expose`: public settings and solver entry point.
 - `Runtime/Internal`: analytic two-bone solve and transform calculations.

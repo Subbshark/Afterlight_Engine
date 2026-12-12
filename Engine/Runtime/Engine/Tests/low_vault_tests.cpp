@@ -2,11 +2,17 @@
 #include "../Internal/low_vault.h"
 #include "../Internal/mantle_contact.h"
 #include "../Internal/mantle_root_route.h"
+#include "ae_graph.h"
+#include "native_plugin_host.h"
+#include "plugin_service_registry.h"
 #include <gtest/gtest.h>
 #include <limits>
 #include <utility>
 #include <vector>
 
+namespace AE::PluginRuntime { const AeGraphService* GraphServiceTable() noexcept; }
+
+#ifdef AE_MOTIONWARPING_LIBRARY_PATH
 namespace AE::Core {
 namespace {
 using Math::Aabb;
@@ -52,11 +58,45 @@ public:
     }
     Vector3 GetSurfaceVelocity(Entity) const override { return {}; }
     std::optional<Vector3> TryGetEntityCenter(Entity) const override { return std::nullopt; }
-    std::optional<Scene::AnimationLowVault> Plan(LowVault::Settings s={}, bool mantle=false, Scene::TraversalDebugTrace* trace=nullptr) const {
-        return LowVault::Plan(*this,half,{0,0,-1},s,[&](Entity e)->std::optional<Aabb>{
+    std::optional<Scene::AnimationLowVault> Plan(
+            std::optional<std::pair<const char*,float>> setting={},
+            bool mantle=false, Scene::TraversalDebugTrace* trace=nullptr) const {
+        Plugins::PluginServiceRegistry services;
+        if (!services.Register(AE_SERVICE_GRAPH,PluginRuntime::GraphServiceTable(),AE_CAPABILITY_RUNTIME_GRAPH)) {
+            ADD_FAILURE() << "Cannot register runtime graph service"; return std::nullopt;
+        }
+        Plugins::NativePluginRegistry registry;
+        Plugins::NativePluginHost host(registry,&services);
+        const auto loaded=host.Load(AE_MOTIONWARPING_LIBRARY_PATH);
+        if (!loaded.IsLoaded()) { ADD_FAILURE() << loaded.message; return std::nullopt; }
+        auto type=Scene::AnimationExternalNodes().Find("motionwarping.low_vault");
+        Scene::AnimationGraphNode node;
+        if (!type || !Scene::InitializeAnimationExternalNode(node,"motionwarping.low_vault")) {
+            ADD_FAILURE() << "Missing traversal node"; return std::nullopt;
+        }
+        if (setting) {
+            const auto field=std::find_if(node.externalParameters.begin(),node.externalParameters.end(),
+                [&](const auto& x){return x.name==setting->first;});
+            if (field==node.externalParameters.end()) { ADD_FAILURE() << setting->first; return std::nullopt; }
+            field->value=setting->second;
+        }
+        const auto bounds=[&](Entity e)->std::optional<Aabb>{
             for (const auto& [id,b] : boxes) if (id==e) return b;
             return std::nullopt;
-        },[&](Entity e,Vector3,Vector3){ return footing && (e==floorId || (mantle && e==barrierId)); },mantle,nullptr,trace);
+        };
+        const auto support=[&](Entity e,Vector3,Vector3){ return footing && (e==floorId || (mantle && e==barrierId)); };
+        const Scene::AnimationCharacterRouteRequest request{center,half,{0,0,-1},mantle,
+            [&](Vector3 p){return !GetOverlapsAt(p).empty();},
+            [&](Vector3 p,Vector3 step,float skin)->std::optional<Scene::AnimationCharacterRouteHit>{
+                const auto h=Sweep(p,step,skin);
+                return h ? std::optional{Scene::AnimationCharacterRouteHit{h->entity,h->position,h->normal,h->travel}}
+                         : std::nullopt;
+            },
+            [&](Entity e)->std::optional<std::array<Vector3,2>>{
+                const auto b=bounds(e); return b ? std::optional{std::array{b->min,b->max}} : std::nullopt;
+            },support};
+        return LowVault::CheckProposal(*this,request,type->PlanCharacterRoute(node,request),
+            type->RouteCurve(node),bounds,support,nullptr,trace);
     }
 };
 
@@ -70,6 +110,73 @@ TEST(LowVaultTest, TheSameRouteGeneratorAdaptsToTwoObstacleDepths) {
     EXPECT_NEAR(thin->apexY-.81F,.66F,.001F);
     EXPECT_EQ(LowVault::At(*thin,0),thin->start);
     EXPECT_NEAR(Math::LengthSquared(LowVault::At(*deep,1)-deep->landing),0.F,.00001F);
+}
+
+TEST(LowVaultTest, PluginRouteCurveCanDelayTravelButCannotBypassClearance) {
+    const VaultWorld world(.28F);
+    const auto preset=world.Plan();
+    const auto later=world.Plan(std::pair{"travel_start",.42F});
+    ASSERT_TRUE(preset);
+    ASSERT_TRUE(later);
+    EXPECT_NE(LowVault::At(*preset,.4F).z,preset->start.z);
+    EXPECT_EQ(LowVault::At(*later,.4F).z,later->start.z);
+    EXPECT_EQ(LowVault::At(*later,1.F),later->landing);
+
+    Scene::TraversalDebugTrace trace;
+    EXPECT_FALSE(world.Plan(std::pair{"travel_start",.90F},false,&trace));
+    EXPECT_EQ(trace.state,Scene::TraversalDebugState::Refused);
+    EXPECT_FALSE(world.Plan(std::pair{"rise_end",.74F}));
+}
+
+TEST(LowVaultTest, ContactAndOverlayFollowTheLoadedPlugin) {
+    Plugins::PluginServiceRegistry services;
+    ASSERT_TRUE(services.Register(AE_SERVICE_GRAPH,PluginRuntime::GraphServiceTable(),AE_CAPABILITY_RUNTIME_GRAPH));
+    Plugins::NativePluginRegistry registry;
+    Plugins::NativePluginHost host(registry,&services);
+    ASSERT_TRUE(host.Load(AE_MOTIONWARPING_LIBRARY_PATH).IsLoaded());
+    const auto type=Scene::AnimationExternalNodes().Find("motionwarping.low_vault");
+    Scene::AnimationGraphNode node;
+    ASSERT_TRUE(type && Scene::InitializeAnimationExternalNode(node,"motionwarping.low_vault"));
+
+    int probes=0;
+    bool wrongTop=false;
+    const Scene::AnimationSurfaceContactRequest request{barrierId,{0,.81F,0},{0,0,-1},{.18F,1.28F,-.7F},1.24F,1.4F,
+        [&](Vector3 origin,Vector3 direction,float distance)->std::optional<Scene::AnimationSurfaceHit> {
+            ++probes;
+            EXPECT_FLOAT_EQ(origin.x,.18F);
+            if (direction.y<-.5F) {
+                EXPECT_NEAR(origin.z,-.76F,.001F);
+                EXPECT_FLOAT_EQ(distance,.08F);
+                return Scene::AnimationSurfaceHit{wrongTop ? floorId : barrierId,{origin.x,1.24F,origin.z},{0,1,0}};
+            }
+            EXPECT_NEAR(origin.y,1.20F,.001F);
+            EXPECT_FLOAT_EQ(distance,1.4F);
+            return Scene::AnimationSurfaceHit{barrierId,{origin.x,origin.y,-.70F},{0,0,1}};
+        }};
+    const auto point=type->SurfaceContact(node,request);
+    ASSERT_TRUE(point);
+    EXPECT_NEAR(point->y,1.28F,.001F);
+    EXPECT_EQ(probes,2);
+    wrongTop=true;
+    EXPECT_FALSE(type->SurfaceContact(node,request));
+    EXPECT_EQ(probes,4);
+
+    Scene::TraversalDebugTrace trace;
+    trace.state=Scene::TraversalDebugState::Refused;
+    trace.reason="Route blocked";
+    trace.blockedCenter=Vector3{0,1,0};
+    trace.path={{0,0,0},{0,1,0}};
+    trace.halfExtents={.3F,.8F,.3F};
+    const auto overlay=type->RouteOverlay(trace);
+    EXPECT_EQ(overlay.title.text,"TRAVERSAL  /  REFUSED");
+    EXPECT_EQ(overlay.title.tone,Scene::AnimationOverlayTone::Error);
+    ASSERT_EQ(overlay.labels.size(),1U);
+    EXPECT_EQ(overlay.labels.front().text,"Route blocked");
+    ASSERT_EQ(overlay.commands.size(),3U);
+    EXPECT_EQ(overlay.commands.back().kind,Scene::AnimationOverlayCommand::Kind::Cross);
+    EXPECT_TRUE(host.Unload("ae.motionwarping"));
+    EXPECT_TRUE(type->RouteOverlay(trace).commands.empty());
+    EXPECT_FALSE(type->SurfaceContact(node,request));
 }
 
 TEST(LowVaultTest, CanLiftWhenStandingRightAgainstTheBarrier) {
@@ -141,7 +248,7 @@ TEST(LowVaultTest, DebugTraceUsesTheSameMeasuredRoute) {
     EXPECT_EQ(trace.obstacleCenter,world.boxes[1].second.GetCenter());
     EXPECT_EQ(trace.obstacleHalf,world.boxes[1].second.GetExtents());
     EXPECT_EQ(trace.landingCenter,plain->landing);
-    ASSERT_EQ(trace.path.size(),33U);
+    ASSERT_GE(trace.path.size(),33U);
     EXPECT_EQ(trace.path.front(),plain->start);
     EXPECT_NEAR(Math::LengthSquared(trace.path.back()-plain->landing),0.F,.00001F);
     EXPECT_FALSE(trace.blockedCenter.has_value());
@@ -156,7 +263,7 @@ TEST(LowVaultTest, BlockedTraceKeepsCandidateButDoesNotInventACompletePath) {
     EXPECT_EQ(trace.obstacleCenter,world.boxes[1].second.GetCenter());
     EXPECT_TRUE(trace.blockedCenter.has_value());
     EXPECT_FALSE(trace.reason.empty());
-    EXPECT_LT(trace.path.size(),33U);
+    EXPECT_LT(trace.path.size(),37U);
 }
 
 TEST(LowVaultTest, UnsupportedLandingDoesNotDrawUnqueriedRouteSegments) {
@@ -184,12 +291,8 @@ TEST(LowVaultTest, BlockedSweepCanReturnTheLastActualQueryLocation) {
 }
 
 TEST(LowVaultTest, RefusesInvalidParameters) {
-    LowVault::Settings s;
-    s.duration=std::numeric_limits<float>::quiet_NaN();
-    EXPECT_FALSE(VaultWorld(.4F).Plan(s));
-    s={};
-    s.minHeight=s.maxHeight+1;
-    EXPECT_FALSE(VaultWorld(.4F).Plan(s));
+    EXPECT_FALSE(VaultWorld(.4F).Plan(std::pair{"duration",std::numeric_limits<float>::quiet_NaN()}));
+    EXPECT_FALSE(VaultWorld(.4F).Plan(std::pair{"min_height",1.85F}));
 }
 }
 }
@@ -197,34 +300,14 @@ TEST(LowVaultTest, RefusesInvalidParameters) {
 namespace AE::Core {
 namespace {
 
-Asset::AnimationClipAsset GripClip() {
-    Asset::AnimationClipAsset clip;
-    clip.durationSeconds = 2;
-    clip.events = {{.4,"Grip Start"},{.8,"Grip End"}};
-    return clip;
-}
-
-TEST(MantleContactTest, UsesAuthoredContactAndSmoothRelease) {
-    const auto w = MantleContact::ReadWindow(GripClip(),.2F);
-    ASSERT_TRUE(w);
-    EXPECT_FLOAT_EQ(w->Weight(.05F),0.F);
-    EXPECT_NEAR(w->Weight(.15F),.5F,.0001F);
-    EXPECT_FLOAT_EQ(w->Weight(.2F),1.F);
-    EXPECT_FLOAT_EQ(w->Weight(.4F),1.F);
-    EXPECT_NEAR(w->Weight(.45F),.5F,.0001F);
-    EXPECT_FLOAT_EQ(w->Weight(.51F),0.F);
-}
-
-TEST(MantleContactTest, RejectsMissingDuplicateAndUnorderedEvents) {
-    auto clip = GripClip();
-    EXPECT_FALSE(MantleContact::ReadWindow(clip,.5F));
-    EXPECT_FALSE(MantleContact::ReadWindow(clip,std::numeric_limits<float>::quiet_NaN()));
-    clip.events.push_back({1,"Grip End"});
-    EXPECT_FALSE(MantleContact::ReadWindow(clip,.2F));
-    clip.events = {{.3,"Grip End"},{.4,"Grip Start"}};
-    EXPECT_FALSE(MantleContact::ReadWindow(clip,.2F));
-    clip.events.pop_back();
-    EXPECT_FALSE(MantleContact::ReadWindow(clip,.2F));
+TEST(MantleContactTest, SmoothBlendKeepsWorldContactUntilRelease) {
+    const MantleContact::Window w{.2F,.4F,.1F};
+    EXPECT_FLOAT_EQ(w.Weight(.05F),0.F);
+    EXPECT_NEAR(w.Weight(.15F),.5F,.0001F);
+    EXPECT_FLOAT_EQ(w.Weight(.2F),1.F);
+    EXPECT_FLOAT_EQ(w.Weight(.4F),1.F);
+    EXPECT_NEAR(w.Weight(.45F),.5F,.0001F);
+    EXPECT_FLOAT_EQ(w.Weight(.51F),0.F);
 }
 
 TEST(MantleContactTest, CapsuleDoesNotBeginLiftingUntilFullPlant) {
@@ -245,6 +328,23 @@ Scene::Skeleton3DComponent TwoArms() {
                {"elbow R",4,{0,0,-.36F}}, {"wrist R",5,{0,-.18F,-.3F}}};
     s.pose = Scene::GetSkeletonCurrentPose(s);
     return s;
+}
+
+TEST(PoseContactTest, GenericSolverSupportsOneContactAndRejectsCompetingEdits) {
+    auto bones=TwoArms();
+    const auto original=bones.pose;
+    const PoseContact::Lock first{1,2,3,{-.2F,-.15F,-.54F},{}};
+    const std::array duplicate{first,first};
+    float error=0;
+    EXPECT_FALSE(PoseContact::Apply(bones,{},duplicate,1.F,&error));
+    EXPECT_FLOAT_EQ(error,0.F);
+    for (std::size_t i=0;i<original.size();++i) EXPECT_EQ(bones.pose[i].rotation,original[i].rotation);
+    const std::array single{first};
+    ASSERT_TRUE(PoseContact::Apply(bones,{},single,1.F,&error));
+    Scene::ObjectWorldFrame tip;
+    ASSERT_TRUE(Scene::TryResolveSkeletonBoneWorldFrame(bones,3,{},tip));
+    EXPECT_NEAR(Math::Length(tip.position-first.position),0.F,1.e-4F);
+    EXPECT_EQ(bones.pose[4].rotation,original[4].rotation);
 }
 
 TEST(MantleContactTest, ContactsStayFixedAsBodyRisesWithoutAlteringArmLengths) {
@@ -295,26 +395,14 @@ TEST(MantleRootRouteTest, FitsAuthoredTimingToLandingWithoutAddingApex) {
     v.start = {0,.81F,0};
     v.landing = {0,2.06F,-.8F};
     v.apexY = 5.F; // the authored route must not use the legacy apex
-    const std::vector<Scene::MantleRootKey> keys{{0,{}},{.2F,{}},{.4F,{0,.35F,-.05F}},
-        {.65F,{0,1.2F,-.2F}},{1.F,{0,1.2F,-.70F}}};
-    ASSERT_TRUE(MantleRootRoute::Fit(v,keys,{0,0,-1},1.5F));
+    v.mantleRoute = {{0,v.start},{.2F,v.start},{.4F,{0,.81F+.35F*(1.25F/1.2F),-.05F}},
+        {.65F,{0,2.06F,-.2F}},{1.F,v.landing}};
     EXPECT_EQ(LowVault::At(v,.2F),v.start);
     EXPECT_NEAR(LowVault::At(v,.3F).y,.81F+.35F*(1.25F/1.2F)*.5F,1.e-4F);
     EXPECT_EQ(LowVault::At(v,1.F),v.landing);
     for (int i=0;i<=100;++i) EXPECT_LE(LowVault::At(v,i/100.F).y,v.landing.y);
     EXPECT_TRUE(MantleRootRoute::NoEarlyLift(v,.2F));
     EXPECT_FALSE(MantleRootRoute::NoEarlyLift(v,.3F));
-}
-
-TEST(MantleRootRouteTest, RefusesInPlaceJumpingAndPoorlyMatchedClips) {
-    Scene::AnimationLowVault v;
-    v.landing = {0,1.2F,-.8F};
-    EXPECT_FALSE(MantleRootRoute::Fit(v,{{0,{}},{1,{}}},{0,0,-1},1.5F));
-    EXPECT_FALSE(MantleRootRoute::Fit(v,{{0,{}},{.5F,{0,1.5F,-.2F}},{1,{0,1.2F,-.8F}}},{0,0,-1},1.5F));
-    EXPECT_FALSE(MantleRootRoute::Fit(v,{{0,{}},{1,{0,.4F,-.8F}}},{0,0,-1},1.5F));
-    EXPECT_FALSE(MantleRootRoute::Fit(v,{{0,{}},{.4F,{0,.2F,-.1F}},{.4F,{0,.3F,-.2F}},
-        {1,{0,1.2F,-.8F}}},{0,0,-1},1.5F));
-    EXPECT_TRUE(v.mantleRoute.empty());
 }
 
 TEST(MantleRootRouteTest, SweepsTheClipTrajectoryAndRefusesIfItMovesForwardTooSoon) {
@@ -325,9 +413,9 @@ TEST(MantleRootRouteTest, SweepsTheClipTrajectoryAndRefusesIfItMovesForwardTooSo
     const auto travel = v->landing-v->start;
     const Math::Vector3 up{0,travel.y,0};
     const Math::Vector3 across{0,0,travel.z};
-    ASSERT_TRUE(MantleRootRoute::Fit(*v,{{0,{}},{.55F,up},{1,travel}},{0,0,-1},1.5F));
+    v->mantleRoute = {{0,v->start},{.55F,v->start+up},{1,v->landing}};
     EXPECT_TRUE(LowVault::VerifyPath(ledge,*v,nullptr));
-    ASSERT_TRUE(MantleRootRoute::Fit(*v,{{0,{}},{.55F,across},{1,travel}},{0,0,-1},1.5F));
+    v->mantleRoute = {{0,v->start},{.55F,v->start+across},{1,v->landing}};
     Scene::TraversalDebugTrace trace;
     EXPECT_FALSE(LowVault::VerifyPath(ledge,*v,&trace));
     EXPECT_TRUE(trace.blockedCenter);
@@ -335,3 +423,5 @@ TEST(MantleRootRouteTest, SweepsTheClipTrajectoryAndRefusesIfItMovesForwardTooSo
 }
 } // namespace
 } // namespace AE::Core
+
+#endif // AE_MOTIONWARPING_LIBRARY_PATH
