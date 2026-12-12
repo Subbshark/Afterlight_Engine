@@ -4,6 +4,8 @@
 
 #include "ae_asset_doctor.h"
 #include "ae_level_diff.h"
+#include "ae_outliner_search.h"
+#include "editor_outliner_search.h"
 
 #include <cstddef>
 #include <cstring>
@@ -26,6 +28,38 @@ std::filesystem::path g_projectRoot;
 std::thread::id g_uiThread{};
 const void* g_levelRenderUser = nullptr;
 LevelRenderSnapshotReader g_levelRenderReader = nullptr;
+
+std::thread::id g_registrationThread{};
+
+AeResult RegisterMatcher(const AeHost* host, const char* title, const char* placeholder,
+                         const char* help, AeOutlinerMatch matches) {
+    auto* context = Plugins::PluginHostContext::From(host);
+    if (!context || !context->HasCapability(AE_CAPABILITY_EDITOR_OUTLINER_SEARCH)) {
+        return AE_ERR_DENIED;
+    }
+    if (std::this_thread::get_id() != g_registrationThread) {
+        return AE_ERR_WRONG_THREAD;
+    }
+    if (context->IsShuttingDown()) {
+        return AE_ERR_SHUTTING_DOWN;
+    }
+    if (!title || !*title || !placeholder || !help || !matches) {
+        return AE_ERR_INVALID_ARGUMENT;
+    }
+    auto& provider = Editor::OutlinerSearch();
+    if (provider.owner) {
+        return AE_ERR_BUSY;
+    }
+    context->OnUnload([context] {
+        if (Editor::OutlinerSearch().owner == context) {
+            Editor::OutlinerSearch() = {};
+        }
+    });
+    provider = {context, title, placeholder, help, matches};
+    return AE_OK;
+}
+
+const AeOutlinerSearchService kOutlinerSearch{{sizeof(AeOutlinerSearchService), 1U}, RegisterMatcher};
 
 AeResult ReadLevelViewport(const AeHost* host, AeLevelRenderSnapshot* out) {
     const auto* context = Plugins::PluginHostContext::From(host);
@@ -142,12 +176,27 @@ bool RegisterEditorPluginServices(Plugins::PluginServiceRegistry& registry) {
         registry.Unregister(AE_SERVICE_ASSETS);
         return false;
     }
+    if (!registry.Register(AE_SERVICE_OUTLINER_SEARCH, &kOutlinerSearch, AE_CAPABILITY_EDITOR_OUTLINER_SEARCH)) {
+        registry.Unregister(AE_SERVICE_LEVEL_CAMERA);
+        registry.Unregister(AE_SERVICE_LEVEL_DIFF);
+        registry.Unregister(AE_SERVICE_ASSET_DOCTOR);
+        registry.Unregister(AE_SERVICE_RENDER_DIAGNOSTICS);
+        registry.Unregister(AE_SERVICE_VIEWPORT);
+        registry.Unregister(AE_SERVICE_WINDOWS);
+        registry.Unregister(AE_SERVICE_UI);
+        registry.Unregister(AE_SERVICE_ASSETS);
+        return false;
+    }
+    g_registrationThread = std::this_thread::get_id();
     RegisterPluginWindowHost();
     return true;
 }
 
 void UnregisterEditorPluginServices(Plugins::PluginServiceRegistry& registry) {
     UnregisterPluginWindowHost();
+    g_registrationThread = {};
+    Editor::OutlinerSearch() = {};
+    registry.Unregister(AE_SERVICE_OUTLINER_SEARCH);
     BindLevelCamera(nullptr, nullptr);
     registry.Unregister(AE_SERVICE_LEVEL_CAMERA);
     registry.Unregister(AE_SERVICE_LEVEL_DIFF);
