@@ -15,3 +15,5 @@ If the engine doesn't offer the SDK service, the panel says diagnostics are unav
 ## Regression smoke test
 
 Run `python3 Engine/Plugins/Graphics/RenderDebug/Tests/run_smoke.py` with a C++23 compiler (GCC by default; set `CXX` to override). Ubuntu CI runs this before the full build. It exercises the real plugin entry point with a fake renderer/SDK host: rate limiting, stale readouts, pause/manual refresh, and callbacks after window close/reopen. It does not replace a graphical editor check.
+
+On Windows, the CI job runs the same checks against the DLL built and staged by AEBT. To repeat it in the UCRT64 build shell after a Debug build, run `python Engine/Plugins/Graphics/RenderDebug/Tests/run_smoke.py --windows-dll .aebt/bin/Windows/Debug/Plugins/RenderDebug/RenderDebugLibrary.dll`.

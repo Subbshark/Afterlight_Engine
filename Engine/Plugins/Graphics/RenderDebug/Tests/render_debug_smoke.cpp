@@ -11,7 +11,13 @@
 #include <map>
 #include <string>
 
+#if defined(AE_TEST_WINDOWS_DLL)
+#include <bit>
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
 extern "C" const AePluginDescriptor* AeNativePluginEntry();
+#endif
 namespace {
 
 std::map<AeWidget, std::string> text;
@@ -121,13 +127,15 @@ const void* GetService(const AeHost*, const char* id) {
 
 } // namespace
 
-int main() {
+static void RunSmoke(AeNativePluginEntryFn entry) {
     AeHost host{};
     host.structSize = sizeof(host);
     host.abiVersion = AE_PLUGIN_ABI_VERSION;
     host.getService = &GetService;
     host.monotonicTimeNs = [](const AeHost*) { return now; };
-    const auto* descriptor = AeNativePluginEntry();
+    const auto* descriptor = entry();
+    assert(descriptor != nullptr);
+    assert(descriptor->abiVersion == AE_PLUGIN_ABI_VERSION && descriptor->structSize >= sizeof(*descriptor));
     assert(std::string(descriptor->pluginId) == "ae.renderdebug");
     assert(descriptor->initialize(&host) == 0 && menu != nullptr);
     menu(menuUser);
@@ -184,3 +192,29 @@ int main() {
     assert(closed == 2);
     std::cout << "Render Debug smoke passed: live, stale, pause, refresh, focus, reopen, and missing-service states.\n";
 }
+
+#if defined(AE_TEST_WINDOWS_DLL)
+int wmain(int argc, wchar_t** argv) {
+    if (argc != 2) {
+        std::cerr << "Expected the absolute path to the staged Render Debug DLL.\n";
+        return 1;
+    }
+    const auto library = LoadLibraryW(argv[1]);
+    if (library == nullptr) {
+        std::cerr << "LoadLibraryW failed: " << GetLastError() << '\n';
+        return 1;
+    }
+    const auto entry = GetProcAddress(library, AE_NATIVE_PLUGIN_ENTRY_SYMBOL);
+    if (entry == nullptr) {
+        std::cerr << "Render Debug DLL does not export " << AE_NATIVE_PLUGIN_ENTRY_SYMBOL << '\n';
+        FreeLibrary(library);
+        return 1;
+    }
+    RunSmoke(std::bit_cast<AeNativePluginEntryFn>(entry));
+    return FreeLibrary(library) != 0 ? 0 : 1;
+}
+#else
+int main() {
+    RunSmoke(&AeNativePluginEntry);
+}
+#endif
