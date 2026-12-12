@@ -2,16 +2,23 @@
 
 #include "plugin_services_editor.h"
 
+#include "ae_asset_doctor.h"
+
 #include <cstddef>
 #include <cstring>
+#include <utility>
 
 #include "plugin_host_context.h"
 #include "plugin_services_internal.h"
 
 namespace AE::PluginServices {
 
+const AeAssetDoctorService* AssetDoctorServiceTable() noexcept;
+void ResetAssetDoctorScan() noexcept;
+
 namespace {
 Editor::Editor* g_editor = nullptr;
+std::filesystem::path g_projectRoot;
 std::thread::id g_uiThread{};
 const void* g_levelRenderUser = nullptr;
 LevelRenderSnapshotReader g_levelRenderReader = nullptr;
@@ -48,11 +55,13 @@ const AeRenderDiagnosticsService kRenderDiagnostics{
 };
 } // namespace
 
-void BindEditor(Editor::Editor* editor) noexcept {
+void BindEditor(Editor::Editor* editor, std::filesystem::path projectRoot) noexcept {
     if (editor == nullptr) {
         BindLevelRenderDiagnostics(nullptr, nullptr);
     }
+    ResetAssetDoctorScan();
     g_editor = editor;
+    g_projectRoot = editor != nullptr ? std::move(projectRoot) : std::filesystem::path{};
     g_uiThread = editor != nullptr ? std::this_thread::get_id() : std::thread::id{};
 }
 
@@ -62,6 +71,10 @@ std::thread::id BoundUiThread() noexcept {
 
 Editor::Editor* BoundEditor() noexcept {
     return g_editor;
+}
+
+const std::filesystem::path& BoundProjectRoot() noexcept {
+    return g_projectRoot;
 }
 
 void BindLevelRenderDiagnostics(const void* user, LevelRenderSnapshotReader reader) noexcept {
@@ -96,12 +109,22 @@ bool RegisterEditorPluginServices(Plugins::PluginServiceRegistry& registry) {
         registry.Unregister(AE_SERVICE_ASSETS);
         return false;
     }
+    if (!registry.Register(AE_SERVICE_ASSET_DOCTOR, AssetDoctorServiceTable(), AE_CAPABILITY_EDITOR_ASSET_DOCTOR)) {
+        registry.Unregister(AE_SERVICE_RENDER_DIAGNOSTICS);
+        registry.Unregister(AE_SERVICE_VIEWPORT);
+        registry.Unregister(AE_SERVICE_WINDOWS);
+        registry.Unregister(AE_SERVICE_UI);
+        registry.Unregister(AE_SERVICE_ASSETS);
+        return false;
+    }
     RegisterPluginWindowHost();
     return true;
 }
 
 void UnregisterEditorPluginServices(Plugins::PluginServiceRegistry& registry) {
     UnregisterPluginWindowHost();
+    ResetAssetDoctorScan();
+    registry.Unregister(AE_SERVICE_ASSET_DOCTOR);
     BindLevelRenderDiagnostics(nullptr, nullptr);
     registry.Unregister(AE_SERVICE_RENDER_DIAGNOSTICS);
     registry.Unregister(AE_SERVICE_VIEWPORT);
