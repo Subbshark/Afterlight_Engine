@@ -11,7 +11,7 @@ extern "C" {
 
 #define AE_SERVICE_ASSET_DOCTOR "ae.assetdoctor.v2"
 #define AE_CAPABILITY_EDITOR_ASSET_DOCTOR "ae.editor.assetdoctor"
-#define AE_ASSET_DOCTOR_MAX_ROWS 96u
+#define AE_ASSET_DOCTOR_MAX_ROWS 1024u
 
 #define AE_ASSET_DOCTOR_SCANNED 0u
 #define AE_ASSET_DOCTOR_NO_SAVED_LEVEL 1u

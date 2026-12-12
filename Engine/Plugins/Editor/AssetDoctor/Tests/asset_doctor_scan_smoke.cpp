@@ -1,9 +1,12 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 
 #include "asset_doctor_scan.h"
+#include "../Modules/Library/Internal/asset_doctor_triage.h"
 
+#include <array>
 #include <cassert>
 #include <cstdint>
+#include <cstring>
 #include <iostream>
 #include <optional>
 #include <stop_token>
@@ -104,5 +107,30 @@ int main() {
     std::stop_source canceled;
     canceled.request_stop();
     assert(!ScanJson(sharedMaterial, 2U, resolveIndirect, readMaterial, canceled.get_token()));
-    std::cout << "Asset Doctor smoke passed: exact slots, optional refs, resolution classes, caps, invalid scenes, shared materials, malformed textures, and cancellation.\n";
+
+    namespace Triage = AssetDoctorTriage;
+    std::array<AeAssetDoctorIssue, 5> rows{};
+    std::strcpy(rows[0].objectName, "Crate");
+    std::strcpy(rows[0].slot, "Mesh");
+    rows[0].assetGuid = 501U;
+    std::strcpy(rows[1].objectName, "Crate");
+    std::strcpy(rows[1].materialName, "Crate.astd");
+    std::strcpy(rows[1].textureSlot, "Albedo");
+    std::strcpy(rows[1].assetPath, "Content/CrateAlbedo.asset");
+    rows[1].assetGuid = 102U;
+    std::strcpy(rows[3].objectName, "Signpost");
+    std::strcpy(rows[3].textureSlot, "Normal");
+    const std::array keys{Triage::SearchKey(rows[0]), Triage::SearchKey(rows[1]),
+                          Triage::SearchKey(rows[2]), Triage::SearchKey(rows[3]), Triage::SearchKey(rows[4])};
+    assert((Triage::MatchRows(rows, keys, Triage::Filter::All, "  ALBEDO  cRaTe\t") == std::vector<std::uint32_t>{1U}));
+    assert((Triage::MatchRows(rows, keys, Triage::Filter::MaterialTextures, "") == std::vector<std::uint32_t>{1U, 3U}));
+    assert((Triage::MatchRows(rows, keys, Triage::Filter::Direct, "Crate") == std::vector<std::uint32_t>{0U}));
+    assert((Triage::MatchRows(rows, keys, Triage::Filter::All, "102 Content/") == std::vector<std::uint32_t>{1U}));
+    assert(Triage::MatchRows(rows, keys, Triage::Filter::MaterialTextures, "501").empty());
+    assert(Triage::MatchRows(rows, keys, Triage::Filter::All, " \t ").size() == 5U);
+    assert(Triage::FindPage(5U, 0U).end == 4U);
+    const auto lastPage = Triage::FindPage(5U, 99U);
+    assert(lastPage.first == 4U && lastPage.end == 5U && lastPage.number == 1U);
+    assert(Triage::FindPage(0U, 99U).number == 0U);
+    std::cout << "Asset Doctor smoke passed: exact slots, optional refs, resolution classes, caps, invalid scenes, shared materials, cancellation, search, filters and paging.\n";
 }

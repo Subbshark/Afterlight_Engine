@@ -2,9 +2,13 @@
 
 #include "ae_asset_doctor.h"
 #include "ae_plugin.hpp"
+#include "asset_doctor_triage.h"
 
 #include <algorithm>
 #include <cstdint>
+#include <cstddef>
+#include <span>
+#include <string_view>
 #include <memory>
 #include <string>
 #include <utility>
@@ -46,12 +50,48 @@ std::string Reason(const std::uint32_t code) {
     }
 }
 
+std::string NextStep(const AeAssetDoctorIssue& issue) {
+    const bool texture = issue.textureSlot[0] != '\0';
+    switch (issue.reason) {
+    case AE_ASSET_DOCTOR_UNREGISTERED:
+        return texture ? "Reassign the texture in the material, or reimport the original asset."
+                       : "Reassign the asset in the Inspector, or reimport the original asset.";
+    case AE_ASSET_DOCTOR_MISSING_FILE:
+        return "Restore the file at its registered path, or reassign the asset.";
+    case AE_ASSET_DOCTOR_UNREADABLE_FILE:
+        return "Check that the registered path points to an accessible file.";
+    case AE_ASSET_DOCTOR_UNINSPECTED_MATERIAL:
+        return "Open the material to check its texture slots.";
+    default:
+        return "Check the asset reference in the Level Editor.";
+    }
+}
+
+std::string FileName(std::string_view path) {
+    const auto separator = path.find_last_of("/\\");
+    return std::string(separator == std::string_view::npos ? path : path.substr(separator + 1U));
+}
+
 struct Panel final : std::enable_shared_from_this<Panel> {
     const AeAssetDoctorService* service = Service();
     ae::Widget summary = ae::Label("Ready to scan");
     ae::Widget detail = Caption("Scans the active saved level. Unsaved edits are not included.");
     ae::Widget feedback = Caption("");
-    ae::Widget results = ae::VBox(8.0);
+    ae::Widget listHost = ae::VBox(0.0);
+    ae::Widget filters = ae::HBox(8.0);
+    ae::Widget search = ae::TextInput("", "Find object, asset, slot, or ID");
+    ae::Widget kind = ae::Segmented({"All", "Direct", "Material textures"}, 0);
+    ae::Widget clear = ae::Button("Clear");
+    ae::Widget listing = Caption("Run a scan to see findings");
+    ae::Widget previous = ae::Button("Previous");
+    ae::Widget next = ae::Button("Next");
+
+    AeAssetDoctorSummary report{};
+    AssetDoctorTriage::Filter currentFilter = AssetDoctorTriage::Filter::All;
+    std::size_t page = 0U;
+    std::string query;
+    std::vector<std::string> keys;
+    std::vector<std::uint32_t> matches;
 
     ae::Widget scan = ae::Button("Scan Current Level");
     ae::Widget cancel = ae::Button("Cancel");
@@ -73,7 +113,15 @@ struct Panel final : std::enable_shared_from_this<Panel> {
     }
 
     void Scan() {
-        results.Clear();
+        report = {};
+        keys.clear();
+        matches.clear();
+        page = 0U;
+        listHost.Clear();
+        filters.Visible(false);
+        previous.Enabled(false);
+        next.Enabled(false);
+        listing.Text("No active report");
         feedback.Text("");
         if (service == nullptr) {
             summary.Text("Service unavailable").Color("error");
@@ -149,13 +197,59 @@ struct Panel final : std::enable_shared_from_this<Panel> {
         detail.Text(level + "  /  " + scanned);
         if (info.unsavedEdits != 0U) {
             feedback.Text("Saved version only. Save or revert your edits, then rescan to select an object.");
-        } else if (info.issueCount > info.writtenRows) {
-            feedback.Text("Showing the first " + std::to_string(info.writtenRows) + " issues.");
         }
+        report = info;
+        const auto count = std::min(info.writtenRows, static_cast<std::uint32_t>(issues.size()));
+        keys.reserve(count);
+        for (std::uint32_t i = 0U; i < count; ++i) {
+            keys.push_back(AssetDoctorTriage::SearchKey(issues[i]));
+        }
+        filters.Visible(!keys.empty());
+        Refilter();
+    }
+
+    void Refilter() {
+        page = 0U;
+        matches = AssetDoctorTriage::MatchRows(std::span(issues).first(keys.size()), keys, currentFilter, query);
+        RenderResults();
+    }
+
+    void ClearFilters() {
+        query.clear();
+        currentFilter = AssetDoctorTriage::Filter::All;
+        search.Text("");
+        kind.Selected(0);
+        Refilter();
+    }
+
+    void RenderResults() {
+        using AssetDoctorTriage::FindPage;
+        listHost.Clear();
+        const auto slice = FindPage(matches.size(), page);
+        page = slice.number;
+        previous.Enabled(page > 0U);
+        next.Enabled(slice.end < matches.size());
+        const bool limited = report.issueCount > keys.size();
+        if (matches.empty()) {
+            const std::string message = keys.empty() ? "No findings" : "No findings match your filters";
+            listing.Text(message + (limited ? " in the retained rows" : ""));
+            if (!keys.empty()) {
+                listHost.Add(Caption("Try another search or clear the filters."));
+            }
+            return;
+        }
+        std::string range = std::to_string(slice.first + 1U) + "–" + std::to_string(slice.end) + " of " +
+                            std::to_string(matches.size()) + " matching";
+        if (limited) {
+            range += "  /  First " + std::to_string(keys.size()) + " of " + std::to_string(report.issueCount) + " findings";
+        }
+        listing.Text(range);
+
+        auto results = ae::VBox(7.0);
 
         const std::weak_ptr<Panel> weak = weak_from_this();
-        const auto count = std::min(info.writtenRows, static_cast<std::uint32_t>(issues.size()));
-        for (std::uint32_t i = 0; i < count; ++i) {
+        for (std::size_t pos = slice.first; pos < slice.end; ++pos) {
+            const auto i = matches[pos];
             const auto& issue = issues[i];
             auto card = ae::Panel();
             card.Padding(10.0);
@@ -165,10 +259,9 @@ struct Panel final : std::enable_shared_from_this<Panel> {
             auto heading = ae::Label(name + "  /  " + issue.slot);
             heading.Font("semibold");
             const auto path = std::string(issue.assetPath);
-            auto diagnostic = Caption(Reason(issue.reason) + "  ·  ID " + std::to_string(issue.assetGuid));
-            if (!path.empty()) {
-                diagnostic.Tooltip(path);
-            }
+            const std::string location = path.empty() ? "ID " + std::to_string(issue.assetGuid) : FileName(path);
+            auto diagnostic = Caption(Reason(issue.reason) + "  /  " + location);
+            diagnostic.Tooltip((path.empty() ? std::string{} : path + "\n") + NextStep(issue));
             text.Add(heading);
             if (issue.textureSlot[0] != '\0') {
                 auto chain = Caption(std::string(issue.materialName) + "  /  " + issue.textureSlot);
@@ -177,9 +270,9 @@ struct Panel final : std::enable_shared_from_this<Panel> {
             }
             text.Add(diagnostic);
             row.Add(text, ae::Slot{}.Stretch(1.0F));
-            if (info.unsavedEdits == 0U && issue.objectName[0] != '\0') {
+            if (report.unsavedEdits == 0U && issue.objectName[0] != '\0') {
                 auto select = ae::Button("Select object");
-                select.FixedWidth(120.0).OnClick([weak, scanId = info.scanId, i] {
+                select.FixedWidth(120.0).OnClick([weak, scanId = report.scanId, i] {
                     if (const auto panel = weak.lock()) {
                         switch (panel->service->selectIssueObject(ae::Plugin::Host(), scanId, i)) {
                         case AE_OK: panel->feedback.Text("Selected in the Level Editor."); break;
@@ -193,6 +286,7 @@ struct Panel final : std::enable_shared_from_this<Panel> {
             card.Add(row);
             results.Add(card);
         }
+        listHost.Add(ae::Scroll().Add(results), ae::Slot::Fill());
     }
 };
 
@@ -243,15 +337,47 @@ void OpenPanel() {
     panel->summary.Font("semibold");
     info.Add(panel->summary).Add(panel->detail).Add(panel->feedback);
     scanCard.Add(info);
-    body.Add(scanCard).Add(panel->results);
-
-    auto scroll = ae::Scroll();
-    scroll.Add(body);
+    body.Add(scanCard);
+    panel->search.OnChanged([weak](const ae::Event& event) {
+        if (const auto panel = weak.lock(); panel && panel->query != event.text) {
+            panel->query = event.text;
+            panel->Refilter();
+        }
+    });
+    panel->kind.FixedWidth(250.0).OnChanged([weak](const ae::Event& event) {
+        if (const auto panel = weak.lock(); panel && event.row >= 0 && event.row <= 2) {
+            panel->currentFilter = static_cast<AssetDoctorTriage::Filter>(event.row);
+            panel->Refilter();
+        }
+    });
+    panel->clear.FixedWidth(60.0).OnClick([weak] {
+        if (const auto panel = weak.lock()) {
+            panel->ClearFilters();
+        }
+    });
+    panel->filters.Add(panel->search, ae::Slot::Fill()).Add(panel->kind).Add(panel->clear).Visible(false);
+    body.Add(panel->filters);
+    body.Add(panel->listHost, ae::Slot::Fill());
+    auto footer = ae::HBox(8.0);
+    panel->previous.FixedWidth(84.0).Enabled(false).OnClick([weak] {
+        if (const auto panel = weak.lock(); panel && panel->page > 0U) {
+            --panel->page;
+            panel->RenderResults();
+        }
+    });
+    panel->next.FixedWidth(70.0).Enabled(false).OnClick([weak] {
+        if (const auto panel = weak.lock()) {
+            ++panel->page;
+            panel->RenderResults();
+        }
+    });
+    footer.Add(panel->listing, ae::Slot::Fill()).Add(panel->previous).Add(panel->next);
+    body.Add(ae::Separator()).Add(footer);
     ae::WindowSpec spec;
     spec.title = "Asset Doctor";
-    spec.width = 700;
-    spec.height = 440;
-    spec.body = scroll;
+    spec.width = 790;
+    spec.height = 530;
+    spec.body = body;
     spec.onFrame = [weak] {
         if (const auto panel = weak.lock()) {
             panel->Poll();
@@ -277,4 +403,4 @@ int Initialize() {
 
 } // namespace
 
-AE_DEFINE_PLUGIN("ae.assetdoctor", "Asset Doctor", 0U, 2U, 0U, kCapabilities, Initialize, ClosePanel)
+AE_DEFINE_PLUGIN("ae.assetdoctor", "Asset Doctor", 0U, 3U, 0U, kCapabilities, Initialize, ClosePanel)
