@@ -67,6 +67,7 @@ class Widget;
 namespace AE::Editor {
 
 class Editor;
+class OutlinerPage;
 
 /// The Level Editor built with PRISM (the layout of the editor design sheet):
 ///
@@ -141,6 +142,7 @@ private:
     /// The command palette (Ctrl+Shift+P): every command, searchable, the recent ones first.
     void ShowCommandPalette();
     void RefreshOutliner();
+    void RefreshSearchResults();
     void RefreshDetails();
     void RefreshToolbar();
     [[nodiscard]] std::uint64_t OutlinerSignature();
@@ -214,6 +216,7 @@ private:
     /// Where the simulated keyboard is drawn (--simulate-keyboard).
     std::shared_ptr<prism::Border> m_simulatedKeys;
     float m_keyboardHeight = 0.0F;
+    std::shared_ptr<OutlinerPage> m_outlinerPage;
     std::shared_ptr<prism::TreeView> m_outliner;
     std::shared_ptr<prism::TextInput> m_outlinerSearch;
     std::shared_ptr<prism::Button> m_addButton;

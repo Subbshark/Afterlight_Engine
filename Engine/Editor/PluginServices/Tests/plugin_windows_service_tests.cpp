@@ -2,6 +2,8 @@
 
 #include "../Internal/plugin_services_internal.h"
 #include "ae_level_diff.h"
+#include "ae_outliner_search.h"
+#include "editor_outliner_search.h"
 #include "native_plugin_host.h"
 #include "plugin_host_context.h"
 #include "plugin_services_editor.h"
@@ -37,6 +39,34 @@ ReportService& Report() {
 
 bool Noted(const std::string& line) {
     return std::ranges::find(Notes(), line) != Notes().end();
+}
+
+TEST(PluginWindowsService, OutlinerSearchIsExclusiveCapabilityGatedAndRemovedOnUnload) {
+    Plugins::PluginServiceRegistry services;
+    ASSERT_TRUE(RegisterEditorPluginServices(services));
+    const auto entry = services.Find(AE_SERVICE_OUTLINER_SEARCH);
+    const auto* search = static_cast<const AeOutlinerSearchService*>(entry.table);
+    ASSERT_NE(search, nullptr);
+    EXPECT_EQ(search->header.version, 1U);
+    EXPECT_EQ(entry.requiredCapability, AE_CAPABILITY_EDITOR_OUTLINER_SEARCH);
+    Plugins::PluginHostContext owner("ae.find", {AE_CAPABILITY_EDITOR_OUTLINER_SEARCH}, &services, nullptr);
+    Plugins::PluginHostContext denied("ae.no", {}, &services, nullptr);
+    const auto install = [&](const AeHost* host) {
+        return search->registerMatcher(host, "Find", "Search", "Help",
+            [](const char*, const char*, const char*, const char*, const char* const*, uint32_t) -> int32_t {
+                return 1;
+            });
+    };
+    EXPECT_EQ(install(denied.Host()), AE_ERR_DENIED);
+    EXPECT_EQ(search->registerMatcher(owner.Host(), "Find", "", "", nullptr), AE_ERR_INVALID_ARGUMENT);
+    EXPECT_EQ(install(owner.Host()), AE_OK);
+    EXPECT_EQ(install(owner.Host()), AE_ERR_BUSY);
+    EXPECT_EQ(Editor::OutlinerSearch().title, "Find");
+    owner.RunUnload();
+    EXPECT_EQ(Editor::OutlinerSearch().matches, nullptr);
+    EXPECT_EQ(install(owner.Host()), AE_ERR_SHUTTING_DOWN);
+    UnregisterEditorPluginServices(services);
+    EXPECT_EQ(services.Find(AE_SERVICE_OUTLINER_SEARCH).table, nullptr);
 }
 
 TEST(PluginWindowsService, LevelCameraIsCapabilityGatedAndUnregistered) {
