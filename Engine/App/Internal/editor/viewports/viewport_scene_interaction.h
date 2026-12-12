@@ -62,6 +62,24 @@ public:
 
     [[nodiscard]] ViewportCameraPose CapturePose() const noexcept;
     void RestorePose(const ViewportCameraPose& pose);
+    [[nodiscard]] bool CanBookmark() const noexcept {
+        return !m_previewing && !m_flight && !m_flying && !m_camera.IsAnimating() &&
+               m_appliedFocusRequestSerial == m_editor.GetViewportFocusRequestSerial() &&
+               m_camera.IsOrthographic() == m_editor.IsViewportOrthographic() &&
+               m_appliedViewRequestSerial == m_editor.GetViewportViewRequestSerial();
+    }
+    void RestoreBookmark(const ViewportCameraPose& pose, float fovY, Editor::Editor::ViewportView view,
+                         bool automaticOrtho) {
+        // Keep the axis label/grid, but do not snap again over the exact stored orientation.
+        // Requesting an axis from perspective sets automatic ortho (orbit exits to perspective).
+        if (automaticOrtho) m_editor.SetViewportOrthographic(false);
+        m_editor.RequestViewportView(view);
+        m_appliedViewRequestSerial = m_editor.GetViewportViewRequestSerial();
+        if (!automaticOrtho) m_editor.SetViewportOrthographic(pose.orthographic);
+        m_camera.Settings().fovYRadians = fovY;
+        m_touchMoveVelocity = {};
+        RestorePose(pose);
+    }
 
     /// Applies editor overlay settings (projection, named view, focus requests, grid appearance,
     /// selection outline settings, axis palette, bones, and collider wireframes) to this camera

@@ -769,6 +769,7 @@ bool Editor::SaveScene() {
     const bool saved = m_services->GetSceneSerializer().Save(
         m_services->GetEntityManager(), roots, m_activeScenePath, Asset::AssetKind::Scene);
     if (saved) {
+        m_hasSavedLevel = true;
         m_sceneDirty = false;
     }
     return saved;
@@ -1363,6 +1364,7 @@ bool Editor::LoadScene() {
     migrated = EnsureDocumentLayout() || migrated;
     ClearSelection();
     ClearHistory();
+    m_hasSavedLevel = true;
     m_sceneDirty = migrated; // a wrapped legacy file no longer matches its bytes on disk
     InvalidateHierarchyFilterCache();
     return true;

@@ -196,9 +196,32 @@ void EditorViewportHost::BindToEditor(Editor::Editor& editor) {
 
     editor.SetEditorViewports(std::move(viewports));
     PluginServices::BindLevelRenderDiagnostics(impl, &Impl::ReadLevelDiagnostics);
+    PluginServices::BindLevelCamera(impl, [](void* user, AeLevelPose& pose, bool restore) {
+        auto& self = *static_cast<Impl*>(user);
+        if (!self.level || self.level->Services() != &self.editor.GetActiveServices() || !self.levelFrame) return false;
+        const auto frame = self.engine.GetFrameStats().frameNumber;
+        if (frame < *self.levelFrame || frame - *self.levelFrame > 1U) return false;
+        auto* interaction = self.level->BookmarkInteraction();
+        if (!interaction) return false;
+        using View = Editor::Editor::ViewportView;
+        static_assert(static_cast<unsigned>(View::Left) == 6U);
+        if (restore) {
+            interaction->RestoreBookmark({{pose.x, pose.y, pose.z}, pose.yaw, pose.pitch, pose.distance,
+                                          pose.orthographic != 0}, pose.fovY, static_cast<View>(pose.facing),
+                                         pose.automaticOrtho != 0);
+        } else {
+            const auto p = interaction->CapturePose();
+            pose = {sizeof(pose), p.target.x, p.target.y, p.target.z, p.yaw, p.pitch, p.distance,
+                    interaction->Camera().Settings().fovYRadians, p.orthographic,
+                    static_cast<std::uint32_t>(self.editor.GetViewportView()),
+                    self.editor.IsViewportOrthographicAutomatic()};
+        }
+        return true;
+    });
 }
 
 void EditorViewportHost::UnbindFromEditor(Editor::Editor& editor) {
+    PluginServices::BindLevelCamera(nullptr, nullptr);
     PluginServices::BindLevelRenderDiagnostics(nullptr, nullptr);
     editor.ClearEditorViewports();
 }

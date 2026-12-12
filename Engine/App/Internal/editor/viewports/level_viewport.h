@@ -45,6 +45,10 @@ public:
 
     [[nodiscard]] const Core::EngineServices* Services() const noexcept { return m_surface.Services(); }
 
+    [[nodiscard]] ViewportSceneInteraction* BookmarkInteraction() noexcept {
+        return !m_poseBeforePlay && m_interaction.CanBookmark() ? &m_interaction : nullptr;
+    }
+
     [[nodiscard]] std::uint64_t Render(const Math::Vector2& availableSize,
                                           Math::Vector2& outUsedSize,
                                           const Editor::Editor::ViewportOverlayState& overlayState);

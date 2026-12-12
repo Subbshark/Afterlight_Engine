@@ -1228,6 +1228,7 @@ const std::filesystem::path& Editor::GetActiveScenePath() const noexcept {
 
 void Editor::SetActiveScenePath(std::filesystem::path path) {
     if (!path.empty()) {
+        if (m_activeScenePath != path) m_hasSavedLevel = false;
         m_activeScenePath = std::move(path);
     }
 }

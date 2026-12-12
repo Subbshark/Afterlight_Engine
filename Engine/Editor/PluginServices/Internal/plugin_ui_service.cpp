@@ -486,7 +486,14 @@ void WireEvents(const std::shared_ptr<Listeners>& listeners, prism::Widget& widg
             event.text = text.c_str();
             Fire(listeners, event);
         };
-        input->onCommit = commit;
+        input->onCommit = [listeners, commit](const std::string& text) {
+            // Activation is Enter only. A blur must never submit an action.
+            const std::string value = text;
+            commit(value);
+            AeUiEvent event = Event(AE_EVENT_ACTIVATE);
+            event.text = value.c_str();
+            Fire(listeners, event);
+        };
         // Focus lost commits what the field holds.
         input->onBlur = [commit, field = std::weak_ptr<prism::Widget>(widget.shared_from_this())] {
             if (const auto strong = field.lock()) {
@@ -579,6 +586,7 @@ bool EventFits(const AeWidgetKind kind, const AeEventKind event) {
     case AE_WIDGET_TOOL_BUTTON:
         return event == AE_EVENT_CLICK || event == AE_EVENT_CHANGED;
     case AE_WIDGET_TEXT_INPUT:
+        return event == AE_EVENT_CHANGED || event == AE_EVENT_COMMIT || event == AE_EVENT_ACTIVATE;
     case AE_WIDGET_SLIDER:
         return event == AE_EVENT_CHANGED || event == AE_EVENT_COMMIT;
     case AE_WIDGET_TIMELINE:
