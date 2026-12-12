@@ -237,6 +237,13 @@ void BuildLightClusterGrid(const std::span<const LightData> lights, const LightS
         }
 
         if (src.type == Scene::LightType::Directional) {
+            // Each cell can reference the same index: the shader uses offset and count.
+            // Keep the general packing/overflow policy if the grid no longer fits the old limit.
+            if (lightCount == 1U && kTotalLightClusters <= kMaxClusterLightIndices) {
+                outGrid.cells.fill(LightClusterCell{0U, 1U});
+                outGrid.lightIndices.push_back(0U);
+                return;
+            }
             bounds[i] = LightBounds{0U, kLightClusterCountX - 1U, 0U, kLightClusterCountY - 1U,
                                        0U, kLightClusterCountZ - 1U, true};
             continue;

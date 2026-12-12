@@ -137,14 +137,12 @@ ViewportSceneInteraction::ViewportSceneInteraction(Editor::Editor& editor,
 }
 
 ViewportSceneInteraction::~ViewportSceneInteraction() {
-    if (m_hostDepthPbo[0] != 0U || m_hostDepthPbo[1] != 0U) {
-        glDeleteBuffers(2, m_hostDepthPbo.data());
-        m_hostDepthPbo = {};
-    }
-    for (GLsync& fence : m_hostDepthFence) {
-        if (fence != nullptr) {
-            glDeleteSync(fence);
-            fence = nullptr;
+    for (HostDepthReadback& readback : m_hostDepthReadbacks) {
+        if (readback.fence != nullptr) {
+            glDeleteSync(readback.fence);
+        }
+        if (readback.buffer != 0U) {
+            glDeleteBuffers(1, &readback.buffer);
         }
     }
     if (m_hostDepthTexture != 0U) {
@@ -523,6 +521,77 @@ void ViewportSceneInteraction::ExportGridForHost(const ViewportSurface& surface,
     out.opacity = grid.opacity;
 }
 
+void ViewportSceneInteraction::PollHostDepthReadbacks() {
+    const HostDepthReadback* newest = nullptr;
+    for (HostDepthReadback& readback : m_hostDepthReadbacks) {
+        if (readback.fence == nullptr) {
+            continue;
+        }
+        const GLenum status = glClientWaitSync(readback.fence, 0, 0);
+        if (status == GL_TIMEOUT_EXPIRED) {
+            continue;
+        }
+        if (status != GL_ALREADY_SIGNALED && status != GL_CONDITION_SATISFIED) {
+            AE_WARNING("ae_editor_app: disabling viewport depth export after a fence wait failed");
+            m_hostDepthFailed = true;
+            return;
+        }
+        glDeleteSync(readback.fence);
+        readback.fence = nullptr;
+        // A completed transfer may still describe the short-lived size used while resizing, or
+        // be older than the snapshot we already published. Release it without mapping that data.
+        if (readback.targetGeneration == m_hostDepthTargetGeneration &&
+            readback.frame > m_cachedHostDepthFrame &&
+            (newest == nullptr || readback.frame > newest->frame)) {
+            newest = &readback;
+        }
+    }
+    if (newest == nullptr) {
+        return;
+    }
+
+    GLint previousPack = 0;
+    glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &previousPack);
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, newest->buffer);
+    const void* const mapped = glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, newest->bytes, GL_MAP_READ_BIT);
+    if (mapped != nullptr) {
+        const std::size_t stride = static_cast<std::size_t>(m_hostDepthWidth);
+        const std::size_t count = stride * static_cast<std::size_t>(m_hostDepthHeight);
+        auto pixels = std::make_shared<std::vector<float>>(count);
+#if defined(AE_GL_ES)
+        const auto* const rows = static_cast<const std::uint8_t*>(mapped);
+        for (int y = 0; y < m_hostDepthHeight; ++y) {
+            const std::size_t srcRow = static_cast<std::size_t>(m_hostDepthHeight - 1 - y) * stride;
+            const std::size_t dstRow = static_cast<std::size_t>(y) * stride;
+            for (std::size_t x = 0; x < stride; ++x) {
+                const std::uint8_t* const px = rows + (srcRow + x) * 4U;
+                if (px[3] == 0U) {
+                    (*pixels)[dstRow + x] = 1.0e30F;
+                } else {
+                    const std::uint32_t packed = (static_cast<std::uint32_t>(px[0]) << 16U) |
+                                                 (static_cast<std::uint32_t>(px[1]) << 8U) |
+                                                 static_cast<std::uint32_t>(px[2]);
+                    (*pixels)[dstRow + x] =
+                        (static_cast<float>(packed) / 16777215.0F) * kHostDepthMaxRangeMeters;
+                }
+            }
+        }
+#else
+        const auto* const rows = static_cast<const float*>(mapped);
+        for (int y = 0; y < m_hostDepthHeight; ++y) {
+            std::copy_n(rows + static_cast<std::size_t>(m_hostDepthHeight - 1 - y) * stride, stride,
+                        pixels->data() + static_cast<std::size_t>(y) * stride);
+        }
+#endif
+        if (glUnmapBuffer(GL_PIXEL_PACK_BUFFER) == GL_TRUE) {
+            m_cachedHostDepth = std::move(pixels);
+            m_cachedHostDepthKey = newest->key;
+            m_cachedHostDepthFrame = newest->frame;
+        }
+    }
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, static_cast<GLuint>(previousPack));
+}
+
 void ViewportSceneInteraction::ExportSceneDepthForHost(
     ViewportSurface& surface,
     const Editor::Editor::ViewportOverlayState& overlayState,
@@ -545,6 +614,20 @@ void ViewportSceneInteraction::ExportSceneDepthForHost(
         return;
     }
 
+    // Drain completed transfers independently of the schedule for new captures. Never submit
+    // when both buffers are still in use, even on the first frame or during a resize.
+    PollHostDepthReadbacks();
+    if (m_cachedHostDepth) {
+        overlayState.sceneDepth = m_cachedHostDepth;
+        overlayState.sceneDepthWidth = m_hostDepthWidth;
+        overlayState.sceneDepthHeight = m_hostDepthHeight;
+    }
+    const auto write = std::find_if(m_hostDepthReadbacks.begin(), m_hostDepthReadbacks.end(),
+                                    [](const HostDepthReadback& readback) { return readback.fence == nullptr; });
+    if (m_hostDepthFailed || write == m_hostDepthReadbacks.end()) {
+        return;
+    }
+
     // Reuse the last depth snapshot while static, and throttle readbacks during camera motion on
     // both desktop and mobile to avoid redundant fullscreen depth passes and pipeline flushes.
     std::uint64_t depthKey = 1469598103934665603ULL;
@@ -559,8 +642,7 @@ void ViewportSceneInteraction::ExportSceneDepthForHost(
     mixDepthKey(depthDims, sizeof(depthDims));
     const std::size_t entityCount = m_entityManager.GetEntityCount();
     mixDepthKey(&entityCount, sizeof(entityCount));
-    const bool hasCachedDepth = m_cachedHostDepth && m_cachedHostDepthWidth == m_hostDepthWidth &&
-                                m_cachedHostDepthHeight == m_hostDepthHeight;
+    const bool hasCachedDepth = m_cachedHostDepth != nullptr;
     const bool touchDriving = std::fabs(overlayState.touchMoveX) > 1e-3F ||
                               std::fabs(overlayState.touchMoveY) > 1e-3F ||
                               std::fabs(overlayState.touchMoveUp) > 1e-3F ||
@@ -573,9 +655,6 @@ void ViewportSceneInteraction::ExportSceneDepthForHost(
     ++m_hostDepthFrameCounter;
     if (!ae::render::ShouldExportHostDepth(hasCachedDepth, depthKey != m_cachedHostDepthKey,
                                             pointerActive, m_hostDepthFrameCounter)) {
-        overlayState.sceneDepth = m_cachedHostDepth;
-        overlayState.sceneDepthWidth = m_cachedHostDepthWidth;
-        overlayState.sceneDepthHeight = m_cachedHostDepthHeight;
         return;
     }
 
@@ -583,6 +662,32 @@ void ViewportSceneInteraction::ExportSceneDepthForHost(
     const GLuint fullscreenVao = surface.FullscreenVao();
     if (depthTexture == 0U || fullscreenVao == 0U) {
         return;
+    }
+
+    const auto bytes = static_cast<GLsizeiptr>(static_cast<std::size_t>(m_hostDepthWidth) *
+                                                   static_cast<std::size_t>(m_hostDepthHeight) * sizeof(float));
+    if (write->buffer == 0U) {
+        glGenBuffers(1, &write->buffer);
+    }
+    if (write->buffer == 0U) {
+        AE_WARNING("ae_editor_app: disabling viewport depth export after buffer creation failed");
+        m_hostDepthFailed = true;
+        return;
+    }
+    GLint previousPack = 0;
+    glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &previousPack);
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, write->buffer);
+    if (write->bytes != bytes) {
+        glBufferData(GL_PIXEL_PACK_BUFFER, bytes, nullptr, GL_STREAM_READ);
+        GLint allocated = 0;
+        glGetBufferParameteriv(GL_PIXEL_PACK_BUFFER, GL_BUFFER_SIZE, &allocated);
+        if (allocated != bytes) {
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, static_cast<GLuint>(previousPack));
+            AE_WARNING("ae_editor_app: disabling viewport depth export after buffer allocation failed");
+            m_hostDepthFailed = true;
+            return;
+        }
+        write->bytes = bytes;
     }
 
     GLint previousDrawFbo = 0;
@@ -632,106 +737,26 @@ void ViewportSceneInteraction::ExportSceneDepthForHost(
     glBindVertexArray(0);
     glBindTexture(GL_TEXTURE_2D, 0);
 
-    // Double pixel-pack buffer readback avoids CPU stalls while keeping gizmo occlusion responsive.
-    const std::size_t count = static_cast<std::size_t>(m_hostDepthWidth) * static_cast<std::size_t>(m_hostDepthHeight);
-    const auto bytes = static_cast<GLsizeiptr>(count * sizeof(float));
-    if (m_hostDepthPbo[0] == 0U) {
-        glGenBuffers(2, m_hostDepthPbo.data());
-    }
-    for (std::size_t i = 0U; i < 2U; ++i) {
-        if (m_hostDepthPboBytes[i] != bytes) {
-            glBindBuffer(GL_PIXEL_PACK_BUFFER, m_hostDepthPbo[i]);
-            glBufferData(GL_PIXEL_PACK_BUFFER, bytes, nullptr, GL_STREAM_READ);
-            m_hostDepthPboBytes[i] = bytes;
-            m_hostDepthPboFilled[i] = false;
-        }
-    }
-    const std::size_t write = m_hostDepthPboNext;
-    const std::size_t read = 1U - write;
     GLint packAlignment = 4;
     glGetIntegerv(GL_PACK_ALIGNMENT, &packAlignment);
     glPixelStorei(GL_PACK_ALIGNMENT, 4);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, m_hostDepthFbo);
-    glBindBuffer(GL_PIXEL_PACK_BUFFER, m_hostDepthPbo[write]);
 #if defined(AE_GL_ES)
     glReadPixels(0, 0, m_hostDepthWidth, m_hostDepthHeight, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
 #else
     glReadPixels(0, 0, m_hostDepthWidth, m_hostDepthHeight, GL_RED, GL_FLOAT, nullptr);
 #endif
-    m_hostDepthPboFilled[write] = true;
-    m_hostDepthPboKey[write] = depthKey;
-    if (m_hostDepthFence[write] != nullptr) {
-        glDeleteSync(m_hostDepthFence[write]);
+    write->fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    write->key = depthKey;
+    write->frame = m_hostDepthFrameCounter;
+    write->targetGeneration = m_hostDepthTargetGeneration;
+    if (write->fence == nullptr) {
+        // No completion signal: never map or reuse this buffer, even if the driver queued a read.
+        AE_WARNING("ae_editor_app: disabling viewport depth export after fence creation failed");
+        m_hostDepthFailed = true;
     }
-    m_hostDepthFence[write] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
     glPixelStorei(GL_PACK_ALIGNMENT, packAlignment);
-    // Map last frame's buffer only once the GPU has written it: mapping earlier made the CPU wait for
-    // the GPU to finish that whole frame, so a GPU-heavy view (a mesh filling it) also stalled the CPU.
-    // Until then the previous depth is kept, at most a frame or two older.
-    bool readReady = m_hostDepthPboFilled[read];
-    if (readReady && m_hostDepthFence[read] != nullptr) {
-        const GLenum wait = glClientWaitSync(m_hostDepthFence[read], 0, 0);
-        readReady = wait == GL_ALREADY_SIGNALED || wait == GL_CONDITION_SATISFIED;
-    }
-    if (hasCachedDepth) {
-        overlayState.sceneDepth = m_cachedHostDepth;
-        overlayState.sceneDepthWidth = m_cachedHostDepthWidth;
-        overlayState.sceneDepthHeight = m_cachedHostDepthHeight;
-    }
-    if (readReady) {
-        glBindBuffer(GL_PIXEL_PACK_BUFFER, m_hostDepthPbo[read]);
-#if defined(AE_GL_ES)
-        if (const auto* const rows =
-                static_cast<const std::uint8_t*>(glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, bytes, GL_MAP_READ_BIT))) {
-            auto pixels = std::make_shared<std::vector<float>>(count);
-            const std::size_t stride = static_cast<std::size_t>(m_hostDepthWidth);
-            for (int y = 0; y < m_hostDepthHeight; ++y) {
-                const std::size_t srcRow = static_cast<std::size_t>(m_hostDepthHeight - 1 - y) * stride;
-                const std::size_t dstRow = static_cast<std::size_t>(y) * stride;
-                for (std::size_t x = 0; x < stride; ++x) {
-                    const std::uint8_t* const px = rows + (srcRow + x) * 4U;
-                    if (px[3] == 0U) {
-                        (*pixels)[dstRow + x] = 1.0e30F;
-                    } else {
-                        const std::uint32_t packed = (static_cast<std::uint32_t>(px[0]) << 16U) |
-                                                     (static_cast<std::uint32_t>(px[1]) << 8U) |
-                                                     static_cast<std::uint32_t>(px[2]);
-                        (*pixels)[dstRow + x] =
-                            (static_cast<float>(packed) / 16777215.0F) * kHostDepthMaxRangeMeters;
-                    }
-                }
-            }
-            glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
-            overlayState.sceneDepthWidth = m_hostDepthWidth;
-            overlayState.sceneDepthHeight = m_hostDepthHeight;
-            m_cachedHostDepth = std::move(pixels);
-            overlayState.sceneDepth = m_cachedHostDepth;
-            m_cachedHostDepthWidth = m_hostDepthWidth;
-            m_cachedHostDepthHeight = m_hostDepthHeight;
-            m_cachedHostDepthKey = m_hostDepthPboKey[read];
-        }
-#else
-        if (const auto* const rows =
-                static_cast<const float*>(glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, bytes, GL_MAP_READ_BIT))) {
-            auto pixels = std::make_shared<std::vector<float>>(count);
-            const std::size_t stride = static_cast<std::size_t>(m_hostDepthWidth);
-            for (int y = 0; y < m_hostDepthHeight; ++y) {
-                std::copy_n(rows + static_cast<std::size_t>(m_hostDepthHeight - 1 - y) * stride, stride,
-                            pixels->data() + static_cast<std::size_t>(y) * stride);
-            }
-            glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
-            overlayState.sceneDepthWidth = m_hostDepthWidth;
-            overlayState.sceneDepthHeight = m_hostDepthHeight;
-            m_cachedHostDepth = std::move(pixels);
-            overlayState.sceneDepth = m_cachedHostDepth;
-            m_cachedHostDepthWidth = m_hostDepthWidth;
-            m_cachedHostDepthHeight = m_hostDepthHeight;
-            m_cachedHostDepthKey = m_hostDepthPboKey[read];
-        }
-#endif
-    }
-    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-    m_hostDepthPboNext = read;
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, static_cast<GLuint>(previousPack));
 
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, static_cast<GLuint>(previousDrawFbo));
     glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(previousReadFbo));
@@ -886,7 +911,7 @@ void ViewportSceneInteraction::RenderSelectedOutline(
             if (m_entityManager.IsAlive(ent) &&
                 m_entityManager.HasComponent<Scene::WorldTransformComponent>(ent)) {
                 const auto& wt = m_entityManager.GetComponent<Scene::WorldTransformComponent>(ent);
-                m_lastSelectedSnapshots.push_back({ent, wt.worldPosition, wt.worldRotation});
+                m_lastSelectedSnapshots.push_back({ent, wt.worldPosition, wt.worldRotation, wt.worldScale});
             }
         }
     }
@@ -1530,6 +1555,8 @@ bool ViewportSceneInteraction::EnsureHostDepth(ViewportSurface& surface,
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, static_cast<GLuint>(previousDrawFbo));
     m_hostDepthWidth = complete ? w : 0;
     m_hostDepthHeight = complete ? h : 0;
+    ++m_hostDepthTargetGeneration;
+    m_cachedHostDepth.reset();
     return complete;
 }
 
@@ -1543,7 +1570,8 @@ bool ViewportSceneInteraction::AnySelectedEntityMoved() const {
         if (wt.dirty) {
             return true;
         }
-        if (snap.position != wt.worldPosition || snap.rotation != wt.worldRotation) {
+        if (snap.position != wt.worldPosition || snap.rotation != wt.worldRotation ||
+            snap.scale != wt.worldScale) {
             return true;
         }
     }

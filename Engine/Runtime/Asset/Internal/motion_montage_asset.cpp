@@ -1,6 +1,5 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "motion_montage_asset.h"
-#include "asset_type_registry.h"
 
 #include "logging_macros.h"
 #include "ae_file_envelope.h"
@@ -155,8 +154,12 @@ bool IsMontageNotifyActionValid(const MontageNotifyAction& action) noexcept {
         case MontageNotifyKind::Event:
             return true;
         case MontageNotifyKind::Vfx:
+            // This is a project-relative reference, not a file relative to the process directory.
+            // The editor picker checks the envelope under the content root; VfxWorld checks it again on load.
             return !action.asset.empty() && action.asset.size() <= kMaximumMontageAssetPathBytes &&
-                   ExpectedAssetKindForPath(action.asset) == AssetKind::ParticleSystem && action.bone.size() <= kMaximumMontageNameBytes &&
+                   action.asset.find('\0') == std::string::npos &&
+                   (HasExtension(action.asset, ".asset") || HasExtension(action.asset, ".avfx") ||
+                    HasExtension(action.asset, ".aefx")) && action.bone.size() <= kMaximumMontageNameBytes &&
                    VectorOk(action.offset) && VectorOk(action.rotationDegrees);
         case MontageNotifyKind::Sound:
             return !action.asset.empty() && action.asset.size() <= kMaximumMontageAssetPathBytes &&

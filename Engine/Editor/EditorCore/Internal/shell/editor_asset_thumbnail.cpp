@@ -95,20 +95,9 @@ private:
 
 } // namespace
 
-bool ReadTexturePixels(const std::uintptr_t texture, const bool bottomUp, int& width, int& height,
-                          std::vector<std::uint32_t>& pixels) {
-    if (texture == 0U) {
-        return false;
-    }
-    GLint previous = 0;
-    glGetIntegerv(GL_TEXTURE_BINDING_2D, &previous);
-    glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(texture));
-    GLint w = 0;
-    GLint h = 0;
-    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &w);
-    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &h);
-    if (w <= 0 || h <= 0 || w > 4096 || h > 4096) {
-        glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(previous));
+bool ReadTexturePixels(const std::uintptr_t texture, const int w, const int h, const bool bottomUp,
+                       std::vector<std::uint32_t>& pixels) {
+    if (texture == 0U || w <= 0 || h <= 0 || w > 4096 || h > 4096) {
         return false;
     }
     std::vector<std::uint8_t> rgba(static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4U);
@@ -117,22 +106,46 @@ bool ReadTexturePixels(const std::uintptr_t texture, const bool bottomUp, int& w
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
 #if defined(__ANDROID__)
     // OpenGL ES has no glGetTexImage: read the level through a temporary framebuffer instead.
-    GLint previousFramebuffer = 0;
-    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previousFramebuffer);
+    GLint previousReadFramebuffer = 0;
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &previousReadFramebuffer);
     GLuint framebuffer = 0U;
     glGenFramebuffers(1, &framebuffer);
-    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, static_cast<GLuint>(texture), 0);
-    glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
-    glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(previousFramebuffer));
-    glDeleteFramebuffers(1, &framebuffer);
+    bool complete = false;
+    if (framebuffer != 0U) {
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
+        glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                               static_cast<GLuint>(texture), 0);
+        complete = glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+        if (complete) {
+            glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+        }
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(previousReadFramebuffer));
+        glDeleteFramebuffers(1, &framebuffer);
+    }
+    if (!complete) {
+        glPixelStorei(GL_PACK_ALIGNMENT, previousPack);
+        return false;
+    }
 #else
-    glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+    GLint previous = 0;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &previous);
+    glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(texture));
+    // glGetTexImage writes the whole mip, not a bounded rectangle. Reject stale metadata.
+    GLint actualWidth = 0;
+    GLint actualHeight = 0;
+    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &actualWidth);
+    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &actualHeight);
+    const bool matches = actualWidth == w && actualHeight == h;
+    if (matches) {
+        glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+    }
+    glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(previous));
+    if (!matches) {
+        glPixelStorei(GL_PACK_ALIGNMENT, previousPack);
+        return false;
+    }
 #endif
     glPixelStorei(GL_PACK_ALIGNMENT, previousPack);
-    glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(previous));
-    width = w;
-    height = h;
     pixels.resize(static_cast<std::size_t>(w) * static_cast<std::size_t>(h));
     for (int y = 0; y < h; ++y) {
         const int sy = bottomUp ? (h - 1 - y) : y;
@@ -171,7 +184,7 @@ void AssetThumbnail::refresh() {
     if (!m_hasAsset) {
         return;
     }
-    std::uintptr_t texture = 0U;
+    ThumbnailTexture texture;
     std::uint64_t generation = 0U;
     switch (m_kind) {
         case Kind::Material:
@@ -180,20 +193,23 @@ void AssetThumbnail::refresh() {
             break;
         case Kind::Mesh:
             texture = m_editor.GetMeshThumbnail(m_relative);
-            generation = m_editor.m_meshThumbnailGeneration;
+            // Other meshes becoming ready must not invalidate this slot's pixels.
+            generation = m_editor.GetMeshThumbnailRevision(m_relative);
             break;
         case Kind::Texture:
             texture = m_editor.GetTextureThumbnail(m_relative);
             generation = m_editor.m_textureThumbnailGeneration;
             break;
     }
-    if (texture == 0U || (texture == m_texture && generation == m_generation && !m_pixels.empty())) {
+    if (texture.id == 0U || (texture.id == m_texture && generation == m_generation && !m_pixels.empty())) {
         return;
     }
     // A material preview is a render target (bottom-up); a texture is an uploaded image, and the
     // mesh preview is drawn upright already (its projection is flipped for top-down images).
-    if (ReadTexturePixels(texture, m_kind == Kind::Material, m_width, m_height, m_pixels)) {
-        m_texture = texture;
+    if (ReadTexturePixels(texture.id, texture.width, texture.height, m_kind == Kind::Material, m_pixels)) {
+        m_texture = texture.id;
+        m_width = texture.width;
+        m_height = texture.height;
         m_generation = generation;
         invalidate();
     }

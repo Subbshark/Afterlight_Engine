@@ -1726,8 +1726,8 @@ void EngineCore::TickFrame() {
                                        const std::chrono::steady_clock::time_point to) {
             return std::chrono::duration<double>(to - from).count();
         };
-        FrameTrace::Instance().Record(m_frameStats.frameNumber, m_frameStats.frameTimeSeconds,
-                                      m_frameStats.deltaTimeSeconds,
+        FrameTrace::Instance().Record(m_frameStats.frameNumber, m_frameStartTime,
+                                      m_frameStats.frameTimeSeconds, m_frameStats.deltaTimeSeconds,
                                       secondsBetween(updateBegin, lateUpdateBegin),
                                       secondsBetween(lateUpdateBegin, renderBegin),
                                       secondsBetween(renderBegin, renderEnd));

@@ -1437,11 +1437,9 @@ void EditorMaterialGraphEditor::Frame() {
                 static_cast<void>(renderer.SetGraphSnippet(std::string()));
                 renderer.ResetPreview();
                 if (texture != 0U) {
-                    int w = 0;
-                    int h = 0;
                     std::vector<std::uint32_t> pixels;
-                    if (ReadTexturePixels(texture, true, w, h, pixels)) {
-                        impl.previewView->setPixels(std::move(pixels), w, h);
+                    if (ReadTexturePixels(texture, width, height, true, pixels)) {
+                        impl.previewView->setPixels(std::move(pixels), width, height);
                     }
                     EditorUiAssets::DeleteDynamicTexture(texture);
                     impl.previewWidth = width;

@@ -1,0 +1,46 @@
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+import prepare_viewport_fixture as fixture
+
+
+class ViewportFixtureChecks(unittest.TestCase):
+    def test_same_geometry_for_all_three_profiles_and_empty_control(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            manifest = root / 'engine.json'
+            manifest.write_text('{"format":"aeengine","version":"0.6.5+build.123"}')
+            scenes = []
+            for profile in fixture.PROFILES:
+                folder = root / profile
+                project = json.loads(fixture.prepare(folder, manifest, profile, 'floor-cube').read_text())
+                self.assertEqual(project['rendererProfile'], profile)
+                self.assertEqual(project['engineVersion']['build'], 123)
+                self.assertEqual(project['applicationSettings']['windowWidth'], 1600)
+                self.assertEqual(project['applicationSettings']['windowHeight'], 720)
+                scenes.append(json.loads((folder / 'starter_scene.aestarter').read_text())['starterObjects'])
+            self.assertEqual(scenes[0], scenes[1])
+            self.assertEqual(scenes[0], scenes[2])
+            self.assertEqual([node['name'] for node in scenes[0]], ['Floor', 'Cube'])
+            empty = root / 'empty'
+            fixture.prepare(empty, manifest, 'mobile', 'empty')
+            self.assertEqual(json.loads((empty / 'starter_scene.aestarter').read_text())['starterObjects'], [])
+
+    def test_existing_folder_and_bad_manifest_are_not_modified(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            manifest = root / 'engine.json'
+            manifest.write_text('{}')
+            with self.assertRaises(ValueError):
+                fixture.prepare(root / 'new', manifest, 'mobile', 'empty')
+            self.assertFalse((root / 'new').exists())
+            manifest.write_text('{"format":"aeengine","version":"0.6.5"}')
+            with self.assertRaises(FileExistsError):
+                fixture.prepare(root, manifest, 'mobile', 'empty')
+            self.assertFalse((root / 'viewport.aeproject').exists())
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -183,6 +183,16 @@ namespace {
 
 } // namespace
 
+TEST(MotionMontageAssetTest, VfxReferencesValidateWithoutReadingTheWorkingDirectory) {
+    MontageNotifyAction action = MakeEffectAction();
+    for (const char* file : {"Effects/NotInCwd.asset", "Effects/NotInCwd.avfx", "Effects/NotInCwd.aefx"}) {
+        action.asset = file;
+        EXPECT_TRUE(IsMontageNotifyActionValid(action)) << file;
+    }
+    action.asset = "Effects/WrongKind.png";
+    EXPECT_FALSE(IsMontageNotifyActionValid(action));
+}
+
 TEST(MotionMontageAssetTest, TypedNotifiesRoundTripAndTheDefaultsStayOutOfTheFile) {
     const std::filesystem::path path = "ae_motion_montage_typed_notifies.acast";
     std::filesystem::remove(path);

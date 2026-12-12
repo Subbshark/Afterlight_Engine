@@ -18,12 +18,14 @@
 #include "prism/Views.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace AE::Editor {
 namespace {
@@ -33,6 +35,17 @@ namespace {
 constexpr std::size_t kMaximumPendingLogLines = 4096U;
 /// Profiler tables refresh at this pace while shown, not every frame.
 constexpr std::chrono::milliseconds kProfilerRefresh{250};
+// Must match the insertion order of the profiler's tab strip.
+enum class ProfilerTab : int { Timeline, Frame, Spans, Counters, Breadcrumbs };
+
+template <typename Row>
+void UpdateProfilerTable(prism::TableView& table, std::vector<Row>& shown, std::vector<Row> next) {
+    if (shown != next) {
+        shown = std::move(next);
+        // Row count alone can't detect changed cell content; TableView invalidates on purpose.
+        table.setRowCount(static_cast<int>(shown.size()));
+    }
+}
 
 /// Hands every engine log message to the Output Log's buffer. The logger owns the sink, so the
 /// buffer is shared: the panel may go away first and the sink just keeps filling a buffer nobody
@@ -44,6 +57,7 @@ public:
     void Write(const Debug::LogMessage& message) override {
         EditorDockPanels::LogLine line;
         line.level = message.level;
+        line.timestamp = std::chrono::system_clock::to_time_t(message.timestamp);
         line.category = message.category;
         line.text = message.message;
         if (message.sourceFile != nullptr && message.sourceLine > 0) {
@@ -193,7 +207,6 @@ prism::Ref<prism::Widget> EditorDockPanels::BuildOutputLog() {
     auto page = prism::vbox();
     page->add(Bar(row));
     page->add(m_log, prism::Slot{1.0F});
-    PullLog();
     return page;
 }
 
@@ -217,6 +230,7 @@ void EditorDockPanels::UpdateLogCounts() {
 }
 
 void EditorDockPanels::PullLog() {
+    if (!m_log) return;
     std::deque<LogLine> lines;
     std::uint64_t dropped = 0U;
     {
@@ -224,28 +238,19 @@ void EditorDockPanels::PullLog() {
         lines.swap(m_logBuffer->pending);
         dropped = m_logBuffer->dropped;
     }
-    if (!m_log) {
-        // Not built yet: keep them for when it is.
-        if (!lines.empty()) {
-            const std::lock_guard<std::mutex> lock(m_logBuffer->mutex);
-            for (auto it = lines.rbegin(); it != lines.rend(); ++it) {
-                m_logBuffer->pending.push_front(std::move(*it));
-            }
-        }
-        return;
-    }
-    if (lines.empty() && dropped == m_logDroppedShown) {
-        return;
-    }
-    const bool follow = m_log->atBottom();
-    for (LogLine& line : lines) {
-        m_log->add(ToPrismLevel(line.level), std::move(line.text), std::move(line.category));
-    }
+    if (lines.empty() && dropped == m_logDroppedShown) return;
     m_logDroppedShown = dropped;
-    if (follow) {
-        m_log->scrollToEnd();
+    if (lines.empty()) {
+        UpdateLogCounts();
+        return;
     }
-    UpdateLogCounts();
+    std::vector<prism::LogView::Message> messages;
+    messages.reserve(lines.size());
+    for (LogLine& line : lines) {
+        messages.push_back({ToPrismLevel(line.level), std::move(line.text),
+                            std::move(line.category), line.timestamp});
+    }
+    m_log->addBatch(messages);
 }
 
 // --------------------------------------------------------------------------------------- console
@@ -441,12 +446,16 @@ prism::Ref<prism::Widget> EditorDockPanels::BuildProfiler() {
 
     m_timeline = prism::make<prism::Profiler>();
     m_timeline->setTargetMs(1000.0F / 60.0F);
-    auto tabs = prism::make<prism::TabView>();
-    tabs->addTab("Timeline", prism::Icon::ProfTimeline, m_timeline);
-    tabs->addTab("Frame", prism::Icon::ProfFrame, m_frameTable);
-    tabs->addTab("Spans", prism::Icon::ProfSpans, m_spanTable);
-    tabs->addTab("Counters", prism::Icon::ProfCounters, m_counterTable);
-    tabs->addTab("Breadcrumbs", prism::Icon::ProfBreadcrumbs, m_breadcrumbs);
+    m_profilerTabs = prism::make<prism::TabView>();
+    m_profilerTabs->addTab("Timeline", prism::Icon::ProfTimeline, m_timeline);
+    m_profilerTabs->addTab("Frame", prism::Icon::ProfFrame, m_frameTable);
+    m_profilerTabs->addTab("Spans", prism::Icon::ProfSpans, m_spanTable);
+    m_profilerTabs->addTab("Counters", prism::Icon::ProfCounters, m_counterTable);
+    m_profilerTabs->addTab("Breadcrumbs", prism::Icon::ProfBreadcrumbs, m_breadcrumbs);
+    m_profilerTabs->onChange = [this](int) {
+        m_lastProfilerRefresh = {};
+        RefreshProfiler();
+    };
 
     auto runtime = prism::hbox();
     runtime->setPadding(prism::Margin(8.0F, 2.0F, 8.0F, 3.0F));
@@ -454,14 +463,14 @@ prism::Ref<prism::Widget> EditorDockPanels::BuildProfiler() {
 
     auto page = prism::vbox();
     page->add(Bar(row));
-    page->add(tabs, prism::Slot{1.0F});
+    page->add(m_profilerTabs, prism::Slot{1.0F});
     page->add(runtime);
     RefreshProfiler();
     return page;
 }
 
 void EditorDockPanels::RefreshProfiler() {
-    if (!m_frameTable) {
+    if (!m_profilerTabs) {
         return;
     }
     const auto now = std::chrono::steady_clock::now();
@@ -470,8 +479,13 @@ void EditorDockPanels::RefreshProfiler() {
     }
     m_lastProfilerRefresh = now;
 
-    m_frameRows = BuildEditorRenderStatRows(m_editor.m_services->GetRenderer3D().GetLastFrameDiagnostics());
-    m_frameTable->setRowCount(static_cast<int>(m_frameRows.size()));
+    // A hidden table still propagates invalidation to the host. Do not refresh it behind
+    // the Timeline: a paused chart should not trigger a full editor repaint every 250 ms.
+    const auto tab = static_cast<ProfilerTab>(m_profilerTabs->current());
+    if (tab == ProfilerTab::Frame) {
+        UpdateProfilerTable(*m_frameTable, m_frameRows,
+                            BuildEditorRenderStatRows(m_editor.m_services->GetRenderer3D().GetLastFrameDiagnostics()));
+    }
 
     const bool active = m_editor.m_profilerCapture.IsActive();
     m_captureButton->setText(active ? "End capture" : "Begin capture");
@@ -484,13 +498,9 @@ void EditorDockPanels::RefreshProfiler() {
     const Core::DiagnosticCaptureBundle& shown =
         active ? live : (m_editor.m_profilerHasBundle ? m_editor.m_profilerBundle : live);
     if (shown.sessionId.empty()) {
-        m_spanRows.clear();
-        m_counterRows.clear();
         m_profilerSummary->setText("No capture yet: begin one to profile this session.");
         m_profilerRuntime->setText("");
     } else {
-        m_spanRows = Core::BuildProfilerSpanRows(shown.spans);
-        m_counterRows = Core::BuildProfilerCounterRows(shown.counters);
         m_profilerSummary->setText(shown.sessionId + (active ? " (live): " : " (ended): ") +
                                    std::to_string(shown.spans.size()) + " spans, " +
                                    std::to_string(shown.counters.size()) + " counters, " +
@@ -500,9 +510,14 @@ void EditorDockPanels::RefreshProfiler() {
                                    std::to_string(shown.droppedBreadcrumbCount) + " dropped)");
         m_profilerRuntime->setText(FormatProfilerRuntimeLine(shown.runtimeSnapshot));
     }
-    m_spanTable->setRowCount(static_cast<int>(m_spanRows.size()));
-    m_counterTable->setRowCount(static_cast<int>(m_counterRows.size()));
-
+    if (tab == ProfilerTab::Spans) {
+        UpdateProfilerTable(*m_spanTable, m_spanRows, Core::BuildProfilerSpanRows(shown.spans));
+    } else if (tab == ProfilerTab::Counters) {
+        UpdateProfilerTable(*m_counterTable, m_counterRows, Core::BuildProfilerCounterRows(shown.counters));
+    }
+    if (tab != ProfilerTab::Breadcrumbs) {
+        return;
+    }
     if (shown.sessionId != m_breadcrumbSession || shown.breadcrumbs.size() < m_breadcrumbsShown) {
         m_breadcrumbs->clear();
         m_breadcrumbsShown = 0U;
@@ -526,14 +541,16 @@ void EditorDockPanels::FeedTimeline(const bool shown, const float gpuMs) {
     const bool first = m_lastFrame == std::chrono::steady_clock::time_point{};
     const float frameMs = first ? 0.0F : std::chrono::duration<float, std::milli>(now - m_lastFrame).count();
     m_lastFrame = now;
-    if (first) {
+    if (first || m_timeline->paused()) {
         return;
     }
     const Render::Renderer3DFrameDiagnostics diagnostics =
         m_editor.m_services->GetRenderer3D().GetLastFrameDiagnostics();
     prism::ProfileFrame frame;
     frame.cpuMs = frameMs;
-    frame.gpuMs = gpuMs > 0.0F ? gpuMs : diagnostics.lastGpuFrameMs;
+    // Only the host timer describes this editor shell frame. A renderer's
+    // last pass/surface timing is not interchangeable with its total.
+    frame.gpuMs = std::isfinite(gpuMs) && gpuMs > 0.0F && gpuMs <= 1000.0F ? gpuMs : -1.0F;
     frame.drawCalls = static_cast<int>(diagnostics.meshDrawCallsRecorded + diagnostics.decalDrawCallsRecorded +
                                        diagnostics.primitiveItemsExtracted);
     frame.triangles = static_cast<int>(diagnostics.meshTrianglesRecorded +
@@ -561,12 +578,17 @@ void EditorDockPanels::FeedTimeline(const bool shown, const float gpuMs) {
     // Keep every sample (also while hidden), but let the visible chart follow the existing
     // profiler refresh cadence. Invalidating it for each sample rebuilds the entire PRISM shell,
     // including on an otherwise idle level. Clicks, scrub and pause invalidate independently.
-    const bool refreshChart = shown && now - m_lastProfilerRefresh >= kProfilerRefresh;
+    const bool refreshChart = shown && m_profilerTabs &&
+                              m_profilerTabs->current() == static_cast<int>(ProfilerTab::Timeline) &&
+                              now - m_lastProfilerRefresh >= kProfilerRefresh;
     m_timeline->pushFrame(std::move(frame), refreshChart);
 }
 
-void EditorDockPanels::Refresh(const bool consoleShown, const bool profilerShown, const float gpuMs) {
-    PullLog();
+void EditorDockPanels::Refresh(const bool logShown, const bool consoleShown, const bool profilerShown,
+                               const float gpuMs) {
+    if (logShown) {
+        PullLog();
+    }
     FeedTimeline(profilerShown, gpuMs);
     if (consoleShown) {
         RefreshConsole();

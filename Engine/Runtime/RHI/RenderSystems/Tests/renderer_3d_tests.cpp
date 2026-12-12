@@ -929,6 +929,55 @@ TEST_F(Renderer3DTest, ScreenSpaceReflectionsDisabledRecordsNoPass) {
     EXPECT_FALSE(renderer3D->GetLastFrameDiagnostics().ssrPassRecorded);
 }
 
+TEST_F(Renderer3DTest, FogFreeToneMappingDoesNotBindDirectionalShadowSamplers) {
+    const Scene::Entity cameraEntity = MakeCameraEntity();
+    const auto mesh = assetDatabase.Register("lean_tone_mesh.asset");
+    const auto material = assetDatabase.Register("lean_tone_material.astd");
+    MakeMeshEntity(Math::Vector3{0.0F, 0.0F, -10.0F}, mesh, material);
+    const Scene::Entity sun = entityManager.CreateEntity();
+    sceneGraph.AttachTransform(entityManager, sun, Scene::TransformComponent{});
+    Scene::DirectionalLight3DObjectDefinition definition{};
+    definition.emitter.shadowEnabled = true;
+    Scene::ApplyDirectionalLight3DObjectDefinition(entityManager, sun, definition);
+    sceneGraph.Update(entityManager);
+    WaitUntilAssetsReady(mesh, material);
+    WaitUntilShadowProgramReady();
+
+    const TextureHandle output = renderDevice.CreateTexture(
+        TextureDesc{kTargetWidth, kTargetHeight, TextureFormat::RGBA8Unorm, 1});
+    ASSERT_NE(output, kInvalidTextureHandle);
+    const auto capture = [&] {
+        renderer3D->RenderFrameToTarget(entityManager, cameraEntity, output, kInvalidTextureHandle,
+                                        kTargetWidth, kTargetHeight);
+        std::array<std::size_t, 2> samplerCounts{}; // scene passes, then final composite
+        bool presenting = false;
+        for (const RecordedCommand& command : renderDevice.GetLastSubmittedCommands()) {
+            if (const auto* begin = std::get_if<BeginRenderPassCommand>(&command)) {
+                presenting = begin->desc.colorAttachment == output;
+            } else if (std::holds_alternative<EndRenderPassCommand>(command)) {
+                presenting = false;
+            } else if (const auto* sampler = std::get_if<BindSamplerCommand>(&command);
+                       sampler != nullptr && sampler->slot >= 3U && sampler->slot < 6U) {
+                ++samplerCounts[presenting ? 1U : 0U];
+            }
+        }
+        return samplerCounts;
+    };
+
+    const auto lean = capture();
+    ASSERT_TRUE(renderer3D->GetLastFrameDiagnostics().toneMappingPassRecorded);
+    EXPECT_GT(lean[0], 0U);
+    EXPECT_EQ(lean[1], 0U);
+
+    Scene::WorldEnvironment3DComponent fog{};
+    fog.fogEnabled = true;
+    entityManager.AddComponent<Scene::WorldEnvironment3DComponent>(entityManager.CreateEntity(), fog);
+    const auto full = capture();
+    ASSERT_TRUE(renderer3D->GetLastFrameDiagnostics().toneMappingPassRecorded);
+    EXPECT_GT(full[0], 0U);
+    EXPECT_EQ(full[1], 3U);
+}
+
 TEST_F(Renderer3DTest, VolumetricFogUniformsReachToneMappingPass) {
     const Scene::Entity cameraEntity = MakeCameraEntity();
     const Scene::Entity environmentEntity = entityManager.CreateEntity();
@@ -4229,25 +4278,66 @@ TEST_F(Renderer3DTest, RenderFrameToTarget_UIOverlayPassTargetsTheSameDestinatio
     }
     ASSERT_EQ(shaderManager.GetPendingJobCount(), 0U);
 
-    renderer3D->RenderFrameToTarget(entityManager, cameraEntity, colorTarget, depthTarget, kTargetWidth,
-                                        kTargetHeight);
-
-    const std::vector<RecordedCommand>& commands = renderDevice.GetLastSubmittedCommands();
-    std::vector<RenderPassDesc> beginRenderPassDescs;
-    for (const RecordedCommand& command : commands) {
-        if (std::holds_alternative<BeginRenderPassCommand>(command)) {
-            beginRenderPassDescs.push_back(std::get<BeginRenderPassCommand>(command).desc);
+    for (TextureHandle suppliedDepth : {depthTarget, kInvalidTextureHandle}) {
+        renderer3D->RenderFrameToTarget(entityManager, cameraEntity, colorTarget, suppliedDepth,
+                                        kTargetWidth, kTargetHeight);
+        const std::vector<RecordedCommand>& commands = renderDevice.GetLastSubmittedCommands();
+        std::vector<RenderPassDesc> beginRenderPassDescs;
+        for (const RecordedCommand& command : commands) {
+            if (std::holds_alternative<BeginRenderPassCommand>(command)) {
+                beginRenderPassDescs.push_back(std::get<BeginRenderPassCommand>(command).desc);
+            }
+        }
+        // Both final passes must target the same caller-owned offscreen texture, with or without
+        // external depth. The main scene's internal depth remains available to the viewport.
+        ASSERT_GE(beginRenderPassDescs.size(), 2U);
+        const RenderPassDesc& toneMappingDesc = beginRenderPassDescs[beginRenderPassDescs.size() - 2U];
+        const RenderPassDesc& uiOverlayDesc = beginRenderPassDescs.back();
+        EXPECT_EQ(toneMappingDesc.colorAttachment, colorTarget);
+        EXPECT_EQ(toneMappingDesc.depthAttachment, suppliedDepth);
+        EXPECT_EQ(uiOverlayDesc.colorAttachment, colorTarget);
+        EXPECT_EQ(uiOverlayDesc.depthAttachment, suppliedDepth);
+        EXPECT_EQ(uiOverlayDesc.colorLoadOp, LoadOp::Load);
+        if (suppliedDepth == kInvalidTextureHandle) {
+            EXPECT_EQ(toneMappingDesc.depthLoadOp, LoadOp::DontCare);
+            EXPECT_EQ(toneMappingDesc.depthStoreOp, StoreOp::DontCare);
+            EXPECT_EQ(uiOverlayDesc.depthLoadOp, LoadOp::DontCare);
+            EXPECT_EQ(uiOverlayDesc.depthStoreOp, StoreOp::DontCare);
+            const SceneDepthExport depth = renderer3D->GetLastSceneDepth();
+            ASSERT_TRUE(depth.valid);
+            EXPECT_NE(depth.depthTexture, kInvalidTextureHandle);
+        } else {
+            EXPECT_EQ(toneMappingDesc.depthLoadOp, LoadOp::Clear);
+            EXPECT_EQ(uiOverlayDesc.depthLoadOp, LoadOp::Load);
         }
     }
-    // ToneMapping and UIOverlay are the frame's final two passes (in that order); both must target
-    // the same caller-supplied destination texture pair.
-    ASSERT_GE(beginRenderPassDescs.size(), 2U);
-    const RenderPassDesc& toneMappingDesc = beginRenderPassDescs[beginRenderPassDescs.size() - 2U];
-    const RenderPassDesc& uiOverlayDesc = beginRenderPassDescs.back();
-    EXPECT_EQ(toneMappingDesc.colorAttachment, colorTarget);
-    EXPECT_EQ(toneMappingDesc.depthAttachment, depthTarget);
-    EXPECT_EQ(uiOverlayDesc.colorAttachment, colorTarget);
-    EXPECT_EQ(uiOverlayDesc.depthAttachment, depthTarget);
+
+    const auto expectScreenProjection = [&](const Math::Vector2& extent) {
+        std::vector<Math::Matrix4x4> projections;
+        for (const RecordedCommand& command : renderDevice.GetLastSubmittedCommands()) {
+            if (std::holds_alternative<BeginRenderPassCommand>(command)) {
+                projections.clear();
+            }
+            if (const auto* uniform = std::get_if<SetUniformMatrix4x4Command>(&command);
+                uniform != nullptr && uniform->name == "uProjection") {
+                projections.push_back(uniform->value);
+            }
+        }
+        ASSERT_EQ(projections.size(), 1U);
+        EXPECT_EQ(projections.front(), Math::Matrix4x4::Orthographic(
+            0.0F, extent.x, extent.y, 0.0F, -1.0F, 1.0F));
+    };
+    const Math::Vector2 logicalExtent{2.0F * kTargetWidth, 2.0F * kTargetHeight};
+    const Math::Vector2 physicalExtent{static_cast<float>(kTargetWidth), static_cast<float>(kTargetHeight)};
+    renderer3D->RenderFrameToTargetWithUiExtent(entityManager, cameraEntity, colorTarget,
+                                                kTargetWidth, kTargetHeight, logicalExtent);
+    expectScreenProjection(logicalExtent);
+    renderer3D->RenderFrameToTargetWithUiExtent(entityManager, cameraEntity, colorTarget,
+                                                kTargetWidth, kTargetHeight, Math::Vector2{-1.0F, 0.0F});
+    expectScreenProjection(physicalExtent);
+    renderer3D->RenderFrameToTarget(entityManager, cameraEntity, colorTarget, kInvalidTextureHandle,
+                                    kTargetWidth, kTargetHeight);
+    expectScreenProjection(physicalExtent);
 
     renderer3D->SetUIRuntime(nullptr);
 }

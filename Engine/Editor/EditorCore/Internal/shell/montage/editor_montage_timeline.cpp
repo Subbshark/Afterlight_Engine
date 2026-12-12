@@ -76,18 +76,36 @@ struct CurveRange final {
 
 } // namespace
 
+const Asset::MotionMontageAsset* MontageTimeline::CurrentMontage() const noexcept {
+    if (!m_window) return m_previewMontage ? &*m_previewMontage : nullptr;
+    const auto* session = m_window->EditorRef().MontageEditSessionPtr();
+    return session ? &session->montage : nullptr;
+}
+
+void MontageTimeline::SetPreviewMontage(std::optional<Asset::MotionMontageAsset> montage) {
+    if (m_window || m_previewMontage == montage) return;
+    m_previewMontage = std::move(montage);
+    m_previewPlayhead = 0.0;
+    m_scroll = 0.0;
+    const double length = m_previewMontage ? Asset::MontageLength(*m_previewMontage) : 0.0;
+    m_pixelsPerSecond = static_cast<float>(std::clamp(410.0 / std::max(1.0, length), 4.0, 220.0));
+    relayout();
+}
+
+void MontageTimeline::SeekPreview(double time) {
+    if (!m_previewMontage) return;
+    const double next = std::clamp(time, 0.0, Asset::MontageLength(*m_previewMontage));
+    if (next == m_previewPlayhead) return;
+    m_previewPlayhead = next;
+    invalidate();
+}
+
 std::size_t MontageTimeline::NotifyTracks() const noexcept {
-    const Editor::MontageEditSession* const session = m_window.EditorRef().MontageEditSessionPtr();
-    if (session == nullptr) {
-        return 1U;
-    }
-    std::size_t tracks = std::max<std::size_t>(1U, session->montage.notifyTracks);
-    for (const Asset::MontageNotify& n : session->montage.notifies) {
-        tracks = std::max<std::size_t>(tracks, n.track + 1U);
-    }
-    for (const Asset::MontageNotifyState& s : session->montage.notifyStates) {
-        tracks = std::max<std::size_t>(tracks, s.track + 1U);
-    }
+    const auto* montage = CurrentMontage();
+    if (!montage) return 1U;
+    std::size_t tracks = std::max<std::size_t>(1U, montage->notifyTracks);
+    for (const auto& n : montage->notifies) tracks = std::max<std::size_t>(tracks, n.track + 1U);
+    for (const auto& state : montage->notifyStates) tracks = std::max<std::size_t>(tracks, state.track + 1U);
     return tracks;
 }
 
@@ -130,14 +148,18 @@ prism::Rect MontageTimeline::RowRect(const Row row, const std::size_t track) con
 void MontageTimeline::paint(prism::Canvas& c) {
     const prism::Theme& t = prism::theme();
     c.fillRect(m_rect, t.panel);
-    Editor::MontageEditSession* const session = m_window.EditorRef().MontageEditSessionPtr();
-    if (session == nullptr) {
+    const auto* current = CurrentMontage();
+    if (!current) {
+        c.textIn(*t.ui, m_rect.deflated(12.0F), "Choose an assigned montage to view its timeline.", t.textDim);
         return;
     }
-    const Asset::MotionMontageAsset& montage = session->montage;
+    const auto& montage = *current;
     const double length = Asset::MontageLength(montage);
+    const auto* session = m_window ? m_window->EditorRef().MontageEditSessionPtr() : nullptr;
+    const double playhead = session ? session->playhead : m_previewPlayhead;
     const std::size_t tracks = NotifyTracks();
-    const Selection picked = m_window.selection;
+    const Selection picked = m_window ? m_window->selection : Selection{};
+    const std::size_t activeCurve = m_window ? m_window->activeCurve : 0U;
 
     // Track headers.
     const auto header = [&](const prism::Rect row, const std::string& label, const bool alt) {
@@ -153,7 +175,7 @@ void MontageTimeline::paint(prism::Canvas& c) {
         header(RowRect(Row::Notify, i), Asset::MontageNotifyTrackName(montage, static_cast<std::uint32_t>(i)), i % 2U == 0U);
     }
     header(RowRect(Row::Curves),
-           m_window.activeCurve < montage.curves.size() ? "Curve: " + montage.curves[m_window.activeCurve].name : std::string("Curves"), false);
+           activeCurve < montage.curves.size() ? "Curve: " + montage.curves[activeCurve].name : std::string("Curves"), false);
 
     const prism::Rect content{m_rect.x + kHeader, m_rect.y, m_rect.w - kHeader, m_rect.h};
     c.pushClip(content);
@@ -191,7 +213,8 @@ void MontageTimeline::paint(prism::Canvas& c) {
         if (selected) {
             c.strokeRoundRect(block, 3.0F, t.highlight, 1);
         }
-        std::string label = m_window.ClipName(montage.segments[i].clip);
+        std::string label = m_window ? m_window->ClipName(montage.segments[i].clip)
+            : (m_previewClipLabel ? m_previewClipLabel(montage.segments[i].clip) : "Clip");
         if (montage.segments[i].loops > 1U) {
             label += "  x" + std::to_string(montage.segments[i].loops);
         }
@@ -199,7 +222,7 @@ void MontageTimeline::paint(prism::Canvas& c) {
     }
     if (montage.segments.empty()) {
         c.textIn(*t.small, prism::Rect{content.x + 8.0F, slotRow.y, content.w - 16.0F, slotRow.h},
-                 "Drop a clip here from the Asset Table or the Asset Browser, or right-click > Add Clip", t.textDim);
+                 m_window ? "Use Add Clip above, or drop a clip here." : "No clips in this montage.", t.textDim);
     }
 
     // Notifies (diamonds) and notify states (bars), each on its track.
@@ -234,7 +257,7 @@ void MontageTimeline::paint(prism::Canvas& c) {
     const prism::Rect curvesRow = RowRect(Row::Curves);
     for (std::size_t pass = 0U; pass < 2U; ++pass) {
         for (std::size_t ci = 0U; ci < montage.curves.size(); ++ci) {
-            const bool active = ci == m_window.activeCurve;
+            const bool active = ci == activeCurve;
             if ((pass == 0U) == active) {
                 continue;   // the active one last, on top
             }
@@ -263,7 +286,7 @@ void MontageTimeline::paint(prism::Canvas& c) {
     }
     if (montage.curves.empty()) {
         c.textIn(*t.small, prism::Rect{content.x + 8.0F, curvesRow.y, content.w - 16.0F, curvesRow.h},
-                 "Right-click > Add Key Here, or + Curve in the toolbar", t.textDim);
+                 m_window ? "Add Event > Curve, or right-click to add a key." : "No curves in this montage.", t.textDim);
     }
 
     // What is being dragged, where it would land.
@@ -272,7 +295,7 @@ void MontageTimeline::paint(prism::Canvas& c) {
     }
     c.popClip();
     // The playhead, with its time on the ruler.
-    DrawTimelinePlayhead(c, content, kRuler, scale, session->playhead, SecondsText(session->playhead));
+    DrawTimelinePlayhead(c, content, kRuler, scale, playhead, SecondsText(playhead));
     if (m_dropHot) {
         c.strokeRoundRect(slotRow, 3.0F, t.highlight, 2);
     }
@@ -280,7 +303,7 @@ void MontageTimeline::paint(prism::Canvas& c) {
 
 MontageTimeline::Hit MontageTimeline::HitTest(const prism::Vec2 p) const {
     Hit hit;
-    const Editor::MontageEditSession* const session = m_window.EditorRef().MontageEditSessionPtr();
+    const Editor::MontageEditSession* const session = m_window->EditorRef().MontageEditSessionPtr();
     if (session == nullptr || !m_rect.contains(p)) {
         return hit;
     }
@@ -339,7 +362,7 @@ MontageTimeline::Hit MontageTimeline::HitTest(const prism::Vec2 p) const {
     if (RowRect(Row::Curves).contains(p)) {
         hit.row = Row::Curves;
         const prism::Rect row = RowRect(Row::Curves);
-        const std::size_t ci = m_window.activeCurve;
+        const std::size_t ci = m_window->activeCurve;
         if (ci < montage.curves.size()) {
             const Asset::MontageCurve& curve = montage.curves[ci];
             const CurveRange range = CurveRangeOf(curve);
@@ -360,7 +383,13 @@ bool MontageTimeline::onMouseDown(const prism::MouseEvent& e) {
     if (prism::Application::exists()) {
         prism::Application::get().setFocus(this);
     }
-    Editor& editor = m_window.EditorRef();
+    if (!m_window) {
+        if (!m_previewMontage || e.button != prism::MouseButton::Left || e.pos.x < m_rect.x + kHeader) return false;
+        m_scrubbing = true;
+        SeekPreview(TimeAt(e.pos.x));
+        return true;
+    }
+    Editor& editor = m_window->EditorRef();
     if (editor.MontageEditSessionPtr() == nullptr) {
         return true;
     }
@@ -374,7 +403,7 @@ bool MontageTimeline::onMouseDown(const prism::MouseEvent& e) {
     const Hit hit = HitTest(e.pos);
     if (e.button == prism::MouseButton::Right) {
         if (hit.item.kind != Kind::None) {
-            m_window.selection = hit.item;
+            m_window->selection = hit.item;
         }
         ShowContextMenu(hit, e.pos);
         invalidate();
@@ -385,12 +414,12 @@ bool MontageTimeline::onMouseDown(const prism::MouseEvent& e) {
     }
     m_mouse = e.pos;
     if (hit.item.kind != Kind::None) {
-        m_window.selection = hit.item;
+        m_window->selection = hit.item;
         m_drag = hit;
         m_dragFrom = e.pos;
     } else {
         if (hit.row != Row::Ruler) {
-            m_window.selection = Selection{};
+            m_window->selection = Selection{};
         }
         m_scrubbing = true;
         editor.PauseMontagePreview();
@@ -402,10 +431,14 @@ bool MontageTimeline::onMouseDown(const prism::MouseEvent& e) {
 }
 
 bool MontageTimeline::onMouseMove(const prism::MouseEvent& e) {
+    if (!m_window) {
+        if (m_scrubbing) SeekPreview(TimeAt(e.pos.x));
+        return m_scrubbing;
+    }
     m_mouse = e.pos;
     if (m_scrubbing) {
-        m_window.EditorRef().SetMontagePlayhead(TimeAt(e.pos.x));
-        m_window.EditorRef().TickMontageEditor(0.0);
+        m_window->EditorRef().SetMontagePlayhead(TimeAt(e.pos.x));
+        m_window->EditorRef().TickMontageEditor(0.0);
         invalidate();
     } else if (m_drag.has_value()) {
         invalidate();
@@ -414,6 +447,10 @@ bool MontageTimeline::onMouseMove(const prism::MouseEvent& e) {
 }
 
 bool MontageTimeline::onMouseUp(const prism::MouseEvent& e) {
+    if (!m_window) {
+        const bool wasScrubbing = std::exchange(m_scrubbing, false);
+        return wasScrubbing;
+    }
     if (m_drag.has_value() && std::abs(e.pos.x - m_dragFrom.x) > 3.0F) {
         CommitDrag(e.pos);
     }
@@ -425,7 +462,7 @@ bool MontageTimeline::onMouseUp(const prism::MouseEvent& e) {
 
 void MontageTimeline::CommitDrag(const prism::Vec2 p) {
     const Hit drag = *m_drag;
-    Editor& editor = m_window.EditorRef();
+    Editor& editor = m_window->EditorRef();
     const double time = TimeAt(p.x);
     const double moved = TimeAt(p.x) - TimeAt(m_dragFrom.x);
     switch (drag.item.kind) {
@@ -436,7 +473,7 @@ void MontageTimeline::CommitDrag(const prism::Vec2 p) {
                     static_cast<void>(Asset::MoveMontageSection(m, name, time));
                 }
             });
-            m_window.selection = Selection{};
+            m_window->selection = Selection{};
             break;
         case Kind::Segment: {
             // Dropped over another clip: it takes that clip's place.
@@ -451,7 +488,7 @@ void MontageTimeline::CommitDrag(const prism::Vec2 p) {
             editor.EditMontage([&](Asset::MotionMontageAsset& m) {
                 static_cast<void>(Asset::MoveMontageSegment(m, drag.item.index, to));
             });
-            m_window.selection = Selection{Kind::Segment, to, 0U};
+            m_window->selection = Selection{Kind::Segment, to, 0U};
             break;
         }
         case Kind::Notify:
@@ -499,7 +536,7 @@ void MontageTimeline::CommitDrag(const prism::Vec2 p) {
                               [](const Asset::MontageCurveKey& a, const Asset::MontageCurveKey& b) { return a.time < b.time; });
                 }
             });
-            m_window.selection = Selection{};
+            m_window->selection = Selection{};
             break;
         case Kind::None:
             break;
@@ -519,7 +556,14 @@ bool MontageTimeline::onMouseWheel(const prism::MouseEvent& e) {
 }
 
 bool MontageTimeline::onKeyDown(const prism::KeyEvent& e) {
-    Editor& editor = m_window.EditorRef();
+    if (!m_window) {
+        if (e.key == prism::Key::Left || e.key == prism::Key::Right) {
+            SeekPreview(m_previewPlayhead + (e.key == prism::Key::Left ? -1.0 : 1.0) / 30.0);
+            return true;
+        }
+        return false;
+    }
+    Editor& editor = m_window->EditorRef();
     const bool ctrl = (e.mods & prism::ModCtrl) != 0U;
     if (ctrl && e.key == prism::Key::S) {
         static_cast<void>(editor.SaveMontageEditor());
@@ -550,8 +594,8 @@ bool MontageTimeline::onKeyDown(const prism::KeyEvent& e) {
 }
 
 void MontageTimeline::DeleteSelection() {
-    const Selection picked = m_window.selection;
-    Editor& editor = m_window.EditorRef();
+    const Selection picked = m_window->selection;
+    Editor& editor = m_window->EditorRef();
     editor.EditMontage([&](Asset::MotionMontageAsset& m) {
         switch (picked.kind) {
             case Kind::Segment: static_cast<void>(Asset::RemoveMontageSegment(m, picked.index)); break;
@@ -583,12 +627,12 @@ void MontageTimeline::DeleteSelection() {
             case Kind::None: break;
         }
     });
-    m_window.selection = Selection{};
+    m_window->selection = Selection{};
     invalidate();
 }
 
 void MontageTimeline::ShowContextMenu(const Hit& hit, const prism::Vec2 at) {
-    Editor& editor = m_window.EditorRef();
+    Editor& editor = m_window->EditorRef();
     const double time = TimeAt(at.x);
     std::vector<prism::MenuItem> items;
     const auto deleteItem = [this] { DeleteSelection(); };
@@ -596,8 +640,8 @@ void MontageTimeline::ShowContextMenu(const Hit& hit, const prism::Vec2 at) {
         case Row::Sections:
         case Row::Ruler:
             items.push_back(prism::MenuItem::Item("Add Section Here...", [this, time] {
-                m_window.AskName("New Section", "Attack", [this, time](const std::string& name) {
-                    m_window.EditorRef().EditMontage(
+                m_window->AskName("New Section", "Attack", [this, time](const std::string& name) {
+                    m_window->EditorRef().EditMontage(
                         [&](Asset::MotionMontageAsset& m) { static_cast<void>(Asset::AddMontageSection(m, name, time)); });
                 });
             }, "", prism::Icon::Plus));
@@ -607,8 +651,8 @@ void MontageTimeline::ShowContextMenu(const Hit& hit, const prism::Vec2 at) {
                                              ? session->montage.sections[hit.item.index].name
                                              : std::string();
                 items.push_back(prism::MenuItem::Item("Rename...", [this, name] {
-                    m_window.AskName("Rename Section", name, [this, name](const std::string& to) {
-                        m_window.EditorRef().EditMontage(
+                    m_window->AskName("Rename Section", name, [this, name](const std::string& to) {
+                        m_window->EditorRef().EditMontage(
                             [&](Asset::MotionMontageAsset& m) { static_cast<void>(Asset::RenameMontageSection(m, name, to)); });
                     });
                 }));
@@ -624,8 +668,8 @@ void MontageTimeline::ShowContextMenu(const Hit& hit, const prism::Vec2 at) {
                 index = hit.item.index + 1U;
             }
             std::vector<prism::MenuItem> clips;
-            for (const std::filesystem::path& clip : m_window.ProjectClips()) {
-                clips.push_back(prism::MenuItem::Item(clip.stem().string(), [this, clip, index] { m_window.AddClip(clip, index); }));
+            for (const std::filesystem::path& clip : m_window->ProjectClips()) {
+                clips.push_back(prism::MenuItem::Item(clip.stem().string(), [this, clip, index] { m_window->AddClip(clip, index); }));
             }
             if (clips.empty()) {
                 clips.push_back(prism::MenuItem::Item("No clips in this project yet", {}).disabled());
@@ -640,14 +684,14 @@ void MontageTimeline::ShowContextMenu(const Hit& hit, const prism::Vec2 at) {
         case Row::Notify: {
             const std::uint32_t track = static_cast<std::uint32_t>(hit.track);
             items.push_back(prism::MenuItem::Item("Add Notify Here...", [this, time, track] {
-                m_window.AskName("New Notify", "hit", [this, time, track](const std::string& name) {
-                    m_window.EditorRef().EditMontage(
+                m_window->AskName("New Notify", "hit", [this, time, track](const std::string& name) {
+                    m_window->EditorRef().EditMontage(
                         [&](Asset::MotionMontageAsset& m) { static_cast<void>(Asset::AddMontageNotify(m, name, time, track)); });
                 });
             }, "", prism::Icon::Plus));
             items.push_back(prism::MenuItem::Item("Add Notify State Here...", [this, time, track] {
-                m_window.AskName("New Notify State", "hit_window", [this, time, track](const std::string& name) {
-                    m_window.EditorRef().EditMontage([&](Asset::MotionMontageAsset& m) {
+                m_window->AskName("New Notify State", "hit_window", [this, time, track](const std::string& name) {
+                    m_window->EditorRef().EditMontage([&](Asset::MotionMontageAsset& m) {
                         static_cast<void>(Asset::AddMontageNotifyState(m, name, time, time + 0.3, track));
                     });
                 });
@@ -659,14 +703,14 @@ void MontageTimeline::ShowContextMenu(const Hit& hit, const prism::Vec2 at) {
                 const bool isNotify = hit.item.kind == Kind::Notify;
                 const std::size_t index = hit.item.index;
                 items.push_back(prism::MenuItem::Item("Rename...", [this, isNotify, index] {
-                    const auto* session = m_window.EditorRef().MontageEditSessionPtr();
+                    const auto* session = m_window->EditorRef().MontageEditSessionPtr();
                     if (session == nullptr) {
                         return;
                     }
                     const std::string current = isNotify ? (index < session->montage.notifies.size() ? session->montage.notifies[index].name : "")
                                                          : (index < session->montage.notifyStates.size() ? session->montage.notifyStates[index].name : "");
-                    m_window.AskName("Rename", current, [this, isNotify, index](const std::string& to) {
-                        m_window.EditorRef().EditMontage([&](Asset::MotionMontageAsset& m) {
+                    m_window->AskName("Rename", current, [this, isNotify, index](const std::string& to) {
+                        m_window->EditorRef().EditMontage([&](Asset::MotionMontageAsset& m) {
                             if (isNotify && index < m.notifies.size()) {
                                 m.notifies[index].name = to;
                             } else if (!isNotify && index < m.notifyStates.size()) {
@@ -685,14 +729,14 @@ void MontageTimeline::ShowContextMenu(const Hit& hit, const prism::Vec2 at) {
             const prism::Rect row = RowRect(Row::Curves);
             const float fraction = std::clamp((row.bottom() - 6.0F - at.y) / std::max(1.0F, row.h - 12.0F), 0.0F, 1.0F);
             const auto* session = editor.MontageEditSessionPtr();
-            const bool haveCurve = session != nullptr && m_window.activeCurve < session->montage.curves.size();
+            const bool haveCurve = session != nullptr && m_window->activeCurve < session->montage.curves.size();
             items.push_back(prism::MenuItem::Item(haveCurve ? "Add Key Here" : "Add Curve and Key Here", [this, time, fraction] {
-                m_window.EditorRef().EditMontage([&](Asset::MotionMontageAsset& m) {
-                    if (m_window.activeCurve >= m.curves.size()) {
-                        m.curves.push_back(Asset::MontageCurve{m_window.UniqueCurveName(m, "Curve"), {}});
-                        m_window.activeCurve = m.curves.size() - 1U;
+                m_window->EditorRef().EditMontage([&](Asset::MotionMontageAsset& m) {
+                    if (m_window->activeCurve >= m.curves.size()) {
+                        m.curves.push_back(Asset::MontageCurve{m_window->UniqueCurveName(m, "Curve"), {}});
+                        m_window->activeCurve = m.curves.size() - 1U;
                     }
-                    Asset::MontageCurve& curve = m.curves[m_window.activeCurve];
+                    Asset::MontageCurve& curve = m.curves[m_window->activeCurve];
                     const CurveRange range = CurveRangeOf(curve);
                     Asset::SetMontageCurveKey(m, curve.name, time, range.lo + fraction * range.span);
                 });
@@ -721,7 +765,7 @@ std::optional<std::uint32_t> MontageTimeline::TrackAt(const float y) const noexc
 }
 
 void MontageTimeline::ShowHeaderMenu(const Hit& hit, const prism::Vec2 at) {
-    Editor& editor = m_window.EditorRef();
+    Editor& editor = m_window->EditorRef();
     const auto* session = editor.MontageEditSessionPtr();
     if (session == nullptr) {
         return;
@@ -733,10 +777,10 @@ void MontageTimeline::ShowHeaderMenu(const Hit& hit, const prism::Vec2 at) {
             editor.EditMontage([](Asset::MotionMontageAsset& m) { m.notifyTracks = std::min(64U, m.notifyTracks + 1U); });
         }, "", prism::Icon::Plus));
         items.push_back(prism::MenuItem::Item("Rename Track...", [this, track] {
-            const auto* s = m_window.EditorRef().MontageEditSessionPtr();
+            const auto* s = m_window->EditorRef().MontageEditSessionPtr();
             const std::string current = s != nullptr ? Asset::MontageNotifyTrackName(s->montage, track) : std::string();
-            m_window.AskName("Rename Track", current, [this, track](const std::string& name) {
-                m_window.EditorRef().EditMontage([&](Asset::MotionMontageAsset& m) { Asset::SetMontageNotifyTrackName(m, track, name); });
+            m_window->AskName("Rename Track", current, [this, track](const std::string& name) {
+                m_window->EditorRef().EditMontage([&](Asset::MotionMontageAsset& m) { Asset::SetMontageNotifyTrackName(m, track, name); });
             });
         }));
         prism::MenuItem remove = prism::MenuItem::Item("Remove Track", [&editor, track] {
@@ -747,16 +791,16 @@ void MontageTimeline::ShowHeaderMenu(const Hit& hit, const prism::Vec2 at) {
         items.push_back(std::move(remove));
     } else if (hit.row == Row::Curves) {
         for (std::size_t ci = 0U; ci < session->montage.curves.size(); ++ci) {
-            items.push_back(prism::MenuItem::Check(session->montage.curves[ci].name, ci == m_window.activeCurve,
-                                                   [this, ci] { m_window.activeCurve = ci; invalidate(); }));
+            items.push_back(prism::MenuItem::Check(session->montage.curves[ci].name, ci == m_window->activeCurve,
+                                                   [this, ci] { m_window->activeCurve = ci; invalidate(); }));
         }
         if (!items.empty()) {
             items.push_back(prism::MenuItem::Sep());
         }
-        items.push_back(prism::MenuItem::Item("Add Curve", [this] { m_window.AddAtPlayhead(EditorMontageEditor::AddKind::Curve); }, "",
+        items.push_back(prism::MenuItem::Item("Add Curve", [this] { m_window->AddAtPlayhead(EditorMontageEditor::AddKind::Curve); }, "",
                                               prism::Icon::Plus));
     } else if (hit.row == Row::Sections) {
-        items.push_back(prism::MenuItem::Item("Add Section at Playhead", [this] { m_window.AddAtPlayhead(EditorMontageEditor::AddKind::Section); },
+        items.push_back(prism::MenuItem::Item("Add Section at Playhead", [this] { m_window->AddAtPlayhead(EditorMontageEditor::AddKind::Section); },
                                               "", prism::Icon::Plus));
     }
     if (!items.empty()) {
@@ -769,10 +813,11 @@ bool MontageTimeline::onDragEnter(const prism::DragDropEvent& e) {
 }
 
 bool MontageTimeline::onDragOver(const prism::DragDropEvent& e) {
+    if (!m_window) return false;
     const std::string* path = e.operation && e.operation->tag() == EditorAssetTable::kDragTag
                                   ? e.operation->getPayload<std::string>()
                                   : nullptr;
-    const bool accepts = path != nullptr && std::filesystem::path{*path}.extension() == ".aeanim";
+    const bool accepts = path != nullptr && m_window->AcceptsClip(std::filesystem::path{*path});
     if (accepts != m_dropHot) {
         m_dropHot = accepts;
         invalidate();
@@ -786,6 +831,7 @@ void MontageTimeline::onDragLeave() {
 }
 
 bool MontageTimeline::onDrop(const prism::DragDropEvent& e) {
+    if (!m_window) return false;
     m_dropHot = false;
     invalidate();
     if (!onDragOver(e)) {
@@ -796,7 +842,7 @@ bool MontageTimeline::onDrop(const prism::DragDropEvent& e) {
     // Dropped on a clip: after it; elsewhere: at the end.
     const Hit hit = HitTest(e.pos);
     const std::size_t index = hit.item.kind == Kind::Segment ? hit.item.index + 1U : static_cast<std::size_t>(-1);
-    m_window.AddClip(m_window.ContentRoot() / std::filesystem::path{*path}, index);
+    m_window->AddClip(m_window->ContentRoot() / std::filesystem::path{*path}, index);
     return true;
 }
 

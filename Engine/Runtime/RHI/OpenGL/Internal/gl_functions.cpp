@@ -19,7 +19,7 @@ template <typename TFunctionPointer>
 bool GlFunctions::IsComplete() const noexcept {
     return glBlendEquation != nullptr && glStencilFuncSeparate != nullptr && glStencilOpSeparate != nullptr &&
            glStencilMaskSeparate != nullptr && glGenBuffers != nullptr && glDeleteBuffers != nullptr && glBindBuffer != nullptr &&
-           glBufferData != nullptr && glBufferSubData != nullptr &&
+           glBufferData != nullptr && glBufferSubData != nullptr && glGetBufferParameteri64v != nullptr &&
 #if !defined(__ANDROID__)
            glGetBufferSubData != nullptr &&
 #endif
@@ -74,6 +74,8 @@ GlFunctions LoadGlFunctions(void* (*getProcAddress)(const char*)) {
     functions.glBindBuffer = LoadOne<PFNGLBINDBUFFERPROC>(getProcAddress, "glBindBuffer");
     functions.glBufferData = LoadOne<PFNGLBUFFERDATAPROC>(getProcAddress, "glBufferData");
     functions.glBufferSubData = LoadOne<PFNGLBUFFERSUBDATAPROC>(getProcAddress, "glBufferSubData");
+    functions.glGetBufferParameteri64v =
+        LoadOne<PFNGLGETBUFFERPARAMETERI64VPROC>(getProcAddress, "glGetBufferParameteri64v");
 #if !defined(__ANDROID__)
     functions.glGetBufferSubData = LoadOne<PFNGLGETBUFFERSUBDATAPROC>(getProcAddress, "glGetBufferSubData");
 #endif

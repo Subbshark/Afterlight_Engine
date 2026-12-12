@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 Westward Studio. All Rights Reserved.
-"""Offscreen GLES regression for the editor's *actual* Android host-depth fragment shader."""
+"""Offscreen GLES regressions for actual Android viewport and shadow shaders."""
 
 import ctypes as c
 import os
@@ -9,7 +9,10 @@ import re
 import unittest
 from unittest.mock import patch
 
+from compile_shaders import rewrite_for_dialect
+
 VIEWPORT = Path(__file__).resolve().parents[1] / "App/Internal/editor/viewports"
+BUILTINS = Path(__file__).resolve().parents[1] / "Runtime/RHI/Shader/built_in"
 PTR, INT, UINT, FLOAT, STRING = c.c_void_p, c.c_int, c.c_uint, c.c_float, c.c_char_p
 
 
@@ -75,6 +78,56 @@ class ViewportDepthGlesTest(unittest.TestCase):
         self.assertTrue(ok.value, log.value)
         return program
 
+    def test_tone_mapping_keeps_vfx_coverage_without_opaque_depth(self):
+        gl = self.gl
+        source = (BUILTINS / "fullscreen_quad.glsl").read_text(encoding="utf-8")
+        vao = UINT()
+        gl.glGenVertexArrays(1, c.byref(vao))
+        self.addCleanup(gl.glDeleteVertexArrays, 1, c.byref(vao))
+        gl.glBindVertexArray(vao)
+        textures = (UINT * 2)()
+        gl.glGenTextures(2, textures)
+        self.addCleanup(gl.glDeleteTextures, 2, textures)
+        gl.glViewport(0, 0, 1, 1)
+        gl.glDisable(0x0BD0)  # GL_DITHER
+
+        def upload(unit, rgba):
+            gl.glActiveTexture(0x84C0 + unit)
+            gl.glBindTexture(0x0DE1, textures[unit])
+            for parameter in (0x2800, 0x2801):
+                gl.glTexParameteri(0x0DE1, parameter, 0x2600)  # GL_NEAREST
+            data = (c.c_ubyte * 4)(*rgba)
+            gl.glTexImage2D(0x0DE1, 0, 0x8058, 1, 1, 0, 0x1908, 0x1401, data)
+
+        for profile in ("AE_COMPATIBILITY", "AE_MOBILE_PROFILE", ""):
+            for lean in (False, True):
+                with self.subTest(profile=profile or "Forward+", lean=lean):
+                    defs = {"AE_MOBILE": 1, **({profile: 1} if profile else {}),
+                            **({"AE_TM_LEAN": 1} if lean else {})}
+                    program = self.compile_program(rewrite_for_dialect(source, "vert", "gles3", defs),
+                                                   rewrite_for_dialect(source, "frag", "gles3", defs))
+                    gl.glUseProgram(program)
+                    uniform = lambda name: gl.glGetUniformLocation(program, name.encode())
+                    gl.glUniform1i(uniform("uSourceTexture"), 0)
+                    gl.glUniform1i(uniform("uSceneDepthTexture"), 1)
+                    gl.glUniform1i(uniform("uWriteCoverageAlpha"), 1)
+
+                    def alpha(vfx, coverage, depth):
+                        upload(0, (245, 12, 190, coverage))
+                        upload(1, (depth, 0, 0, 255))
+                        gl.glUniform1i(uniform("uUseVfxCoverageAlpha"), vfx)
+                        gl.glDrawArrays(4, 0, 3)
+                        pixels = (c.c_ubyte * 4)()
+                        gl.glReadPixels(0, 0, 1, 1, 0x1908, 0x1401, pixels)
+                        self.assertEqual(gl.glGetError(), 0)
+                        return pixels[3]
+
+                    self.assertEqual(alpha(0, 128, 255), 0)  # No accidental background coverage.
+                    self.assertEqual(alpha(1, 0, 255), 0)    # Empty viewport still transparent.
+                    self.assertAlmostEqual(alpha(1, 128, 255), 128, delta=1)
+                    self.assertEqual(alpha(1, 0, 128), 255)  # Opaque mesh still fully covered.
+                    gl.glDeleteProgram(program)
+
     def test_distant_geometry_remains_distinct_from_neighbors_and_clear(self):
         gl = self.gl
         header = "#version 300 es\nprecision highp float;\nprecision highp int;\n"
@@ -117,6 +170,63 @@ class ViewportDepthGlesTest(unittest.TestCase):
                 expected = round(distance * 16777215 / 10000) if z != 1 else 0
                 self.assertEqual(rgba[3], 255 if z != 1 else 0)
                 self.assertLessEqual(abs(int.from_bytes(bytes(rgba[:3]), "big") - expected), 1)
+
+
+    def test_shadow_samplers_preserve_close_depth_differences(self):
+        gl = self.gl
+        shaders = VIEWPORT.parents[3] / "Runtime/RHI/Shader"
+        embedded = (shaders / "Internal/built_in_shaders.cpp").read_text(encoding="utf-8")
+        header = "#version 300 es\nprecision highp float;\nprecision highp int;\n"
+        vertex = header + (
+            "void main(){vec2 q=vec2((gl_VertexID<<1)&2,gl_VertexID&2);"
+            "gl_Position=vec4(q*2.0-1.0,0.0,1.0);}"
+        )
+        texture = UINT()
+        gl.glGenTextures(1, c.byref(texture))
+        gl.glBindTexture(0x0DE1, texture)
+        for parameter in (0x2800, 0x2801):
+            gl.glTexParameteri(0x0DE1, parameter, 0x2600)
+        gl.glViewport(0, 0, 1, 1)
+        gl.glDisable(0x0BD0)  # Disable dithering for exact binary channel results.
+        for filename, symbol, is_lit in (
+            ("lit_shadowed_3d.glsl", "kLitShadowed3DSource", True),
+            ("fullscreen_quad.glsl", "kFullscreenQuadSource", False),
+        ):
+            mirror = re.search(rf'{symbol} = R"GLSLSRC\((.*?)\n\)GLSLSRC"', embedded, re.S)
+            self.assertIsNotNone(mirror)
+            for label, source in (
+                (filename, (shaders / "built_in" / filename).read_text(encoding="utf-8")),
+                (symbol, mirror[1]),
+            ):
+                with self.subTest(shader=label):
+                    rewritten = rewrite_for_dialect(source, "frag", "gles3", {"AE_MOBILE": 1})
+                    decl = re.findall(r"(?m)^uniform highp sampler2D uShadow(?:MapTexture(?:s\[3\])?|AtlasTexture);",
+                                      rewritten)
+                    self.assertEqual(len(decl), 3 if is_lit else 1)
+                    name = "SampleCascadeDepth" if is_lit else "SampleVolumetricShadowDepth"
+                    sample = re.search(rf"(?s)float {name}\([^)]*\) \{{.*?\n\}}", rewritten)
+                    self.assertIsNotNone(sample)
+                    cascade = f"{name}(2,vec2(.5))"
+                    legacy = "texture(uShadowMapTexture,vec2(.5)).r" if is_lit else cascade
+                    atlas = "texture(uShadowAtlasTexture,vec2(.5)).r" if is_lit else cascade
+                    fragment = (header + "\n".join(decl) + "\n" + sample[0] +
+                                "uniform float probe; out vec4 f; void main(){" +
+                                f"f=vec4(float({cascade}>probe),float({legacy}>probe),"
+                                f"float({atlas}>probe),1.0);}}")
+                    program = self.compile_program(vertex, fragment)
+                    self.addCleanup(gl.glDeleteProgram, program)
+                    gl.glUseProgram(program)
+                    probe = gl.glGetUniformLocation(program, b"probe")
+                    for z in (.2001, .2002, .2003, .5001, .5002, .5003, .9981, .9982, .9983):
+                        depth = FLOAT(z)
+                        gl.glTexImage2D(0x0DE1, 0, 0x8CAC, 1, 1, 0, 0x1902, 0x1406, c.byref(depth))
+                        for offset in (-.00003, .00003):
+                            gl.glUniform1f(probe, FLOAT(z + offset))
+                            gl.glDrawArrays(4, 0, 3)
+                            result = (c.c_ubyte * 4)()
+                            gl.glReadPixels(0, 0, 1, 1, 0x1908, 0x1401, result)
+                            self.assertEqual(gl.glGetError(), 0)
+                            self.assertEqual(tuple(result[:3]), (255 if offset < 0 else 0,) * 3)
 
 
 if __name__ == "__main__":

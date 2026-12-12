@@ -9,6 +9,7 @@
 #include "animation_graph.h"
 #include "animation_graph_component.h"
 #include "motion_montage.h"
+#include "montage_slot_preview.h"
 #include "motion_montage_asset.h"
 #include "motion_montage_editing.h"
 #include "skeleton_3d.h"
@@ -281,6 +282,83 @@ TEST(MotionMontageTest, AGraphSlotNodeLaysTheMontageOverItsInput) {
     graph.slotPoses[0].slot = "UpperBody";
     ASSERT_TRUE(StepSkeletalAnimationGraph(graph, clipFor, 0.1F, skeleton, AnimationDriverComponent{}));
     EXPECT_NEAR(skeleton.pose[0].position.y, 2.0F, 1e-5) << "another slot's montage leaves this one alone";
+}
+
+TEST(MotionMontageTest, PreviewReportsAndUsesActualGraphSlotRatherThanMaskingMissingWires) {
+    const auto makeClip = [](float height) {
+        Asset::AnimationClipAsset clip;
+        clip.durationSeconds = 1.0;
+        Asset::AnimationAssetSample a;
+        a.pose.position.y = height;
+        auto b = a;
+        b.timeSeconds = 1.0;
+        clip.bones = {Asset::AnimationAssetBoneTrack{"Hips", {a, b}}};
+        return clip;
+    };
+    const auto base = makeClip(2.0F);
+    const auto overlay = makeClip(7.0F);
+    const AnimationClipResolver clips = [&](Asset::AssetGuid guid) {
+        return guid.value == 1 ? &base : guid.value == 2 ? &overlay : nullptr;
+    };
+    Asset::MotionMontageAsset montage;
+    Asset::AddMontageSegment(montage, Asset::AssetGuid{2}, 1.0);
+    Skeleton3DComponent rig;
+    SkeletonBone hips;
+    hips.name = "Hips";
+    rig.bones = {hips};
+    AnimationGraphComponent graph;
+    graph.nodes[1].clip = Asset::AssetGuid{1};
+    AnimationGraphNode slot;
+    slot.id = 3;
+    slot.kind = AnimationGraphNodeKind::Slot;
+    slot.inputs = {2};
+    graph.nodes.push_back(slot);
+    graph.nodes[0].inputs = {3};
+
+    auto result = StepMontageSlotPreview(graph, {}, rig, montage, 0.4, 0.0F, clips);
+    EXPECT_EQ(result.route, MontageSlotRoute::Connected);
+    EXPECT_TRUE(result.montagePoseReady);
+    EXPECT_TRUE(result.slotEvaluated);
+    ASSERT_EQ(rig.pose.size(), 1U);
+    EXPECT_FLOAT_EQ(rig.pose.front().position.y, 7.0F);
+    EXPECT_TRUE(graph.slotPoses.empty()) << "Preview inputs must not leak into the next evaluation.";
+
+    graph.nodes[0].inputs = {2};
+    graph.nodes[2].inputs = {0};
+    result = StepMontageSlotPreview(graph, {}, rig, montage, 0.4, 0.0F, clips);
+    EXPECT_EQ(result.route, MontageSlotRoute::Disconnected);
+    EXPECT_FALSE(result.slotEvaluated);
+    ASSERT_EQ(rig.pose.size(), 1U);
+    EXPECT_FLOAT_EQ(rig.pose.front().position.y, 2.0F);
+
+    graph.nodes[2].parameter = "DifferentSlot";
+    result = StepMontageSlotPreview(graph, {}, rig, montage, 0.4, 0.0F, clips);
+    EXPECT_EQ(result.route, MontageSlotRoute::Missing);
+    EXPECT_FALSE(result.slotEvaluated);
+    ASSERT_EQ(rig.pose.size(), 1U);
+    EXPECT_FLOAT_EQ(rig.pose.front().position.y, 7.0F);
+}
+
+TEST(MotionMontageTest, CachedPoseReferenceCountsAsAConnectionToOutput) {
+    AnimationGraphComponent graph;
+    graph.nodes[0].inputs = {4};
+    AnimationGraphNode slot;
+    slot.id = 3;
+    slot.kind = AnimationGraphNodeKind::Slot;
+    slot.inputs = {2};
+    AnimationGraphNode use;
+    use.id = 4;
+    use.kind = AnimationGraphNodeKind::UsePose;
+    use.poseName = "cached";
+    AnimationGraphNode save;
+    save.id = 5;
+    save.kind = AnimationGraphNodeKind::SavePose;
+    save.poseName = "cached";
+    save.inputs = {3};
+    graph.nodes.insert(graph.nodes.end(), {slot, use, save});
+    EXPECT_EQ(InspectMontageSlot(graph, "DefaultSlot"), MontageSlotRoute::Connected);
+    graph.nodes[3].poseName = "unknown";
+    EXPECT_EQ(InspectMontageSlot(graph, "DefaultSlot"), MontageSlotRoute::Disconnected);
 }
 
 } // namespace AE::Scene

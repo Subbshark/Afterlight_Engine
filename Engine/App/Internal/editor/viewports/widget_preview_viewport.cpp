@@ -45,7 +45,7 @@ std::uint64_t WidgetPreviewViewport::Render(const Math::Vector2& availableSize,
     m_studioCamera.ExportCameraForHost(overlayState, width, height);
     outUsedSize = Math::Vector2{static_cast<float>(width), static_cast<float>(height)};
 
-    const GLint previousFbo = m_surface.BeginPass(width, height);
+    const auto previousFbos = m_surface.BeginPass(width, height);
     const ae::render::StudioBackdropRenderer* const studio = useStudio ? m_surface.StudioBackdrop() : nullptr;
     if (studio != nullptr) {
         studio->DrawBackdrop(m_studioCamera.Camera(), width, height);
@@ -57,7 +57,7 @@ std::uint64_t WidgetPreviewViewport::Render(const Math::Vector2& availableSize,
     if (studio != nullptr) {
         studio->DrawFloor(m_studioCamera.Camera(), width, height);
     }
-    return m_surface.EndPassAndResolve(width, height, previousFbo);
+    return m_surface.EndPassAndResolve(width, height, previousFbos);
 }
 
 } // namespace AE::App::Viewports

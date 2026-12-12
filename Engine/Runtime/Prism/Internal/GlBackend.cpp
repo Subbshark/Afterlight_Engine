@@ -3,6 +3,7 @@
 #include "prism/GpuBatch.h"
 #include <GL/glcorearb.h>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -55,7 +56,7 @@ std::string glslForContext(std::string_view source, const char* glVersion) {
   X(PFNGLBLITFRAMEBUFFERPROC, glBlitFramebuffer) X(PFNGLDELETESHADERPROC, glDeleteShader)                                      \
   X(PFNGLDELETEFRAMEBUFFERSPROC, glDeleteFramebuffers) X(PFNGLDELETEBUFFERSPROC, glDeleteBuffers)                              \
   X(PFNGLDELETEVERTEXARRAYSPROC, glDeleteVertexArrays) X(PFNGLDELETEPROGRAMPROC, glDeleteProgram)                    \
-  X(PFNGLGETSTRINGPROC, glGetString)
+  X(PFNGLGETSTRINGPROC, glGetString) X(PFNGLGETINTEGERVPROC, glGetIntegerv) X(PFNGLGETERRORPROC, glGetError)
 
 struct GlBackend::Impl {
 #define X(T, N) T N = nullptr;
@@ -75,6 +76,10 @@ struct GlBackend::Impl {
   std::function<void()> present;
   bool blit = true;
   int w = 0, h = 0;
+  GLint maxTextureSize = 0;
+  int failedW = 0, failedH = 0;
+  unsigned consecutiveTargetFailures = 0;
+  std::chrono::steady_clock::time_point retryTargetAfter{};
   float pixelScale = 1.0f;
   GLuint fbo = 0, colorTex = 0, prog = 0, vao = 0, vbo = 0, ebo = 0, atlasTex = 0;
   GLint uSize = -1, uH = -1, uTex = -1;
@@ -122,19 +127,50 @@ struct GlBackend::Impl {
     if (!ok) { char log[1024]; glGetShaderInfoLog(s, sizeof log, nullptr, log); if (err) *err = std::string("shader: ") + log; glDeleteShader(s); return 0; }
     return s;
   }
-  void makeTarget() {
+  bool makeTarget(int width, int height) {
+    if (width > maxTextureSize || height > maxTextureSize) return false;
+    GLint draw = 0, read = 0, texture = 0;
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
+
+    GLuint nextTexture = 0, nextFbo = 0;
+    glGenTextures(1, &nextTexture);
+    glGenFramebuffers(1, &nextFbo);
+    bool complete = false;
+    if (nextTexture && nextFbo) {
+      glBindTexture(GL_TEXTURE_2D, nextTexture);
+      glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+      if (glGetError() == GL_NO_ERROR) {
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, nextFbo);
+        glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, nextTexture, 0);
+        complete = glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+      }
+    }
+
+    // A caller bound to our old target follows its replacement, not a deleted GL name.
+    const GLuint savedTexture = static_cast<GLuint>(texture);
+    const GLuint savedDraw = static_cast<GLuint>(draw);
+    const GLuint savedRead = static_cast<GLuint>(read);
+    glBindTexture(GL_TEXTURE_2D, complete && colorTex && savedTexture == colorTex ? nextTexture : savedTexture);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, complete && fbo && savedDraw == fbo ? nextFbo : savedDraw);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, complete && fbo && savedRead == fbo ? nextFbo : savedRead);
+    if (!complete) {
+      if (nextTexture) glDeleteTextures(1, &nextTexture);
+      if (nextFbo) glDeleteFramebuffers(1, &nextFbo);
+      return false;
+    }
     if (colorTex) glDeleteTextures(1, &colorTex);
     if (fbo) glDeleteFramebuffers(1, &fbo);
-    glGenTextures(1, &colorTex);
-    glBindTexture(GL_TEXTURE_2D, colorTex);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glGenFramebuffers(1, &fbo);
-    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, colorTex, 0);
+    colorTex = nextTexture;
+    fbo = nextFbo;
+    w = width;
+    h = height;
+    return true;
   }
   GLuint tex2d(GLint filter) {
     GLuint t;
@@ -166,6 +202,7 @@ std::shared_ptr<GlBackend> GlBackend::create(Loader loader, std::function<void()
   std::shared_ptr<GlBackend> b(new GlBackend());
   Impl& g = *b->m;
   if (!g.load(loader, error)) return nullptr;
+  g.glGetIntegerv(GL_MAX_TEXTURE_SIZE, &g.maxTextureSize);
   g.present = std::move(present);
   g.blit = blitToScreen;
   const auto* version = reinterpret_cast<const char*>(g.glGetString(GL_VERSION));
@@ -206,8 +243,22 @@ std::shared_ptr<GlBackend> GlBackend::create(Loader loader, std::function<void()
 
 void GlBackend::resize(int w, int h) {
   if (w <= 0 || h <= 0 || (w == m->w && h == m->h)) return;
-  m->w = w; m->h = h;
-  m->makeTarget();
+  if (w != m->failedW || h != m->failedH) {
+    m->failedW = w;
+    m->failedH = h;
+    m->consecutiveTargetFailures = 0;
+  }
+  // Retry once without delay for a transient failure, but don't hammer the driver
+  // every frame if it repeatedly cannot allocate the same target.
+  if (m->consecutiveTargetFailures >= 2 && std::chrono::steady_clock::now() < m->retryTargetAfter) return;
+  if (m->makeTarget(w, h)) {
+    m->consecutiveTargetFailures = 0;
+  } else {
+    m->consecutiveTargetFailures = std::min(2U, m->consecutiveTargetFailures + 1U);
+    if (m->consecutiveTargetFailures == 2) {
+      m->retryTargetAfter = std::chrono::steady_clock::now() + std::chrono::milliseconds(150);
+    }
+  }
 }
 
 void GlBackend::setPixelScale(float scale) {
@@ -223,7 +274,7 @@ void GlBackend::submit(const DrawList& list) {
   const int targetW = list.width > 0 ? std::max(1, int(std::lround(float(list.width) * s))) : 0;
   const int targetH = list.height > 0 ? std::max(1, int(std::lround(float(list.height) * s))) : 0;
   resize(targetW, targetH);
-  if (!g.fbo) return;
+  if (!g.fbo || targetW != g.w || targetH != g.h) return;
   buildGpuFrame(list, g.atlas, g.frame, s);
   const GpuFrame& f = g.frame;
 

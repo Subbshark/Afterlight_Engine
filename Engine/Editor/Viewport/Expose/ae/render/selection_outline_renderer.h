@@ -74,6 +74,10 @@ private:
     GLuint fullscreenVbo_ = 0;
     GLuint maskFbo_ = 0;
     GLuint maskTexture_ = 0;
+    // The mask depends only on camera, dimensions, geometry and selection weights.
+    // Comparison is exact so moving a camera or editing geometry never reuses the old mask.
+    ae::math::Mat4 cachedMaskViewProjection_{};
+    std::vector<SelectionOutlineVertex> cachedMaskTriangles_;
     int maskWidth_ = 0;
     int maskHeight_ = 0;
 };

@@ -63,6 +63,7 @@ struct GlFunctions {
     PFNGLBINDBUFFERPROC glBindBuffer = nullptr;
     PFNGLBUFFERDATAPROC glBufferData = nullptr;
     PFNGLBUFFERSUBDATAPROC glBufferSubData = nullptr;
+    PFNGLGETBUFFERPARAMETERI64VPROC glGetBufferParameteri64v = nullptr;
     // CS3: the read direction of glBufferSubData, backing IRenderDevice::ReadbackBuffer.
     // Core since GL 1.5 like its write sibling, so it joins the IsComplete() core set.
     PFNGLGETBUFFERSUBDATAPROC glGetBufferSubData = nullptr;

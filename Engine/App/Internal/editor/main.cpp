@@ -24,6 +24,7 @@
 
 #include "crash_reporter.h"
 #include "engine_core.h"
+#include "profiler_diagnostics.h"
 #include "project_launcher.h"
 #include "project_template.h"
 #include "project_registry.h"
@@ -736,6 +737,8 @@ int AE::App::RunEditor(const int argc, char** argv, const EditorPlatform& platfo
         engine.SetPostRenderCallback([&editor, &engine] {
             const auto& frame = engine.GetFrameStats();
             AE::PluginServices::CapturePluginReplayFrame(editor, frame.frameNumber, frame.totalTimeSeconds);
+            const AE::Core::ScopedDiagnosticSpan shell(engine.GetProfilerCapture(),
+                AE::Core::DiagnosticCategory::Render, "Editor shell (CPU)", 0U, frame.frameNumber);
             editor.RenderOverlay();
         });
 

@@ -1176,6 +1176,8 @@ void EngineCore::Render() {
         if (m_postRenderCallback) {
             m_postRenderCallback();
         }
+        const ScopedDiagnosticSpan presentSpan(capture, DiagnosticCategory::Render,
+                                               "EngineCore::Present (CPU wait)", 0U, m_frameStats.frameNumber);
         m_renderDevice->Present();
     }
 }

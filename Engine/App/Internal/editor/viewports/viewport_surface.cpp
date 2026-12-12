@@ -416,16 +416,18 @@ ae::integration::EditorMeshLayerResult ViewportSurface::RenderSceneMeshLayer(
     const ae::camera::OrbitCamera& camera,
     const int width,
     const int height,
-    const std::optional<Scene::Entity> lookThroughCamera) {
+    const std::optional<Scene::Entity> lookThroughCamera,
+    const std::optional<Math::Vector2> screenUiExtent) {
     m_lastRenderUsedLookThroughCamera =
         lookThroughCamera.has_value() && *lookThroughCamera != Scene::kInvalidEntity;
     return m_meshLayer.Render(camera, static_cast<std::uint32_t>(width),
-                                 static_cast<std::uint32_t>(height), lookThroughCamera);
+                                 static_cast<std::uint32_t>(height), lookThroughCamera, screenUiExtent);
 }
 
-GLint ViewportSurface::BeginPass(const int width, const int height) {
-    GLint previousFbo = 0;
-    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previousFbo);
+ViewportSurface::FramebufferBindings ViewportSurface::BeginPass(const int width, const int height) {
+    FramebufferBindings previousFbos;
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &previousFbos.draw);
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &previousFbos.read);
     glBindFramebuffer(GL_FRAMEBUFFER, ActiveDrawFbo());
     // Renderer3D may leave GL_SCISSOR_TEST or GL_CULL_FACE enabled at pass end; clear them so
     // the full viewport clears and fullscreen backdrop/mesh-blit/grid triangles are never clipped.
@@ -440,7 +442,7 @@ GLint ViewportSurface::BeginPass(const int width, const int height) {
     }
 #endif
     m_renderPass->Clear(width, height);
-    return previousFbo;
+    return previousFbos;
 }
 
 void ViewportSurface::BlitMeshLayer(const ae::integration::EditorMeshLayerResult& meshResult,
@@ -510,19 +512,31 @@ void ViewportSurface::BlitMeshLayer(const ae::integration::EditorMeshLayerResult
     glDepthFunc(GL_LESS);
 }
 
-std::uint64_t ViewportSurface::EndPassAndResolve(const int width, const int height, const GLint previousFbo) {
-    if (m_msaaFbo == 0U && m_fxaaQuality == 0 && m_casSharpen <= 0.001F) {
-        glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(previousFbo));
-        return static_cast<std::uint64_t>(m_sceneColorTexture);
-    }
-
+std::uint64_t ViewportSurface::EndPassAndResolve(const int width, const int height,
+                                                const FramebufferBindings previousFbos, const bool skipPostAa) {
+    const bool postAa = !skipPostAa && WantsPostAa();
+    const auto restoreFramebuffers = [&] {
+        if (previousFbos.draw == previousFbos.read) {
+            glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(previousFbos.draw));
+        } else {
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, static_cast<GLuint>(previousFbos.draw));
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(previousFbos.read));
+        }
+    };
     if (m_msaaFbo != 0U) {
         glBindFramebuffer(GL_READ_FRAMEBUFFER, m_msaaFbo);
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, m_sceneFbo);
         glBlitFramebuffer(0, 0, width, height, 0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
     }
 
-    if ((m_fxaaQuality > 0 || m_casSharpen > 0.001F) && EnsurePostAaResources()) {
+    if (!postAa) {
+        // MSAA has already resolved into the scene texture. Do not copy it to
+        // another texture when no filter will consume it.
+        restoreFramebuffers();
+        return static_cast<std::uint64_t>(m_sceneColorTexture);
+    }
+
+    if (EnsurePostAaResources()) {
         std::array<GLint, 4> previousViewport{};
         glGetIntegerv(GL_VIEWPORT, previousViewport.data());
         const GLboolean depthTest = glIsEnabled(GL_DEPTH_TEST);
@@ -573,14 +587,14 @@ std::uint64_t ViewportSurface::EndPassAndResolve(const int width, const int heig
         if (scissorTest == GL_TRUE) {
             glEnable(GL_SCISSOR_TEST);
         }
-        glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(previousFbo));
+        restoreFramebuffers();
         return static_cast<std::uint64_t>(m_resolveColorTexture);
     }
 
     glBindFramebuffer(GL_READ_FRAMEBUFFER, m_sceneFbo);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, m_resolveFbo);
     glBlitFramebuffer(0, 0, width, height, 0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-    glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(previousFbo));
+    restoreFramebuffers();
     return static_cast<std::uint64_t>(m_resolveColorTexture);
 }
 
@@ -639,20 +653,41 @@ bool ViewportSurface::EnsureFramebuffers(const int width, const int height) {
     const int targetSamples =
         m_desiredMsaaSamples > 1 ? std::min(m_maxSamplesCache, m_desiredMsaaSamples) : 0;
 
-    if (width == m_framebufferWidth && height == m_framebufferHeight && m_resolveFbo != 0U && m_sceneFbo != 0U &&
-        targetSamples == m_allocatedMsaaSamples) {
+    // The unfiltered viewport and its HUD use the scene texture directly. There is no consumer
+    // for a second RGBA8 texture unless the profile enables post-AA or sharpening.
+    const bool wantResolve = WantsPostAa();
+    const bool haveResolve = m_resolveFbo != 0U && m_resolveColorTexture != 0U;
+    const bool sameResolveLayout = wantResolve == haveResolve;
+    if (width == m_framebufferWidth && height == m_framebufferHeight && m_sceneFbo != 0U &&
+        sameResolveLayout && targetSamples == m_allocatedMsaaSamples) {
         return true;
     }
+
+    // Check errors only on the allocation path, never in the steady viewport loop. GLES
+    // can leave an FBO complete with its previous image after a storage call fails.
+    const auto storageSucceeded = [](const char* const label) {
+        bool ok = true;
+        for (int index = 0; index < 8; ++index) {
+            const GLenum error = glGetError();
+            if (error == GL_NO_ERROR) {
+                break;
+            }
+            ok = false;
+            AE_ERROR("ae_editor_app: {} (GL error 0x{:04X})", label, static_cast<unsigned>(error));
+        }
+        return ok;
+    };
+    static_cast<void>(storageSucceeded("pending GL error before viewport allocation"));
 
     // A splitter drag can change the viewport dimensions every frame. Keep the framebuffer,
     // texture and renderbuffer objects alive when the attachment layout is unchanged; resize
     // their storage in place instead of deleting and recreating every GL object on each pixel
     // change. This avoids repeated driver object allocation/destruction on tile-based mobile GPUs.
     const bool reusableSingleSample =
-        targetSamples <= 1 && m_sceneFbo != 0U && m_resolveFbo != 0U &&
+        targetSamples <= 1 && m_sceneFbo != 0U && sameResolveLayout &&
         m_sceneColorTexture != 0U && m_sceneDepthRb != 0U && m_msaaFbo == 0U;
     const bool reusableMsaa =
-        targetSamples > 1 && m_sceneFbo != 0U && m_resolveFbo != 0U &&
+        targetSamples > 1 && m_sceneFbo != 0U && sameResolveLayout &&
         m_sceneColorTexture != 0U && m_msaaFbo != 0U &&
         m_msaaColorRb != 0U && m_msaaDepthRb != 0U && m_sceneDepthRb == 0U;
     const bool reuse = targetSamples == m_allocatedMsaaSamples && (reusableSingleSample || reusableMsaa);
@@ -687,10 +722,13 @@ bool ViewportSurface::EnsureFramebuffers(const int width, const int height) {
         }
         const bool sceneComplete = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
 
-        glBindFramebuffer(GL_FRAMEBUFFER, m_resolveFbo);
-        glBindTexture(GL_TEXTURE_2D, m_resolveColorTexture);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-        const bool resolveComplete = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+        bool resolveComplete = true;
+        if (wantResolve) {
+            glBindFramebuffer(GL_FRAMEBUFFER, m_resolveFbo);
+            glBindTexture(GL_TEXTURE_2D, m_resolveColorTexture);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+            resolveComplete = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+        }
 
         bool msaaComplete = true;
         if (reusableMsaa) {
@@ -706,10 +744,11 @@ bool ViewportSurface::EnsureFramebuffers(const int width, const int height) {
             msaaComplete = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
         }
 
+        const bool storageOk = storageSucceeded("viewport storage reallocation failed");
         restoreBindings();
-        if (!sceneComplete || !resolveComplete || !msaaComplete) {
-            AE_ERROR("ae_editor_app: resized viewport framebuffer incomplete (scene={}, resolve={}, msaa={})",
-                     sceneComplete, resolveComplete, msaaComplete);
+        if (!storageOk || !sceneComplete || !resolveComplete || !msaaComplete) {
+            AE_ERROR("ae_editor_app: viewport resize rejected (storage={}, scene={}, resolve={}, msaa={})",
+                     storageOk, sceneComplete, resolveComplete, msaaComplete);
             DestroyFramebuffers();
             return false;
         }
@@ -718,9 +757,11 @@ bool ViewportSurface::EnsureFramebuffers(const int width, const int height) {
         return true;
     }
 
-    m_framebufferWidth = width;
-    m_framebufferHeight = height;
-    m_allocatedMsaaSamples = targetSamples;
+    const auto publishDimensions = [&] {
+        m_framebufferWidth = width;
+        m_framebufferHeight = height;
+        m_allocatedMsaaSamples = targetSamples;
+    };
 
     if (targetSamples > 1) {
         glGenFramebuffers(1, &m_msaaFbo);
@@ -734,8 +775,9 @@ bool ViewportSurface::EnsureFramebuffers(const int width, const int height) {
         glRenderbufferStorageMultisample(GL_RENDERBUFFER, static_cast<GLsizei>(targetSamples), GL_DEPTH24_STENCIL8,
                                          width, height);
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, m_msaaDepthRb);
-        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-            AE_ERROR("ae_editor_app: viewport MSAA framebuffer incomplete");
+        const bool msaaComplete = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+        if (!storageSucceeded("viewport MSAA storage allocation failed") || !msaaComplete) {
+            AE_ERROR("ae_editor_app: viewport MSAA allocation rejected");
             restoreBindings();
             DestroyFramebuffers();
             return false;
@@ -758,11 +800,18 @@ bool ViewportSurface::EnsureFramebuffers(const int width, const int height) {
         glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, width, height);
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, m_sceneDepthRb);
     }
-    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-        AE_ERROR("ae_editor_app: viewport scene framebuffer incomplete");
+    const bool sceneComplete = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    if (!storageSucceeded("viewport scene storage allocation failed") || !sceneComplete) {
+        AE_ERROR("ae_editor_app: viewport scene target allocation rejected");
         restoreBindings();
         DestroyFramebuffers();
         return false;
+    }
+
+    if (!wantResolve) {
+        restoreBindings();
+        publishDimensions();
+        return true;
     }
 
     glGenFramebuffers(1, &m_resolveFbo);
@@ -776,12 +825,15 @@ bool ViewportSurface::EnsureFramebuffers(const int width, const int height) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_resolveColorTexture, 0);
     const bool complete = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    const bool resolveStorageOk = storageSucceeded("viewport post-AA storage allocation failed");
     restoreBindings();
-    if (!complete) {
-        AE_ERROR("ae_editor_app: viewport resolve framebuffer incomplete");
+    if (!resolveStorageOk || !complete) {
+        AE_ERROR("ae_editor_app: viewport resolve allocation rejected");
         DestroyFramebuffers();
+        return false;
     }
-    return complete;
+    publishDimensions();
+    return true;
 }
 
 void ViewportSurface::DestroyFramebuffers() {

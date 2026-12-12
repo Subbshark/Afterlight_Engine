@@ -10,6 +10,7 @@
 #include "scalar.h"
 #include "vector3.h"
 #include "gl_render_device.h"
+#include "renderer_3d.h"
 #include "i_renderer_3d.h"
 #include "render_resource_descs.h"
 #include "camera_component.h"
@@ -224,20 +225,10 @@ bool EditorMeshLayer::EnsureTargets(const std::uint32_t width, const std::uint32
     AE::Render::IRenderDevice& renderDevice = services_.GetRenderDevice();
     const AE::Render::TextureHandle newColorTarget = renderDevice.CreateTexture(
         AE::Render::TextureDesc{width, height, AE::Render::TextureFormat::RGBA8Unorm, 1});
-    const AE::Render::TextureHandle newDepthTarget = renderDevice.CreateTexture(
-        AE::Render::TextureDesc{width, height, AE::Render::TextureFormat::Depth32Float, 1});
-    if (newColorTarget == AE::Render::kInvalidTextureHandle ||
-        newDepthTarget == AE::Render::kInvalidTextureHandle) {
-        if (newColorTarget != AE::Render::kInvalidTextureHandle) {
-            renderDevice.DestroyTexture(newColorTarget);
-        }
-        if (newDepthTarget != AE::Render::kInvalidTextureHandle) {
-            renderDevice.DestroyTexture(newDepthTarget);
-        }
+    if (newColorTarget == AE::Render::kInvalidTextureHandle) {
         return false;
     }
     colorTarget_ = newColorTarget;
-    depthTarget_ = newDepthTarget;
     targetWidth_ = width;
     targetHeight_ = height;
     return true;
@@ -249,17 +240,14 @@ void EditorMeshLayer::DestroyTargets() {
         renderDevice.DestroyTexture(colorTarget_);
         colorTarget_ = AE::Render::kInvalidTextureHandle;
     }
-    if (depthTarget_ != AE::Render::kInvalidTextureHandle) {
-        renderDevice.DestroyTexture(depthTarget_);
-        depthTarget_ = AE::Render::kInvalidTextureHandle;
-    }
     targetWidth_ = 0U;
     targetHeight_ = 0U;
 }
 
 EditorMeshLayerResult EditorMeshLayer::Render(const ae::camera::OrbitCamera& camera,
                                                        const std::uint32_t width, const std::uint32_t height,
-                                                       const std::optional<AE::Scene::Entity> gameCameraOverride) {
+                                                       const std::optional<AE::Scene::Entity> gameCameraOverride,
+                                                       const std::optional<AE::Math::Vector2> screenUiExtent) {
     if (width == 0U || height == 0U || !EnsureTargets(width, height)) {
         return {};
     }
@@ -301,15 +289,23 @@ EditorMeshLayerResult EditorMeshLayer::Render(const ae::camera::OrbitCamera& cam
         resetHeadlight();
         return {};
     }
-    renderer.RenderFrameToTarget(entityManager, renderCameraEntity, colorTarget_, depthTarget_, width, height);
+    // Resolve color only. The surrounding viewport samples the renderer's actual scene depth
+    // through GetLastSceneDepth(); tone mapping does not write that depth to its output.
+    auto* const sceneRenderer = dynamic_cast<AE::Render::Renderer3D*>(&renderer);
+    if (screenUiExtent.has_value() && sceneRenderer != nullptr) {
+        sceneRenderer->RenderFrameToTargetWithUiExtent(entityManager, renderCameraEntity, colorTarget_,
+                                                        width, height, *screenUiExtent);
+    } else {
+        renderer.RenderFrameToTarget(entityManager, renderCameraEntity, colorTarget_,
+                                     AE::Render::kInvalidTextureHandle, width, height);
+    }
     resetHeadlight();
 
     auto* const glRenderDevice = dynamic_cast<AE::Render::GlRenderDevice*>(&services_.GetRenderDevice());
     if (glRenderDevice == nullptr) {
         return {};
     }
-    return EditorMeshLayerResult{glRenderDevice->GetNativeTextureId(colorTarget_),
-                                    glRenderDevice->GetNativeTextureId(depthTarget_)};
+    return EditorMeshLayerResult{glRenderDevice->GetNativeTextureId(colorTarget_)};
 }
 
 } // namespace ae::integration

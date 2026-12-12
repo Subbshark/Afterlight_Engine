@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 
 #include "mesh_thumbnail_renderer.h"
+#include "thumbnail_scratch_target.h"
 
 #include <algorithm>
 #include <array>
@@ -325,6 +326,8 @@ struct MeshThumbnailRenderer::GlState {
     GLuint resolveFramebuffer = 0U;
     int scratchWidth = 0;
     int scratchHeight = 0;
+    int scratchColorWidth = 0;
+    int scratchColorHeight = 0;
 };
 
 namespace {
@@ -358,46 +361,6 @@ namespace {
     return true;
 }
 
-/// Creates (once) and resizes (as needed) the scratch framebuffer + depth-renderbuffer (+ optional
-/// supersampled color texture & resolve framebuffer) reused by every RenderThumbnail() call.
-[[nodiscard]] bool EnsureScratchTarget(MeshThumbnailRenderer::GlState& gl, const int width,
-                                           const int height, const bool supersample) noexcept {
-    const bool firstTime = gl.scratchFramebuffer == 0U;
-    if (firstTime) {
-        gl.table.glGenFramebuffers(1, &gl.scratchFramebuffer);
-        gl.table.glGenRenderbuffers(1, &gl.scratchDepthRenderbuffer);
-        if (gl.scratchFramebuffer == 0U || gl.scratchDepthRenderbuffer == 0U) {
-            return false;
-        }
-    }
-    if (supersample && gl.resolveFramebuffer == 0U) {
-        gl.table.glGenFramebuffers(1, &gl.resolveFramebuffer);
-        glGenTextures(1, &gl.scratchColorTexture);
-        if (gl.resolveFramebuffer == 0U || gl.scratchColorTexture == 0U) {
-            return false;
-        }
-    }
-    if (firstTime || gl.scratchWidth != width || gl.scratchHeight != height) {
-        gl.table.glBindRenderbuffer(GL_RENDERBUFFER, gl.scratchDepthRenderbuffer);
-        gl.table.glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, width, height);
-        if (supersample && gl.scratchColorTexture != 0U) {
-            glBindTexture(GL_TEXTURE_2D, gl.scratchColorTexture);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-        }
-        gl.scratchWidth = width;
-        gl.scratchHeight = height;
-    }
-    if (firstTime) {
-        gl.table.glBindFramebuffer(GL_FRAMEBUFFER, gl.scratchFramebuffer);
-        gl.table.glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER,
-                                      gl.scratchDepthRenderbuffer);
-    }
-    return true;
-}
 
 } // namespace
 
@@ -616,8 +579,12 @@ std::uintptr_t MeshThumbnailRenderer::RenderThumbnail(const Asset::MeshAsset& me
     while (glGetError() != GL_NO_ERROR) {
     }
 
-    GLint previousFramebuffer = 0;
-    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previousFramebuffer);
+    // The preview may bind both targets for scratch rendering and resolve. The caller's
+    // read source can differ from its draw target, so save and restore them independently.
+    GLint previousReadFramebuffer = 0;
+    GLint previousDrawFramebuffer = 0;
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &previousReadFramebuffer);
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &previousDrawFramebuffer);
     GLint previousRenderbuffer = 0;
     glGetIntegerv(GL_RENDERBUFFER_BINDING, &previousRenderbuffer);
     GLint previousViewport[4] = {0, 0, 0, 0};
@@ -658,7 +625,7 @@ std::uintptr_t MeshThumbnailRenderer::RenderThumbnail(const Asset::MeshAsset& me
     const bool supersample = gl.table.glBlitFramebuffer != nullptr && width <= 1024 && height <= 1024;
     const int renderWidth = supersample ? width * 2 : width;
     const int renderHeight = supersample ? height * 2 : height;
-    bool succeeded = EnsureScratchTarget(gl, renderWidth, renderHeight, supersample);
+    bool succeeded = Detail::EnsureThumbnailScratchTarget(gl, renderWidth, renderHeight, supersample);
 
     GLuint colorTexture = 0U;
     if (succeeded) {
@@ -914,7 +881,8 @@ std::uintptr_t MeshThumbnailRenderer::RenderThumbnail(const Asset::MeshAsset& me
         gl.table.glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
     }
 
-    gl.table.glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(previousFramebuffer));
+    gl.table.glBindFramebuffer(kReadFramebuffer, static_cast<GLuint>(previousReadFramebuffer));
+    gl.table.glBindFramebuffer(kDrawFramebuffer, static_cast<GLuint>(previousDrawFramebuffer));
     gl.table.glBindRenderbuffer(GL_RENDERBUFFER, static_cast<GLuint>(previousRenderbuffer));
     glViewport(previousViewport[0], previousViewport[1], previousViewport[2], previousViewport[3]);
     gl.table.glUseProgram(static_cast<GLuint>(previousProgram));

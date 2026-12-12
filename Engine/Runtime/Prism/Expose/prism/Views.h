@@ -4,7 +4,9 @@
 #include "Containers.h"
 #include "Controls.h"
 #include "TextInput.h"
+#include <ctime>
 #include <functional>
+#include <span>
 #include <memory>
 #include <map>
 #include <set>
@@ -143,6 +145,9 @@ public:
   LogView();
   // `category` can also be given as a "[Category] message" prefix; `source` ("file.cpp:42") is found in the text if empty.
   void add(LogLevel lv, std::string text, std::string category = "");
+  struct Message { LogLevel level; std::string text, category; std::time_t timestamp; };
+  // Takes the text/category from each message and rebuilds the visible rows only once.
+  void addBatch(std::span<Message> messages);
   void clear();
   void setLevelEnabled(LogLevel lv, bool on);
   void setTextFilter(std::string s);

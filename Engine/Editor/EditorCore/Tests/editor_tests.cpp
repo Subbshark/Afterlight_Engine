@@ -300,21 +300,21 @@ struct EditorAccess final {
     }
     [[nodiscard]] static std::uintptr_t GetTextureThumbnail(Editor& editor,
                                                                 const std::filesystem::path& relativePath) {
-        return editor.GetTextureThumbnail(relativePath);
+        return editor.GetTextureThumbnail(relativePath).id;
     }
     [[nodiscard]] static std::size_t GetTextureThumbnailCacheSize(const Editor& editor) noexcept {
         return editor.m_textureThumbnailCache.size();
     }
     [[nodiscard]] static std::uintptr_t GetMeshThumbnail(Editor& editor,
                                                              const std::filesystem::path& relativePath) {
-        return editor.GetMeshThumbnail(relativePath);
+        return editor.GetMeshThumbnail(relativePath).id;
     }
     [[nodiscard]] static std::size_t GetMeshThumbnailCacheSize(const Editor& editor) noexcept {
         return editor.m_meshThumbnailCache.size();
     }
     [[nodiscard]] static std::uintptr_t GetMaterialThumbnail(Editor& editor,
                                                                  const std::filesystem::path& relativePath) {
-        return editor.GetMaterialThumbnail(relativePath);
+        return editor.GetMaterialThumbnail(relativePath).id;
     }
     static void InvalidateMaterialThumbnailCache(Editor& editor, const std::filesystem::path& absolutePath) {
         editor.InvalidateMaterialThumbnailCache(absolutePath);
