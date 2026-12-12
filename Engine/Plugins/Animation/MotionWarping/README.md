@@ -54,3 +54,36 @@ ctest --test-dir /tmp/afterlight-motion-warp-tests --output-on-failure
 AETests also loads the native plugin through the real graph service and
 checks that the modifier receives the same conformed root track as playback
 and refuses a looping clip.
+
+## Adaptive Traversal: vault and mantle
+
+This separate graph node measures a barrier from its **solid collider**. It does
+not pick objects in the Outliner or search the render mesh's triangles. The same
+vault clip is re-timed along a route ending farther back for a deeper obstacle.
+A higher/deeper obstacle can select a separate mantle clip and land on its top
+instead. Travel, height, duration, and buffer settings are in meters/seconds.
+These limits represent the authored character's reach, not a prop whitelist.
+
+1. On a locally possessed Character3D with an upright capsule and built-in ground
+   movement, attach a dedicated Animation Graph running on **Physics Step**.
+   Disable separate root movement for this graph and use **in-place** clips.
+2. Wire **Vault Clip → Adaptive Traversal → Output**. Vault Clip must be
+   non-looping, start at zero, and use speed 1. For mantling, put a **Blend By
+   Bool** between the clips and Adaptive Traversal: **True** = Mantle Clip,
+   **False** = Vault Clip. Give it a distinct Bool graph parameter and set both
+   blend times to zero. The graph drives this parameter at route selection.
+3. In Play, face a reachable solid obstacle and press **Interact** (E on the
+   default keyboard layout). The node only accepts while grounded. It
+   checks travel with the same upright collision envelope as Character3D,
+   verifies a stable landing with foot-area probes, and takes one route per
+   press. In a moving scene it rechecks the path every physics step. A blocked
+   attempt does not start the clip or move the body; if interrupted mid-air, normal
+   gravity resumes at the last permitted position.
+
+The node currently owns a **dedicated**, directly connected graph. It does not
+layer traversal montages over a locomotion graph, anchor hands, steer moving
+platforms, or support replicated/predicted pawns. Clearance is conservative
+for irregular colliders; visually detailed props need a suitable solid
+collision shape. The mantle's height limit is tunable, not unlimited. Static
+flooring must support the whole landing footprint. Taller climbs, hand/foot
+placement and locomotion transitions are distinct authoring work.

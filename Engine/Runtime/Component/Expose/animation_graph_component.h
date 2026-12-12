@@ -605,6 +605,21 @@ struct AnimationGraphRootWarp final {
     [[nodiscard]] bool operator==(const AnimationGraphRootWarp&) const = default;
 };
 
+// Low Vault's runtime-only reservation. The mover verifies every segment against the current
+// world. A missing graph or controller drops the reservation rather than leaving a movement lock.
+enum class LowVaultPhase : std::uint8_t { Idle, Flying, Landed, Blocked };
+struct AnimationLowVault final {
+    Entity actor = kInvalidEntity;
+    Entity obstacle = kInvalidEntity;
+    Entity support = kInvalidEntity;
+    Asset::AssetGuid clip{};
+    Math::Vector3 start{}, landing{}, expected{};
+    float apexY{}, duration{}, time{}, poseTime{};
+    bool pressed{};
+    LowVaultPhase phase = LowVaultPhase::Idle;
+    [[nodiscard]] bool operator==(const AnimationLowVault&) const = default;
+};
+
 struct AnimationGraphComponent final {
     /// Outliner entity with AnimationSequencerComponent supplying clips to this graph.
     Entity sequencer = kInvalidEntity;
@@ -624,6 +639,7 @@ struct AnimationGraphComponent final {
     /// The root bone's ground travel over the last step, in the skeleton's space (root motion on).
     Math::Vector3 rootMotionDelta{};
     AnimationGraphRootWarp rootWarp;
+    AnimationLowVault lowVault;
     /// Clip events the last step passed, in the clips that counted most (weight at least a half).
     std::vector<std::string> firedEvents;
     /// Montages playing on this graph's Slot nodes, set by the engine before each step.

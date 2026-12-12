@@ -104,6 +104,19 @@ uint32_t Describe(void*, const AeGraphNodeView*, char* out, uint32_t cap) {
         "number\tarrival_cm\tArrival tolerance (cm)\tVerify the controller actually reached the marker\t0.1\t10\t0.1\t3\t\n"
         "number\tarrival_yaw\tFacing tolerance\tArrival tolerance in degrees\t0.06\t20\t0.1\t5\t\n",out,cap);
 }
+uint32_t DescribeVault(void*, const AeGraphNodeView*, char* out, uint32_t cap) {
+    return Copy(
+        "number\treach\tProbe reach (m)\tHow far the character looks for a barrier\t0.05\t2\t0.01\t0.8\t\n"
+        "number\tmin_height\tMin height (m)\tBelow this it is not a vault\t0.1\t1.35\t0.01\t0.30\t\n"
+        "number\tmax_height\tMax height (m)\tReject taller obstacles\t0.1\t1.35\t0.01\t0.85\t\n"
+        "number\tmax_depth\tMax depth (m)\tReject barriers thicker than this\t0.08\t2\t0.01\t1.10\t\n"
+        "number\tlanding_gap\tLanding gap (m)\tAdditional distance beyond the barrier and capsule\t0.05\t0.65\t0.01\t0.14\t\n"
+        "number\tclearance\tTop clearance (m)\tExtra space above the obstacle for the capsule\t0.05\t0.4\t0.01\t0.10\t\n"
+        "number\tduration\tVault duration (s)\tMaps the in-place clip onto the swept route\t0.4\t3\t0.01\t0.9\t\n"
+        "number\tmantle_height\tMax mantle height (m)\tRequires a separate mantle clip and room to land on top\t0.1\t2.5\t0.01\t1.65\t\n"
+        "number\tmantle_duration\tMantle duration (s)\tMaps the mantle clip onto the swept route\t0.4\t4\t0.01\t1.3\t\n",out,cap);
+}
+AeResult VaultPose(void*, void*, const AeGraphStepContext*, float, AeGraphPose*) { return AE_OK; }
 int Initialize() {
     const auto* graph = ae::Plugin::Graph();
     if (!graph || graph->header.structSize < offsetof(AeGraphService, nodeTypeStructSize)+sizeof(graph->nodeTypeStructSize) ||
@@ -120,6 +133,13 @@ int Initialize() {
     type.describe = Describe;
     type.rootWarpWindow = Window;
     type.stepRootWarp = Warp;
+    if (graph->registerNodeType(ae::Plugin::Host(),&type) != AE_OK) return 1;
+    type.typeName = "motionwarping.low_vault";
+    type.describe = DescribeVault;
+    type.explain = nullptr;
+    type.rootWarpWindow = nullptr;
+    type.stepRootWarp = nullptr;
+    type.modifyPose = VaultPose;
     return graph->registerNodeType(ae::Plugin::Host(),&type)==AE_OK ? 0 : 1;
 }
 void Shutdown() {}

@@ -74,6 +74,7 @@ constexpr std::array<Kind, 16> kAddableKinds{Kind::Clip,       Kind::Blend2,    
 /// What a plugin's node type is called in the palette and on the node: its name without the plugin's prefix. Two types
 /// that would read the same keep their full names, so each is still told apart.
 [[nodiscard]] std::string ExternalNodeLabel(const std::string& type) {
+    if (type == "motionwarping.low_vault") return "Adaptive Traversal";
     std::string label = Scene::AnimationExternalDisplayName(type);
     for (const std::string& other : Scene::AnimationExternalNodes().Names()) {
         if (other != type && Scene::AnimationExternalDisplayName(other) == label) {
@@ -99,6 +100,7 @@ constexpr std::array<Kind, 16> kAddableKinds{Kind::Clip,       Kind::Blend2,    
     if (type == "motionrig.adaptive_grip") return Icon::AdaptiveGrip;
     if (type == "motionrig.prop_grip") return Icon::Collider;
     if (type == "motionwarping.align") return Icon::Marker;
+    if (type == "motionwarping.low_vault") return Icon::Collider;
     return Icon::None;
 }
 
@@ -377,7 +379,7 @@ prism::BlueprintNode EditorAnimGraphPanel::MakeNode(const Node& node) const {
             n.icon = ProceduralNodeIcon(node.externalType);
             if (n.icon != prism::Icon::None) {
                 n.keepOverviewTitle = true;
-                if (n.subtitle.empty()) n.subtitle = "MotionRig";
+                if (n.subtitle.empty()) n.subtitle = node.externalType.starts_with("motionwarping.") ? "Motion Warping" : "MotionRig";
             } else {
                 n.icon = prism::Icon::AnimClipNode;
             }
@@ -431,7 +433,8 @@ std::vector<prism::BlueprintNodeSpec> EditorAnimGraphPanel::NodeLibrary() const 
     // a new node of it would have nothing to set (a graph that already holds one still shows what the file holds).
     for (const std::string& type : ExternalNodeTypesWithFields()) {
         prism::BlueprintNodeSpec spec;
-        spec.category = ProceduralNodeIcon(type) != prism::Icon::None ? "MotionRig" : "Plugins";
+        spec.category = type.starts_with("motionwarping.") ? "Motion Warping"
+            : ProceduralNodeIcon(type) != prism::Icon::None ? "MotionRig" : "Plugins";
         spec.name = ExternalNodeLabel(type);
         spec.keywords = type + " " + AnimationGraphKindHelp(Kind::External);
         spec.make = [this, type] {
