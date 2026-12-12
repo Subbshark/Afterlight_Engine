@@ -1,8 +1,8 @@
 {
   "id": "ae.assetdoctor",
   "displayName": "Asset Doctor",
-  "version": "0.1.0",
-  "description": "Read-only checks for broken references in the saved Level.",
+  "version": "0.2.0",
+  "description": "Read-only checks for broken references and material textures in the saved Level.",
   "category": "Editor",
   "libraries": {
     "windows": "AssetDoctorLibrary.dll",

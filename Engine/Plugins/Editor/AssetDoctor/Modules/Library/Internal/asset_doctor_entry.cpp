@@ -23,7 +23,8 @@ const AeAssetDoctorService* Service() {
     }
     const auto* service = static_cast<const AeAssetDoctorService*>(host->getService(host, AE_SERVICE_ASSET_DOCTOR));
     if (service == nullptr || service->header.version < 1U || service->header.structSize < sizeof(*service) ||
-        service->scanSavedLevel == nullptr || service->selectIssueObject == nullptr) {
+        service->beginScan == nullptr || service->pollScan == nullptr || service->cancelScan == nullptr ||
+        service->selectIssueObject == nullptr) {
         return nullptr;
     }
     return service;
@@ -40,6 +41,7 @@ std::string Reason(const std::uint32_t code) {
     case AE_ASSET_DOCTOR_UNREGISTERED: return "Asset GUID is not registered";
     case AE_ASSET_DOCTOR_MISSING_FILE: return "Registered file is missing";
     case AE_ASSET_DOCTOR_UNREADABLE_FILE: return "Registered file path could not be verified";
+    case AE_ASSET_DOCTOR_UNINSPECTED_MATERIAL: return "Material texture slots could not be inspected";
     default: return "Asset could not be verified";
     }
 }
@@ -51,6 +53,25 @@ struct Panel final : std::enable_shared_from_this<Panel> {
     ae::Widget feedback = Caption("");
     ae::Widget results = ae::VBox(8.0);
 
+    ae::Widget scan = ae::Button("Scan Current Level");
+    ae::Widget cancel = ae::Button("Cancel");
+    std::uint64_t pending = 0U;
+    std::vector<AeAssetDoctorIssue> issues = std::vector<AeAssetDoctorIssue>(AE_ASSET_DOCTOR_MAX_ROWS);
+
+    void SetRunning(bool running) {
+        scan.Enabled(!running);
+        cancel.Visible(running);
+    }
+
+    void Cancel() {
+        if (pending != 0U) {
+            service->cancelScan(ae::Plugin::Host(), std::exchange(pending, 0U));
+            SetRunning(false);
+            summary.Text("Scan canceled").Color("dim");
+            detail.Text("No files were changed.");
+        }
+    }
+
     void Scan() {
         results.Clear();
         feedback.Text("");
@@ -59,14 +80,34 @@ struct Panel final : std::enable_shared_from_this<Panel> {
             detail.Text("Use the editor build that includes Asset Doctor.");
             return;
         }
-        std::vector<AeAssetDoctorIssue> issues(AE_ASSET_DOCTOR_MAX_ROWS);
+        const auto result = service->beginScan(ae::Plugin::Host(), &pending);
+        if (result != AE_OK) {
+            summary.Text(result == AE_ERR_BUSY ? "Cannot start a scan yet" : "Scan failed").Color("error");
+            detail.Text(result == AE_ERR_BUSY ? "Use Edit mode in the Level Editor, or retry after a canceled scan stops."
+                                              : "No files were changed.");
+            return;
+        }
+        SetRunning(true);
+        summary.Text("Scanning saved level…").Color("accent");
+        detail.Text("Checking level references and textures in assigned materials.");
+    }
+
+    void Poll() {
+        if (pending == 0U) {
+            return;
+        }
         AeAssetDoctorSummary info{};
         info.structSize = sizeof(info);
-        const auto result = service->scanSavedLevel(ae::Plugin::Host(), &info, issues.data(),
-                                                     static_cast<std::uint32_t>(issues.size()));
+        const auto result = service->pollScan(ae::Plugin::Host(), pending, &info, issues.data(),
+                                             static_cast<std::uint32_t>(issues.size()));
+        if (result == AE_ERR_BUSY) {
+            return;
+        }
+        pending = 0U;
+        SetRunning(false);
         if (result != AE_OK) {
-            summary.Text(result == AE_ERR_BUSY ? "Switch to the Level Editor in Edit mode" : "Scan failed").Color("error");
-            detail.Text("No files were changed.");
+            summary.Text(result == AE_ERR_NOT_FOUND ? "Level changed during scan" : "Scan failed").Color("error");
+            detail.Text("Scan again to get a current report. No files were changed.");
             return;
         }
         switch (info.state) {
@@ -84,6 +125,10 @@ struct Panel final : std::enable_shared_from_this<Panel> {
             return;
         case AE_ASSET_DOCTOR_SCANNED:
             break;
+        case AE_ASSET_DOCTOR_SCAN_FAILED:
+            summary.Text("Could not finish the scan").Color("error");
+            detail.Text("No files were changed. Try scanning again.");
+            return;
         default:
             summary.Text("Unsupported or invalid saved level").Color("error");
             detail.Text("No results were reported.");
@@ -91,7 +136,9 @@ struct Panel final : std::enable_shared_from_this<Panel> {
         }
 
         const std::string level = info.levelName;
-        const std::string scanned = std::to_string(info.referenceCount) + " supported references checked";
+        const std::string scanned = "Direct: " + std::to_string(info.referenceCount) + "  /  Materials: " +
+                                    std::to_string(info.materialCount) + "  /  Textures: " +
+                                    std::to_string(info.textureReferenceCount);
         if (info.referenceCount == 0U) {
             summary.Text("No supported references to check").Color("dim");
         } else if (info.issueCount == 0U) {
@@ -122,7 +169,13 @@ struct Panel final : std::enable_shared_from_this<Panel> {
             if (!path.empty()) {
                 diagnostic.Tooltip(path);
             }
-            text.Add(heading).Add(diagnostic);
+            text.Add(heading);
+            if (issue.textureSlot[0] != '\0') {
+                auto chain = Caption(std::string(issue.materialName) + "  /  " + issue.textureSlot);
+                chain.Tooltip(issue.materialPath);
+                text.Add(chain);
+            }
+            text.Add(diagnostic);
             row.Add(text, ae::Slot{}.Stretch(1.0F));
             if (info.unsavedEdits == 0U && issue.objectName[0] != '\0') {
                 auto select = ae::Button("Select object");
@@ -147,7 +200,9 @@ std::shared_ptr<Panel> g_panel;
 
 void ClosePanel() {
     auto window = std::exchange(g_window, ae::Window{});
-    g_panel.reset();
+    if (auto panel = std::exchange(g_panel, {})) {
+        panel->Cancel();
+    }
     window.Close();
 }
 
@@ -168,13 +223,18 @@ void OpenPanel() {
     name.Font("title");
     title.Add(name).Add(Caption("Saved level inspection  /  Read-only"));
     header.Add(title, ae::Slot{}.Stretch(1.0F));
-    auto scan = ae::Button("Scan Current Level");
-    scan.FixedWidth(160.0).OnClick([weak] {
+    panel->scan.FixedWidth(160.0).OnClick([weak] {
         if (const auto panel = weak.lock()) {
             panel->Scan();
         }
     });
-    header.Add(scan, ae::Slot::Aligned(AE_ALIGN_END, AE_ALIGN_CENTER));
+    panel->cancel.FixedWidth(76.0).Visible(false).OnClick([weak] {
+        if (const auto panel = weak.lock()) {
+            panel->Cancel();
+        }
+    });
+    header.Add(panel->cancel, ae::Slot::Aligned(AE_ALIGN_END, AE_ALIGN_CENTER));
+    header.Add(panel->scan, ae::Slot::Aligned(AE_ALIGN_END, AE_ALIGN_CENTER));
     body.Add(header);
 
     auto scanCard = ae::Panel();
@@ -192,6 +252,11 @@ void OpenPanel() {
     spec.width = 700;
     spec.height = 440;
     spec.body = scroll;
+    spec.onFrame = [weak] {
+        if (const auto panel = weak.lock()) {
+            panel->Poll();
+        }
+    };
     spec.onCloseRequested = [weak] {
         if (const auto panel = weak.lock(); panel && panel == g_panel) {
             ClosePanel();
@@ -212,4 +277,4 @@ int Initialize() {
 
 } // namespace
 
-AE_DEFINE_PLUGIN("ae.assetdoctor", "Asset Doctor", 0U, 1U, 0U, kCapabilities, Initialize, ClosePanel)
+AE_DEFINE_PLUGIN("ae.assetdoctor", "Asset Doctor", 0U, 2U, 0U, kCapabilities, Initialize, ClosePanel)

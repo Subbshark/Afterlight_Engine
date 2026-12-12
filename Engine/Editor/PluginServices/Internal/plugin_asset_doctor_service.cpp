@@ -3,10 +3,15 @@
 #include "asset_doctor_scan.h"
 
 #include <algorithm>
+#include <atomic>
 #include <filesystem>
 #include <fstream>
+#include <memory>
+#include <stop_token>
 #include <string>
 #include <system_error>
+#include <thread>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -28,6 +33,15 @@ namespace {
 using AssetDoctor::Issue;
 using AssetDoctor::Resolution;
 constexpr std::uint64_t kMaxSceneBytes = 16U * 1024U * 1024U;
+constexpr std::uint64_t kMaxMaterialBytes = 512U * 1024U;
+constexpr std::uint64_t kMaterialBudget = 64U * 1024U * 1024U;
+
+struct Job final {
+    std::atomic<bool> done{false};
+    std::uint32_t state = AE_ASSET_DOCTOR_SCAN_FAILED;
+    std::filesystem::file_time_type savedAt{};
+    AssetDoctor::Scan report;
+};
 
 struct LatestScan final {
     std::uint64_t id = 0U;
@@ -36,10 +50,11 @@ struct LatestScan final {
     const Core::EngineServices* services = nullptr;
     std::filesystem::path path;
     std::filesystem::file_time_type savedAt;
-    std::vector<Issue> rows;
 };
 
 LatestScan g_latest;
+std::shared_ptr<Job> g_job;
+std::jthread g_worker;
 std::uint64_t g_sequence = 0U;
 
 AeResult CheckAccess(const AeHost* host, const Plugins::PluginHostContext*& context, Editor::Editor*& editor) {
@@ -76,25 +91,164 @@ bool IsEditingLevel(Editor::Editor& editor) {
     return !editor.IsEntityDocumentActive() && editor.GetPlayModeState() == Editor::EditorPlayModeState::Edit;
 }
 
-Resolution Resolve(const Asset::IAssetDatabase& database, const std::uint64_t guid) {
-    const auto path = database.Resolve(Asset::AssetGuid{guid});
-    if (path.empty()) {
+std::filesystem::path FromUtf8(const std::string& text) {
+    return std::filesystem::path(std::u8string(text.begin(), text.end()));
+}
+
+using Registry = std::unordered_map<Asset::AssetGuid, std::filesystem::path>;
+
+std::filesystem::path RealPath(const std::filesystem::path& root, const std::filesystem::path& path) {
+    return path.is_absolute() ? path : root / path;
+}
+
+Resolution Resolve(const Registry& registry, const std::filesystem::path& root, const std::uint64_t guid) {
+    const auto found = registry.find(Asset::AssetGuid{guid});
+    if (found == registry.end() || found->second.empty()) {
         return {AE_ASSET_DOCTOR_UNREGISTERED, {}};
     }
+    const auto& path = found->second;
     std::error_code error;
-    const auto realPath = path.is_absolute() ? path : BoundProjectRoot() / path;
-    const auto status = std::filesystem::status(realPath, error);
+    const auto status = std::filesystem::status(RealPath(root, path), error);
     if (error == std::errc::no_such_file_or_directory || (!error && !std::filesystem::exists(status))) {
         return {AE_ASSET_DOCTOR_MISSING_FILE, Utf8(path)};
     }
     if (error || !std::filesystem::is_regular_file(status)) {
         return {AE_ASSET_DOCTOR_UNREADABLE_FILE, Utf8(path)};
     }
-    return {};
+    return {0U, Utf8(path)};
 }
 
-AeResult ScanSavedLevel(const AeHost* host, AeAssetDoctorSummary* out, AeAssetDoctorIssue* rows,
-                        const std::uint32_t capacity) {
+std::optional<std::vector<AssetDoctor::Texture>> ReadMaterial(
+    const std::filesystem::path& path, std::uint64_t& budget, std::stop_token stop) {
+    if (stop.stop_requested() || budget == 0U) {
+        return std::nullopt;
+    }
+    std::error_code error;
+    if (!std::filesystem::is_regular_file(path, error)) {
+        return std::nullopt;
+    }
+    std::ifstream in(path, std::ios::binary);
+    std::uint64_t size = 0U;
+    const auto header = in ? Asset::ReadAeFileHeader(in, size) : std::nullopt;
+    if (!header || header->assetType != Asset::AssetKind::Material || size > kMaxMaterialBytes || size > budget) {
+        return std::nullopt;
+    }
+    budget -= size;
+    std::string bytes(static_cast<std::size_t>(size), '\0');
+    if (!in.read(bytes.data(), static_cast<std::streamsize>(bytes.size())) || stop.stop_requested()) {
+        return std::nullopt;
+    }
+    return AssetDoctor::ReadMaterialTextures(AssetDoctor::ParseScene(bytes));
+}
+
+void RunScan(Job& job, const std::filesystem::path& path, const std::filesystem::path& root,
+             std::vector<Asset::AssetRecord> records, std::stop_token stop) {
+    if (path.empty()) {
+        job.state = AE_ASSET_DOCTOR_NO_SAVED_LEVEL;
+        return;
+    }
+    std::error_code error;
+    const auto status = std::filesystem::status(path, error);
+    if (error == std::errc::no_such_file_or_directory || (!error && !std::filesystem::exists(status))) {
+        job.state = AE_ASSET_DOCTOR_NO_SAVED_LEVEL;
+        return;
+    }
+    if (error || !std::filesystem::is_regular_file(status)) {
+        job.state = AE_ASSET_DOCTOR_UNREADABLE_LEVEL;
+        return;
+    }
+    job.savedAt = std::filesystem::last_write_time(path, error);
+    if (error) {
+        job.state = AE_ASSET_DOCTOR_UNREADABLE_LEVEL;
+        return;
+    }
+    std::ifstream in(path, std::ios::binary);
+    std::uint64_t size = 0U;
+    const auto header = in ? Asset::ReadAeFileHeader(in, size) : std::nullopt;
+    if (!in && !header) {
+        job.state = AE_ASSET_DOCTOR_UNREADABLE_LEVEL;
+        return;
+    }
+    if (!header || header->assetType != Asset::AssetKind::Scene) {
+        job.state = AE_ASSET_DOCTOR_UNSUPPORTED_LEVEL;
+        return;
+    }
+    if (size > kMaxSceneBytes) {
+        job.state = AE_ASSET_DOCTOR_LEVEL_TOO_LARGE;
+        return;
+    }
+    std::string bytes(static_cast<std::size_t>(size), '\0');
+    if (!in.read(bytes.data(), static_cast<std::streamsize>(bytes.size()))) {
+        job.state = AE_ASSET_DOCTOR_UNREADABLE_LEVEL;
+        return;
+    }
+    Registry registry;
+    registry.reserve(records.size());
+    for (auto& record : records) {
+        if (stop.stop_requested()) {
+            return;
+        }
+        registry.emplace(record.guid, std::move(record.path));
+    }
+    std::uint64_t budget = kMaterialBudget;
+    const auto payload = AssetDoctor::ParseScene(bytes);
+    auto report = AssetDoctor::ScanJson(payload, AE_ASSET_DOCTOR_MAX_ROWS,
+        [&](const std::uint64_t guid) { return Resolve(registry, root, guid); },
+        [&](const std::string& assetPath) { return ReadMaterial(RealPath(root, FromUtf8(assetPath)), budget, stop); },
+        stop);
+    if (!report) {
+        job.state = AE_ASSET_DOCTOR_UNSUPPORTED_LEVEL;
+        return;
+    }
+    if (std::filesystem::last_write_time(path, error) != job.savedAt || error) {
+        job.state = AE_ASSET_DOCTOR_UNREADABLE_LEVEL;
+        return;
+    }
+    job.report = std::move(*report);
+    job.state = AE_ASSET_DOCTOR_SCANNED;
+}
+
+AeResult BeginScan(const AeHost* host, std::uint64_t* id) {
+    const Plugins::PluginHostContext* context = nullptr;
+    Editor::Editor* editor = nullptr;
+    if (const AeResult access = CheckAccess(host, context, editor); access != AE_OK) {
+        return access;
+    }
+    if (id == nullptr) {
+        return AE_ERR_INVALID_ARGUMENT;
+    }
+    if (!IsEditingLevel(*editor) || (g_job && !g_job->done.load(std::memory_order_acquire))) {
+        return AE_ERR_BUSY;
+    }
+    try {
+        if (g_worker.joinable()) {
+            g_worker.join(); // only a worker that has published completion
+        }
+        auto& services = editor->GetActiveServices();
+        auto path = editor->GetActiveScenePath();
+        const auto root = BoundProjectRoot();
+        auto records = services.GetAssetDatabase().GetRegisteredAssets();
+        auto job = std::make_shared<Job>();
+        g_latest = {++g_sequence, context, editor, &services, path, {}};
+        g_worker = std::jthread([job, path = std::move(path), root, records = std::move(records)](std::stop_token stop) mutable {
+            try {
+                RunScan(*job, path, root, std::move(records), stop);
+            } catch (...) {
+                job->state = AE_ASSET_DOCTOR_SCAN_FAILED;
+            }
+            job->done.store(true, std::memory_order_release);
+        });
+        g_job = std::move(job);
+        *id = g_latest.id;
+        return AE_OK;
+    } catch (...) {
+        g_latest = {};
+        return AE_ERR_FAILED;
+    }
+}
+
+AeResult PollScan(const AeHost* host, const std::uint64_t id, AeAssetDoctorSummary* out,
+                  AeAssetDoctorIssue* rows, const std::uint32_t capacity) {
     const Plugins::PluginHostContext* context = nullptr;
     Editor::Editor* editor = nullptr;
     if (const AeResult access = CheckAccess(host, context, editor); access != AE_OK) {
@@ -103,83 +257,75 @@ AeResult ScanSavedLevel(const AeHost* host, AeAssetDoctorSummary* out, AeAssetDo
     if (out == nullptr || out->structSize < sizeof(*out) || (capacity != 0U && rows == nullptr)) {
         return AE_ERR_INVALID_ARGUMENT;
     }
-    g_latest = {};
-    if (!IsEditingLevel(*editor)) {
+    if (!g_job || id == 0U || id != g_latest.id || context != g_latest.owner || editor != g_latest.editor) {
+        return AE_ERR_NOT_FOUND;
+    }
+    if (!IsEditingLevel(*editor) || &editor->GetActiveServices() != g_latest.services ||
+        editor->GetActiveScenePath() != g_latest.path) {
+        g_worker.request_stop();
+        g_latest = {};
+        return AE_ERR_NOT_FOUND;
+    }
+    if (!g_job->done.load(std::memory_order_acquire)) {
         return AE_ERR_BUSY;
     }
+
     try {
         AeAssetDoctorSummary info{};
         info.structSize = sizeof(info);
-        const auto path = editor->GetActiveScenePath();
-        CopyText(info.levelName, Utf8(path.filename()));
+        info.state = g_job->state;
+        info.scanId = id;
         info.unsavedEdits = editor->IsSceneDirty() ? 1U : 0U;
-        const auto finish = [&](const std::uint32_t state) {
-            info.state = state;
-            *out = info;
-            return AE_OK;
-        };
-        if (path.empty()) {
-            return finish(AE_ASSET_DOCTOR_NO_SAVED_LEVEL);
+        CopyText(info.levelName, Utf8(g_latest.path.filename()));
+        if (info.state == AE_ASSET_DOCTOR_SCANNED) {
+            std::error_code error;
+            if (std::filesystem::last_write_time(g_latest.path, error) != g_job->savedAt || error) {
+                g_latest = {};
+                return AE_ERR_NOT_FOUND;
+            }
+            const auto& report = g_job->report;
+            info.referenceCount = report.references;
+            info.issueCount = report.issues;
+            info.materialCount = report.materials;
+            info.textureReferenceCount = report.textures;
+            info.writtenRows = static_cast<std::uint32_t>(std::min(report.rows.size(), static_cast<std::size_t>(capacity)));
+            for (std::uint32_t i = 0; i < info.writtenRows; ++i) {
+                const auto& issue = report.rows[i];
+                auto& row = rows[i];
+                row = {};
+                row.assetGuid = issue.guid;
+                row.localId = issue.localId;
+                row.reason = issue.resolution.reason;
+                CopyText(row.objectName, issue.name);
+                CopyText(row.slot, AssetDoctor::kFields[issue.field].label);
+                CopyText(row.assetPath, issue.resolution.path);
+                CopyText(row.materialPath, issue.materialPath);
+                if (!issue.materialPath.empty()) {
+                    CopyText(row.materialName, Utf8(FromUtf8(issue.materialPath).filename()));
+                }
+                CopyText(row.textureSlot, issue.textureSlot);
+            }
+            g_latest.savedAt = g_job->savedAt;
         }
-        std::error_code error;
-        const auto status = std::filesystem::status(path, error);
-        if (error == std::errc::no_such_file_or_directory || (!error && !std::filesystem::exists(status))) {
-            return finish(AE_ASSET_DOCTOR_NO_SAVED_LEVEL);
-        }
-        if (error || !std::filesystem::is_regular_file(status)) {
-            return finish(AE_ASSET_DOCTOR_UNREADABLE_LEVEL);
-        }
-        const auto savedAt = std::filesystem::last_write_time(path, error);
-        if (error) {
-            return finish(AE_ASSET_DOCTOR_UNREADABLE_LEVEL);
-        }
-        std::ifstream in(path, std::ios::binary);
-        if (!in) {
-            return finish(AE_ASSET_DOCTOR_UNREADABLE_LEVEL);
-        }
-        std::uint64_t size = 0U;
-        const auto header = Asset::ReadAeFileHeader(in, size);
-        if (!header || header->assetType != Asset::AssetKind::Scene) {
-            return finish(AE_ASSET_DOCTOR_UNSUPPORTED_LEVEL);
-        }
-        if (size > kMaxSceneBytes) {
-            return finish(AE_ASSET_DOCTOR_LEVEL_TOO_LARGE);
-        }
-        std::string bytes(static_cast<std::size_t>(size), '\0');
-        if (!in.read(bytes.data(), static_cast<std::streamsize>(bytes.size()))) {
-            return finish(AE_ASSET_DOCTOR_UNREADABLE_LEVEL);
-        }
-        const auto payload = AssetDoctor::ParseScene(bytes);
-        auto& services = editor->GetActiveServices();
-        auto report = AssetDoctor::ScanJson(payload, std::min(capacity, AE_ASSET_DOCTOR_MAX_ROWS),
-            [&](const std::uint64_t guid) { return Resolve(services.GetAssetDatabase(), guid); });
-        if (!report) {
-            return finish(AE_ASSET_DOCTOR_UNSUPPORTED_LEVEL);
-        }
-        if (std::filesystem::last_write_time(path, error) != savedAt || error) {
-            return finish(AE_ASSET_DOCTOR_UNREADABLE_LEVEL);
-        }
-        info.scanId = ++g_sequence;
-        info.referenceCount = report->references;
-        info.issueCount = report->issues;
-        info.writtenRows = static_cast<std::uint32_t>(report->rows.size());
-        for (std::uint32_t i = 0; i < info.writtenRows; ++i) {
-            const Issue& issue = report->rows[i];
-            auto& row = rows[i];
-            row = {};
-            row.assetGuid = issue.guid;
-            row.localId = issue.localId;
-            row.reason = issue.resolution.reason;
-            CopyText(row.objectName, issue.name);
-            CopyText(row.slot, AssetDoctor::kFields[issue.field].label);
-            CopyText(row.assetPath, issue.resolution.path);
-        }
-        g_latest = {info.scanId, context, editor, &services, path, savedAt, std::move(report->rows)};
-        return finish(AE_ASSET_DOCTOR_SCANNED);
+        *out = info;
+        return AE_OK;
     } catch (...) {
-        g_latest = {};
         return AE_ERR_FAILED;
     }
+}
+
+AeResult CancelScan(const AeHost* host, const std::uint64_t id) {
+    const Plugins::PluginHostContext* context = nullptr;
+    Editor::Editor* editor = nullptr;
+    if (const AeResult access = CheckAccess(host, context, editor); access != AE_OK) {
+        return access;
+    }
+    if (id == 0U || id != g_latest.id || context != g_latest.owner || editor != g_latest.editor) {
+        return AE_ERR_NOT_FOUND;
+    }
+    g_worker.request_stop();
+    g_latest = {};
+    return AE_OK;
 }
 
 template<class T>
@@ -209,7 +355,7 @@ AeResult SelectIssueObject(const AeHost* host, const std::uint64_t id, const std
         return access;
     }
     if (id == 0U || id != g_latest.id || context != g_latest.owner || editor != g_latest.editor ||
-        row >= g_latest.rows.size()) {
+        !g_job || !g_job->done.load(std::memory_order_acquire) || row >= g_job->report.rows.size()) {
         return AE_ERR_NOT_FOUND;
     }
     if (!IsEditingLevel(*editor) || editor->IsSceneDirty() || &editor->GetActiveServices() != g_latest.services ||
@@ -221,7 +367,7 @@ AeResult SelectIssueObject(const AeHost* host, const std::uint64_t id, const std
         if (std::filesystem::last_write_time(g_latest.path, error) != g_latest.savedAt || error) {
             return AE_ERR_BUSY;
         }
-        const Issue& issue = g_latest.rows[row];
+        const Issue& issue = g_job->report.rows[row];
         if (issue.name.empty()) {
             return AE_ERR_NOT_FOUND;
         }
@@ -237,7 +383,7 @@ AeResult SelectIssueObject(const AeHost* host, const std::uint64_t id, const std
             }
             if (entities.HasComponent<Scene::NameComponent>(entity) &&
                 entities.GetComponent<Scene::NameComponent>(entity).name == issue.name &&
-                ReadLiveSlot(entities, entity, issue.field) == issue.guid) {
+                ReadLiveSlot(entities, entity, issue.field) == issue.ownerGuid) {
                 if (found != Scene::kInvalidEntity) {
                     return AE_ERR_NOT_FOUND; // duplicated name and reference: don't guess
                 }
@@ -257,12 +403,15 @@ AeResult SelectIssueObject(const AeHost* host, const std::uint64_t id, const std
 }
 
 const AeAssetDoctorService kService{
-    {sizeof(AeAssetDoctorService), 1U}, &ScanSavedLevel, &SelectIssueObject,
+    {sizeof(AeAssetDoctorService), 1U}, &BeginScan, &PollScan, &CancelScan, &SelectIssueObject,
 };
 
 } // namespace
 
 const AeAssetDoctorService* AssetDoctorServiceTable() noexcept { return &kService; }
-void ResetAssetDoctorScan() noexcept { g_latest = {}; }
+void ResetAssetDoctorScan() noexcept {
+    g_worker.request_stop();
+    g_latest = {};
+}
 
 } // namespace AE::PluginServices
