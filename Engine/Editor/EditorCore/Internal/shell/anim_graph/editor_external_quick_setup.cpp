@@ -1,7 +1,12 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "editor_external_quick_setup.h"
 #include "retarget_match.h"
+
 #include <algorithm>
+#include <cstddef>
+#include <string>
+#include <string_view>
+#include <vector>
 
 namespace AE::Editor {
 Scene::AnimationSetupPlan PlanExternalQuickSetup(const Scene::Skeleton3DComponent& source,
