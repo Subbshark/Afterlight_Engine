@@ -45,6 +45,7 @@ struct Result final {
     bool atEnd = false;
     Math::Vector3 rootMotion{};
     std::optional<float> phase;
+    AnimationGraphRootWarp warp;
 };
 
 [[nodiscard]] Math::Vector3 Lerp(const Math::Vector3& from, const Math::Vector3& to, const float alpha) noexcept {
@@ -256,7 +257,8 @@ public:
                 state.externalConfiguredSceneTarget = node.externalSceneTarget;
                 state.externalConfigured = true;
                 state.externalCanCreate = type &&
-                    node.inputs.size() == (type->IsPoseModifier() ? 1U : 0U);
+                    node.inputs.size() == ((type->IsPoseModifier() || type->IsRootWarp()) ? 1U : 0U);
+                state.rootWarpAligned = false;
             }
             state.externalRegistryRevision = revision;
         }
@@ -266,19 +268,67 @@ public:
         }
         auto* const instance = dynamic_cast<IAnimationExternalNodeInstance*>(state.external.Get());
         if (instance == nullptr) {
-            return node.inputs.size() == 1U ? EvaluateInput(node, 0U, deltaSeconds, weight, phase) : Result{};
+            Result input = node.inputs.size() == 1U ? EvaluateInput(node, 0U, deltaSeconds, weight, phase) : Result{};
+            if (state.externalDefinition && state.externalDefinition->IsRootWarp() && weight >= 0.999F && !phase) {
+                input.warp = {};
+                if (const auto index = IndexOf(node.id)) input.warp.nodeIndex = *index;
+            }
+            return input;
         }
-        const bool preferMesh = std::any_of(node.externalParameters.begin(), node.externalParameters.end(),
-            [](const AnimationExternalParameter& parameter) {
-                return parameter.name == "mesh_surface" && parameter.value >= 0.5F;
-            });
+        if (instance->IsRootWarp()) {
+            const auto child = IndexOf(node.inputs[0]);
+            const auto driver = IndexOf(node.id);
+            const double before = child && m_tree.nodeStates[*child].started ? m_tree.nodeStates[*child].timeSeconds
+                : child ? std::max(0.F, m_tree.nodes[*child].startSeconds) : 0;
+            Result result = EvaluateInput(node, 0U, deltaSeconds, weight, phase);
+            if (!driver || weight < 0.999F || phase) return result;
+            result.warp = {};
+            result.warp.nodeIndex = *driver;
+            result.warp.marker = node.externalSceneTarget;
+            const auto window = instance->RootWarpWindow();
+            if (!child || !window || !m_skeleton || !result.pose ||
+                m_mixer.rootMotion != AnimationRootMotionMode::ApplyToTarget || !m_mixer.animatePosition ||
+                !std::isfinite(m_skeleton->ragdollWeight) || m_skeleton->ragdollWeight > 0 ||
+                node.externalSceneTarget == kInvalidEntity) return result;
+            const auto& clipNode = m_tree.nodes[*child];
+            const auto* clip = m_clips && clipNode.kind == Kind::Clip && !clipNode.loop &&
+                Read(clipNode.parameter, clipNode.speed) > 0 ? m_clips(clipNode.clip) : nullptr;
+            if (!clip || window->endSeconds > clip->durationSeconds) return result;
+            const auto root = ResolveRootMotionBone(*m_skeleton,*clip,m_mixer.rootMotionBone);
+            if (!root) return result;
+            const auto& rootName = m_skeleton->bones[*root].name;
+            const auto* track = FindTrackForBone(TracksOf(*clip),rootName);
+            if (!track) return result;
+            const auto conformed = PlanConformedPlaybackFor(*clip,*m_skeleton);
+            const auto at = [&](double time) {
+                const auto p = conformed.Position(rootName,SampleAnimationTrack(track->samples,time).position,{});
+                return Math::Vector2{p.x,p.z};
+            };
+            auto& warp = result.warp;
+            warp.clip = clipNode.clip;
+            warp.before = before;
+            warp.now = m_tree.nodeStates[*child].timeSeconds;
+            warp.end = window->endSeconds;
+            warp.rawBefore = at(before);
+            warp.rawNow = at(warp.now);
+            warp.rawEnd = at(warp.end);
+            warp.markerOffset = window->markerOffset;
+            warp.markerYawOffset = window->markerYawOffset;
+            warp.valid = true;
+            return result;
+        }
         const auto primitive = instance->IsPoseModifier() && node.externalSceneTarget != kInvalidEntity &&
             m_resolvePrimitive && *m_resolvePrimitive
-            ? (*m_resolvePrimitive)(node.externalSceneTarget, preferMesh) : std::nullopt;
+            ? (*m_resolvePrimitive)(node.externalSceneTarget,state.externalDefinition && state.externalDefinition->PrefersMeshSurface(node))
+            : std::nullopt;
         const AnimationExternalContext context{node, m_tree.parameters, deltaSeconds, state.externalClip,
                                                state.externalTimeSeconds, state.externalStarted, m_liveOwner, primitive};
         if (instance->IsPoseModifier()) {
             Result input = EvaluateInput(node, 0U, deltaSeconds, weight, phase);
+            // An opted-in modifier waits for an observed arrival, not just clip completion.
+            if (instance->WaitsForRootWarp() && input.warp.nodeIndex < m_tree.nodeStates.size() &&
+                (!input.warp.valid || input.warp.before < input.warp.end ||
+                 !m_tree.nodeStates[input.warp.nodeIndex].rootWarpAligned)) return input;
             if (input.pose && m_skeleton && input.pose->size() == m_skeleton->bones.size()) {
                 const float influence = std::isfinite(m_skeleton->ragdollWeight)
                     ? 1.0F - std::clamp(m_skeleton->ragdollWeight, 0.0F, 1.0F) : 1.0F;
@@ -1732,6 +1782,7 @@ private:
                                                     const AnimationDriverComponent& mixer, const Entity liveOwner,
                                                     const AnimationSceneGripTargetResolver* resolvePrimitive = nullptr) {
     tree.rootMotionDelta = Math::Vector3{};
+    tree.rootWarp = {};
     tree.firedEvents.clear();
     tree.slotUsed = false;
     if (!mixer.active || !std::isfinite(deltaSeconds) || deltaSeconds < 0.0F) {
@@ -1759,6 +1810,7 @@ private:
     tree.activeStates = evaluator.DescribeActiveStates();
     tree.firedEvents = evaluator.TakeEvents();
     tree.rootMotionDelta = result.rootMotion;
+    tree.rootWarp = result.warp;
     return std::move(result.pose);
 }
 

@@ -1203,6 +1203,7 @@ class EngineBuilder:
 
         if "CoreTests" in self.modules:
             motionrig_library = plugin_library_filename("MotionRigLibrary", platform)
+            motionwarp_library = plugin_library_filename("MotionWarpingLibrary", platform)
             self.modules["CoreTests"].private_defs.extend([
                 f'AE_TEST_PLUGIN_VALID_PATH="{bin_dir / "libae_test_plugin_valid.so"}"',
                 f'AE_TEST_PLUGIN_BAD_PROTOCOL_PATH="{bin_dir / "libae_test_plugin_bad_protocol.so"}"',
@@ -1218,6 +1219,7 @@ class EngineBuilder:
                 f'AE_TEST_PLUGIN_CPP_PATH="{bin_dir / "libae_test_plugin_cpp.so"}"',
                 f'AE_POSEDRIVE_LIBRARY_PATH="{bin_dir / "Plugins" / "PoseDrive" / "libPoseDriveLibrary.so"}"',
                 f'AE_MOTIONRIG_LIBRARY_PATH="{bin_dir / "Plugins" / "MotionRig" / motionrig_library}"',
+                f'AE_MOTIONWARPING_LIBRARY_PATH="{bin_dir / "Plugins" / "MotionWarping" / motionwarp_library}"',
                 f'AE_TEST_PLUGIN_HOSTED_PATH="{bin_dir / "libae_test_plugin_hosted.so"}"',
                 f'AE_TEST_PLUGIN_HOSTED_DENIED_PATH="{bin_dir / "libae_test_plugin_hosted_denied.so"}"',
                 f'AE_TEST_PLUGIN_HOSTED_FAILING_PATH="{bin_dir / "libae_test_plugin_hosted_failing.so"}"',

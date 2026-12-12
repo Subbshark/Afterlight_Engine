@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "editor_anim_graph_panel.h"
 #include "editor_fit_width.h"
-#include "editor_motionrig_quick_setup.h"
+#include "editor_external_quick_setup.h"
 
 #include "editor_blend_space_view.h"
 #include "editor_chrome.h"
@@ -89,16 +89,20 @@ constexpr std::array<Kind, 16> kAddableKinds{Kind::Clip,       Kind::Blend2,    
     return label;
 }
 
-// Semantic icons are keyed on the node type, so renaming a node never changes what it depicts.
-[[nodiscard]] prism::Icon MotionRigNodeIcon(const std::string_view type) {
+// Plugins choose semantic icons. Only the editor knows their Prism rendering.
+[[nodiscard]] prism::Icon ProceduralNodeIcon(const Scene::AnimationExternalPresentation::Icon hint) {
+    using Hint = Scene::AnimationExternalPresentation::Icon;
     using Icon = prism::Icon;
-    if (type == "motionrig.hand_anchor") return Icon::HandAnchor;
-    if (type == "motionrig.two_bone_arm_ik") return Icon::TwoBoneIK;
-    if (type == "motionrig.planted_turn") return Icon::PlantedTurn;
-    if (type == "motionrig.eye_focus") return Icon::Eye;
-    if (type == "motionrig.adaptive_grip") return Icon::AdaptiveGrip;
-    if (type == "motionrig.prop_grip") return Icon::Collider;
-    return Icon::None;
+    switch (hint) {
+        case Hint::HandAnchor: return Icon::HandAnchor;
+        case Hint::TwoBoneIK: return Icon::TwoBoneIK;
+        case Hint::Turn: return Icon::PlantedTurn;
+        case Hint::Eye: return Icon::Eye;
+        case Hint::Grip: return Icon::AdaptiveGrip;
+        case Hint::Collider: return Icon::Collider;
+        case Hint::Marker: return Icon::Marker;
+        default: return Icon::None;
+    }
 }
 
 [[nodiscard]] prism::Slot CentreSlot() {
@@ -346,7 +350,7 @@ prism::BlueprintNode EditorAnimGraphPanel::MakeNode(const Node& node) const {
     const std::string label = external ? ExternalNodeLabel(node.externalType) : kindLabel;
     const bool unnamed = node.name.find_first_not_of(" \t\r\n") == std::string::npos ||
         (external && (node.name == kindLabel || node.name == node.externalType ||
-         (node.externalType == "motionrig.two_bone_arm_ik" && node.name == "Two Bone Arm Ik")));
+         node.name == Scene::AnimationExternalFallbackName(node.externalType)));
     n.title = unnamed ? label : node.name;
     n.subtitle = n.title == label ? std::string{} : label;
     n.category = prism::BlueprintNodeCategory::Animation;
@@ -372,15 +376,18 @@ prism::BlueprintNode EditorAnimGraphPanel::MakeNode(const Node& node) const {
         case Kind::BlendByBool: n.icon = prism::Icon::BlendByBool; break;
         case Kind::SavePose:
         case Kind::UsePose: n.icon = prism::Icon::AnimClipNode; break;
-        case Kind::External:
-            n.icon = MotionRigNodeIcon(node.externalType);
+        case Kind::External: {
+            const auto type = Scene::AnimationExternalNodes().Find(node.externalType);
+            const auto presentation = type ? type->Presentation() : Scene::AnimationExternalPresentation{};
+            n.icon = ProceduralNodeIcon(presentation.icon);
             if (n.icon != prism::Icon::None) {
                 n.keepOverviewTitle = true;
-                if (n.subtitle.empty()) n.subtitle = "MotionRig";
+                if (n.subtitle.empty()) n.subtitle = presentation.category;
             } else {
                 n.icon = prism::Icon::AnimClipNode;
             }
             break;
+        }
     }
     // A State Machine's inputs are its states: they are opened, not wired, so it shows none.
     for (std::size_t slot = 0U; slot < node.inputs.size() && node.kind != Kind::StateMachine; ++slot) {
@@ -430,7 +437,9 @@ std::vector<prism::BlueprintNodeSpec> EditorAnimGraphPanel::NodeLibrary() const 
     // a new node of it would have nothing to set (a graph that already holds one still shows what the file holds).
     for (const std::string& type : ExternalNodeTypesWithFields()) {
         prism::BlueprintNodeSpec spec;
-        spec.category = MotionRigNodeIcon(type) != prism::Icon::None ? "MotionRig" : "Plugins";
+        const auto registered = Scene::AnimationExternalNodes().Find(type);
+        const auto presentation = registered ? registered->Presentation() : Scene::AnimationExternalPresentation{};
+        spec.category = presentation.category.empty() ? "Plugins" : std::string{presentation.category};
         spec.name = ExternalNodeLabel(type);
         spec.keywords = type + " " + AnimationGraphKindHelp(Kind::External);
         spec.make = [this, type] {
@@ -835,7 +844,7 @@ bool EditorAnimGraphPanel::SelectLookAtMarker(const std::uint32_t node) {
 }
 
 std::optional<EditorAnimGraphPanel::RigTarget> EditorAnimGraphPanel::SelectedRigTarget(
-        std::optional<EditorMotionRigGuide>* guide) const {
+        std::optional<EditorAnimationTargetGuide>* guide) const {
     const Graph* graph = GraphPtr();
     if (!m_graphShown || !graph || !m_editor.m_animGraph.previewing ||
         m_editor.GetEntitySimulationState() == Editor::EntitySimulationState::Running ||
@@ -847,34 +856,10 @@ std::optional<EditorAnimGraphPanel::RigTarget> EditorAnimGraphPanel::SelectedRig
         return std::nullopt;
     }
     const bool lookAt = node->kind == Kind::LookAt;
-    const bool grip = node->externalType == "motionrig.adaptive_grip";
-    if (lookAt ? (node->targetSource != Scene::AnimationGraphTargetSource::Fixed || node->bones.empty())
-               : (node->kind != Kind::External ||
-                  (!grip && node->externalType != "motionrig.hand_anchor" && node->externalType != "motionrig.two_bone_arm_ik") ||
-                  !Scene::AnimationExternalNodes().Find(node->externalType))) {
+    const auto external = node->kind == Kind::External ? Scene::AnimationExternalNodes().Find(node->externalType) : nullptr;
+    const auto spec = external ? external->TargetGuide(*node) : std::nullopt;
+    if (lookAt ? (node->targetSource != Scene::AnimationGraphTargetSource::Fixed || node->bones.empty()) : !spec)
         return std::nullopt;
-    }
-    const auto setting = [&](std::string_view name) {
-        return std::ranges::find(node->externalParameters, name, &Scene::AnimationExternalParameter::name);
-    };
-    const auto text = [&](std::string_view name, std::string_view fallback) -> std::string_view {
-        const auto p = setting(name);
-        return p != node->externalParameters.end() && p->kind == Scene::AnimationExternalValueKind::Text
-            ? std::string_view(p->text) : fallback;
-    };
-    const auto number = [&](std::string_view name, float fallback) {
-        const auto p = setting(name);
-        return p != node->externalParameters.end() && p->kind == Scene::AnimationExternalValueKind::Float
-            ? p->value : fallback;
-    };
-    const bool anchored = node->externalType == "motionrig.hand_anchor";
-    const auto aimSetting = setting("head_aim");
-    const bool aiming = anchored && aimSetting != node->externalParameters.end() &&
-        (aimSetting->kind == Scene::AnimationExternalValueKind::Bool ||
-         aimSetting->kind == Scene::AnimationExternalValueKind::Float) && aimSetting->value >= 0.5F;
-    if (!text("target_parameter", "").empty()) {
-        return std::nullopt;
-    }
     const auto& em = m_editor.m_services->GetEntityManager();
     const auto skeletonEntity = m_view.skeleton;
     if (skeletonEntity == Scene::kInvalidEntity || !em.IsAlive(skeletonEntity) ||
@@ -897,65 +882,40 @@ std::optional<EditorAnimGraphPanel::RigTarget> EditorAnimGraphPanel::SelectedRig
             !Math::TryInverseTransformDirection(trs, Math::Vector3{1, 0, 0}, inverseCheck)) {
             return std::nullopt;
         }
-        return RigTarget{node->id, trs, node->target, std::nullopt, 0.0F, true};
+        return RigTarget{node->id, trs, node->target, std::nullopt, 0.0F, true, {}, {}};
     }
-    if (grip) {
-        const Math::Trs trs{frame.position, frame.rotation, frame.scale};
-        const Math::Vector3 center{number("target_x", 0), number("target_y", 0), number("target_z", 0)};
-        const float radius = number("sphere_radius", 0.055F);
-        Math::Vector3 inverseCheck;
-        if (!Math::IsFinite(center) || !std::isfinite(radius) || radius <= 0 ||
-            !Math::TryInverseTransformDirection(trs, Math::Vector3{1, 0, 0}, inverseCheck)) {
-            return std::nullopt;
-        }
-        if (guide) {
-            *guide = EditorMotionRigGuide{{}, {}, std::nullopt, false,
-                                          Math::Vector3{radius * std::abs(frame.scale.x),
-                                                        radius * std::abs(frame.scale.y),
-                                                        radius * std::abs(frame.scale.z)}};
-        }
-        return RigTarget{node->id, trs, center, std::nullopt, 0.0F, false};
-    }
+    const auto posed = [&](std::string_view name) -> std::optional<Scene::ObjectWorldFrame> {
+        std::uint32_t index=0;
+        Scene::ObjectWorldFrame bone;
+        if (!name.empty() && Scene::TryFindSkeletonBoneIndex(skeleton,name,index) &&
+            Scene::TryResolveSkeletonBoneWorldFrame(skeleton,index,frame,bone) && Math::IsFinite(bone.position))
+            return bone;
+        return std::nullopt;
+    };
+    const bool aiming=!spec->distanceKey.empty();
     if (guide) {
-        const auto posed = [&](const std::string_view name) -> std::optional<Math::Vector3> {
-            std::uint32_t index = 0;
-            Scene::ObjectWorldFrame bone;
-            if (!Scene::TryFindSkeletonBoneIndex(skeleton, name, index) ||
-                !Scene::TryResolveSkeletonBoneWorldFrame(skeleton, index, frame, bone) ||
-                !Math::IsFinite(bone.position)) {
-                return std::nullopt;
-            }
-            return bone.position;
-        };
-        const auto shoulder = posed(text("upper", "upperarm_l"));
-        const auto hand = posed(text("hand", "hand_l"));
-        if (shoulder && hand) {
-            *guide = EditorMotionRigGuide{*shoulder, *hand, posed(aiming ? text("anchor", "head")
-                                                                 : text("measure_head", "head")), aiming, std::nullopt};
-        }
+        guide->emplace();
+        auto& visual=**guide;
+        visual.label=spec->label;
+        visual.lines=spec->lines;
+        if (spec->sphereRadius>0.F)
+            visual.sphereRadii=Math::Vector3{spec->sphereRadius*std::abs(frame.scale.x),
+                spec->sphereRadius*std::abs(frame.scale.y),spec->sphereRadius*std::abs(frame.scale.z)};
+        for (std::size_t i=0;i<visual.points.size();++i)
+            if (const auto bone=posed(spec->measureBones[i])) visual.points[i]=bone->position;
     }
-    if (anchored) {
-        std::uint32_t index = 0U;
-        Scene::ObjectWorldFrame anchor;
-        if (!Scene::TryFindSkeletonBoneIndex(skeleton, text("anchor", "head"), index) ||
-            !Scene::TryResolveSkeletonBoneWorldFrame(skeleton, index, frame, anchor)) {
-            return std::nullopt;
-        }
-        frame = anchor;
+    if (!spec->frameBone.empty()) {
+        const auto anchor=posed(spec->frameBone);
+        if (!anchor) return std::nullopt;
+        frame=*anchor;
     }
-    RigTarget target{node->id, {frame.position, frame.rotation, frame.scale},
-                     {number("target_x", 0.25F), number("target_y", -0.25F), number("target_z", 0.35F)},
-                     std::nullopt, 0.0F, false};
+    RigTarget target{node->id,{frame.position,frame.rotation,frame.scale},
+        spec->offset,std::nullopt,spec->aimDistance,false,spec->offsetKeys,spec->distanceKey};
     if (aiming) {
-        const Math::Vector3 forward{number("aim_x", 0.0F), number("aim_y", 0.0F), number("aim_z", 1.0F)};
-        const float length = Math::Length(forward);
-        target.aimDistance = number("aim_distance", 0.4F);
-        if (!std::isfinite(length) || length <= 1.0e-6F ||
-            !std::isfinite(target.aimDistance) || target.aimDistance < 0.0F) {
-            return std::nullopt;
-        }
-        target.aimAxis = forward * (1.0F / length);
-        target.offset = *target.aimAxis * target.aimDistance;
+        const float length=Math::Length(spec->aimAxis);
+        if (!std::isfinite(length) || length<=1.e-6F) return std::nullopt;
+        target.aimAxis=spec->aimAxis*(1.F/length);
+        target.offset=*target.aimAxis*target.aimDistance;
     }
     Math::Vector3 inverseCheck;
     if (!Math::IsFinite(target.offset) ||
@@ -966,7 +926,7 @@ std::optional<EditorAnimGraphPanel::RigTarget> EditorAnimGraphPanel::SelectedRig
 }
 
 std::optional<Math::Vector3> EditorAnimGraphPanel::RigTargetWorld(
-        std::optional<EditorMotionRigGuide>& guide) const {
+        std::optional<EditorAnimationTargetGuide>& guide) const {
     guide.reset();
     if (const auto target = SelectedRigTarget(&guide)) {
         return Math::TransformPoint(target->frame, target->offset);
@@ -998,7 +958,8 @@ bool EditorAnimGraphPanel::MoveRigTarget(const Math::Vector3& worldDelta) {
     if (!Math::TryInverseTransformDirection(m_rigDrag->frame, worldDelta, localDelta)) {
         return false;
     }
-    if (m_rigDrag->aimAxis.has_value() != current->aimAxis.has_value()) {
+    if (m_rigDrag->aimAxis.has_value() != current->aimAxis.has_value() ||
+        m_rigDrag->offsetKeys != current->offsetKeys || m_rigDrag->distanceKey != current->distanceKey) {
         return false;
     }
     const auto& base = m_rigDrag->offset;
@@ -1018,7 +979,7 @@ bool EditorAnimGraphPanel::MoveRigTarget(const Math::Vector3& worldDelta) {
             node.target = value;
             return;
         }
-        const auto set = [&](const char* name, const float number) {
+        const auto set = [&](const std::string& name, const float number) {
             auto p = std::ranges::find(node.externalParameters, name, &Scene::AnimationExternalParameter::name);
             if (p == node.externalParameters.end()) {
                 node.externalParameters.push_back({name, Scene::AnimationExternalValueKind::Float, number, {}});
@@ -1029,11 +990,11 @@ bool EditorAnimGraphPanel::MoveRigTarget(const Math::Vector3& worldDelta) {
             }
         };
         if (aiming) {
-            set("aim_distance", aimDistance);
+            set(current->distanceKey, aimDistance);
         } else {
-            set("target_x", value.x);
-            set("target_y", value.y);
-            set("target_z", value.z);
+            set(current->offsetKeys[0], value.x);
+            set(current->offsetKeys[1], value.y);
+            set(current->offsetKeys[2], value.z);
         }
     }, LivePlayback::KeepPlaying);
     if (const Graph* graph = GraphPtr()) {
@@ -1611,26 +1572,33 @@ void EditorAnimGraphPanel::BuildSelected(prism::PropertyGrid& grid, const Graph&
     grid.addRow(category, "Name", name, AnimationGraphKindHelp(node.kind));
 
     const std::string& type = node.externalType;
-    if (node.kind == Kind::External && type == "motionrig.prop_grip") {
-        grid.addRow(category, "Target Object", BuildPropTarget(node),
-                    "Move the selected prop itself, not a separate grip gizmo.");
+    if (node.kind == Kind::External) {
+        const auto registered = Scene::AnimationExternalNodes().Find(type);
+        const auto presentation = registered ? registered->Presentation() : Scene::AnimationExternalPresentation{};
+        if (presentation.target != Scene::AnimationExternalPresentation::Target::None)
+            grid.addRow(category, presentation.sceneTargetLabel.empty() ? "Scene target" : std::string{presentation.sceneTargetLabel},
+                        BuildExternalSceneTarget(node, presentation.target), "Choose the target from the Outliner.");
     }
-    const bool turnSetup = type == "motionrig.planted_turn";
-    const bool armSetup = type == "motionrig.hand_anchor" || type == "motionrig.two_bone_arm_ik";
-    if (node.kind == Kind::External && (turnSetup || armSetup)) {
+    const auto setupType = node.kind == Kind::External ? Scene::AnimationExternalNodes().Find(type) : nullptr;
+    const auto setupActions = setupType ? setupType->SetupActions() : 0U;
+    if (setupActions) {
+        using Action=Scene::AnimationSetupAction;
         auto actions = prism::hbox(4.0F);
-        const auto addSetup = [&](const char* label, bool rightArm) {
+        const auto addSetup = [&](const char* label, Action action) {
+            if (!(setupActions & static_cast<uint32_t>(action))) return;
             auto button = prism::make<prism::Button>(label, prism::Icon::AnimTree, prism::ButtonStyle::Default);
             button->setTooltip("Replaces this node's mapped bones and axes using the selected rest skeleton. Undo restores your settings.");
-            button->onClick = [this, id, type, rightArm] {
+            button->onClick = [this, id, type, action] {
                 const auto& em = m_editor.m_services->GetEntityManager();
                 if (m_view.skeleton == Scene::kInvalidEntity ||
                     !em.HasComponent<Scene::Skeleton3DComponent>(m_view.skeleton)) {
                     m_editor.m_animGraph.status = "Select a humanoid skeleton first.";
                     return;
                 }
-                const auto plan = PlanMotionRigQuickSetup(
-                    em.GetComponent<Scene::Skeleton3DComponent>(m_view.skeleton), type, rightArm);
+                const auto liveType=Scene::AnimationExternalNodes().Find(type);
+                if (!liveType) { m_editor.m_animGraph.status="The node plugin is no longer loaded."; return; }
+                const auto plan = PlanExternalQuickSetup(
+                    em.GetComponent<Scene::Skeleton3DComponent>(m_view.skeleton), *liveType, action);
                 if (!plan.values.empty()) {
                     EditNode(id, [&plan, &type](Node& n) {
                         if (n.externalType != type) {
@@ -1650,12 +1618,9 @@ void EditorAnimGraphPanel::BuildSelected(prism::PropertyGrid& grid, const Graph&
             };
             actions->add(button, prism::Slot{1.0F});
         };
-        if (turnSetup)
-            addSetup("Map Stance", false);
-        else {
-            addSetup("Map Left", false);
-            addSetup("Map Right", true);
-        }
+        addSetup("Map Stance",Action::Stance);
+        addSetup("Map Left",Action::Left);
+        addSetup("Map Right",Action::Right);
         grid.addRow(category, "Quick Setup", actions);
     }
 

@@ -5,7 +5,7 @@
 
 #include "editor.h"
 #include "editor_icons.h"
-#include "editor_motionrig_guide.h"
+#include "editor_animation_target_guide.h"
 #include "editor_tooling_services.h"
 
 #include "prism/Gizmo.h"
@@ -117,7 +117,7 @@ private:
     prism::TransformGizmo m_gizmo;
     EditorAnimGraphPanel* m_animGraphPanel = nullptr;
     std::optional<Math::Vector3> m_rigTarget;
-    std::optional<EditorMotionRigGuide> m_rigGuide;
+    std::optional<EditorAnimationTargetGuide> m_rigGuide;
     void DrawRigGuide(prism::Canvas& c) const;
     std::vector<EditorLookAtMarker> m_lookAtMarkers;
     std::uint32_t m_hotLookAt = 0U;

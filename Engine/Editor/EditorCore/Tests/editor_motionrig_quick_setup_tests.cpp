@@ -1,9 +1,14 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
-#include "../Internal/shell/anim_graph/editor_motionrig_quick_setup.h"
+#include "../Internal/shell/anim_graph/editor_external_quick_setup.h"
+#include "ae_graph.h"
+#include "native_plugin_host.h"
+#include "plugin_service_registry.h"
 
 #include <algorithm>
 #include <gtest/gtest.h>
 
+namespace AE::PluginRuntime { const AeGraphService* GraphServiceTable() noexcept; }
+#ifdef AE_MOTIONRIG_LIBRARY_PATH
 namespace AE::Editor {
 namespace {
 
@@ -36,7 +41,21 @@ Scene::Skeleton3DComponent Example() {
     return rig;
 }
 
-const Scene::AnimationExternalParameter* Field(const MotionRigQuickSetup& plan, const char* name) {
+Scene::AnimationSetupPlan RunQuickSetup(const Scene::Skeleton3DComponent& rig,std::string_view name,
+                                    Scene::AnimationSetupAction action) {
+    Plugins::PluginServiceRegistry services;
+    if (!services.Register(AE_SERVICE_GRAPH,PluginRuntime::GraphServiceTable(),AE_CAPABILITY_RUNTIME_GRAPH)) {
+        ADD_FAILURE() << "Cannot register graph service"; return {};
+    }
+    Plugins::NativePluginRegistry registry;
+    Plugins::NativePluginHost host(registry,&services);
+    const auto loaded=host.Load(AE_MOTIONRIG_LIBRARY_PATH);
+    if (!loaded.IsLoaded()) { ADD_FAILURE() << loaded.message; return {}; }
+    const auto type=Scene::AnimationExternalNodes().Find(name);
+    if (!type) { ADD_FAILURE() << name; return {}; }
+    return PlanExternalQuickSetup(rig,*type,action);
+}
+const Scene::AnimationExternalParameter* Field(const Scene::AnimationSetupPlan& plan, const char* name) {
     const auto item = std::ranges::find_if(plan.values, [name](const auto& v) { return v.name == name; });
     return item == plan.values.end() ? nullptr : &*item;
 }
@@ -44,7 +63,7 @@ const Scene::AnimationExternalParameter* Field(const MotionRigQuickSetup& plan, 
 TEST(MotionRigQuickSetup, MapsStanceWithoutRenamingBonesOrEditingTheLookTarget) {
     auto rig = Example();
     const auto original = rig;
-    const auto plan = PlanMotionRigQuickSetup(rig, "motionrig.planted_turn", false);
+    const auto plan = RunQuickSetup(rig, "motionrig.planted_turn", Scene::AnimationSetupAction::Stance);
     ASSERT_NE(Field(plan, "pelvis"), nullptr);
     EXPECT_EQ(Field(plan, "pelvis")->text, "hips");
     ASSERT_NE(Field(plan, "foot_r"), nullptr);
@@ -59,24 +78,26 @@ TEST(MotionRigQuickSetup, MapsStanceWithoutRenamingBonesOrEditingTheLookTarget) 
 
 TEST(MotionRigQuickSetup, ArticulatedWristIsAllowedButATwistHelperIsNotSkipped) {
     auto rig = Example();
-    const auto valid = PlanMotionRigQuickSetup(rig, "motionrig.hand_anchor", false);
+    const auto valid = RunQuickSetup(rig, "motionrig.hand_anchor", Scene::AnimationSetupAction::Left);
     ASSERT_NE(Field(valid, "hand"), nullptr);
     EXPECT_EQ(Field(valid, "hand")->text, "wrist.l");
     ASSERT_NE(Field(valid, "anchor"), nullptr);
     EXPECT_EQ(Field(valid, "anchor")->text, "head");
     rig.bones[7].name = "arm_twist_helper";
-    EXPECT_TRUE(PlanMotionRigQuickSetup(rig, "motionrig.hand_anchor", false).values.empty());
+    EXPECT_TRUE(RunQuickSetup(rig, "motionrig.hand_anchor", Scene::AnimationSetupAction::Left).values.empty());
 }
 
 TEST(MotionRigQuickSetup, KeepsHeadAimAxisManualWhenToeDirectionsDisagree) {
     auto rig = Example();
     rig.bones[16].localPosition.z *= -1.0F;
-    const auto stance = PlanMotionRigQuickSetup(rig, "motionrig.planted_turn", false);
+    const auto stance = RunQuickSetup(rig, "motionrig.planted_turn", Scene::AnimationSetupAction::Stance);
     EXPECT_TRUE(stance.values.empty());
-    const auto arm = PlanMotionRigQuickSetup(rig, "motionrig.hand_anchor", false);
+    const auto arm = RunQuickSetup(rig, "motionrig.hand_anchor", Scene::AnimationSetupAction::Left);
     ASSERT_NE(Field(arm, "anchor"), nullptr);
     EXPECT_EQ(Field(arm, "aim_z"), nullptr);
 }
 
 } // namespace
 } // namespace AE::Editor
+
+#endif // AE_MOTIONRIG_LIBRARY_PATH

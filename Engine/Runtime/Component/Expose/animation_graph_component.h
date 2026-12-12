@@ -5,6 +5,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -538,6 +539,7 @@ struct AnimationGraphNodeState final {
     float externalFadeSeconds = 0.0F;
 
     AnimationLookAtSteeringState lookAtSteering;
+    bool rootWarpAligned = false;
 
     [[nodiscard]] bool operator==(const AnimationGraphNodeState&) const = default;
 };
@@ -592,6 +594,70 @@ struct AnimationHostClip final {
     [[nodiscard]] bool operator==(const AnimationHostClip&) const = default;
 };
 
+/// Scratch passed from the selected graph branch to the physical root-motion consumer.
+struct AnimationGraphRootWarp final {
+    std::size_t nodeIndex = kMaximumAnimationGraphNodes;
+    Asset::AssetGuid clip{};
+    Entity marker = kInvalidEntity;
+    double before{}, now{}, end{};
+    Math::Vector2 rawBefore{}, rawNow{}, rawEnd{}, markerOffset{};
+    float markerYawOffset{};
+    bool valid{};
+    [[nodiscard]] bool operator==(const AnimationGraphRootWarp&) const = default;
+};
+
+// Low Vault's runtime-only reservation. The mover verifies every segment against the current
+// world. A missing graph or controller drops the reservation rather than leaving a movement lock.
+enum class LowVaultPhase : std::uint8_t { Idle, Flying, Landed, Blocked };
+struct MantleHand final {
+    std::uint32_t shoulder{}, elbow{}, wrist{};
+    Math::Vector3 position{};
+    Math::Quaternion rotation{};
+    [[nodiscard]] bool operator==(const MantleHand&) const = default;
+};
+struct MantleRootKey final {
+    float phase{};
+    Math::Vector3 center{};
+    [[nodiscard]] bool operator==(const MantleRootKey&) const = default;
+};
+struct AnimationRouteCurve final {
+    float horizontalStart{}, horizontalEnd{}, riseEnd{}, descentStart{};
+    [[nodiscard]] bool operator==(const AnimationRouteCurve&) const = default;
+};
+struct AnimationLowVault final {
+    Entity actor = kInvalidEntity;
+    Entity obstacle = kInvalidEntity;
+    Entity support = kInvalidEntity;
+    Asset::AssetGuid clip{};
+    Math::Vector3 start{}, landing{}, expected{};
+    float apexY{}, duration{}, time{}, poseTime{};
+    // Optional authored grip, in clip-normalized time and static world-space wrist frames.
+    float gripStart{}, gripEnd{}, gripBlend{};
+    std::array<MantleHand,2> gripHands{};
+    std::vector<MantleRootKey> mantleRoute;
+    AnimationRouteCurve routeCurve;
+    std::uint32_t mantleRootBone = kMaximumAnimationGraphNodes;
+    Math::Vector3 mantleRootRest{};
+    bool pressed{};
+    LowVaultPhase phase = LowVaultPhase::Idle;
+    [[nodiscard]] bool operator==(const AnimationLowVault&) const = default;
+};
+
+// Play-in-editor only. These are observations from the existing clearance queries, not
+// additional collision bodies, serialized graph state, or guessed contacts.
+enum class TraversalDebugState : std::uint8_t { None, Flying, Landed, Refused, Interrupted };
+struct TraversalDebugTrace final {
+    TraversalDebugState state = TraversalDebugState::None;
+    bool mantle = false;
+    bool probed = false;
+    Math::Vector3 start{}, probeEnd{}, halfExtents{}, reached{};
+    std::optional<Math::Vector3> obstacleCenter, landingCenter, blockedCenter;
+    Math::Vector3 obstacleHalf{};
+    std::vector<Math::Vector3> path;
+    std::string reason, sourceType;
+    [[nodiscard]] bool operator==(const TraversalDebugTrace&) const = default;
+};
+
 struct AnimationGraphComponent final {
     /// Outliner entity with AnimationSequencerComponent supplying clips to this graph.
     Entity sequencer = kInvalidEntity;
@@ -610,6 +676,9 @@ struct AnimationGraphComponent final {
     std::string activeStates;
     /// The root bone's ground travel over the last step, in the skeleton's space (root motion on).
     Math::Vector3 rootMotionDelta{};
+    AnimationGraphRootWarp rootWarp;
+    AnimationLowVault lowVault;
+    TraversalDebugTrace traversalDebug;
     /// Clip events the last step passed, in the clips that counted most (weight at least a half).
     std::vector<std::string> firedEvents;
     /// Montages playing on this graph's Slot nodes, set by the engine before each step.

@@ -59,7 +59,7 @@ std::string ValidateAnimationExternalNode(const AnimationGraphNode& node) {
         return {};
     }
     const std::shared_ptr<const IAnimationExternalNodeType> type = AnimationExternalNodes().Find(node.externalType);
-    if (type && node.inputs.size() != (type->IsPoseModifier() ? 1U : 0U)) return "Wrong number of plugin pose inputs.";
+    if (type && node.inputs.size() != ((type->IsPoseModifier() || type->IsRootWarp()) ? 1U : 0U)) return "Wrong number of plugin pose inputs.";
     return type == nullptr ? std::string{} : type->Validate(node);
 }
 
@@ -143,7 +143,12 @@ std::vector<AnimationExternalField> ParseAnimationExternalFields(const std::stri
 
 std::string AnimationExternalDisplayName(const std::string_view typeName) {
     if (typeName == "posedrive.takedown_role") return "Legacy Interaction Role"; // Keep the serialized name.
-    if (typeName == "motionrig.two_bone_arm_ik") return "Two-Bone Arm IK";
+    if (const auto registered = AnimationExternalNodes().Find(typeName);
+        registered && !registered->Presentation().displayName.empty())
+        return std::string{registered->Presentation().displayName};
+    return AnimationExternalFallbackName(typeName);
+}
+std::string AnimationExternalFallbackName(const std::string_view typeName) {
     const std::size_t dot = typeName.rfind('.');
     std::string name{dot == std::string_view::npos ? typeName : typeName.substr(dot + 1U)};
     if (name.empty()) {
@@ -235,7 +240,7 @@ bool InitializeAnimationExternalNode(AnimationGraphNode& node, const std::string
     node.externalType = std::string{typeName};
     node.externalParameters.clear();
     node.externalSceneTarget = kInvalidEntity;
-    node.inputs.assign(type->IsPoseModifier() ? 1U : 0U, 0U);
+    node.inputs.assign(type->IsPoseModifier() || type->IsRootWarp() ? 1U : 0U, 0U);
     // Fields can depend on the settings set so far (for example, roles can depend on the selected interaction), so each is set in turn
     // and the description asked for again.
     for (std::size_t round = 0U; round < kMaximumAnimationExternalParameters; ++round) {

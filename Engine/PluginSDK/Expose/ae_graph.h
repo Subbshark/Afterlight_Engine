@@ -129,6 +129,230 @@ typedef struct AeGraphPose {
 /* A saved node of this type still loads, edits and steps, but cannot be added from the new-node palette. */
 #define AE_GRAPH_NODE_HIDE_FROM_PALETTE 1u
 
+/* Pose modifiers may opt to wait until an upstream root warp reached its target.
+ * With no upstream warp, the modifier runs normally. */
+#define AE_GRAPH_NODE_WAIT_FOR_ROOT_WARP 2u
+
+/* Optional single-input ground root-motion modifier. A host supplies a
+ * non-looping Clip's sampled skeleton-space ground path and observed actor
+ * transform before movement. All headings are radians about +Y.
+ * The host sends output through its character controller; never teleport.
+ * No state, pointers or scene handles may be retained from the input. */
+typedef struct AeGraphWarpWindow {
+    double startSeconds, endSeconds;
+    float markerOffsetXZ[2]; /* marker-local X/Z, in meters after marker scale */
+    float markerYawOffset;  /* radians */
+} AeGraphWarpWindow;
+typedef enum AeGraphWarpStatus {
+    AE_GRAPH_WARP_WAITING = 0,
+    AE_GRAPH_WARP_MOVING = 1,
+    AE_GRAPH_WARP_ALIGNED = 2,
+    AE_GRAPH_WARP_BLOCKED = 3,
+    AE_GRAPH_WARP_OUT_OF_RANGE = 4,
+    AE_GRAPH_WARP_UNAVAILABLE = 5
+} AeGraphWarpStatus;
+typedef struct AeGraphWarpStep {
+    double before, now;
+    float deltaSeconds;
+    float rawBeforeXZ[2], rawNowXZ[2], rawEndXZ[2];
+    float actorXZ[2], targetXZ[2];
+    float actorYaw, targetYaw, skeletonYaw, skeletonScale;
+    uint64_t clip;
+    /* valid false means a missing/changed target, unsupported controller,
+     * invalid trajectory or suspended evaluation. No correction may be made. */
+    uint32_t valid;
+} AeGraphWarpStep;
+typedef struct AeGraphWarpOutput {
+    uint32_t status; /* AeGraphWarpStatus */
+    float moveXZ[2]; /* world displacement for this physics step */
+    float yaw; /* desired world actor yaw, used only while MOVING */
+} AeGraphWarpOutput;
+
+/* Editor presentation hints. They do not affect graph evaluation. */
+typedef enum AeGraphNodeIcon {
+    AE_GRAPH_ICON_DEFAULT = 0,
+    AE_GRAPH_ICON_HAND_ANCHOR,
+    AE_GRAPH_ICON_TWO_BONE_IK,
+    AE_GRAPH_ICON_TURN,
+    AE_GRAPH_ICON_EYE,
+    AE_GRAPH_ICON_GRIP,
+    AE_GRAPH_ICON_COLLIDER,
+    AE_GRAPH_ICON_MARKER
+} AeGraphNodeIcon;
+typedef enum AeGraphSceneTargetKind {
+    AE_GRAPH_SCENE_TARGET_NONE = 0,
+    AE_GRAPH_SCENE_TARGET_TRANSFORM,
+    AE_GRAPH_SCENE_TARGET_SURFACE
+} AeGraphSceneTargetKind;
+
+/* Borrowed pure-data root route fitting. The plugin may change only the output positions.
+ * The host still checks timing, anchors and swept collision before moving. */
+#define AE_GRAPH_MAX_ROOT_ROUTE_KEYS 1024u
+typedef struct AeGraphRootRouteKey {
+    float phase; /* normalized clip time, strictly increasing from 0 to 1 */
+    float position[3]; /* authored world-oriented offsets in, world capsule centres out */
+} AeGraphRootRouteKey;
+typedef struct AeGraphRootRouteRequest {
+    uint32_t structSize;
+    uint32_t count;
+    const AeGraphRootRouteKey* authored;
+    float start[3], landing[3], forward[3];
+} AeGraphRootRouteRequest;
+
+/* Pure route proposal. A plugin can query but not move the world. Entity IDs are
+ * opaque for this call; 0 is invalid. An accepted proposal still needs a host sweep. */
+typedef struct AeGraphRouteHit {
+    uint64_t entity;
+    float position[3], normal[3], travel;
+} AeGraphRouteHit;
+typedef struct AeGraphRouteWorld {
+    uint32_t structSize;
+    const void* context;
+    int32_t (*occupied)(const void*, const float center[3]);
+    int32_t (*sweep)(const void*, const float center[3], const float displacement[3], float skin,
+                     AeGraphRouteHit* out);
+    int32_t (*staticBounds)(const void*, uint64_t entity, float min[3], float max[3]);
+    int32_t (*supported)(const void*, uint64_t entity, const float center[3], const float half[3]);
+} AeGraphRouteWorld;
+typedef struct AeGraphCharacterRouteRequest {
+    uint32_t structSize;
+    const AeGraphRouteWorld* world;
+    float start[3], half[3], forward[3];
+    uint32_t canMantle; /* the graph has a suitable second clip */
+} AeGraphCharacterRouteRequest;
+typedef enum AeGraphRouteResult {
+    AE_GRAPH_ROUTE_INVALID = 0, AE_GRAPH_ROUTE_NO_OBSTACLE, AE_GRAPH_ROUTE_UNSUPPORTED,
+    AE_GRAPH_ROUTE_OUTSIDE_REACH, AE_GRAPH_ROUTE_NO_LANDING, AE_GRAPH_ROUTE_ACCEPTED
+} AeGraphRouteResult;
+#define AE_GRAPH_ROUTE_PROBED 1u
+#define AE_GRAPH_ROUTE_OBSTACLE 2u
+#define AE_GRAPH_ROUTE_LANDING 4u
+#define AE_GRAPH_ROUTE_BLOCKED 8u
+#define AE_GRAPH_ROUTE_MANTLE 16u
+typedef struct AeGraphCharacterRoute {
+    uint32_t flags, result; /* AeGraphRouteResult */
+    uint64_t obstacle, support;
+    float probeEnd[3], obstacleCenter[3], obstacleHalf[3], landing[3], blocked[3];
+    float apexY, duration;
+} AeGraphCharacterRoute;
+
+/* Editor offers these standard, optional read-only setup actions. */
+#define AE_GRAPH_SETUP_STANCE 1u
+#define AE_GRAPH_SETUP_LEFT 2u
+#define AE_GRAPH_SETUP_RIGHT 4u
+#define AE_GRAPH_SETUP_MAX_FIELDS 24u
+typedef struct AeGraphSetupBone {
+    const char* name;
+    int32_t parent;
+    float worldPosition[3], worldRotation[4]; /* rest pose, quaternion x/y/z/w */
+} AeGraphSetupBone;
+typedef struct AeGraphSetupRig {
+    uint32_t structSize, count;
+    const AeGraphSetupBone* bones;
+    const void* context;
+    int32_t (*findHumanoidRole)(const void*, const char* role); /* standardized AE humanoid skeleton role */
+} AeGraphSetupRig;
+typedef struct AeGraphSetupField {
+    char key[48];
+    uint32_t isBone; /* bone index when set; otherwise numeric value */
+    uint32_t bone;
+    float value;
+} AeGraphSetupField;
+typedef struct AeGraphSetupOutput {
+    uint32_t count;
+    AeGraphSetupField fields[AE_GRAPH_SETUP_MAX_FIELDS];
+    char message[256];
+} AeGraphSetupOutput;
+
+/* Editable point relative to a posed bone or the skeleton (empty frameBone).
+ * The host owns projection, picking and undo. The plugin names the settings
+ * changed by a drag and the optional bones/shape to visualize. */
+typedef struct AeGraphTargetGuide {
+    char label[64], frameBone[128], measureBones[3][128];
+    char offsetKeys[3][48], distanceKey[48];
+    float offset[3], aimAxis[3], aimDistance, sphereRadius;
+} AeGraphTargetGuide;
+
+/* Normalized in-place capsule route. The plugin supplies timing; the host validates
+ * and sweeps the result. The lift begins at 0, and descent ends at 1. */
+typedef struct AeGraphRouteCurve {
+    float horizontalStart, horizontalEnd, riseEnd, descentStart;
+} AeGraphRouteCurve;
+
+/* Optional geometry for targetGuide. Indices 0..2 refer to measureBones,
+ * index 3 is the draggable target. The host resolves world points and projects. */
+#define AE_GRAPH_GUIDE_TARGET 3u
+#define AE_GRAPH_GUIDE_MAX_LINES 8u
+#define AE_GRAPH_GUIDE_DASHED 1u
+#define AE_GRAPH_GUIDE_DOT_FROM 2u
+#define AE_GRAPH_GUIDE_DOT_TO 4u
+#define AE_GRAPH_GUIDE_DIM 4u /* an additional tone for guide lines only */
+typedef struct AeGraphGuideLine {
+    uint32_t from, to, measureFrom, measureTo, tone, flags;
+    float minimumLength;
+    char label[40]; /* optional readout; measureFrom and measureTo select the points */
+} AeGraphGuideLine;
+typedef struct AeGraphGuideLines {
+    uint32_t count;
+    AeGraphGuideLine lines[AE_GRAPH_GUIDE_MAX_LINES];
+} AeGraphGuideLines;
+
+#define AE_GRAPH_ROUTE_DEBUG 1u
+#define AE_GRAPH_ROUTE_AUTHORED_ROOT 2u
+#define AE_GRAPH_ROUTE_PLANT_HANDS 4u
+typedef struct AeGraphRoutePolicy {
+    uint32_t flags;
+    char rootBone[128], wrist[2][128];
+    float reach, inset, lift, maxAdjustment;
+} AeGraphRoutePolicy;
+/* Read-only, world-space probe for an effect contact. The callback may not retain
+ * the request or query after returning. The host owns scene masks and filtering. */
+typedef struct AeGraphSurfaceHit {
+    uint64_t entity;
+    float position[3], normal[3];
+} AeGraphSurfaceHit;
+typedef struct AeGraphSurfaceContactRequest {
+    uint32_t structSize;
+    uint64_t surface;
+    float characterStart[3], forward[3], authoredPoint[3], surfaceTop, probeReach;
+    const void* context;
+    int32_t (*raycast)(const void*, const float from[3], const float direction[3],
+                       float distance, AeGraphSurfaceHit* out);
+} AeGraphSurfaceContactRequest;
+
+/* Optional editor diagnostics for a host-checked route. No scene mutations or
+ * Editor dependencies. Vec3 arrays, strings and draw capabilities are borrowed. */
+typedef enum AeGraphRouteTraceState {
+    AE_GRAPH_TRACE_NONE, AE_GRAPH_TRACE_IN_PROGRESS, AE_GRAPH_TRACE_COMPLETE,
+    AE_GRAPH_TRACE_REFUSED, AE_GRAPH_TRACE_INTERRUPTED
+} AeGraphRouteTraceState;
+typedef enum AeGraphOverlayTone {
+    AE_GRAPH_OVERLAY_INFO, AE_GRAPH_OVERLAY_GOOD, AE_GRAPH_OVERLAY_WARN, AE_GRAPH_OVERLAY_ERROR
+} AeGraphOverlayTone;
+typedef struct AeGraphPoint3 { float xyz[3]; } AeGraphPoint3;
+typedef struct AeGraphRouteTrace {
+    uint32_t structSize, state, flags, pathCount;
+    AeGraphPoint3 start, probeEnd, half, reached, obstacleCenter, obstacleHalf, landing, blocked;
+    const AeGraphPoint3* path;
+    const char* reason;
+} AeGraphRouteTrace;
+typedef struct AeGraphOverlaySink {
+    uint32_t structSize;
+    void* context;
+    void (*line)(void*, const float from[3], const float to[3], uint32_t tone, float pixels);
+    void (*box)(void*, const float center[3], const float half[3], uint32_t tone, float pixels);
+    void (*cross)(void*, const float center[3], uint32_t tone, float sizePixels, float linePixels);
+    void (*title)(void*, const char* text, uint32_t tone);
+    void (*label)(void*, const char* text, uint32_t tone);
+} AeGraphOverlaySink;
+typedef struct AeGraphTimedMarker {
+    const char* name;
+    double seconds;
+} AeGraphTimedMarker;
+typedef struct AeGraphContactWindow {
+    float plant, release, blend; /* normalized clip time */
+} AeGraphContactWindow;
+
 typedef struct AeGraphNodeType {
     uint32_t structSize;
     /* What nodes call it ("vendor.name"). */
@@ -159,6 +383,43 @@ typedef struct AeGraphNodeType {
      * pose modifier, not a playback source. No pointer may be retained after the call. */
     AeResult (*modifyPose)(void* user, void* instance, const AeGraphStepContext* context,
                            float deltaSeconds, AeGraphPose* pose);
+    /* Optional pair, read only when both fields are covered by structSize.
+     * A root warp is a single-input modifier; it may not also modify bones. */
+    int32_t (*rootWarpWindow)(void* user, void* instance, AeGraphWarpWindow* out);
+    void (*stepRootWarp)(void* user, void* instance, const AeGraphWarpStep* step, AeGraphWarpOutput* out);
+    /* Optional authoring label (UTF-8, at most 96 bytes before NUL).
+     * Copied during registration. Does not change the serialized type name. */
+    const char* displayName;
+    const char* category; /* same copy and length rules as displayName */
+    uint32_t editorIcon; /* AeGraphNodeIcon; unknown falls back to the default icon */
+    uint32_t sceneTargetKind; /* AeGraphSceneTargetKind; a supported kind offers an Outliner picker */
+    const char* sceneTargetLabel; /* optional; same copy and length rules as displayName */
+    /* Optional: return 1 for a fitted route; the host owns both buffers for this call. */
+    int32_t (*fitRootRoute)(void* user, const AeGraphNodeView* node, const AeGraphRootRouteRequest* request,
+                            AeGraphRootRouteKey* out);
+    /* Optional node capability. out is zero-initialized and valid only for this call. */
+    void (*planCharacterRoute)(void* user, const AeGraphNodeView* node,
+                               const AeGraphCharacterRouteRequest* request, AeGraphCharacterRoute* out);
+    uint32_t quickSetupActions;
+    /* Borrowed rest skeleton and output, valid only for the call. */
+    void (*quickSetup)(void* user, const AeGraphSetupRig* rig, uint32_t action, AeGraphSetupOutput* out);
+    /* Optional editor-only descriptor; return 0 for no guide at current settings. */
+    int32_t (*targetGuide)(void* user, const AeGraphNodeView* node, AeGraphTargetGuide* out);
+    /* Optional authoring policies. None of these callbacks moves a character. */
+    void (*routePolicy)(void* user, const AeGraphNodeView* node, AeGraphRoutePolicy* out);
+    int32_t (*contactWindow)(void* user, const AeGraphNodeView* node, double seconds,
+                             const AeGraphTimedMarker* markers, uint32_t count, AeGraphContactWindow* out);
+    /* Optional profile for a route without fitted root animation; return 1 to supply a curve. */
+    int32_t (*routeCurve)(void* user, const AeGraphNodeView* node, AeGraphRouteCurve* out);
+    /* Optional contact selection. Return 1 and a world point, or 0 to reject the contact. */
+    int32_t (*surfaceContact)(void* user, const AeGraphNodeView* node,
+                              const AeGraphSurfaceContactRequest* request, float out[3]);
+    /* Optional debug draw expressed entirely in public theme roles and world primitives. */
+    void (*routeOverlay)(void* user, const AeGraphRouteTrace* trace, const AeGraphOverlaySink* sink);
+    /* Optional lines when targetGuide is present; out is zero-initialized. */
+    void (*targetGuideLines)(void* user, const AeGraphNodeView* node, AeGraphGuideLines* out);
+    /* Optional scene surface preference. Return 1 for mesh triangles, 0 for the collider. */
+    int32_t (*preferMeshSurface)(void* user, const AeGraphNodeView* node);
 } AeGraphNodeType;
 
 typedef struct AeGraphService {
