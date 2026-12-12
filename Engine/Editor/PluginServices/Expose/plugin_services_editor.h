@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "ae_level_camera.h"
 #include "ae_renderdiagnostics.h"
 #include "ae_ui.h"
 #include "plugin_service_registry.h"
@@ -26,6 +27,10 @@ void UnregisterEditorPluginServices(Plugins::PluginServiceRegistry& registry);
 void BindEditor(Editor::Editor* editor, std::filesystem::path projectRoot = {}) noexcept;
 [[nodiscard]] Editor::Editor* BoundEditor() noexcept;
 [[nodiscard]] const std::filesystem::path& BoundProjectRoot() noexcept;
+
+/// Synchronous UI-thread access to the Level viewport's authoring camera only.
+using LevelCameraAccess = bool (*)(void* user, AeLevelPose& pose, bool restore);
+void BindLevelCamera(void* user, LevelCameraAccess access) noexcept;
 
 /// Binds the app's live Level Viewport snapshot reader. Clear it before destroying its owner.
 using LevelRenderSnapshotReader = void (*)(const void*, AeLevelRenderSnapshot&) noexcept;

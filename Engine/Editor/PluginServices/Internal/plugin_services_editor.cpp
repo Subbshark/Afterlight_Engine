@@ -18,6 +18,7 @@ const AeAssetDoctorService* AssetDoctorServiceTable() noexcept;
 void ResetAssetDoctorScan() noexcept;
 const AeLevelDiffService* LevelDiffServiceTable() noexcept;
 void ResetLevelDiff() noexcept;
+const AeLevelCameraService* LevelCameraServiceTable() noexcept;
 
 namespace {
 Editor::Editor* g_editor = nullptr;
@@ -59,6 +60,7 @@ const AeRenderDiagnosticsService kRenderDiagnostics{
 } // namespace
 
 void BindEditor(Editor::Editor* editor, std::filesystem::path projectRoot) noexcept {
+    BindLevelCamera(nullptr, nullptr);
     if (editor == nullptr) {
         BindLevelRenderDiagnostics(nullptr, nullptr);
     }
@@ -130,12 +132,24 @@ bool RegisterEditorPluginServices(Plugins::PluginServiceRegistry& registry) {
         registry.Unregister(AE_SERVICE_ASSETS);
         return false;
     }
+    if (!registry.Register(AE_SERVICE_LEVEL_CAMERA, LevelCameraServiceTable(), AE_CAPABILITY_EDITOR_LEVEL_CAMERA)) {
+        registry.Unregister(AE_SERVICE_LEVEL_DIFF);
+        registry.Unregister(AE_SERVICE_ASSET_DOCTOR);
+        registry.Unregister(AE_SERVICE_RENDER_DIAGNOSTICS);
+        registry.Unregister(AE_SERVICE_VIEWPORT);
+        registry.Unregister(AE_SERVICE_WINDOWS);
+        registry.Unregister(AE_SERVICE_UI);
+        registry.Unregister(AE_SERVICE_ASSETS);
+        return false;
+    }
     RegisterPluginWindowHost();
     return true;
 }
 
 void UnregisterEditorPluginServices(Plugins::PluginServiceRegistry& registry) {
     UnregisterPluginWindowHost();
+    BindLevelCamera(nullptr, nullptr);
+    registry.Unregister(AE_SERVICE_LEVEL_CAMERA);
     registry.Unregister(AE_SERVICE_LEVEL_DIFF);
     ResetAssetDoctorScan();
     ResetLevelDiff();

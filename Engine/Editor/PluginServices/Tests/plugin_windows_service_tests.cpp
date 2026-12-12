@@ -39,6 +39,22 @@ bool Noted(const std::string& line) {
     return std::ranges::find(Notes(), line) != Notes().end();
 }
 
+TEST(PluginWindowsService, LevelCameraIsCapabilityGatedAndUnregistered) {
+    Plugins::PluginServiceRegistry services;
+    ASSERT_TRUE(RegisterEditorPluginServices(services));
+    const auto entry = services.Find(AE_SERVICE_LEVEL_CAMERA);
+    const auto* camera = static_cast<const AeLevelCameraService*>(entry.table);
+    ASSERT_NE(camera, nullptr);
+    EXPECT_EQ(camera->header.version, AE_LEVEL_CAMERA_INTERFACE);
+    EXPECT_EQ(entry.requiredCapability, AE_CAPABILITY_EDITOR_LEVEL_CAMERA);
+    AeLevelCamera view{};
+    view.structSize = sizeof(view);
+    EXPECT_EQ(camera->capture(nullptr, &view), AE_ERR_DENIED);
+    EXPECT_EQ(camera->restore(nullptr, &view), AE_ERR_DENIED);
+    UnregisterEditorPluginServices(services);
+    EXPECT_EQ(services.Find(AE_SERVICE_LEVEL_CAMERA).table, nullptr);
+}
+
 TEST(PluginWindowsService, RegistersAndUnregistersTheVersionedLevelDiffService) {
     Plugins::PluginServiceRegistry services;
     ASSERT_TRUE(RegisterEditorPluginServices(services));

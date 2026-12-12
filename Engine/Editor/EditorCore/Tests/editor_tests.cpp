@@ -4768,6 +4768,30 @@ TEST(EditorTest, PlayModeSandbox_InstantiatesDefaultPlayerAndUsesItsCamera) {
     engine.Shutdown();
 }
 
+TEST(EditorTest, SavedLevelRequiresSuccessfulLoadOrSave) {
+    Core::EngineCore engine(MakeEditorTestConfig());
+    engine.Init();
+    ASSERT_TRUE(engine.Load());
+    {
+        Editor editor(engine.GetServices(), "ae_bookmarks_saved.asset", 100U, &engine);
+        editor.Init();
+        EXPECT_FALSE(editor.HasSavedLevel());
+        EXPECT_FALSE(editor.LoadScene());
+        EXPECT_FALSE(editor.HasSavedLevel());
+        ASSERT_TRUE(editor.SaveScene());
+        EXPECT_TRUE(editor.HasSavedLevel());
+        editor.SetActiveScenePath("ae_bookmarks_other.asset");
+        EXPECT_FALSE(editor.HasSavedLevel());
+        ASSERT_TRUE(editor.OpenSceneAsset("ae_bookmarks_saved.asset"));
+        EXPECT_TRUE(editor.HasSavedLevel());
+        EXPECT_FALSE(editor.OpenSceneAsset("ae_bookmarks_other.asset"));
+        EXPECT_TRUE(editor.HasSavedLevel());
+        editor.Shutdown();
+        std::filesystem::remove("ae_bookmarks_saved.asset");
+    }
+    engine.Shutdown();
+}
+
 TEST(EditorTest, ViewportBookmarks_StoreRestoreClearAndRejectBadInput) {
     // The session bookmark store itself: the standard Ctrl+digit/digit slots as editor-owned
     // transient state - isolated per slot, validated on the way in, honest about what is not
