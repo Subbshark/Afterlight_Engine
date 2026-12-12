@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "level_diff_model.h"
+#include "../Modules/Library/Internal/level_diff_review.h"
 
 #include <cassert>
 #include <iostream>
@@ -75,5 +76,12 @@ int main() {
     cancel.request_stop();
     assert(!Compare(*before, *after, cancel.get_token()));
     assert(!Parse(large.dump(), cancel.get_token()));
+    namespace Review = LevelDiffReview;
+    const auto words = Review::Terms("  CHANGED\tStreetlight \r ");
+    assert(words.size() == 2 && Review::Matches("streetlight 07 light component changed", words));
+    assert(!Review::Matches("streetlight 07 removed", words));
+    const auto wrapped = Review::PreviewLines("a\xc3\xa9" "b\xe3\x81\x82", 2);
+    assert(wrapped.size() == 2 && wrapped[0] == "a\xc3\xa9" && wrapped[1] == "b\xe3\x81\x82");
+    assert(Review::PreviewLines("", 5) == std::vector<std::string>{""});
     std::cout << "Level Diff smoke passed: fields, topology, local ID remapping, uncertain identity, limits and cancellation.\n";
 }

@@ -1,7 +1,7 @@
 {
   "id": "ae.leveldiff",
   "displayName": "Level Diff",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Compare two saved versions of a Level without modifying them.",
   "category": "Editor",
   "libraries": {

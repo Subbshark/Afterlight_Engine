@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "ae_level_diff.h"
 #include "ae_plugin.hpp"
+#include "level_diff_review.h"
 
 #include <chrono>
 #include <memory>
@@ -33,10 +34,6 @@ const char* Kind(std::uint32_t kind) {
     default: return "Unmatched";
     }
 }
-std::string Fold(std::string text) {
-    for (auto& ch : text) if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
-    return text;
-}
 std::string DisplayProperty(std::string_view path) {
     std::string label;
     for (std::size_t start = 0; start < path.size();) {
@@ -64,7 +61,13 @@ struct Panel final : std::enable_shared_from_this<Panel> {
     ae::Widget current = Caption("Current: last saved Level");
     ae::Widget status = ae::Label("Capture a baseline or open an older saved Level.");
     ae::Widget summary = Caption("");
-    ae::Widget search = ae::TextInput("", "Search objects or components");
+    ae::Widget search = ae::TextInput("", "Search names, components, or change types");
+    ae::Widget clear = ae::Button("Clear");
+    ae::Widget tools = ae::HBox(8);
+    ae::Widget review = ae::HBox(12);
+    ae::Widget empty = Caption("Capture the saved Level as a baseline, or open an older copy.");
+    ae::Widget valueReader = ae::VBox(3);
+    ae::Widget valueContent = ae::VBox(3);
     ae::Widget filter = ae::Combo({"All changes", "Added", "Removed", "Changed", "Unmatched"});
     ae::Widget leftCaption = Caption("Objects");
     ae::Widget rightTitle = ae::Label("Before / After");
@@ -82,6 +85,7 @@ struct Panel final : std::enable_shared_from_this<Panel> {
     std::string query;
     int category = 0;
     bool rebuilding = false;
+    bool updatingFilters = false;
     std::chrono::steady_clock::time_point nextPoll{};
 
     void Action(AeResult (*call)(const AeHost*)) {
@@ -114,9 +118,18 @@ struct Panel final : std::enable_shared_from_this<Panel> {
         baseline.Text(state.baseline[0] ? std::string("Baseline: ") + state.baseline : "Baseline: none");
         current.Text(std::string("Current: ") + (state.current[0] ? state.current : "Level not active") +
                      (state.dirty ? "  |  Unsaved edits excluded" : "  |  Last saved only"));
+        status.Color(state.stale ? "accent" : state.phase == AE_LEVEL_DIFF_ERROR ? "error" : "text");
+        tools.Visible(done && state.rows != 0);
+        review.Visible(done && state.rows != 0);
+        empty.Visible(!done || state.rows == 0);
+        if (done) empty.Text("The saved versions match. Save a new edit and compare again.");
+        else if (loading) empty.Text("Preparing saved Level data in the background.");
+        else if (!state.canRead) empty.Text("Open and save a Level in Edit mode to start.");
+        else if (state.baseline[0]) empty.Text("Compare when your current saved version is ready.");
+        else empty.Text("Tip: capture a baseline before changing the Level.");
         if (state.stale) status.Text("A newer save is on disk. Compare again before selecting.");
         else if (state.message[0]) status.Text(state.message);
-        else if (done) status.Text(state.rows ? "Select an object to review its saved changes." : "No differences found.");
+        else if (done) status.Text(state.rows ? "Saved changes ready to review." : "No differences found.");
         else if (state.baseline[0]) status.Text("Baseline ready. Save changes to the Level, then Compare.");
         else status.Text("Capture a baseline or open an older saved Level.");
         const auto total = state.added + state.removed + state.changed + state.unmatched;
@@ -137,30 +150,51 @@ struct Panel final : std::enable_shared_from_this<Panel> {
                 AeLevelDiffRow row{};
                 row.structSize = sizeof(row);
                 if (service->row(ae::Plugin::Host(), state.revision, i, &row) != AE_OK) break;
-                keys.push_back(Fold(std::string(row.name) + " " + row.components));
+                auto name = std::string(row.name);
+                std::ranges::replace(name, '_', ' ');
+                keys.push_back(LevelDiffReview::Fold(std::string(row.name) + " " + name + " " + row.components +
+                    " " + DisplayProperty(row.components) + " " + Kind(row.kind)));
                 rows.push_back(row);
             }
-            Filter();
+            Filter(true);
         } else {
             UpdateSelect();
         }
     }
-    void Filter() {
+    void Filter(bool newReport = false) {
+        const auto previous = newReport ? std::nullopt : selected;
         rebuilding = true;
         visible.clear();
-        const auto needle = Fold(query);
+        const auto terms = LevelDiffReview::Terms(query);
         for (std::uint32_t i = 0; i < rows.size(); ++i) {
             if ((category == 0 || static_cast<std::uint32_t>(category) == rows[i].kind) &&
-                keys[i].find(needle) != std::string::npos) visible.push_back(i);
+                LevelDiffReview::Matches(keys[i], terms)) visible.push_back(i);
         }
-        // Row indices belong to the old filter, so clear selection before remapping.
         objects.Selected(-1);
         objects.Rows(static_cast<int>(visible.size())).Refresh();
+        auto pick = visible.end();
+        if (previous) pick = std::ranges::find(visible, *previous);
+        if (pick == visible.end() && visible.size() == 1U) pick = visible.begin();
+        if (newReport && pick == visible.end() && !visible.empty()) {
+            pick = std::ranges::find_if(visible, [&](auto i) { return rows[i].kind == AE_LEVEL_DIFF_CHANGED; });
+            if (pick == visible.end()) pick = visible.begin();
+        }
+        const auto next = pick == visible.end() ? std::nullopt : std::optional(*pick);
+        if (next) objects.Selected(static_cast<int>(pick - visible.begin()));
         rebuilding = false;
-        leftCaption.Text(state.phase == AE_LEVEL_DIFF_DONE
-            ? "Objects  |  " + std::to_string(visible.size()) + " of " + std::to_string(rows.size())
-            : "Objects");
-        Show(std::nullopt);
+        clear.Enabled(!query.empty() || category != 0);
+        leftCaption.Text(visible.empty() && !rows.empty() ? "No matching objects" :
+                         "Objects  |  " + std::to_string(visible.size()) + " of " + std::to_string(rows.size()));
+        if (!next || next != selected || newReport) Show(next);
+    }
+    void ClearFilters() {
+        updatingFilters = true;
+        query.clear();
+        category = 0;
+        search.Text("");
+        filter.Selected(0);
+        updatingFilters = false;
+        Filter();
     }
     void Pick() {
         if (rebuilding) return;
@@ -169,7 +203,8 @@ struct Panel final : std::enable_shared_from_this<Panel> {
             Show(std::nullopt);
             return;
         }
-        Show(visible[static_cast<std::size_t>(indexes.front())]);
+        const auto object = visible[static_cast<std::size_t>(indexes.front())];
+        if (selected != object) Show(object);
     }
     void Show(std::optional<std::uint32_t> object) {
         selected = object;
@@ -181,6 +216,7 @@ struct Panel final : std::enable_shared_from_this<Panel> {
             std::string note = Kind(row.kind);
             if (row.kind == AE_LEVEL_DIFF_UNMATCHED) note += "  |  No reliable one-to-one match";
             if (row.omitted) note += "  |  Detail limit reached";
+            note += "  |  " + std::to_string(row.fields) + (row.fields == 1 ? " detail" : " details");
             rightCaption.Text(note);
             for (std::uint32_t i = 0; i < row.fields; ++i) {
                 AeLevelDiffField field{};
@@ -194,7 +230,33 @@ struct Panel final : std::enable_shared_from_this<Panel> {
         }
         details.Selected(-1);
         details.Rows(static_cast<int>(changes.size())).Refresh();
+        InspectField();
         UpdateSelect();
+    }
+    void InspectField() {
+        valueContent.Clear();
+        const auto indexes = details.Selection();
+        if (indexes.size() != 1 || indexes.front() < 0 ||
+            static_cast<std::size_t>(indexes.front()) >= changes.size()) {
+            valueReader.Visible(false);
+            return;
+        }
+        const auto& field = changes[static_cast<std::size_t>(indexes.front())];
+        const auto property = DisplayProperty(field.property);
+        valueContent.Add(ae::Label(property).Font("semibold").Tooltip(property));
+        auto values = ae::HBox(12);
+        const auto column = [](const char* title, const std::string& value) {
+            auto box = ae::VBox(2);
+            box.Add(Caption(title));
+            for (const auto& line : LevelDiffReview::PreviewLines(value, 32)) {
+                box.Add(ae::Label(line).Tooltip(value));
+            }
+            return box;
+        };
+        values.Add(column("Before", field.before), ae::Slot::Fill())
+              .Add(column("After", field.after), ae::Slot::Fill());
+        valueContent.Add(values);
+        valueReader.Visible(true);
     }
     void UpdateSelect() {
         const bool possible = selected && rows[*selected].canSelect;
@@ -218,7 +280,7 @@ struct Panel final : std::enable_shared_from_this<Panel> {
         header.Add(title, ae::Slot::Fill());
         capture.FixedWidth(130).OnClick([weak] { if (auto p = weak.lock()) p->Action(p->service->capture); });
         choose.FixedWidth(130).OnClick([weak] { if (auto p = weak.lock()) p->Action(p->service->choose); });
-        compare.FixedWidth(95).OnClick([weak] { if (auto p = weak.lock()) p->Action(p->service->compare); });
+        compare.FixedWidth(95).Style(1).OnClick([weak] { if (auto p = weak.lock()) p->Action(p->service->compare); });
         cancel.FixedWidth(72).Visible(false).OnClick([weak] { if (auto p = weak.lock()) p->Action(p->service->cancel); });
         header.Add(capture).Add(choose).Add(compare).Add(cancel);
         body.Add(header);
@@ -226,15 +288,16 @@ struct Panel final : std::enable_shared_from_this<Panel> {
         auto labels = ae::VBox(4);
         labels.Add(baseline).Add(current).Add(status.Font("semibold")).Add(summary);
         body.Add(context.Add(labels));
-        auto filters = ae::HBox(8);
         search.OnChanged([weak](const ae::Event& event) {
-            if (auto p = weak.lock(); p && p->query != event.text) { p->query = event.text; p->Filter(); }
+            if (auto p = weak.lock(); p && !p->updatingFilters && p->query != event.text) { p->query = event.text; p->Filter(); }
         });
         filter.FixedWidth(150).OnChanged([weak](const ae::Event& event) {
-            if (auto p = weak.lock(); p && event.row >= 0 && event.row <= 4) { p->category = event.row; p->Filter(); }
+            if (auto p = weak.lock(); p && !p->updatingFilters && event.row >= 0 && event.row <= 4) { p->category = event.row; p->Filter(); }
         });
-        filters.Add(search, ae::Slot::Fill()).Add(filter);
-        body.Add(filters);
+        clear.FixedWidth(66).Enabled(false).Tooltip("Clear search text and the change filter.")
+            .OnClick([weak] { if (auto p = weak.lock()) p->ClearFilters(); });
+        tools.Add(search, ae::Slot::Fill()).Add(filter).Add(clear).Visible(false);
+        body.Add(tools).Add(empty);
         objects.Columns({{"name", "Object", 180, 90}, {"kind", "Change", 94, 65}}).Sortable(false)
             .Cells([weak](int row, int col) -> std::string {
                 const auto p = weak.lock();
@@ -249,14 +312,16 @@ struct Panel final : std::enable_shared_from_this<Panel> {
                 if (!p || row < 0 || static_cast<std::size_t>(row) >= p->changes.size()) return {};
                 const auto& field = p->changes[static_cast<std::size_t>(row)];
                 return col == 0 ? DisplayProperty(field.property) : col == 1 ? field.before : field.after;
-            });
+            }).OnSelect([weak] { if (auto p = weak.lock()) p->InspectField(); });
         auto left = ae::VBox(5);
         left.FixedWidth(292).Add(leftCaption).Add(objects, ae::Slot::Fill());
         auto right = ae::VBox(5);
         right.Add(rightTitle.Font("semibold")).Add(rightCaption).Add(details, ae::Slot::Fill());
-        auto split = ae::HBox(12);
-        split.Add(left).Add(right, ae::Slot::Fill());
-        body.Add(split, ae::Slot::Fill());
+        valueReader.Visible(false).FixedHeight(108).Add(ae::Separator());
+        valueReader.Add(ae::Scroll().Add(valueContent), ae::Slot::Fill());
+        right.Add(valueReader);
+        review.Add(left).Add(right, ae::Slot::Fill()).Visible(false);
+        body.Add(review, ae::Slot::Fill());
         auto footer = ae::HBox(8);
         footer.Add(feedback, ae::Slot::Fill());
         select.FixedWidth(145).Visible(false).OnClick([weak] { if (const auto p = weak.lock()) p->Select(); });
@@ -280,7 +345,7 @@ void Open() {
     ae::WindowSpec spec;
     spec.title = "Level Diff";
     spec.width = 940;
-    spec.height = 540;
+    spec.height = 568;
     spec.body = panel->Build();
     spec.onFrame = [weak] { if (const auto p = weak.lock()) p->Poll(); };
     spec.onCloseRequested = [weak] { if (weak.lock() == g_panel) Close(); };
@@ -292,4 +357,4 @@ int Initialize() {
     return ae::AddMenuItem(AE_LEVEL_DIFF_MENU, Open) ? 0 : 1;
 }
 } // namespace
-AE_DEFINE_PLUGIN("ae.leveldiff", "Level Diff", 0U, 1U, 0U, kCapabilities, Initialize, Close)
+AE_DEFINE_PLUGIN("ae.leveldiff", "Level Diff", 0U, 2U, 0U, kCapabilities, Initialize, Close)
