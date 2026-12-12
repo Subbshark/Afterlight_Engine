@@ -8,6 +8,7 @@
 #include "prism/Widget.h"
 
 #include <cstdint>
+#include <filesystem>
 
 namespace AE::Editor {
 class Editor;
@@ -22,8 +23,9 @@ void UnregisterEditorPluginServices(Plugins::PluginServiceRegistry& registry);
 
 /// The editor the services act on (the project's files, the active services). Bound once the editor exists and
 /// unbound before it goes; a service that needs it answers "nothing" while none is bound. UI thread only.
-void BindEditor(Editor::Editor* editor) noexcept;
+void BindEditor(Editor::Editor* editor, std::filesystem::path projectRoot = {}) noexcept;
 [[nodiscard]] Editor::Editor* BoundEditor() noexcept;
+[[nodiscard]] const std::filesystem::path& BoundProjectRoot() noexcept;
 
 /// Binds the app's live Level Viewport snapshot reader. Clear it before destroying its owner.
 using LevelRenderSnapshotReader = void (*)(const void*, AeLevelRenderSnapshot&) noexcept;
