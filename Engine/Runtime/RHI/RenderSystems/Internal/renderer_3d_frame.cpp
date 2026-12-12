@@ -2777,6 +2777,9 @@ void Renderer3D::RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity
                                                            !(m_impl->uiViewCaptureActive && !m_impl->captureTransparentBackground)
                                                        ? 1
                                                        : 0);
+            toneMappingProgram->SetInt("uUseVfxCoverageAlpha",
+                                        m_impl->destinationTextureOverride.has_value() && !capturingProbe &&
+                                                m_impl->lastFrameDiagnostics.vfxPassRecorded ? 1 : 0);
             const bool encodeSrgbOutput =
                 (!capturingProbe || m_impl->uiViewCaptureActive) &&
                 (m_impl->destinationTextureOverride.has_value() ||
@@ -2839,7 +2842,8 @@ void Renderer3D::RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity
             if (!leanToneMapping)
                 toneMappingProgram->SetFloat("uFogSkyAffect", m_impl->environmentFrame.fogSkyAffect);
             toneMappingProgram->SetInt(
-                "uSkyCovers", m_impl->environmentFrame.hasEnvironment && !m_impl->captureTransparentBackground ? 1 : 0);
+                "uSkyCovers", m_impl->environmentFrame.hasEnvironment && !m_impl->captureTransparentBackground &&
+                                  !m_impl->externalEditorBackdrop ? 1 : 0);
             toneMappingProgram->SetInt("uOrthographic", isOrthographic ? 1 : 0);
             if (!leanToneMapping)
                 toneMappingProgram->SetFloat("uOrthoHalfHeight", orthoHalfHeight);

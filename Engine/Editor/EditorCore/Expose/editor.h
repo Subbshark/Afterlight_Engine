@@ -51,6 +51,8 @@
 #include "editor_viewport_input.h"
 #include "animation_library_asset.h"
 #include "motion_montage_asset.h"
+#include "montage_notify_effects.h"
+#include "effect_attachments.h"
 #include "montage_sequencer_component.h"
 #include "shader_asset.h"
 #include "gltf_skeleton.h"
@@ -1193,6 +1195,19 @@ public:
         std::string previewSection;
         Scene::Entity previewRoot = Scene::kInvalidEntity;
         Scene::Entity previewSkeleton = Scene::kInvalidEntity;
+        std::vector<Scene::Entity> previewGraphs;
+        std::string previewRoute;
+        bool previewRouteWarning = false;
+        VFX::VfxWorld previewVfx;
+        Core::EffectAttachments previewVfxAttachments;
+        Core::MontageNotifyEffects previewNotifyEffects;
+        Render::VfxDrawList previewVfxDrawList;
+        float previewVfxDrainSeconds = 0.0F;
+        void ResetNotifyPreview() {
+            previewVfxAttachments.KillAll(previewVfx);
+            previewNotifyEffects.Clear();
+            previewVfxDrainSeconds = 0.0F;
+        }
         ViewportOverlayState overlay;
         std::string status;
         /// The notify / state / curve key the preview last passed, for the status line.

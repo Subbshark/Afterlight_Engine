@@ -109,6 +109,7 @@ uniform int uDitheringEnabled;
 uniform float uFxaaTexelX;
 uniform float uFxaaTexelY;
 uniform int uWriteCoverageAlpha;
+uniform int uUseVfxCoverageAlpha;
 uniform int uEncodeSrgbOutput;
 
 // Unified composite enable flags (eliminates separate full-res RGBA16F LoadOp::Load passes).
@@ -474,8 +475,9 @@ vec4 SampleBilateralSsr(vec2 uv, float centerDepth) {
 
 // Samples linear HDR scene color with ambient-only SSAO, direct-light contact shadows, and
 // energy-conserving SSR composited cleanly in one unified pass.
-vec3 SampleCompositedHdr(vec2 uv, out float depthSample) {
+vec3 SampleCompositedHdr(vec2 uv, out float depthSample, out float colorAlpha) {
     vec4 raw = SampleHdrColorAlpha(uv);
+    colorAlpha = raw.a;
     vec3 hdr = raw.rgb;
     depthSample = texture(uSceneDepthTexture, uv).r;
     if (depthSample < 0.999999) {
@@ -499,12 +501,14 @@ vec3 SampleCompositedHdr(vec2 uv, out float depthSample) {
 
 vec3 SampleHdrRaw(vec2 uv) {
     float unusedDepth = 1.0;
-    return SampleCompositedHdr(uv, unusedDepth);
+    float unusedAlpha = 0.0;
+    return SampleCompositedHdr(uv, unusedDepth, unusedAlpha);
 }
 
 vec3 SampleDisplayForAa(vec2 uv, float exposure) {
     float d = 1.0;
-    vec3 hdr = SampleCompositedHdr(uv, d);
+    float unusedAlpha = 0.0;
+    vec3 hdr = SampleCompositedHdr(uv, d, unusedAlpha);
     if (uBloomCompositeEnabled != 0) {
         hdr += max(texture(uBloomTexture, uv).rgb, vec3(0.0));
     }
@@ -1007,7 +1011,8 @@ void main() {
     }
 
     float depth = 1.0;
-    vec3 hdrColor = SampleCompositedHdr(sourceUV, depth);
+    float colorAlpha = 0.0;
+    vec3 hdrColor = SampleCompositedHdr(sourceUV, depth, colorAlpha);
 
     if (periphery > 0.0) {
         vec2 px = vec2(uHumanEyeTexelX, uHumanEyeTexelY) * (1.5 + 4.0 * periphery);
@@ -1162,6 +1167,12 @@ void main() {
         sunDiscCovers = skyWorldDir.y > -0.001 && skySunDir.y > -0.02 && dot(skyWorldDir, skySunDir) >= cos(sunRadius);
     }
     float covered = depth < 0.999999 ? 1.0 : ((uSkyCovers != 0 || sunDiscCovers) ? 0.75 : 0.0);
+
+    // Translucent particles write colour/alpha but intentionally leave the scene depth untouched.
+    // Preserve their coverage so editor viewports can composite them over the studio backdrop.
+    if (uUseVfxCoverageAlpha != 0 && depth >= 0.999999) {
+        covered = max(covered, clamp(colorAlpha, 0.0, 1.0));
+    }
 
     // Tone map to linear [0, 1], then enter display sRGB space for perceptual FXAA, single-pass
     // chromatic aberration, grading, LUT, vignette, film grain, and post-OETF TPDF dithering.

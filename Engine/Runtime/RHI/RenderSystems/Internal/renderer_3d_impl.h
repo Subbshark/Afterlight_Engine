@@ -2151,6 +2151,7 @@ struct Renderer3D::Impl {
     std::vector<UIVertex> uiVertexStaging;
 
     const VfxDrawList* vfxDrawListForFrame = nullptr;
+    bool externalEditorBackdrop = false;
     VfxSpriteRenderer vfxSpriteRenderer;
     VfxSpriteFrameContext vfxFrameContext{};
     std::unordered_map<Asset::AssetGuid, Asset::AssetHandle<Asset::MaterialAsset>> vfxMaterialHandles;

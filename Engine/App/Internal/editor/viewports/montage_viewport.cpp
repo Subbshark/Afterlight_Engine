@@ -7,6 +7,8 @@
 #include <vector>
 
 #include "engine_services.h"
+#include "renderer_3d.h"
+#include "scope_guard.h"
 
 namespace AE::App::Viewports {
 namespace {
@@ -77,14 +79,23 @@ std::uint64_t MontageViewport::Render(const Math::Vector2& availableSize,
 
     m_surface.ApplyPreviewLighting(overlayState, true);
 
-    const ae::integration::EditorMeshLayerResult meshResult =
-        m_surface.RenderSceneMeshLayer(m_studioCamera.Camera(), width, height);
+    const ae::render::StudioBackdropRenderer* const studio = m_surface.StudioBackdrop();
+    auto* const services = m_surface.Services();
+    auto* const externalBackdropRenderer = studio != nullptr && !m_directOrbit && services != nullptr
+        ? dynamic_cast<Render::Renderer3D*>(&services->GetRenderer3D()) : nullptr;
+    const auto renderMeshLayer = [&] {
+        if (externalBackdropRenderer != nullptr) externalBackdropRenderer->SetExternalEditorBackdrop(true);
+        const Utilities::ScopeGuard restoreBackdrop{[externalBackdropRenderer]() noexcept {
+            if (externalBackdropRenderer != nullptr) externalBackdropRenderer->SetExternalEditorBackdrop(false);
+        }};
+        return m_surface.RenderSceneMeshLayer(m_studioCamera.Camera(), width, height);
+    };
+    const ae::integration::EditorMeshLayerResult meshResult = renderMeshLayer();
 
     m_studioCamera.ExportCameraForHost(overlayState, width, height);
     outUsedSize = Math::Vector2{static_cast<float>(width), static_cast<float>(height)};
 
     const auto previousFbos = m_surface.BeginPass(width, height);
-    const ae::render::StudioBackdropRenderer* const studio = m_surface.StudioBackdrop();
     if (studio != nullptr && overlayState.studioInfiniteFloor) {
         studio->DrawBackdrop(m_studioCamera.Camera(), width, height, kReplaySky);
     } else if (studio != nullptr) {
@@ -92,12 +103,20 @@ std::uint64_t MontageViewport::Render(const Math::Vector2& availableSize,
     } else {
         renderPass.RenderBackground(false);
     }
+    const auto drawFloor = [&] {
+        if (studio != nullptr && overlayState.studioInfiniteFloor) {
+            studio->DrawPrototypeFloor(m_studioCamera.Camera(), width, height, kReplayFloor);
+        } else if (studio != nullptr) {
+            studio->DrawFloor(m_studioCamera.Camera(), width, height);
+        }
+    };
+    // A translucent particle doesn't have scene depth for the overlay floor to test against.
+    // Composite particle frames above the studio floor rather than covering particles with it.
+    const bool hasParticlePass = externalBackdropRenderer != nullptr && meshResult.colorTextureId != 0U &&
+                                 externalBackdropRenderer->GetLastFrameDiagnostics().vfxPassRecorded;
+    if (hasParticlePass) drawFloor();
     m_surface.BlitMeshLayer(meshResult, m_studioCamera.Camera(), width, height);
-    if (studio != nullptr && overlayState.studioInfiniteFloor) {
-        studio->DrawPrototypeFloor(m_studioCamera.Camera(), width, height, kReplayFloor);
-    } else if (studio != nullptr) {
-        studio->DrawFloor(m_studioCamera.Camera(), width, height);
-    }
+    if (!hasParticlePass) drawFloor();
     renderPass.RenderOverlay(m_studioCamera.Camera(), width, height);
     return m_surface.EndPassAndResolve(width, height, previousFbos);
 }

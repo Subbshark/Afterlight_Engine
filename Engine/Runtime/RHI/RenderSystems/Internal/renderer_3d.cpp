@@ -1149,6 +1149,10 @@ void Renderer3D::SetVfxDrawList(const VfxDrawList* const vfxDrawList) noexcept {
     m_impl->vfxDrawListForFrame = vfxDrawList;
 }
 
+void Renderer3D::SetExternalEditorBackdrop(const bool enabled) noexcept {
+    m_impl->externalEditorBackdrop = enabled;
+}
+
 void Renderer3D::SetStudioFloor(const std::optional<StudioFloorSettings>& settings) noexcept {
     m_impl->studioFloorSettings = settings;
 }

@@ -2863,14 +2863,16 @@ TEST(EngineCoreTest, MontageSequencer_PlaysAMontageFromTheScriptAndSendsItsNotif
 
 TEST(EngineCoreTest, MontageSequencer_NotifiesPlayEffectsOnABoneAndTheStateEffectStopsWithTheMontage) {
     const std::filesystem::path scratchDir = AE::Tests::MakeTestCaseDirectory("engine_montage_vfx_notify");
+    const std::filesystem::path content = scratchDir / "content" / "Effects";
+    ASSERT_TRUE(std::filesystem::create_directories(content));
     // A trail that would play for ever and a puff that ends by itself.
     Asset::ParticleSystemAsset trail = VFX::CreateParticleTemplate(VFX::ParticleTemplateKind::Sparks);
     trail.looping = true;
-    ASSERT_TRUE(Asset::SaveParticleSystemAsset(trail, scratchDir / "Trail.aefx"));
+    ASSERT_TRUE(Asset::SaveParticleSystemAsset(trail, content / "Trail.avfx"));
     Asset::ParticleSystemAsset puff = VFX::CreateParticleTemplate(VFX::ParticleTemplateKind::Sparks);
     puff.looping = false;
     puff.duration = 0.1F;
-    ASSERT_TRUE(Asset::SaveParticleSystemAsset(puff, scratchDir / "Puff.aefx"));
+    ASSERT_TRUE(Asset::SaveParticleSystemAsset(puff, content / "Puff.asset"));
 
     EngineConfig config = MakeTestConfig();
     config.projectRootDirectory = scratchDir;
@@ -2888,14 +2890,17 @@ TEST(EngineCoreTest, MontageSequencer_NotifiesPlayEffectsOnABoneAndTheStateEffec
     montage.blendOutSeconds = 0.0;
     const std::size_t puffNotify = Asset::AddMontageNotify(montage, "puff", 0.05, 0U);
     montage.notifies[puffNotify].action.kind = Asset::MontageNotifyKind::Vfx;
-    montage.notifies[puffNotify].action.asset = "Puff.aefx";
+    montage.notifies[puffNotify].action.asset = "Effects/Puff.asset";
     montage.notifies[puffNotify].action.bone = "hand";
     const std::size_t trailState = Asset::AddMontageNotifyState(montage, "trail", 0.1, 0.35, 1U);
     montage.notifyStates[trailState].action.kind = Asset::MontageNotifyKind::Vfx;
-    montage.notifyStates[trailState].action.asset = "Trail.aefx";
+    montage.notifyStates[trailState].action.asset = "Effects/Trail.avfx";
     montage.notifyStates[trailState].action.bone = "hand";
-    const std::filesystem::path montagePath = "ae_engine_core_tests_vfx_notify_attack.aemontage";
+    const std::filesystem::path montagePath = scratchDir / "ae_engine_core_tests_vfx_notify_attack.acast";
     ASSERT_TRUE(Asset::SaveMotionMontageAsset(montage, montagePath));
+    Asset::MotionMontageAsset saved;
+    ASSERT_TRUE(Asset::LoadMotionMontageAsset(montagePath, saved));
+    EXPECT_EQ(saved, montage);
     const Asset::AssetGuid montageGuid = assetDatabase.Register(montagePath);
 
     // A character at x=2 with its skeleton (a hand half a metre along the root) and its MontageSequencer.
@@ -2929,6 +2934,7 @@ TEST(EngineCoreTest, MontageSequencer_NotifiesPlayEffectsOnABoneAndTheStateEffec
     bool sawPuffAtStart = false;
     bool trailOnTheHand = false;
     bool playedOnce = false;
+    bool hadLiveParticles = false;
     std::vector<VFX::VfxActiveInstanceRef> active;
     const auto startedAt = std::chrono::steady_clock::now();
     while (std::chrono::steady_clock::now() - startedAt < std::chrono::seconds(10)) {
@@ -2937,6 +2943,7 @@ TEST(EngineCoreTest, MontageSequencer_NotifiesPlayEffectsOnABoneAndTheStateEffec
         const Scene::MontageSequencerComponent& player = entityManager.GetComponent<Scene::MontageSequencerComponent>(montages);
         playedOnce = playedOnce || player.IsPlaying();
         engine.GetVfxWorld().CollectActiveInstances(active);
+        hadLiveParticles = hadLiveParticles || engine.GetVfxWorld().GetStats().totalLiveParticles != 0U;
         if (player.IsPlaying() && player.playback.time > 0.12 && player.playback.time < 0.3) {
             sawTrailInside = sawTrailInside || !active.empty();
             for (const VFX::VfxActiveInstanceRef& instance : active) {
@@ -2953,6 +2960,7 @@ TEST(EngineCoreTest, MontageSequencer_NotifiesPlayEffectsOnABoneAndTheStateEffec
         }
     }
     ASSERT_TRUE(playedOnce) << "the montage played";
+    EXPECT_TRUE(hadLiveParticles) << "the spawned effect actually emitted live particles";
     EXPECT_TRUE(sawPuffAtStart) << "the puff notify started an effect";
     EXPECT_TRUE(sawTrailInside) << "the trail was playing inside its window";
     EXPECT_TRUE(trailOnTheHand) << "on the hand bone: the character's x of 2 plus the hand's half metre";

@@ -8,6 +8,9 @@
 #include "editor_touch_controls.h"
 #include "editor_ui_scale.h"
 #include "editor_host.h"
+#include "editor_montage_timeline.h"
+#include "montage_library_asset.h"
+#include "motion_montage_editing.h"
 #include "editor_shell.h"
 #include "animation_graph_component.h"
 #include "animation_sequencer_component.h"
@@ -934,6 +937,7 @@ prism::Ref<prism::Widget> EditorEntityEditor::BuildCentre() {
     m_dockPages->addPage(Panel(m_diffTable));
     m_contentDockHolder = prism::make<prism::Border>();
     m_dockPages->addPage(m_contentDockHolder);
+    m_dockPages->addPage(BuildMontagePage());
     m_dockPages->setActiveIndex(kConsolePage);
     m_dockArea = m_dockPages;
     m_problemsPanel = m_dockPages;
@@ -963,6 +967,7 @@ prism::Ref<prism::Widget> EditorEntityEditor::BuildDockBar() {
         {"Find Results", prism::Icon::FindResults},
         {"Diff", prism::Icon::DiffView},
         {"Asset Table", prism::Icon::AssetBrowser},
+        {"Montage Timeline", prism::Icon::MontageSequencer},
     }};
     // The Content Drawer first, as the level's bottom bar has it.
     m_drawerButton = prism::make<prism::Button>("Content Drawer", prism::Icon::AssetBrowser, prism::ButtonStyle::Toolbar);
@@ -976,7 +981,7 @@ prism::Ref<prism::Widget> EditorEntityEditor::BuildDockBar() {
         tab->setChecked(static_cast<int>(i) == kConsolePage);
         tab->onClick = [this, index = static_cast<int>(i)] { ShowDockPanel(index, false); };
         // The animation tabs come with their objects (SyncAnimationTabs).
-        tab->setVisible(i != kSequencerPage && i != kGraphPage && (i != kContentPage || m_contentDocked));
+        tab->setVisible(i != kSequencerPage && i != kGraphPage && i != kMontagePage && (i != kContentPage || m_contentDocked));
         m_dockTabs.push_back(tab);
         bar->add(tab, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Center});
     }
@@ -1198,14 +1203,159 @@ void EditorEntityEditor::ShowDockPanel(const int index, const bool forceVisible)
     EditorLayoutStore::Instance().SetInt(m_widgetMode ? "widget.dockTab" : "entity.dockTab", m_dockPages->activeIndex());
 }
 
+prism::Ref<prism::Widget> EditorEntityEditor::BuildMontagePage() {
+    m_montagePlayer = Scene::kInvalidEntity;
+    m_montageIndexRevision = ~std::uint64_t{0};
+    m_montageSelected = {};
+    m_montagePath.clear();
+    m_montageChoices.clear();
+    m_montageClipLabels.clear();
+
+    m_montagePicker = prism::make<prism::ComboBox>(std::vector<std::string>{"No assigned montage"});
+    m_montagePicker->setEnabled(false);
+    m_montagePicker->onChange = [this](int index) { LoadMontageTimeline(index); };
+    auto pickerBox = prism::make<prism::SizeBox>();
+    pickerBox->setWidthOverride(200.0F);
+    pickerBox->setContent(m_montagePicker);
+    m_montageEditButton = ToolButton(prism::Icon::AnimMontage,
+        "Open the selected asset to edit clips or preview the character", "Edit Montage");
+    m_montageEditButton->setEnabled(false);
+    m_montageEditButton->onClick = [this] {
+        if (m_montagePath.empty()) return;
+        if (!m_editor.OpenMontageEditor(m_montagePath)) {
+            m_montageSummary->setText(m_editor.m_contentStatusMessage);
+        }
+    };
+    auto tools = prism::hbox(5.0F);
+    tools->add(pickerBox);
+    tools->add(m_montageEditButton);
+    m_montageSummary = prism::make<prism::Label>("Assign a montage in Inspector.", prism::FontRole::Small);
+    m_montageSummary->setColor(prism::ThemeColor(&prism::Theme::textDim));
+
+    m_montageTimeline = prism::make<MontageTimeline>([this](const Asset::AssetGuid clip) {
+        const auto it = m_montageClipLabels.find(clip.value);
+        return it == m_montageClipLabels.end() ? std::string("Missing clip") : it->second;
+    });
+    auto scroll = prism::make<prism::ScrollBox>();
+    scroll->setContent(m_montageTimeline);
+    auto page = prism::vbox(4.0F);
+    page->setPadding(prism::Margin(5.0F));
+    page->add(tools);
+    page->add(m_montageSummary);
+    page->add(scroll, prism::Slot{1.0F});
+    return Panel(page);
+}
+
+void EditorEntityEditor::RefreshMontagePage() {
+    if (!m_montagePicker || !m_montageTimeline) return;
+    auto& em = m_editor.m_services->GetEntityManager();
+    Scene::Entity player = Scene::kInvalidEntity;
+    const auto selected = m_editor.GetSelectedEntity();
+    // This refresh runs in the isolated entity document, so root-authored and child players
+    // are both included, without depending on the outliner tree's exclusion of its root.
+    em.ForEach<Scene::MontageSequencerComponent>(
+        [&](const Scene::Entity entity, const Scene::MontageSequencerComponent&) {
+            if (player == Scene::kInvalidEntity || entity == selected) player = entity;
+        });
+    const auto revision = m_editor.m_services->GetProjectFileIndex().GetRefreshGeneration();
+    const Scene::MontageSequencerComponent emptyBindings;
+    const auto& bindings = player == Scene::kInvalidEntity ? emptyBindings
+        : em.GetComponent<Scene::MontageSequencerComponent>(player);
+    if (player == m_montagePlayer && bindings == m_montageBindings && revision == m_montageIndexRevision) {
+        // A standalone Montage window can save while this isolated document keeps
+        // its own index revision. Check the one displayed file, not the project.
+        const auto now = std::chrono::steady_clock::now();
+        if (!m_montagePath.empty() && now >= m_montageNextFileCheck) {
+            m_montageNextFileCheck = now + std::chrono::milliseconds(250);
+            std::error_code error;
+            const auto time = std::filesystem::last_write_time(m_montagePath, error);
+            const auto stamp = error ? std::filesystem::file_time_type::min() : time;
+            if (stamp != m_montageWriteTime) LoadMontageTimeline(m_montagePicker->selected());
+        }
+        return;
+    }
+    m_montagePlayer = player;
+    m_montageBindings = bindings;
+    m_montageIndexRevision = revision;
+
+    auto& db = m_editor.m_services->GetAssetDatabase();
+    m_montageChoices.clear();
+    std::vector<std::string> names;
+    const auto add = [&](const Asset::AssetGuid guid, std::string name) {
+        if (guid == Asset::kInvalidAssetGuid ||
+            std::find(m_montageChoices.begin(), m_montageChoices.end(), guid) != m_montageChoices.end()) return;
+        const auto path = db.Resolve(guid);
+        if (name.empty()) name = path.empty() ? "Missing montage" : path.stem().string();
+        m_montageChoices.push_back(guid);
+        names.push_back(std::move(name));
+    };
+    for (std::size_t i = 0; i < 8; ++i) add(bindings.MontageAt(i), {});
+    if (const auto path = db.Resolve(bindings.libraryRef); !path.empty()) {
+        Asset::MontageLibraryAsset library;
+        if (Asset::LoadMontageLibraryAsset(path, library)) {
+            for (const auto& entry : library.entries) add(entry.montage, entry.name);
+        }
+    }
+    const auto found = std::find(m_montageChoices.begin(), m_montageChoices.end(), m_montageSelected);
+    const int row = found == m_montageChoices.end() ? 0 : static_cast<int>(found - m_montageChoices.begin());
+    m_montagePicker->setItems(names.empty() ? std::vector<std::string>{"No assigned montage"} : std::move(names));
+    m_montagePicker->setEnabled(!m_montageChoices.empty());
+    m_montagePicker->setSelected(row, false);
+    LoadMontageTimeline(row);
+}
+
+void EditorEntityEditor::LoadMontageTimeline(const int index) {
+    m_montageSelected = {};
+    m_montagePath.clear();
+    m_montageEditButton->setEnabled(false);
+    m_montageClipLabels.clear();
+    if (index < 0 || static_cast<std::size_t>(index) >= m_montageChoices.size()) {
+        m_montageTimeline->SetPreviewMontage(std::nullopt);
+        m_montageSummary->setText("Select a Montage Sequencer and assign a montage or library in Inspector.");
+        return;
+    }
+    m_montageSelected = m_montageChoices[static_cast<std::size_t>(index)];
+    auto& db = m_editor.m_services->GetAssetDatabase();
+    m_montagePath = db.Resolve(m_montageSelected);
+    std::error_code metadataError;
+    const auto time = std::filesystem::last_write_time(m_montagePath, metadataError);
+    m_montageWriteTime = metadataError ? std::filesystem::file_time_type::min() : time;
+    m_montageNextFileCheck = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
+    Asset::MotionMontageAsset montage;
+    const auto* session = m_editor.MontageEditSessionPtr();
+    bool loaded = !m_montagePath.empty();
+    if (loaded && session && session->guid == m_montageSelected) {
+        montage = session->montage;
+    } else {
+        loaded = loaded && Asset::LoadMotionMontageAsset(m_montagePath, montage);
+    }
+    if (!loaded) {
+        m_montageTimeline->SetPreviewMontage(std::nullopt);
+        m_montageSummary->setText("Cannot read this montage. Check the asset in Inspector.");
+        return;
+    }
+    for (const auto& segment : montage.segments) {
+        const auto path = db.Resolve(segment.clip);
+        if (!path.empty()) m_montageClipLabels.try_emplace(segment.clip.value, path.stem().string());
+    }
+    m_montageSummary->setText(std::to_string(montage.segments.size()) +
+        (montage.segments.size() == 1U ? " clip" : " clips") +
+        "  |  Scrub here. Use Edit Montage to change clips or preview the character.");
+    m_montageTimeline->SetPreviewMontage(std::move(montage));
+    m_montageEditButton->setEnabled(true);
+}
+
 void EditorEntityEditor::SyncAnimationTabs() {
     if (!m_dockPages || m_dockTabs.size() != kDockPageCount) {
         return;
     }
     // The tabs follow the objects: an AnimationSequencer / AnimationGraph in the entity brings its tab.
-    const Scene::IEntityManager& em = m_editor.m_services->GetEntityManager();
+    Scene::IEntityManager& em = m_editor.m_services->GetEntityManager();
     bool hasSequencer = false;
     bool hasGraph = false;
+    bool hasMontage = false;
+    em.ForEach<Scene::MontageSequencerComponent>(
+        [&hasMontage](const Scene::Entity, const Scene::MontageSequencerComponent&) { hasMontage = true; });
     for (const Scene::Entity entity : m_editor.CollectEntityEditorObjects()) {
         hasSequencer = hasSequencer || em.HasComponent<Scene::AnimationSequencerComponent>(entity);
         hasGraph = hasGraph || em.HasComponent<Scene::AnimationGraphComponent>(entity);
@@ -1227,6 +1377,7 @@ void EditorEntityEditor::SyncAnimationTabs() {
     };
     sync(kSequencerPage, hasSequencer);
     sync(kGraphPage, hasGraph);
+    sync(kMontagePage, hasMontage);
 }
 
 // ---------------------------------------------------------------------------------------- blueprint
@@ -3497,6 +3648,9 @@ void EditorEntityEditor::Refresh() {
         const bool graphShown = m_dockVisible && m_dockPages && m_dockPages->activeIndex() == kGraphPage &&
                                 m_dockTabs.size() == kDockPageCount && m_dockTabs[kGraphPage]->visible();
         m_animGraphPanel.Refresh(dt, graphShown);
+        if (m_dockVisible && m_dockPages && m_dockPages->activeIndex() == kMontagePage) {
+            RefreshMontagePage();
+        }
         SyncGraphDetails(graphShown);
         if (m_editor.GetEntitySimulationState() != Editor::EntitySimulationState::Running && dt > 0.0) {
             Scene::IEntityManager& em = m_editor.m_services->GetEntityManager();

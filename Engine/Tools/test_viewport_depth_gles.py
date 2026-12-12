@@ -12,6 +12,7 @@ from unittest.mock import patch
 from compile_shaders import rewrite_for_dialect
 
 VIEWPORT = Path(__file__).resolve().parents[1] / "App/Internal/editor/viewports"
+BUILTINS = Path(__file__).resolve().parents[1] / "Runtime/RHI/Shader/built_in"
 PTR, INT, UINT, FLOAT, STRING = c.c_void_p, c.c_int, c.c_uint, c.c_float, c.c_char_p
 
 
@@ -76,6 +77,56 @@ class ViewportDepthGlesTest(unittest.TestCase):
         gl.glGetProgramInfoLog(program, len(log), None, log)
         self.assertTrue(ok.value, log.value)
         return program
+
+    def test_tone_mapping_keeps_vfx_coverage_without_opaque_depth(self):
+        gl = self.gl
+        source = (BUILTINS / "fullscreen_quad.glsl").read_text(encoding="utf-8")
+        vao = UINT()
+        gl.glGenVertexArrays(1, c.byref(vao))
+        self.addCleanup(gl.glDeleteVertexArrays, 1, c.byref(vao))
+        gl.glBindVertexArray(vao)
+        textures = (UINT * 2)()
+        gl.glGenTextures(2, textures)
+        self.addCleanup(gl.glDeleteTextures, 2, textures)
+        gl.glViewport(0, 0, 1, 1)
+        gl.glDisable(0x0BD0)  # GL_DITHER
+
+        def upload(unit, rgba):
+            gl.glActiveTexture(0x84C0 + unit)
+            gl.glBindTexture(0x0DE1, textures[unit])
+            for parameter in (0x2800, 0x2801):
+                gl.glTexParameteri(0x0DE1, parameter, 0x2600)  # GL_NEAREST
+            data = (c.c_ubyte * 4)(*rgba)
+            gl.glTexImage2D(0x0DE1, 0, 0x8058, 1, 1, 0, 0x1908, 0x1401, data)
+
+        for profile in ("AE_COMPATIBILITY", "AE_MOBILE_PROFILE", ""):
+            for lean in (False, True):
+                with self.subTest(profile=profile or "Forward+", lean=lean):
+                    defs = {"AE_MOBILE": 1, **({profile: 1} if profile else {}),
+                            **({"AE_TM_LEAN": 1} if lean else {})}
+                    program = self.compile_program(rewrite_for_dialect(source, "vert", "gles3", defs),
+                                                   rewrite_for_dialect(source, "frag", "gles3", defs))
+                    gl.glUseProgram(program)
+                    uniform = lambda name: gl.glGetUniformLocation(program, name.encode())
+                    gl.glUniform1i(uniform("uSourceTexture"), 0)
+                    gl.glUniform1i(uniform("uSceneDepthTexture"), 1)
+                    gl.glUniform1i(uniform("uWriteCoverageAlpha"), 1)
+
+                    def alpha(vfx, coverage, depth):
+                        upload(0, (245, 12, 190, coverage))
+                        upload(1, (depth, 0, 0, 255))
+                        gl.glUniform1i(uniform("uUseVfxCoverageAlpha"), vfx)
+                        gl.glDrawArrays(4, 0, 3)
+                        pixels = (c.c_ubyte * 4)()
+                        gl.glReadPixels(0, 0, 1, 1, 0x1908, 0x1401, pixels)
+                        self.assertEqual(gl.glGetError(), 0)
+                        return pixels[3]
+
+                    self.assertEqual(alpha(0, 128, 255), 0)  # No accidental background coverage.
+                    self.assertEqual(alpha(1, 0, 255), 0)    # Empty viewport still transparent.
+                    self.assertAlmostEqual(alpha(1, 128, 255), 128, delta=1)
+                    self.assertEqual(alpha(1, 0, 128), 255)  # Opaque mesh still fully covered.
+                    gl.glDeleteProgram(program)
 
     def test_distant_geometry_remains_distinct_from_neighbors_and_clear(self):
         gl = self.gl

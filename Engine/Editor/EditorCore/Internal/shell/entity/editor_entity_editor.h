@@ -17,6 +17,7 @@
 #include "editor_chrome.h"
 
 #include "entity.h"
+#include "montage_sequencer_component.h"
 #include "ui_anchor_component.h"
 
 #include "prism/Widget.h"
@@ -33,6 +34,7 @@
 
 namespace prism {
 class Button;
+class ComboBox;
 class DockSpace;
 class EngineView;
 class Label;
@@ -50,6 +52,7 @@ namespace AE::Editor {
 class Editor;
 class EditorHost;
 class DocumentTab;
+class MontageTimeline;
 
 /// The Entity Editor built with PRISM, in a window of its own beside the level editor, over the
 /// open entity's own scene (Editor's entity document; the level stays open and editable):
@@ -140,7 +143,7 @@ private:
     /// Pages: Animation Sequencer and Animation Graph (their tabs show while the entity has one),
     /// Output Log, Console, Compile Results, Find Results, Diff.
     enum DockPage : int { kSequencerPage, kGraphPage, kOutputLogPage, kConsolePage, kCompilePage,
-                             kFindPage, kDiffPage, kContentPage, kDockPageCount };
+                             kFindPage, kDiffPage, kContentPage, kMontagePage, kDockPageCount };
     /// The project's content in the entity window: a drawer that slides up over the bottom (its
     /// button on the dock bar, or Ctrl+Space), or docked as a tab of the dock (Dock in Layout).
     EditorAssetTable m_assetTable;
@@ -160,6 +163,22 @@ private:
     bool m_dockVisible = true;
     EditorDockPanels m_dockPanels;
     EditorSequencerPanel m_sequencer;
+    [[nodiscard]] prism::Ref<prism::Widget> BuildMontagePage();
+    void RefreshMontagePage();
+    void LoadMontageTimeline(int index);
+    std::shared_ptr<MontageTimeline> m_montageTimeline;
+    std::shared_ptr<prism::ComboBox> m_montagePicker;
+    std::shared_ptr<prism::Label> m_montageSummary;
+    std::shared_ptr<prism::Button> m_montageEditButton;
+    Scene::Entity m_montagePlayer = Scene::kInvalidEntity;
+    Scene::MontageSequencerComponent m_montageBindings;
+    std::uint64_t m_montageIndexRevision = ~std::uint64_t{0};
+    Asset::AssetGuid m_montageSelected{};
+    std::filesystem::path m_montagePath;
+    std::filesystem::file_time_type m_montageWriteTime = std::filesystem::file_time_type::min();
+    std::chrono::steady_clock::time_point m_montageNextFileCheck{};
+    std::vector<Asset::AssetGuid> m_montageChoices;
+    std::unordered_map<std::uint64_t, std::string> m_montageClipLabels;
     EditorAnimGraphPanel m_animGraphPanel;
     /// The Blueprint page: one object's Blueprint Class, picked from the sub row's Blueprint button.
     EditorBlueprintPanel m_blueprintPanel;
