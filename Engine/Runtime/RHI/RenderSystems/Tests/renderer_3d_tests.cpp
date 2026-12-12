@@ -4517,7 +4517,10 @@ TEST_F(Renderer3DTest, ResizeTargets_WhenFullAndAllocationFails_KeepsTheCurrentF
 
     // NullRenderDevice rejects overflowing texture byte counts before attempting an allocation.
     constexpr auto tooLarge = std::numeric_limits<std::uint32_t>::max();
+    const auto createsBeforeFailure = renderDevice.GetTextureCreateAttemptCount();
     ASSERT_FALSE(renderer3D->ResizeTargets(tooLarge, tooLarge));
+    EXPECT_EQ(renderDevice.GetTextureCreateAttemptCount() - createsBeforeFailure, 1U)
+        << "A rejected scene color target must stop further allocations for that size";
     // Render immediately from the existing set, without a resize retry.
     const Scene::Entity camera = MakeCameraEntity();
     renderer3D->RenderFrame(entityManager, camera);
@@ -5588,6 +5591,140 @@ TEST(RendererProfileResolutionTest, StepsDownCleanlyByDeviceCapabilities) {
         EXPECT_EQ(res.effective, Platform::RendererProfile::Compatibility);
         EXPECT_FALSE(res.fallbackApplied);
     }
+}
+
+TEST_F(Renderer3DTest, SetRendererProfile_InvalidatesRetiredDepthBeforeTheNextFrame) {
+    const Scene::Entity camera = MakeCameraEntity();
+    WaitUntilShadowProgramReady();
+    renderer3D->SetRendererProfile(Platform::RendererProfile::Compatibility);
+    renderer3D->RenderFrame(entityManager, camera);
+    const auto oldDepth = renderer3D->GetLastSceneDepth();
+    ASSERT_TRUE(oldDepth.valid);
+
+    renderer3D->SetRendererProfile(Platform::RendererProfile::Mobile);
+    EXPECT_FALSE(renderer3D->GetLastSceneDepth().valid);
+    EXPECT_EQ(renderer3D->GetLastSceneDepth().depthTexture, kInvalidTextureHandle);
+    renderer3D->RenderFrame(entityManager, camera);
+    const auto newDepth = renderer3D->GetLastSceneDepth();
+    ASSERT_TRUE(newDepth.valid);
+    TextureDesc desc{};
+    EXPECT_EQ(renderDevice.GetTextureDesc(newDepth.depthTexture, desc), RenderOperationResult::Success);
+    EXPECT_EQ(desc.format, TextureFormat::Depth32Float);
+}
+
+TEST_F(Renderer3DTest, SetRendererProfile_DefersUnusedPostTargetsAndRestoresThemForCachedSizes) {
+    const Scene::Entity camera = MakeCameraEntity();
+    WaitUntilShadowProgramReady();
+    for (const auto profile : {Platform::RendererProfile::Compatibility, Platform::RendererProfile::Mobile}) {
+        renderer3D->SetRendererProfile(profile);
+        // A format switch rebuilds the active size. Use fresh dimensions for each profile.
+        const auto before = renderDevice.GetTextureCreateAttemptCount();
+        const auto offset = profile == Platform::RendererProfile::Mobile ? 0U : 40U;
+        ASSERT_TRUE(renderer3D->ResizeTargets(680U - offset, 384U));
+        ASSERT_TRUE(renderer3D->ResizeTargets(760U - offset, 432U));
+        EXPECT_EQ(renderDevice.GetTextureCreateAttemptCount() - before, 4U)
+            << "Only scene color and depth are needed at each size";
+        renderer3D->RenderFrame(entityManager, camera);
+        EXPECT_TRUE(renderer3D->GetLastFrameDiagnostics().mainPassRecorded);
+        EXPECT_FALSE(renderer3D->GetLastFrameDiagnostics().bloomPassRecorded);
+        EXPECT_FALSE(renderer3D->GetLastFrameDiagnostics().ssaoPassRecorded);
+    }
+
+    // Forward+ shares Mobile's HDR format. Both cached sizes must gain the enabled passes.
+    renderer3D->SetRendererProfile(Platform::RendererProfile::ForwardPlus);
+    for (const auto width : {680U, 760U}) {
+        ASSERT_TRUE(renderer3D->ResizeTargets(width, width == 680U ? 384U : 432U));
+        renderer3D->RenderFrame(entityManager, camera);
+        EXPECT_TRUE(renderer3D->GetLastFrameDiagnostics().bloomPassRecorded);
+        EXPECT_TRUE(renderer3D->GetLastFrameDiagnostics().ssaoPassRecorded);
+        const auto warmed = renderDevice.GetTextureCreateAttemptCount();
+        renderer3D->RenderFrame(entityManager, camera);
+        EXPECT_EQ(renderDevice.GetTextureCreateAttemptCount(), warmed);
+    }
+}
+
+TEST_F(Renderer3DTest, SetRendererProfile_MobilePostOverrideWorksWithoutResizing) {
+    const Scene::Entity camera = MakeCameraEntity();
+    WaitUntilShadowProgramReady();
+    renderer3D->SetRendererProfile(Platform::RendererProfile::Compatibility);
+    renderer3D->SetRendererProfile(Platform::RendererProfile::Mobile);
+    renderer3D->RenderFrame(entityManager, camera);
+    EXPECT_FALSE(renderer3D->GetLastFrameDiagnostics().bloomPassRecorded);
+
+    auto settings = renderer3D->GetPostProcessSettings();
+    settings.bloomEnabled = true;
+    renderer3D->SetPostProcessSettings(settings);
+    renderer3D->RenderFrame(entityManager, camera);
+    EXPECT_TRUE(renderer3D->GetLastFrameDiagnostics().bloomPassRecorded);
+    EXPECT_FALSE(renderer3D->GetLastFrameDiagnostics().ssaoPassRecorded);
+}
+
+TEST_F(Renderer3DTest, SetRendererProfile_ShadowBudgetFollowsEffectiveProfile) {
+    using Profile = Platform::RendererProfile;
+    const Scene::Entity camera = MakeCameraEntity();
+    const auto meshGuid = assetDatabase.Register("profile_shadow_mesh.aemodel");
+    const auto materialGuid = assetDatabase.Register("profile_shadow_material.aemat");
+    MakeMeshEntity(Math::Vector3{0.0F, 0.0F, -10.0F}, meshGuid, materialGuid);
+    Scene::LightComponent sun{Math::Color{1.0F, 1.0F, 1.0F}, 3.0F};
+    MakeLightEntity(sun);
+    WaitUntilAssetsReady(meshGuid, materialGuid);
+    WaitUntilShadowProgramReady();
+
+    std::vector<TextureHandle> previousMaps;
+    const auto checkProfile = [&](const Profile profile, const std::int32_t count,
+                                  const std::uint32_t resolution, const std::int32_t filter) {
+        SCOPED_TRACE(static_cast<int>(profile));
+        renderer3D->SetRendererProfile(profile);
+        ASSERT_EQ(renderer3D->GetRendererProfileResolution().effective, profile);
+        if (profile == Profile::Compatibility) {
+            for (const auto map : previousMaps) {
+                TextureDesc retired{};
+                EXPECT_NE(renderDevice.GetTextureDesc(map, retired), RenderOperationResult::Success);
+            }
+            PostProcessSettings settings;
+            settings.contactShadowsEnabled = true;
+            renderer3D->SetPostProcessSettings(settings);
+        }
+        PrimeMaterialProgram(*renderer3D, camera);
+        renderer3D->RenderFrame(entityManager, camera);
+        const auto& commands = renderDevice.GetLastSubmittedCommands();
+        previousMaps.clear();
+        for (const auto& command : commands) {
+            const auto* pass = std::get_if<BeginRenderPassCommand>(&command);
+            if (pass == nullptr || pass->desc.colorAttachment != kInvalidTextureHandle ||
+                pass->desc.depthAttachment == kInvalidTextureHandle) {
+                continue;
+            }
+            TextureDesc desc{};
+            ASSERT_EQ(renderDevice.GetTextureDesc(pass->desc.depthAttachment, desc),
+                      RenderOperationResult::Success);
+            EXPECT_EQ(desc.width, resolution);
+            EXPECT_EQ(desc.height, resolution);
+            previousMaps.push_back(pass->desc.depthAttachment);
+        }
+        EXPECT_EQ(previousMaps.size(), static_cast<std::size_t>(count));
+        const auto intUniform = [&](std::string_view name) -> std::optional<std::int32_t> {
+            for (const auto& command : commands) {
+                const auto* uniform = std::get_if<SetUniformIntCommand>(&command);
+                if (uniform != nullptr && uniform->name == name) {
+                    return uniform->value;
+                }
+            }
+            return std::nullopt;
+        };
+        EXPECT_EQ(intUniform("uShadowCascadeCount"), count);
+        EXPECT_EQ(intUniform("uShadowPcfKernelRadius"), filter);
+        EXPECT_EQ(intUniform("uDisableReceiveShadows"), count == 0 ? 1 : 0);
+        if (profile == Profile::Compatibility) {
+            EXPECT_FALSE(renderer3D->GetLastFrameDiagnostics().contactShadowPassRecorded);
+        }
+    };
+
+    checkProfile(Profile::ForwardPlus, 3, 2048U, 2);
+    checkProfile(Profile::Compatibility, 0, 0U, 0);
+    checkProfile(Profile::Mobile, 2, 512U, 0);
+    checkProfile(Profile::Compatibility, 0, 0U, 0);
+    checkProfile(Profile::ForwardPlus, 3, 2048U, 2);
 }
 
 TEST_F(Renderer3DTest, SetRendererProfile_SwitchesProfilesAndDisablesHeavyPassesInCompatibility) {

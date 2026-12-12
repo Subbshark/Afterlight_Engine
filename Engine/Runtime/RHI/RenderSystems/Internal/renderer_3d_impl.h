@@ -531,6 +531,16 @@ constexpr std::array<float, 4> kDefaultSceneClearColor{0.050F, 0.050F, 0.050F, 1
                : TextureFormat::RGBA8Unorm;
 }
 constexpr std::size_t kShadowCascadeCount = 3;
+constexpr std::uint32_t kMobileShadowMapResolution = 512U;
+
+[[nodiscard]] constexpr std::size_t ShadowCascadeBudget(Platform::RendererProfile profile) noexcept {
+    switch (profile) {
+    case Platform::RendererProfile::Compatibility: return 0U;
+    case Platform::RendererProfile::Mobile: return 2U;
+    case Platform::RendererProfile::ForwardPlus: return kShadowCascadeCount;
+    }
+    return 0U;
+}
 constexpr std::uint32_t kShadowCascadeFirstTextureSlot = kShadowMapTextureSlot;
 constexpr std::uint32_t kReflectionProbeFirstTextureSlot = 6U;
 constexpr std::uint32_t kReflectionProbeSecondaryTextureSlot = 7U;
@@ -964,8 +974,9 @@ constexpr std::array<std::uint8_t, 4> kFlatNormalPixel{0x80, 0x80, 0xFF, 0xFF};
 }
 
 [[nodiscard]] inline bool AreShadowMapTargetsValid(
-    const std::array<TextureHandle, kShadowCascadeCount>& shadowMapTargets) noexcept {
-    return std::all_of(shadowMapTargets.cbegin(), shadowMapTargets.cend(),
+    const std::array<TextureHandle, kShadowCascadeCount>& shadowMapTargets,
+    const std::size_t cascadeCount) noexcept {
+    return std::all_of(shadowMapTargets.cbegin(), shadowMapTargets.cbegin() + cascadeCount,
                        [](const TextureHandle target) { return target != kInvalidTextureHandle; });
 }
 
@@ -1110,16 +1121,8 @@ struct Renderer3D::Impl {
     std::uint32_t targetWidth;
     std::uint32_t targetHeight;
 
-    /// One complete set of size-dependent offscreen targets, kept so a renderer that alternates
-    /// between a few sizes can switch between them instead of reallocating. Each set has six base
-    /// targets; optional extra bloom scales are allocated lazily only for sizes that request them.
-    ///
-    /// This exists because of ViewportManager::RenderAllPanes(): it drives ONE shared
-    /// renderer across every pane, resizing it to each pane's pixel size in turn. Without a cache,
-    /// a split view of differently-sized panes destroyed and recreated all SIX base textures per
-    /// pane per frame, forever - not a warm-up cost, a permanent one. That churn is what the
-    /// ViewportManager header documents as "a per-pane cached target pool would avoid".
-    ///
+    /// ViewportManager shares a renderer across panes. Cache the target set for each size so
+    /// alternating between panes does not create and destroy textures on every frame.
     /// Keyed by size rather than by pane, deliberately: the renderer has no pane concept and
     /// should not acquire one, and two panes that happen to share a size should share a set.
     struct BloomMipTargets final {
@@ -1138,6 +1141,7 @@ struct Renderer3D::Impl {
         TextureHandle contactShadowTarget = kInvalidTextureHandle;
         TextureHandle ssrTarget = kInvalidTextureHandle;
         std::array<TextureHandle, 2> taaHistoryTargets{kInvalidTextureHandle, kInvalidTextureHandle};
+        bool postProcessTargetsPending = true;
         bool taaHistoryValid = false;
         std::uint32_t taaHistoryWriteIndex = 0U;
         TextureHandle wboitAccumTarget = kInvalidTextureHandle;
@@ -2182,9 +2186,8 @@ struct Renderer3D::Impl {
           computeSystem(renderDeviceIn),
           indirectCull(renderDeviceIn, computeSystem) {}
 
-    /// Creates the base target set for `width`x`height`, or returns nullopt having destroyed any
-    /// partial allocation. The six base targets are created together because a half-built set is
-    /// not usable; higher bloom scales are added later, only when requested.
+    /// Scene color and depth are required. Compatibility and Mobile disable bloom, SSAO,
+    /// contact shadows and SSR by default, so defer that group until a pass requests it.
     [[nodiscard]] std::optional<SizedTargetSet> CreateTargetSet(const std::uint32_t width,
                                                                       const std::uint32_t height) {
         const TextureFormat sceneColorFormat =
@@ -2192,8 +2195,25 @@ struct Renderer3D::Impl {
         SizedTargetSet set;
         set.colorTarget =
             renderDevice.CreateTexture(TextureDesc{width, height, sceneColorFormat, 1});
+        if (set.colorTarget == kInvalidTextureHandle) {
+            return std::nullopt;
+        }
         set.depthTarget =
             renderDevice.CreateTexture(TextureDesc{width, height, TextureFormat::Depth32Float, 1});
+        if (set.depthTarget == kInvalidTextureHandle) {
+            DestroyTargetSet(set);
+            return std::nullopt;
+        }
+        if (rendererProfileResolution.effective == Platform::RendererProfile::ForwardPlus) {
+            CreatePostProcessTargets(set, width, height, sceneColorFormat);
+        }
+        return set;
+    }
+
+    void CreatePostProcessTargets(SizedTargetSet& set, const std::uint32_t width,
+                                  const std::uint32_t height, const TextureFormat sceneColorFormat) {
+        // Preserve the existing one-attempt policy if an optional allocation fails.
+        set.postProcessTargetsPending = false;
         const std::uint32_t halfWidth = HalfExtent(width);
         const std::uint32_t halfHeight = HalfExtent(height);
         BloomMipTargets& baseBloomTargets = set.bloomMipTargets[0U];
@@ -2221,14 +2241,6 @@ struct Renderer3D::Impl {
                 renderDevice.CreateTexture(TextureDesc{halfWidth, halfHeight, TextureFormat::RGBA8Unorm, 1});
         }
 
-        // Color and depth are load-bearing: without them there is no frame at all. The
-        // post-process targets are not - RenderFrame() guards on their validity and skips those
-        // passes - so a set missing only those is still returned and still usable, preserving the
-        // pre-cache behavior exactly.
-        if (set.colorTarget == kInvalidTextureHandle || set.depthTarget == kInvalidTextureHandle) {
-            DestroyTargetSet(set);
-            return std::nullopt;
-        }
         if (baseBloomTargets.bright == kInvalidTextureHandle ||
             baseBloomTargets.blurA == kInvalidTextureHandle ||
             baseBloomTargets.blurB == kInvalidTextureHandle || set.ssaoTarget == kInvalidTextureHandle ||
@@ -2254,10 +2266,28 @@ struct Renderer3D::Impl {
         } else {
             set.bloomMipTargetCount = 1U;
         }
-        return set;
+    }
+
+    void EnsurePostProcessTargets() {
+        // The settings can change without a resize. In particular, Mobile and Forward+
+        // share the same color format, so their cached targets survive a profile change.
+        if (bloomMipTargetCount > 0U ||
+            (!postProcessSettings.bloomEnabled && !postProcessSettings.ssaoEnabled &&
+             !postProcessSettings.contactShadowsEnabled && !postProcessSettings.ssrEnabled)) {
+            return;
+        }
+        SizedTargetSet* const set = ActiveTargetSetMutable();
+        if (set != nullptr && set->postProcessTargetsPending) {
+            CreatePostProcessTargets(*set, targetWidth, targetHeight,
+                                     SceneColorTargetFormat(renderDevice, rendererProfileResolution.effective));
+            ActivateTargetSet(*set, targetWidth, targetHeight);
+        }
     }
 
     void DestroyTargetSet(const SizedTargetSet& set) {
+        if (lastSceneDepth.depthTexture == set.depthTarget) {
+            lastSceneDepth = {};
+        }
         DestroyTextureIfValid(renderDevice, set.colorTarget);
         DestroyTextureIfValid(renderDevice, set.depthTarget);
         for (const BloomMipTargets& bloomTargets : set.bloomMipTargets) {
@@ -2305,17 +2335,19 @@ struct Renderer3D::Impl {
         }
     }
 
-    void EnsureShadowMapResolution(const std::uint32_t requestedResolution) {
-        const std::uint32_t clamped = std::clamp(requestedResolution, 256U, 4096U);
-        if (clamped == shadowMapResolution && AreShadowMapTargetsValid(shadowMapTargets)) {
-            return;
+    void ConfigureShadowMapTargets(const std::uint32_t resolution, const std::size_t cascadeCount) {
+        for (std::size_t index = 0; index < shadowMapTargets.size(); ++index) {
+            TextureHandle& target = shadowMapTargets[index];
+            if (index >= cascadeCount || resolution != shadowMapResolution) {
+                DestroyTextureIfValid(renderDevice, target);
+                target = kInvalidTextureHandle;
+            }
+            if (index < cascadeCount && target == kInvalidTextureHandle) {
+                target = renderDevice.CreateTexture(
+                    TextureDesc{resolution, resolution, TextureFormat::Depth32Float, 1});
+            }
         }
-        for (TextureHandle& target : shadowMapTargets) {
-            DestroyTextureIfValid(renderDevice, target);
-            target = renderDevice.CreateTexture(
-                TextureDesc{clamped, clamped, TextureFormat::Depth32Float, 1});
-        }
-        shadowMapResolution = clamped;
+        shadowMapResolution = resolution;
     }
 
     [[nodiscard]] Shader::ShaderProgramStagesDesc MakeLitStagesDescForProfile(
@@ -5193,7 +5225,11 @@ struct Renderer3D::Impl {
             }
             frameUniformUploadedPrograms.push_back(&program);
         }
-        program.SetInt("uDisableReceiveShadows", material.receiveShadows ? 0 : 1);
+        const bool shadowsDisabled =
+            rendererProfileResolution.effective == Platform::RendererProfile::Compatibility ||
+            (rendererProfileResolution.effective == Platform::RendererProfile::Mobile &&
+             frameUniforms.cascadeCount == 0 && frameUniforms.shadowAtlasTexture == kInvalidTextureHandle);
+        program.SetInt("uDisableReceiveShadows", material.receiveShadows && !shadowsDisabled ? 0 : 1);
         program.SetVector3("uAlbedoColor", Math::ToVector3(material.albedoColor));
         program.SetFloat("uMetallic", material.metallic);
         program.SetFloat("uRoughness", material.roughness);
@@ -5276,9 +5312,8 @@ struct Renderer3D::Impl {
                                  const FrameUniforms& frameUniforms,
                                  ICommandBuffer& commandBuffer) {
         if (frameUniforms.cascadeCount > 0) {
-            // kShadowMapTextureSlot aliases cascade 0 (slot 3), so binding the 3 cascade slots
-            // covers both legacy single-map and three-cascade lookups without duplicate binds.
-            for (std::size_t cascadeIndex = 0; cascadeIndex < kShadowCascadeCount; ++cascadeIndex) {
+            // kShadowMapTextureSlot aliases cascade 0 (slot 3); bind only the active maps.
+            for (std::int32_t cascadeIndex = 0; cascadeIndex < frameUniforms.cascadeCount; ++cascadeIndex) {
                 const std::uint32_t slot =
                     kShadowCascadeFirstTextureSlot + static_cast<std::uint32_t>(cascadeIndex);
                 commandBuffer.BindTexture(shadowMapTargets[cascadeIndex], slot);
