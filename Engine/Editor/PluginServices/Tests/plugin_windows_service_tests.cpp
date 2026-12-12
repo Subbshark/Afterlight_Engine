@@ -2,6 +2,7 @@
 
 #include "../Internal/plugin_services_internal.h"
 #include "native_plugin_host.h"
+#include "plugin_host_context.h"
 #include "plugin_services_editor.h"
 #include "prism/Controls.h"
 #include "prism/Menu.h"
@@ -88,6 +89,33 @@ TEST(PluginWindowsService, APluginOpensEntityTabsAndMenuEntriesAndTheyGoWithIt) 
     EXPECT_FALSE(Noted("entity closed")) << "the unloaded plugin is not called again";
     EXPECT_EQ(prism::MenuExtensions::global().size(), 0U) << "the menu entry goes with the plugin";
     UnregisterEditorPluginServices(services);
+}
+
+TEST(PluginRenderDiagnosticsService, RegistersCapabilityAndDeniesUndeclaredCallers) {
+    Plugins::PluginServiceRegistry services;
+    ASSERT_TRUE(RegisterEditorPluginServices(services));
+    const Plugins::PluginServiceEntry entry = services.Find(AE_SERVICE_RENDER_DIAGNOSTICS);
+    const auto* table = static_cast<const AeRenderDiagnosticsService*>(entry.table);
+    EXPECT_NE(table, nullptr);
+    if (table != nullptr) {
+        EXPECT_EQ(entry.requiredCapability, AE_CAPABILITY_EDITOR_RENDER_DIAGNOSTICS);
+        EXPECT_EQ(table->header.version, 1U);
+        EXPECT_EQ(table->header.structSize, sizeof(AeRenderDiagnosticsService));
+
+        Plugins::PluginHostContext denied("ae.test-denied", {}, &services, nullptr);
+        EXPECT_EQ(denied.Host()->getService(denied.Host(), AE_SERVICE_RENDER_DIAGNOSTICS), nullptr);
+        AeLevelRenderSnapshot snapshot{};
+        snapshot.structSize = sizeof(snapshot);
+        snapshot.width = 123U;
+        EXPECT_EQ(table->readLevelViewport(denied.Host(), &snapshot), AE_ERR_DENIED);
+        EXPECT_EQ(snapshot.width, 123U);
+
+        Plugins::PluginHostContext allowed("ae.test-allowed", {AE_CAPABILITY_EDITOR_RENDER_DIAGNOSTICS},
+                                           &services, nullptr);
+        EXPECT_EQ(allowed.Host()->getService(allowed.Host(), AE_SERVICE_RENDER_DIAGNOSTICS), table);
+    }
+    UnregisterEditorPluginServices(services);
+    EXPECT_EQ(services.Find(AE_SERVICE_RENDER_DIAGNOSTICS).table, nullptr);
 }
 
 TEST(PluginViewportService, IsRegisteredWithItsCapabilityAndMakesNoViewWithoutAnEditor) {
