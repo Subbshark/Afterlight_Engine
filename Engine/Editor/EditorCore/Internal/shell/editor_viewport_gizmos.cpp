@@ -8,6 +8,8 @@
 #include "light_component.h"
 #include "directional_light_3d.h"
 #include "camera_component.h"
+#include "camera_3d.h"
+#include "animation_graph_component.h"
 #include "children_index.h"
 #include "transform_component.h"
 #include "world_transform_component.h"
@@ -72,6 +74,95 @@ EditorViewportGizmos* g_activeTouchController = nullptr;
 [[nodiscard]] prism::Color Color(const std::array<float, 3>& c, const float alpha = 1.0F) {
     const auto b = [](const float v) { return static_cast<std::uint8_t>(std::lround(std::clamp(v, 0.0F, 1.0F) * 255.0F)); };
     return prism::Color(b(c[0]), b(c[1]), b(c[2]), b(alpha));
+}
+
+[[nodiscard]] const Scene::TraversalDebugTrace* FindTraversalTrace(Scene::IEntityManager& em) {
+    const Scene::TraversalDebugTrace* trace = nullptr;
+    em.ForEach<Scene::AnimationGraphComponent>(
+        [&](Scene::Entity, const Scene::AnimationGraphComponent& graph) {
+            if (!trace && graph.traversalDebug.state != Scene::TraversalDebugState::None)
+                trace = &graph.traversalDebug;
+        });
+    return trace;
+}
+
+[[nodiscard]] std::optional<prism::GizmoCamera> TraversalCamera(Scene::IEntityManager& em,
+    prism::GizmoCamera editorCamera, const prism::Rect& view, const bool gameWorkspace) {
+    if (!gameWorkspace) return editorCamera;
+    const auto camera = Scene::FindCurrentCameraEntity(em);
+    if (!camera) return editorCamera;  // the level viewport uses its authoring camera as fallback
+    if (!em.HasComponent<Scene::WorldTransformComponent>(*camera) ||
+        !em.HasComponent<Scene::CameraComponent>(*camera)) return std::nullopt;
+    const auto& wt = em.GetComponent<Scene::WorldTransformComponent>(*camera);
+    const auto& optics = em.GetComponent<Scene::CameraComponent>(*camera);
+    if (!Scene::IsWorldTransformComponentValid(wt) || !Scene::IsCameraComponentValid(optics) ||
+        optics.projection == Scene::CameraProjectionMode::HumanEye || view.h <= 1.0F)
+        return std::nullopt;
+    const auto vec = [](Math::Vector3 p) { return prism::Vec3{p.x,p.y,p.z}; };
+    editorCamera.eye = vec(wt.worldPosition);
+    editorCamera.right = vec(Math::RotateVector(wt.worldRotation,{1,0,0}));
+    editorCamera.up = vec(Math::RotateVector(wt.worldRotation,{0,1,0}));
+    editorCamera.fwd = vec(Math::RotateVector(wt.worldRotation,{0,0,-1}));
+    editorCamera.nearPlane = std::max(.01F,optics.nearPlane);
+    editorCamera.ortho = optics.projection == Scene::CameraProjectionMode::Orthographic;
+    editorCamera.orthoScale = (view.h*.5F)/optics.orthographicSize;
+    const float fov = Scene::VerticalFieldOfViewDegrees(optics,view.w/view.h);
+    editorCamera.focal = (view.h*.5F)/std::tan(fov*.00872664626F);
+    return editorCamera;
+}
+
+void DrawTraversalTrace(prism::Canvas& c, const prism::Rect& view, const prism::GizmoCamera& camera,
+                        const Scene::TraversalDebugTrace& t) {
+    constexpr prism::Color amber{255,193,74}, cyan{95,199,248}, green{98,239,163}, red{255,104,100};
+    const auto vec = [](Math::Vector3 p) { return prism::Vec3{p.x,p.y,p.z}; };
+    const auto line = [&](Math::Vector3 a, Math::Vector3 b, prism::Color ink, float thickness) {
+        prism::drawWorldLine(c,camera,vec(a),vec(b),ink,thickness);
+    };
+    const auto box = [&](Math::Vector3 p, Math::Vector3 h, prism::Color ink, const float thickness) {
+        for (unsigned i=0; i<8; ++i) {
+            const auto corner = [&](unsigned q) {
+                return p + Math::Vector3{q&1 ? h.x : -h.x,q&2 ? h.y : -h.y,q&4 ? h.z : -h.z};
+            };
+            for (const unsigned bit : {1U,2U,4U})
+                if (!(i&bit)) line(corner(i),corner(i|bit),ink,thickness);
+        }
+    };
+    using D = Scene::TraversalDebugState;
+    const bool failed = t.state == D::Refused || t.state == D::Interrupted;
+    if (t.obstacleCenter) box(*t.obstacleCenter,t.obstacleHalf,amber,2.0F);
+    if (t.probed) line(t.start,t.probeEnd,amber,1.8F);
+    for (std::size_t i=1; i<t.path.size(); ++i) line(t.path[i-1],t.path[i],cyan,2.6F);
+    // The clearance backend sweeps the capsule's conservative AABB. Show the actual envelope,
+    // not a tighter capsule drawing that might suggest clearance the solver does not grant.
+    if (t.probed && !t.path.empty()) box(t.reached,t.halfExtents,cyan,1.4F);
+    if (t.landingCenter && (!failed || !t.path.empty())) {
+        const auto floor = *t.landingCenter - Math::Vector3{0,t.halfExtents.y-.012F,0};
+        box(floor,{t.halfExtents.x,.011F,t.halfExtents.z},failed ? red : green,2.5F);
+        constexpr float arm = .11F;
+        line(floor-Math::Vector3{arm,0,0},floor+Math::Vector3{arm,0,0},failed ? red : green,2.4F);
+        line(floor-Math::Vector3{0,0,arm},floor+Math::Vector3{0,0,arm},failed ? red : green,2.4F);
+    }
+    if (t.blockedCenter) {
+        box(*t.blockedCenter,t.halfExtents,red,2.1F);
+        prism::Vec2 p{};
+        if (camera.project(vec(*t.blockedCenter),p)) {
+            c.line({p.x-7,p.y-7},{p.x+7,p.y+7},red,2.5F);
+            c.line({p.x+7,p.y-7},{p.x-7,p.y+7},red,2.5F);
+        }
+    }
+    const std::string_view headline = t.state == D::Refused ? "TRAVERSAL  /  REFUSED"
+        : t.state == D::Interrupted ? "TRAVERSAL  /  STOPPED"
+        : t.state == D::Landed ? (t.mantle ? "MANTLE  /  LANDED" : "VAULT  /  LANDED")
+        : (t.mantle ? "MANTLE  /  PATH CLEAR" : "VAULT  /  PATH CLEAR");
+    const auto& theme = prism::theme();
+    const std::string_view detail = !t.reason.empty() ? std::string_view(t.reason)
+        : "Yellow: obstacle   Blue: swept body   Green: landing";
+    const float width = std::min(view.w-20.0F,std::max(theme.small->width(headline),theme.small->width(detail))+28.0F);
+    if (width <= 30.0F) return;
+    const prism::Rect panel{view.x+10.0F,view.y+10.0F,width,44.0F};
+    c.fillRoundRect(panel,6.0F,prism::Color{13,19,27,231});
+    c.textIn(*theme.small,{panel.x+11,panel.y+3,width-22,18},headline,failed ? red : green,prism::HAlign::Left,false);
+    c.textIn(*theme.small,{panel.x+11,panel.y+22,width-22,18},detail,theme.textBright,prism::HAlign::Left,false);
 }
 
 /// The facing a navigation ball snaps to: the camera moves to that side and looks back across the
@@ -557,6 +648,32 @@ void EditorViewportGizmos::Sync() {
         mix(&p.y, sizeof(float));
         mix(&p.z, sizeof(float));
     };
+    if (m_editor.m_services && m_editor.GetPlayModeState() != EditorPlayModeState::Edit) {
+        auto& em = m_editor.m_services->GetEntityManager();
+        if (const auto* trace = FindTraversalTrace(em)) {
+            mix(&trace->state,sizeof(trace->state));
+            mix(&trace->mantle,sizeof(trace->mantle));
+            mixPoint(trace->reached);
+            mixPoint(trace->start);
+            mixPoint(trace->probeEnd);
+            mixPoint(trace->halfExtents);
+            mixPoint(trace->obstacleHalf);
+            for (const auto p : {trace->obstacleCenter,trace->landingCenter,trace->blockedCenter}) {
+                const bool present = p.has_value();
+                mix(&present,sizeof(present));
+                if (p) mixPoint(*p);
+            }
+            for (const auto& p : trace->path) mixPoint(p);
+            mix(trace->reason.data(),trace->reason.size());
+            if (const auto camera = TraversalCamera(em,m_camera,view,m_gameWorkspace)) {
+                mix(&camera->eye,sizeof(camera->eye));
+                mix(&camera->fwd,sizeof(camera->fwd));
+                mix(&camera->right,sizeof(camera->right));
+                mix(&camera->focal,sizeof(float));
+                mix(&camera->orthoScale,sizeof(float));
+            }
+        }
+    }
     if (m_rigTarget) {
         mixPoint(*m_rigTarget);
     }
@@ -1226,6 +1343,13 @@ void EditorViewportGizmos::paint(prism::Canvas& c) {
         if (hidden && !selected) {
             // Behind the scene: shown dimmed, so it can still be found and clicked.
             c.fillCircle(s, kBillboardSize * 0.62F, prism::Color(14, 16, 22, 150));
+        }
+    }
+    if (m_editor.m_services && m_editor.GetPlayModeState() != EditorPlayModeState::Edit) {
+        auto& em = m_editor.m_services->GetEntityManager();
+        if (const auto* trace = FindTraversalTrace(em)) {
+            if (const auto camera = TraversalCamera(em,m_camera,r,m_gameWorkspace))
+                DrawTraversalTrace(c,r,*camera,*trace);
         }
     }
     DrawLookAtMarkers(c);

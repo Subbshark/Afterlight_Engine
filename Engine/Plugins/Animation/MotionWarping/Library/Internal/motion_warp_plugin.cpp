@@ -114,7 +114,8 @@ uint32_t DescribeVault(void*, const AeGraphNodeView*, char* out, uint32_t cap) {
         "number\tclearance\tTop clearance (m)\tExtra space above the obstacle for the capsule\t0.05\t0.4\t0.01\t0.10\t\n"
         "number\tduration\tVault duration (s)\tMaps the in-place clip onto the swept route\t0.4\t3\t0.01\t0.9\t\n"
         "number\tmantle_height\tMax mantle height (m)\tRequires a separate mantle clip and room to land on top\t0.1\t2.5\t0.01\t1.65\t\n"
-        "number\tmantle_duration\tMantle duration (s)\tMaps the mantle clip onto the swept route\t0.4\t4\t0.01\t1.3\t\n",out,cap);
+        "number\tmantle_duration\tMantle duration (s)\tMaps the mantle clip onto the swept route\t0.4\t4\t0.01\t1.3\t\n"
+        "bool\tdebug_gizmo\tDebug gizmo\tShow the last real traversal attempt in Play-in-Editor\t0\t1\t1\t0\t\n",out,cap);
 }
 AeResult VaultPose(void*, void*, const AeGraphStepContext*, float, AeGraphPose*) { return AE_OK; }
 int Initialize() {

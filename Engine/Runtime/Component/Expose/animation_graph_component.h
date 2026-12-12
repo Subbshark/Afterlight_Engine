@@ -5,6 +5,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -620,6 +621,21 @@ struct AnimationLowVault final {
     [[nodiscard]] bool operator==(const AnimationLowVault&) const = default;
 };
 
+// Play-in-editor only. These are observations from the existing clearance queries, not
+// additional collision bodies, serialized graph state, or guessed contacts.
+enum class TraversalDebugState : std::uint8_t { None, Flying, Landed, Refused, Interrupted };
+struct TraversalDebugTrace final {
+    TraversalDebugState state = TraversalDebugState::None;
+    bool mantle = false;
+    bool probed = false;
+    Math::Vector3 start{}, probeEnd{}, halfExtents{}, reached{};
+    std::optional<Math::Vector3> obstacleCenter, landingCenter, blockedCenter;
+    Math::Vector3 obstacleHalf{};
+    std::vector<Math::Vector3> path;
+    std::string reason;
+    [[nodiscard]] bool operator==(const TraversalDebugTrace&) const = default;
+};
+
 struct AnimationGraphComponent final {
     /// Outliner entity with AnimationSequencerComponent supplying clips to this graph.
     Entity sequencer = kInvalidEntity;
@@ -640,6 +656,7 @@ struct AnimationGraphComponent final {
     Math::Vector3 rootMotionDelta{};
     AnimationGraphRootWarp rootWarp;
     AnimationLowVault lowVault;
+    TraversalDebugTrace traversalDebug;
     /// Clip events the last step passed, in the clips that counted most (weight at least a half).
     std::vector<std::string> firedEvents;
     /// Montages playing on this graph's Slot nodes, set by the engine before each step.

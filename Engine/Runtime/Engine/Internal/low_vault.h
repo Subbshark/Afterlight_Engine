@@ -63,9 +63,21 @@ enum class Rejection { Invalid, NoObstacle, UnsupportedObstacle, OutsideReach, N
 }
 
 [[nodiscard]] inline bool Clear(const Scene::ICharacterWorldQuery& world,
-                                Math::Vector3 a, Math::Vector3 b) {
-    return world.GetOverlapsAt(a).empty() && world.GetOverlapsAt(b).empty() &&
-           !world.Sweep(a,b-a,kSkin);
+                                Math::Vector3 a, Math::Vector3 b,
+                                std::optional<Math::Vector3>* blocked = nullptr) {
+    if (!world.GetOverlapsAt(a).empty()) {
+        if (blocked) *blocked = a;
+        return false;
+    }
+    if (const auto hit = world.Sweep(a,b-a,kSkin)) {
+        if (blocked) *blocked = hit->position;
+        return false;
+    }
+    if (!world.GetOverlapsAt(b).empty()) {
+        if (blocked) *blocked = b;
+        return false;
+    }
+    return true;
 }
 
 // The physics backend supplies bounds for a static candidate and a footprint check. The same
@@ -74,9 +86,10 @@ template<class Bounds, class SoundFootprint>
 [[nodiscard]] std::optional<Scene::AnimationLowVault> Plan(
     const Scene::ICharacterWorldQuery& world, Math::Vector3 half, Math::Vector3 forward,
     const Settings& settings, Bounds&& bounds, SoundFootprint&& soundFootprint,
-    bool allowMantle = false, Rejection* rejection = nullptr) {
+    bool allowMantle = false, Rejection* rejection = nullptr, Scene::TraversalDebugTrace* debug = nullptr) {
     const auto fail = [&](Rejection why) -> std::optional<Scene::AnimationLowVault> {
         if (rejection) *rejection = why;
+        if (debug) { debug->state = Scene::TraversalDebugState::Refused; debug->reason = Reason(why); }
         return std::nullopt;
     };
     const auto start = world.GetCenter();
@@ -85,10 +98,19 @@ template<class Bounds, class SoundFootprint>
         std::abs(forward.y) > .001F ||
         std::abs(Math::LengthSquared(forward)-1.F) > .001F ||
         !world.GetOverlapsAt(start).empty()) return fail(Rejection::Invalid);
-    const auto first = world.Sweep(start + Math::Vector3{0,2*kSkin,0},forward*settings.reach,kSkin);
+    const auto probeOrigin = start + Math::Vector3{0,2*kSkin,0};
+    const auto first = world.Sweep(probeOrigin,forward*settings.reach,kSkin);
+    if (debug) {
+        debug->start = start;
+        debug->reached = start;
+        debug->halfExtents = half;
+        debug->probed = true;
+        debug->probeEnd = first ? first->position : probeOrigin + forward*settings.reach;
+    }
     if (!first || Math::Dot(first->normal, forward) > -.55F) return fail(Rejection::NoObstacle);
     const auto barrier = bounds(first->entity);
     if (!barrier) return fail(Rejection::UnsupportedObstacle);
+    if (debug) { debug->obstacleCenter = barrier->GetCenter(); debug->obstacleHalf = barrier->GetExtents(); }
     const float floor = start.y - half.y;
     const float height = barrier->max.y - floor;
     const auto extent = [&](Math::Vector3 h) {
@@ -97,6 +119,7 @@ template<class Bounds, class SoundFootprint>
     const float span = 2*extent(barrier->GetExtents());
     if (!std::isfinite(height) || height < settings.minHeight) return fail(Rejection::OutsideReach);
     const bool mantle = height > settings.maxHeight || span > settings.maxDepth;
+    if (debug) debug->mantle = mantle;
     if (mantle && (!allowMantle || height > settings.mantleHeight ||
                     span < 2.F*extent(half)+settings.landingGap)) return fail(Rejection::OutsideReach);
     const float middle = Math::Dot(barrier->GetCenter()-start,forward);
@@ -107,13 +130,20 @@ template<class Bounds, class SoundFootprint>
     auto above = start + forward*finish;
     above.y = barrier->max.y + half.y + settings.overhead;
     const auto down = world.Sweep(above, {0, -(height+settings.overhead+kSupportTravel), 0}, kSkin);
-    if (!down || (down->entity == first->entity) != mantle || down->normal.y < .99F) return fail(Rejection::NoLanding);
+    if (!down || (down->entity == first->entity) != mantle || down->normal.y < .99F) {
+        if (debug) debug->blockedCenter = down ? down->position : above - Math::Vector3{0,height+settings.overhead+kSupportTravel,0};
+        return fail(Rejection::NoLanding);
+    }
     auto landing = above;
     landing.y -= down->travel;
     landing.y += kSkin;
+    if (debug) debug->landingCenter = landing;
     const float intended = mantle ? barrier->max.y + half.y : start.y;
     if (std::abs((landing.y - 2*kSkin) - intended) > kSupportTravel ||
-        !soundFootprint(down->entity,landing,half)) return fail(Rejection::NoLanding);
+        !soundFootprint(down->entity,landing,half)) {
+        if (debug && !debug->blockedCenter) debug->blockedCenter = landing;
+        return fail(Rejection::NoLanding);
+    }
     Scene::AnimationLowVault v;
     v.start = v.expected = start;
     v.landing = landing;
@@ -123,11 +153,14 @@ template<class Bounds, class SoundFootprint>
     v.support = down->entity;
     v.phase = Scene::LowVaultPhase::Flying;
     constexpr int samples = 32;
+    if (debug) { debug->path.reserve(samples+1); debug->path.push_back(v.start); }
     for (int i=1; i<=samples; ++i) {
         const auto a = At(v,static_cast<float>(i-1)/samples);
         const auto b = At(v,static_cast<float>(i)/samples);
-        if (!Clear(world,a,b)) return fail(Rejection::BlockedPath);
+        if (!Clear(world,a,b,debug ? &debug->blockedCenter : nullptr)) return fail(Rejection::BlockedPath);
+        if (debug) debug->path.push_back(b);
     }
+    if (debug) debug->state = Scene::TraversalDebugState::Flying;
     return v;
 }
 } // namespace AE::Core::LowVault

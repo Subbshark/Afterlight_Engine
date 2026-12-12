@@ -87,3 +87,19 @@ for irregular colliders; visually detailed props need a suitable solid
 collision shape. The mantle's height limit is tunable, not unlimited. Static
 flooring must support the whole landing footprint. Taller climbs, hand/foot
 placement and locomotion transitions are distinct authoring work.
+
+### Inspect a traversal attempt
+
+Enable **Debug gizmo** on the **Adaptive Traversal** node, enter Play, and make
+an Interact attempt. The level viewport keeps the latest result until the next
+attempt or until you stop Play. The Game view supports normal perspective and
+orthographic cameras. Yellow is the detected collider's tested bounds and
+forward probe, blue is the checked route and conservative body envelope, and
+green is the destination footprint. A red envelope/X marks the last reported
+blocked position when the physics query can locate one. The on-screen reason
+distinguishes a refusal before takeoff from an interruption during movement.
+
+The overlay is opt-in and records only Play-in-Editor observations. It uses the
+same queries already required by Adaptive Traversal; it does not add gameplay
+collision bodies, extra sweep queries, or runtime debug overlays to a shipped
+game.

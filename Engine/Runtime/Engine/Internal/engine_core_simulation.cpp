@@ -1290,6 +1290,14 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
             const auto vaultNodes = FindLowVaultNodes(tree);
             if (vaultNodes) {
                 auto& v = tree.lowVault;
+                const auto& parameters = vaultNodes->node->externalParameters;
+                const bool debugEnabled = m_transientSimulationSessionActive &&
+                    std::any_of(parameters.begin(),parameters.end(),[](const auto& p) {
+                        return p.name == "debug_gizmo" && p.value >= .5F;
+                    });
+                auto* trace = debugEnabled ? &tree.traversalDebug : nullptr;
+                if (!trace && tree.traversalDebug.state != Scene::TraversalDebugState::None)
+                    tree.traversalDebug = {};
                 auto actor = mixer.target;
                 if (actor == Scene::kInvalidEntity && m_entityManager->HasComponent<Scene::HierarchyComponent>(entity))
                     actor = m_entityManager->GetComponent<Scene::HierarchyComponent>(entity).parent;
@@ -1316,6 +1324,7 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
                         v = {};
                         v.pressed = true;
                         tree.nodeStates.clear();
+                        if (trace) *trace = {};
                         auto rejection = LowVault::Rejection::Invalid;
                         const auto& body = m_entityManager->GetComponent<Scene::CharacterControllerComponent>(actor);
                         if (body.grounded && body.motionMode == Scene::CharacterMotionMode::Grounded
@@ -1359,14 +1368,19 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
                                             Physics::RaycastQuery{{{point.x+half.x*probe.x,floorY+.05F,
                                                 point.z+half.z*probe.y},{0,-1,0}},.10F,collider.collisionMask,actor,ignore});
                                         if (!hit || hit->entity != surface || hit->normal.y < .97F
-                                            || std::abs(hit->point.y-floorY) > .025F) return false;
+                                            || std::abs(hit->point.y-floorY) > .025F) {
+                                            if (trace) trace->blockedCenter = hit
+                                                ? hit->point + Math::Vector3{0,half.y,0}
+                                                : Math::Vector3{point.x+half.x*probe.x,point.y,point.z+half.z*probe.y};
+                                            return false;
+                                        }
                                     }
                                     return true;
                                 };
                                 if ((collider.shapeType == Scene::ColliderShapeType::Capsule ||
                                      collider.shapeType == Scene::ColliderShapeType::Sphere)
                                     && Math::RotateVector(pose->worldRotation,{0,1,0}).y > .99999F) {
-                                    if (const auto proposal = LowVault::Plan(world,world.GetHalfExtents(),forward,settings,bounds,support,allowMantle,&rejection)) {
+                                    if (const auto proposal = LowVault::Plan(world,world.GetHalfExtents(),forward,settings,bounds,support,allowMantle,&rejection,trace)) {
                                         v = *proposal;
                                         v.actor = actor;
                                         const bool climbing = v.support == v.obstacle;
@@ -1378,7 +1392,13 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
                                 }
                             }
                         }
-                        if (v.phase != V::Flying) AE_INFO("Traversal refused: {}",LowVault::Reason(rejection));
+                        if (v.phase != V::Flying) {
+                            if (trace && trace->state == Scene::TraversalDebugState::None) {
+                                trace->state = Scene::TraversalDebugState::Refused;
+                                trace->reason = LowVault::Reason(rejection);
+                            }
+                            AE_INFO("Traversal refused: {}",LowVault::Reason(rejection));
+                        }
                     }
                 }
                 if (v.phase == V::Blocked && v.poseTime > 0) {
@@ -1397,6 +1417,7 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
                 if (posed && posedSkeletonSet.insert(skeletonEntity).second) posedSkeletons.push_back(skeletonEntity);
                 continue;  // Only the swept vault owns travel; a rejected vault has no root motion or clip events.
             }
+            if (tree.traversalDebug.state != Scene::TraversalDebugState::None) tree.traversalDebug = {};
             const bool posed = Scene::StepSkeletalAnimationGraph(tree, clipFor, animDeltaSeconds * mixer.speedScale,
                                                                    skeleton, mixer, liveOwner, resolvePrimitive);
             if (posed && posedSkeletonSet.insert(skeletonEntity).second) {
@@ -1724,7 +1745,14 @@ void EngineCore::SyncCharacterControllers(const float fixedDeltaTimeSeconds) {
     // Collected and ordered rather than iterated in place: two characters can push the same body,
     // and the order they meet it in changes the outcome, so physicsPriority is how an author
     // decides that instead of archetype storage order deciding it for them.
-    std::unordered_map<Scene::Entity, Scene::AnimationLowVault*> flights;
+    std::unordered_map<Scene::Entity, Scene::AnimationGraphComponent*> flights;
+    const auto interrupt = [](Scene::AnimationGraphComponent& graph,const char* reason) {
+        graph.lowVault.phase = Scene::LowVaultPhase::Blocked;
+        if (graph.traversalDebug.state == Scene::TraversalDebugState::Flying) {
+            graph.traversalDebug.state = Scene::TraversalDebugState::Interrupted;
+            graph.traversalDebug.reason = reason;
+        }
+    };
     m_entityManager->ForEach<Scene::AnimationGraphComponent>(
         [&](const Scene::Entity owner, Scene::AnimationGraphComponent& tree) {
             auto& v = tree.lowVault;
@@ -1741,11 +1769,11 @@ void EngineCore::SyncCharacterControllers(const float fixedDeltaTimeSeconds) {
                 !m_entityManager->HasComponent<Scene::PredictedCharacterComponent>(v.actor) &&
                 driver && driver->active && driver->processCallback == Scene::AnimationProcessCallback::Physics &&
                 nodes && (v.clip == nodes->clip->clip || (nodes->mantle && v.clip == nodes->mantle->clip));
-            if (!valid) { v.phase = Scene::LowVaultPhase::Blocked; return; }
-            const auto [slot, added] = flights.try_emplace(v.actor,&v);
+            if (!valid) { interrupt(tree,"Traversal driver or character changed"); return; }
+            const auto [slot, added] = flights.try_emplace(v.actor,&tree);
             if (!added) {
-                if (slot->second) slot->second->phase = Scene::LowVaultPhase::Blocked;
-                v.phase = Scene::LowVaultPhase::Blocked;
+                if (slot->second) interrupt(*slot->second,"Multiple traversal drivers");
+                interrupt(tree,"Multiple traversal drivers");
                 slot->second = nullptr;
             }
         });
@@ -1753,7 +1781,10 @@ void EngineCore::SyncCharacterControllers(const float fixedDeltaTimeSeconds) {
          CollectFixedStepOrder<Scene::CharacterControllerComponent>(*m_entityManager, *m_sceneGraph)) {
         auto& drive = m_entityManager->GetComponent<Scene::CharacterControllerComponent>(entity);
         if (const auto it = flights.find(entity); it != flights.end() && it->second) {
-            auto& v = *it->second;
+            auto& graph = *it->second;
+            auto& v = graph.lowVault;
+            auto* trace = graph.traversalDebug.state == Scene::TraversalDebugState::Flying
+                ? &graph.traversalDebug : nullptr;
             m_sceneGraph->Update(*m_entityManager);
             const auto shape = Scene::ResolveCharacterShapeEntity(*m_entityManager,*m_sceneGraph,entity);
             Physics::CharacterWorldQuery world(*m_entityManager,*m_collisionSystem,entity,shape);
@@ -1788,7 +1819,7 @@ void EngineCore::SyncCharacterControllers(const float fixedDeltaTimeSeconds) {
                 m_entityManager->HasComponent<Scene::TransformComponent>(entity) &&
                 m_entityManager->IsAlive(v.obstacle) && m_entityManager->IsAlive(v.support) &&
                 (!arrival || (support && support->entity == v.support && support->normal.y > .99F)) &&
-                LowVault::Clear(world,actual,end)) {
+                LowVault::Clear(world,actual,end,trace ? &trace->blockedCenter : nullptr)) {
                 auto t = m_entityManager->GetComponent<Scene::TransformComponent>(entity);
                 t.localPosition += localMove;
                 const auto direction = v.landing-v.start;
@@ -1808,6 +1839,7 @@ void EngineCore::SyncCharacterControllers(const float fixedDeltaTimeSeconds) {
                 drive.timeSinceOnFloor += fixedDeltaTimeSeconds;
                 v.expected = end;
                 v.time = next;
+                if (trace) trace->reached = end;
                 if (arrival) {
                     m_sceneGraph->Update(*m_entityManager);
                     Physics::CharacterWorldQuery settled(*m_entityManager,*m_collisionSystem,entity,shape);
@@ -1817,16 +1849,22 @@ void EngineCore::SyncCharacterControllers(const float fixedDeltaTimeSeconds) {
                         drive.floorNormal = support->normal;
                         drive.timeSinceOnFloor = 0;
                         v.phase = Scene::LowVaultPhase::Landed;
+                        if (trace) {
+                            trace->state = Scene::TraversalDebugState::Landed;
+                            trace->landingCenter = trace->reached = reached;
+                        }
                         AE_INFO("Traversal landed {} (center {:.3f}, {:.3f}, {:.3f})",
                                 v.obstacle == v.support ? "mantle" : "vault",reached.x,reached.y,reached.z);
                     } else {
-                        v.phase = Scene::LowVaultPhase::Blocked;
+                        interrupt(graph,"Target position was not reached");
                         AE_INFO("Traversal stopped: target position was not reached");
                     }
                 }
                 continue;
             }
-            v.phase = Scene::LowVaultPhase::Blocked;
+            if (trace && arrival && !trace->blockedCenter)
+                trace->blockedCenter = support ? support->position : end;
+            interrupt(graph,arrival ? "Landing is no longer clear" : "Path or character state changed");
             AE_INFO("Traversal stopped: path became blocked");
         }
         const bool warpStep = std::exchange(drive.rootWarpMovePending, false) && !drive.builtInMovement;

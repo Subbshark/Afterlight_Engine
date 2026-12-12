@@ -42,6 +42,7 @@ public:
             Scene::CharacterSlideCollision c;
             c.entity=id;
             c.normal=-hit->normal;
+            c.position=p+m*hit->time;
             c.travel=std::max(0.F,hit->time*std::sqrt(Math::LengthSquared(m))-margin);
             if (!best || c.travel < best->travel) best=c;
         }
@@ -49,11 +50,11 @@ public:
     }
     Vector3 GetSurfaceVelocity(Entity) const override { return {}; }
     std::optional<Vector3> TryGetEntityCenter(Entity) const override { return std::nullopt; }
-    std::optional<Scene::AnimationLowVault> Plan(LowVault::Settings s={}, bool mantle=false) const {
+    std::optional<Scene::AnimationLowVault> Plan(LowVault::Settings s={}, bool mantle=false, Scene::TraversalDebugTrace* trace=nullptr) const {
         return LowVault::Plan(*this,half,{0,0,-1},s,[&](Entity e)->std::optional<Aabb>{
             for (const auto& [id,b] : boxes) if (id==e) return b;
             return std::nullopt;
-        },[&](Entity e,Vector3,Vector3){ return footing && (e==floorId || (mantle && e==barrierId)); },mantle);
+        },[&](Entity e,Vector3,Vector3){ return footing && (e==floorId || (mantle && e==barrierId)); },mantle,nullptr,trace);
     }
 };
 
@@ -124,6 +125,60 @@ TEST(LowVaultTest, LiveRecheckFindsObjectThatEnteredAPreviouslyClearRoute) {
     EXPECT_TRUE(LowVault::Clear(world,from,to));
     world.boxes.push_back({blockerId,{{-.4F,1.2F,to.z-.30F},{.4F,2.2F,to.z-.18F}}});
     EXPECT_FALSE(LowVault::Clear(world,from,to));
+}
+
+TEST(LowVaultTest, DebugTraceUsesTheSameMeasuredRoute) {
+    VaultWorld world(.50F);
+    Scene::TraversalDebugTrace trace;
+    const auto plain = world.Plan();
+    const auto inspected = world.Plan({},false,&trace);
+    ASSERT_TRUE(plain);
+    EXPECT_EQ(inspected,plain);
+    EXPECT_TRUE(trace.probed);
+    EXPECT_EQ(trace.state,Scene::TraversalDebugState::Flying);
+    EXPECT_EQ(trace.obstacleCenter,world.boxes[1].second.GetCenter());
+    EXPECT_EQ(trace.obstacleHalf,world.boxes[1].second.GetExtents());
+    EXPECT_EQ(trace.landingCenter,plain->landing);
+    ASSERT_EQ(trace.path.size(),33U);
+    EXPECT_EQ(trace.path.front(),plain->start);
+    EXPECT_NEAR(Math::LengthSquared(trace.path.back()-plain->landing),0.F,.00001F);
+    EXPECT_FALSE(trace.blockedCenter.has_value());
+}
+
+TEST(LowVaultTest, BlockedTraceKeepsCandidateButDoesNotInventACompletePath) {
+    VaultWorld world(.33F);
+    world.boxes.push_back({blockerId,{{-.4F,0,-1.8F},{.4F,1.3F,-1.22F}}});
+    Scene::TraversalDebugTrace trace;
+    EXPECT_FALSE(world.Plan({},false,&trace));
+    EXPECT_EQ(trace.state,Scene::TraversalDebugState::Refused);
+    EXPECT_EQ(trace.obstacleCenter,world.boxes[1].second.GetCenter());
+    EXPECT_TRUE(trace.blockedCenter.has_value());
+    EXPECT_FALSE(trace.reason.empty());
+    EXPECT_LT(trace.path.size(),33U);
+}
+
+TEST(LowVaultTest, UnsupportedLandingDoesNotDrawUnqueriedRouteSegments) {
+    VaultWorld world(.33F);
+    world.footing = false;
+    Scene::TraversalDebugTrace trace;
+    EXPECT_FALSE(world.Plan({},false,&trace));
+    EXPECT_EQ(trace.state,Scene::TraversalDebugState::Refused);
+    EXPECT_TRUE(trace.landingCenter.has_value());
+    EXPECT_TRUE(trace.blockedCenter.has_value());
+    EXPECT_TRUE(trace.path.empty());
+}
+
+TEST(LowVaultTest, BlockedSweepCanReturnTheLastActualQueryLocation) {
+    VaultWorld world(.35F);
+    const auto v=world.Plan();
+    ASSERT_TRUE(v);
+    const auto a=LowVault::At(*v,.43F), b=LowVault::At(*v,.64F);
+    world.boxes.push_back({blockerId,{{-.4F,1.2F,b.z-.26F},{.4F,2.4F,b.z-.12F}}});
+    std::optional<Vector3> stop;
+    ASSERT_FALSE(LowVault::Clear(world,a,b,&stop));
+    ASSERT_TRUE(stop);
+    EXPECT_LE(stop->z,a.z);
+    EXPECT_GE(stop->z,b.z);
 }
 
 TEST(LowVaultTest, RefusesInvalidParameters) {
