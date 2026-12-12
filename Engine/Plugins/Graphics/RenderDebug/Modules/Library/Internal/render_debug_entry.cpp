@@ -4,10 +4,12 @@
 #include "ae_renderdiagnostics.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <system_error>
 #include <utility>
 
 namespace {
@@ -30,6 +32,7 @@ struct Readout final {
     std::string profile;
     std::string profileRequest;
     std::string target;
+    std::string cpuRender;
     std::string detail;
     bool operator==(const Readout&) const = default;
 };
@@ -38,6 +41,19 @@ template <std::size_t N>
 std::string DisplayText(const char (&text)[N]) {
     const auto* end = std::find(text, text + N, '\0');
     return end == text ? "Unknown" : std::string(text, end);
+}
+
+std::string DisplayRenderTime(const AeLevelRenderSnapshot& snapshot) {
+    if (snapshot.hasFrame == 0U || snapshot.structSize < sizeof(snapshot) || snapshot.cpuRenderNs == 0U) {
+        return "Unavailable";
+    }
+    const double milliseconds = static_cast<double>(snapshot.cpuRenderNs) / 1'000'000.0;
+    if (milliseconds < 0.01) {
+        return "< 0.01 ms";
+    }
+    char text[32]{};
+    const auto result = std::to_chars(text, text + sizeof(text), milliseconds, std::chars_format::fixed, 2);
+    return result.ec == std::errc{} ? std::string(text, result.ptr) + " ms" : "Unavailable";
 }
 
 const AeRenderDiagnosticsService* FindDiagnostics(const AeHost* host) {
@@ -55,7 +71,7 @@ const AeRenderDiagnosticsService* FindDiagnostics(const AeHost* host) {
 Readout ReadViewport(const AeRenderDiagnosticsService* service) {
     if (service == nullptr) {
         return {"Service unavailable", "error", "Update the editor and plugin together.",
-                "Unavailable", "", "Unavailable", "", "Unavailable", "This editor does not expose render diagnostics."};
+                "Unavailable", "", "Unavailable", "", "Unavailable", "Unavailable", "This editor does not expose render diagnostics."};
     }
 
     AeLevelRenderSnapshot snapshot{};
@@ -63,11 +79,11 @@ Readout ReadViewport(const AeRenderDiagnosticsService* service) {
     const AeResult result = service->readLevelViewport(ae::Plugin::Host(), &snapshot);
     if (result == AE_ERR_NOT_FOUND) {
         return {"No viewport", "dim", "Open a level to start sampling.",
-                "Unavailable", "", "Unavailable", "", "Unavailable", "The Level Viewport is not attached."};
+                "Unavailable", "", "Unavailable", "", "Unavailable", "Unavailable", "The Level Viewport is not attached."};
     }
     if (result != AE_OK) {
         return {"Read unavailable", "error", "No renderer data was returned.",
-                "Unavailable", "", "Unavailable", "", "Unavailable", "Try refreshing after the editor finishes loading."};
+                "Unavailable", "", "Unavailable", "", "Unavailable", "Unavailable", "Try refreshing after the editor finishes loading."};
     }
 
     const bool hasFrame = snapshot.hasFrame != 0U;
@@ -80,6 +96,7 @@ Readout ReadViewport(const AeRenderDiagnosticsService* service) {
         DisplayText(snapshot.effectiveProfile),
         "Requested: " + DisplayText(snapshot.requestedProfile),
         hasFrame ? std::to_string(snapshot.width) + " × " + std::to_string(snapshot.height) + " px" : "Unavailable",
+        DisplayRenderTime(snapshot),
         snapshot.profileFallbackReason[0] != '\0'
             ? "Profile fallback: " + DisplayText(snapshot.profileFallbackReason)
             : "Target size is for the composited viewport, not the internal 3D resolution.",
@@ -115,6 +132,7 @@ struct PanelState final {
     Metric backend;
     Metric profile;
     Metric target;
+    Metric cpuRender;
     ae::Widget status = ae::Label("");
     ae::Widget hint = Caption("");
     ae::Widget detail = Caption("");
@@ -131,15 +149,23 @@ struct PanelState final {
         if (next == shown) {
             return;
         }
-        status.Text(next.status).Color(next.statusColor);
-        hint.Text(next.hint);
-        backend.value.Text(next.backend);
-        backend.caption.Text(next.backendRequest);
-        profile.value.Text(next.profile);
-        profile.caption.Text(next.profileRequest);
-        target.value.Text(next.target);
-        target.caption.Text("Composited pixels");
-        detail.Text(next.detail);
+        const auto update = [](ae::Widget& label, const std::string& before, const std::string& after) {
+            if (before != after) {
+                label.Text(after);
+            }
+        };
+        update(status, shown.status, next.status);
+        if (shown.statusColor != next.statusColor) {
+            status.Color(next.statusColor);
+        }
+        update(hint, shown.hint, next.hint);
+        update(backend.value, shown.backend, next.backend);
+        update(backend.caption, shown.backendRequest, next.backendRequest);
+        update(profile.value, shown.profile, next.profile);
+        update(profile.caption, shown.profileRequest, next.profileRequest);
+        update(target.value, shown.target, next.target);
+        update(cpuRender.value, shown.cpuRender, next.cpuRender);
+        update(detail, shown.detail, next.detail);
         shown = std::move(next);
     }
 };
@@ -182,7 +208,11 @@ void OpenPanel() {
     ae::Widget metrics = ae::HBox(8.0);
     metrics.Add(state->backend.MakeCard("ACTIVE BACKEND"), ae::Slot{}.Stretch(1.0F));
     metrics.Add(state->profile.MakeCard("EFFECTIVE PROFILE"), ae::Slot{}.Stretch(1.0F));
+    state->target.caption.Text("Composited pixels");
     metrics.Add(state->target.MakeCard("VIEWPORT TARGET"), ae::Slot{}.Stretch(1.0F));
+    state->cpuRender.caption.Text("Last frame · not GPU");
+    state->cpuRender.value.Tooltip("Elapsed wall time inside the Level Viewport render call. May include driver waits; not GPU execution or total frame time.");
+    metrics.Add(state->cpuRender.MakeCard("CPU RENDER"), ae::Slot{}.Stretch(1.0F));
     content.Add(metrics).Add(state->detail);
 
     ae::Widget actions = ae::HBox(10.0);
@@ -242,4 +272,4 @@ int Initialize() {
 
 } // namespace
 
-AE_DEFINE_PLUGIN("ae.renderdebug", "Render Debug Panel", 0U, 2U, 0U, kCapabilities, Initialize, ClosePanel)
+AE_DEFINE_PLUGIN("ae.renderdebug", "Render Debug Panel", 0U, 3U, 0U, kCapabilities, Initialize, ClosePanel)

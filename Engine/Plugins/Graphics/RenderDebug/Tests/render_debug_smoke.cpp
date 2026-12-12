@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <iostream>
@@ -38,7 +39,8 @@ int created = 0;
 int focused = 0;
 int closed = 0;
 int valueWrites = 0;
-enum class InputMode { Normal, NoFrame, NoViewport, MissingService };
+std::uint64_t renderNs = 2'345'678U;
+enum class InputMode { Normal, NoFrame, NoViewport, MissingService, LegacySnapshot };
 InputMode mode = InputMode::Normal;
 
 bool Has(const char* value) {
@@ -59,6 +61,10 @@ AeResult Read(const AeHost*, AeLevelRenderSnapshot* out) {
     out->hasFrame = mode == InputMode::NoFrame ? 0U : 1U;
     out->width = 640;
     out->height = 480;
+    out->cpuRenderNs = renderNs;
+    if (mode == InputMode::LegacySnapshot) {
+        out->structSize = offsetof(AeLevelRenderSnapshot, cpuRenderNs);
+    }
     return AE_OK;
 }
 
@@ -142,7 +148,7 @@ static void RunSmoke(AeNativePluginEntryFn entry) {
     assert(created == 1);
     assert(Has("OpenGL") && Has("Requested: Vulkan"));
     assert(Has("Profile fallback: Missing required GPU support"));
-    assert(Has("640 × 480 px") && Has("LIVE"));
+    assert(Has("640 × 480 px") && Has("LIVE") && Has("2.35 ms"));
     menu(menuUser);
     assert(created == 1 && focused == 1);
     // Live reads are rate-limited and repeated values do not dirty the UI.
@@ -159,7 +165,7 @@ static void RunSmoke(AeNativePluginEntryFn entry) {
     mode = InputMode::NoFrame;
     now += 250'000'000;
     onFrame(frameUser);
-    assert(reads == 3 && Has("Waiting for a frame") && !Has("640 × 480 px"));
+    assert(reads == 3 && Has("Waiting for a frame") && !Has("640 × 480 px") && !Has("2.35 ms"));
     change(changeUser, &event);
     assert(Has("PAUSED"));
     mode = InputMode::Normal;
@@ -167,12 +173,19 @@ static void RunSmoke(AeNativePluginEntryFn entry) {
     onFrame(frameUser);
     assert(reads == 3 && Has("Waiting for a frame"));
     click(clickUser, &event);
-    assert(reads == 4 && Has("Frame received") && Has("PAUSED"));
+    assert(reads == 4 && Has("Frame received") && Has("PAUSED") && Has("2.35 ms"));
+    const int writesBeforeTimingChange = valueWrites;
+    renderNs = 1'000U;
+    click(clickUser, &event);
+    assert(reads == 5 && Has("< 0.01 ms") && valueWrites == writesBeforeTimingChange + 1);
+    mode = InputMode::LegacySnapshot;
+    click(clickUser, &event);
+    assert(reads == 6 && Has("Frame received") && Has("640 × 480 px") && !Has("< 0.01 ms"));
 
     mode = InputMode::NoViewport;
     event.value = 1.0F;
     change(changeUser, &event);
-    assert(reads == 5 && Has("No viewport") && !Has("640 × 480 px") && Has("LIVE"));
+    assert(reads == 7 && Has("No viewport") && !Has("640 × 480 px") && Has("LIVE"));
 
     // The host may still hold callbacks until it tears down a closed window.
     const auto closedWindowRequest = closeRequested;
@@ -182,7 +195,7 @@ static void RunSmoke(AeNativePluginEntryFn entry) {
     assert(closed == 1);
     now += 300'000'000;
     closedWindowFrame(closedWindowUser);
-    assert(reads == 5);
+    assert(reads == 7);
     mode = InputMode::MissingService;
     menu(menuUser);
     assert(created == 2 && Has("Service unavailable"));

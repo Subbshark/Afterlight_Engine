@@ -2,6 +2,9 @@
 
 #include "plugin_services_editor.h"
 
+#include <cstddef>
+#include <cstring>
+
 #include "plugin_host_context.h"
 #include "plugin_services_internal.h"
 
@@ -24,16 +27,19 @@ AeResult ReadLevelViewport(const AeHost* host, AeLevelRenderSnapshot* out) {
     if (context->IsShuttingDown()) {
         return AE_ERR_SHUTTING_DOWN;
     }
-    if (out == nullptr || out->structSize < sizeof(AeLevelRenderSnapshot)) {
+    constexpr auto baseSize = offsetof(AeLevelRenderSnapshot, cpuRenderNs);
+    static_assert(baseSize == 272U); // Original v1 snapshot size, including on 32-bit callers.
+    if (out == nullptr || out->structSize < baseSize) {
         return AE_ERR_INVALID_ARGUMENT;
     }
     if (g_levelRenderReader == nullptr) {
         return AE_ERR_NOT_FOUND;
     }
     AeLevelRenderSnapshot snapshot{};
-    snapshot.structSize = sizeof(snapshot);
+    const auto written = out->structSize >= sizeof(snapshot) ? sizeof(snapshot) : baseSize;
+    snapshot.structSize = static_cast<uint32_t>(written);
     g_levelRenderReader(g_levelRenderUser, snapshot);
-    *out = snapshot;
+    std::memcpy(out, &snapshot, written);
     return AE_OK;
 }
 

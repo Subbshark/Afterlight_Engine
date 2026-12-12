@@ -2,6 +2,7 @@
 #include "editor_viewport_host.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -56,6 +57,7 @@ struct EditorViewportHost::Impl final {
     std::optional<std::uint64_t> levelFrame;
     std::uint32_t levelWidth = 0U;
     std::uint32_t levelHeight = 0U;
+    std::uint64_t levelCpuRenderNs = 0U;
 
     static void ReadLevelDiagnostics(const void* user, AeLevelRenderSnapshot& snapshot) noexcept {
         const auto& self = *static_cast<const Impl*>(user);
@@ -75,6 +77,7 @@ struct EditorViewportHost::Impl final {
             snapshot.hasFrame = 1U;
             snapshot.width = self.levelWidth;
             snapshot.height = self.levelHeight;
+            snapshot.cpuRenderNs = self.levelCpuRenderNs;
         }
     }
     std::unique_ptr<CameraPreviewViewport> cameraPreview;
@@ -108,11 +111,15 @@ void EditorViewportHost::BindToEditor(Editor::Editor& editor) {
             impl->level = std::make_unique<LevelViewport>(impl->editor, impl->engine, services);
         }
         impl->levelFrame.reset();
+        const auto started = std::chrono::steady_clock::now();
         const std::uint64_t texture = impl->level->Render(availableSize, outUsedSize, overlayState);
         if (texture != 0U) {
+            const auto elapsed = std::chrono::steady_clock::now() - started;
             impl->levelFrame = impl->engine.GetFrameStats().frameNumber;
             impl->levelWidth = static_cast<std::uint32_t>(outUsedSize.x);
             impl->levelHeight = static_cast<std::uint32_t>(outUsedSize.y);
+            impl->levelCpuRenderNs = static_cast<std::uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count());
         }
         return texture;
     };

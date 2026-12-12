@@ -12,6 +12,8 @@ A read-only panel for the PRISM Level Viewport. It does not change renderer sett
 
 If the engine doesn't offer the SDK service, the panel says diagnostics are unavailable. A profile fallback reason is shown only when the renderer provides one; the backend selection is reported separately.
 
+**CPU Render** measures the elapsed wall time inside the Level Viewport render call for the latest successful frame, including any blocking by the graphics driver. It is not GPU execution time, total editor frame time, or frame rate. The reading clears when no fresh frame is available or when the editor uses the original diagnostics snapshot.
+
 ## Regression smoke test
 
 Run `python3 Engine/Plugins/Graphics/RenderDebug/Tests/run_smoke.py` with a C++23 compiler (GCC by default; set `CXX` to override). Ubuntu CI runs this before the full build. It exercises the real plugin entry point with a fake renderer/SDK host: rate limiting, stale readouts, pause/manual refresh, and callbacks after window close/reopen. It does not replace a graphical editor check.

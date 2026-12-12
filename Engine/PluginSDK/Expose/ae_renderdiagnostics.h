@@ -14,7 +14,7 @@ extern "C" {
 
 /* Copied data only. Strings are UTF-8, NUL-terminated, and empty when unknown. */
 typedef struct AeLevelRenderSnapshot {
-    uint32_t structSize; /* Set to sizeof(AeLevelRenderSnapshot) before calling. */
+    uint32_t structSize; /* Set to buffer size before calling. On success, bytes written. */
     uint32_t hasFrame; /* The Level Viewport produced a recent output texture. */
     uint32_t width;    /* Composited viewport target pixels, zero when no frame. */
     uint32_t height;
@@ -23,6 +23,7 @@ typedef struct AeLevelRenderSnapshot {
     char requestedProfile[32];
     char effectiveProfile[32];
     char profileFallbackReason[128];
+    uint64_t cpuRenderNs; /* Wall time inside the CPU-side viewport render call, not GPU time; zero if unavailable. */
 } AeLevelRenderSnapshot;
 
 typedef struct AeRenderDiagnosticsService {
