@@ -14,6 +14,7 @@ struct EditorMotionRigGuide final {
     Math::Vector3 hand;
     std::optional<Math::Vector3> head;
     bool aiming = false;
+    std::optional<Math::Vector3> gripRadii; // A sphere in skeleton space, transformed by the preview scale.
 };
 
 struct EditorLookAtMarker final {

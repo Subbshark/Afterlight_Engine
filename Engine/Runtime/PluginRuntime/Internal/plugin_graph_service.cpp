@@ -3,6 +3,7 @@
 #include "plugin_runtime_internal.h"
 
 #include "animation_external_node.h"
+#include "collider_component.h"
 #include "animation_graph_component.h"
 #include "plugin_host_context.h"
 #include "skeleton_3d.h"
@@ -165,14 +166,68 @@ public:
             return;
         std::array<AeGraphPoseBone, Scene::kMaximumSkeletonBones> names{};
         std::array<AeBoneTransform, Scene::kMaximumSkeletonBones> local{};
+        std::array<AeBoneTransform, Scene::kMaximumSkeletonBones> rest{};
         for (std::size_t i = 0; i < pose.size(); ++i) {
             names[i] = {bones[i].name.c_str(), bones[i].parentIndex};
             const auto &p = pose[i];
             local[i] = {{p.position.x, p.position.y, p.position.z},
                         {p.rotation.x, p.rotation.y, p.rotation.z, p.rotation.w},
                         {p.scale.x, p.scale.y, p.scale.z}};
+            const auto &b = bones[i];
+            rest[i] = {{b.localPosition.x, b.localPosition.y, b.localPosition.z},
+                       {b.localRotation.x, b.localRotation.y, b.localRotation.z, b.localRotation.w},
+                       {b.localScale.x, b.localScale.y, b.localScale.z}};
         }
-        AeGraphPose view{sizeof(AeGraphPose), static_cast<uint32_t>(pose.size()), names.data(), local.data()};
+        static_assert(static_cast<uint32_t>(Scene::ColliderShapeType::Box) == AE_GRAPH_TARGET_BOX &&
+                      static_cast<uint32_t>(Scene::ColliderShapeType::Sphere) == AE_GRAPH_TARGET_SPHERE &&
+                      static_cast<uint32_t>(Scene::ColliderShapeType::Capsule) == AE_GRAPH_TARGET_CAPSULE &&
+                      static_cast<uint32_t>(Scene::ColliderShapeType::Cylinder) == AE_GRAPH_TARGET_CYLINDER);
+        AeGraphTargetSphere sphere{};
+        AeGraphTargetPrimitive primitive{};
+        if (context.targetPrimitive && !context.targetPrimitive->sampleMesh) {
+            const auto &s = *context.targetPrimitive;
+            sphere = {{s.center.x, s.center.y, s.center.z}, s.radius};
+            primitive = {{s.center.x, s.center.y, s.center.z},
+                         {s.rotation.x, s.rotation.y, s.rotation.z, s.rotation.w},
+                         {s.halfExtents.x, s.halfExtents.y, s.halfExtents.z}, s.radius, s.height, s.shape};
+        }
+        AeGraphTargetMesh mesh{
+            context.targetPrimitive ? &*context.targetPrimitive : nullptr,
+            [](const void* raw, const float a[3], const float b[3], float nearest[3]) -> float {
+                const auto& target = *static_cast<const Scene::AnimationSceneGripTarget*>(raw);
+                Math::Vector3 out{};
+                const float distance = target.sampleMesh({a[0], a[1], a[2]}, {b[0], b[1], b[2]},
+                    nearest ? &out : nullptr);
+                if (nearest) {
+                    nearest[0] = out.x; nearest[1] = out.y; nearest[2] = out.z;
+                }
+                return distance;
+            }};
+        const bool hasMesh = context.targetPrimitive && context.targetPrimitive->sampleMesh;
+        AeGraphTargetMotion motion{};
+        const bool hasMotion = context.targetPrimitive && context.targetPrimitive->sourceEntity != Scene::kInvalidEntity;
+        if (hasMotion) {
+            const auto& s = *context.targetPrimitive;
+            motion.entity = (static_cast<uint64_t>(s.sourceEntity.generation) << 32) | s.sourceEntity.index;
+            motion.geometry = s.meshRevision;
+            motion.origin[0] = s.center.x;
+            motion.origin[1] = s.center.y;
+            motion.origin[2] = s.center.z;
+            if (hasMesh) {
+                std::copy_n(s.meshBasis, 9, motion.signature);
+            } else {
+                if (s.shape != AE_GRAPH_TARGET_SPHERE)
+                    std::copy_n(primitive.rotation, 4, motion.signature);
+                std::copy_n(primitive.halfExtents, 3, motion.signature + 4);
+                motion.signature[7] = s.radius;
+                motion.signature[8] = s.height;
+                motion.geometry = UINT64_MAX - s.shape;
+            }
+        }
+        AeGraphPose view{sizeof(AeGraphPose), static_cast<uint32_t>(pose.size()), names.data(), local.data(), rest.data(),
+                         context.targetPrimitive && !hasMesh && primitive.shape == AE_GRAPH_TARGET_SPHERE ? &sphere : nullptr,
+                         context.targetPrimitive && !hasMesh ? &primitive : nullptr, hasMesh ? &mesh : nullptr,
+                         hasMotion ? &motion : nullptr};
         const AeGraphStepContext step{&context.parameters};
         if (m_binding->type.modifyPose(m_binding->type.user, m_handle, &step, context.deltaSeconds, &view) != AE_OK)
             return;

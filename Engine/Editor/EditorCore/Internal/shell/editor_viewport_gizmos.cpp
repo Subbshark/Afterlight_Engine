@@ -566,6 +566,11 @@ void EditorViewportGizmos::Sync() {
         mixPoint(m_rigGuide->shoulder);
         mixPoint(m_rigGuide->hand);
         mix(&m_rigGuide->aiming, sizeof(m_rigGuide->aiming));
+        const bool grip = m_rigGuide->gripRadii.has_value();
+        mix(&grip, sizeof(grip));
+        if (grip) {
+            mixPoint(*m_rigGuide->gripRadii);
+        }
         const bool head = m_rigGuide->head.has_value();
         mix(&head, sizeof(head));
         if (head) {
@@ -1029,6 +1034,32 @@ void EditorViewportGizmos::DrawRigGuide(prism::Canvas& c) const {
         c.line(a, b, t.window, 4.0F);
         c.line(a, b, ink, 2.0F);
     };
+    if (guide.gripRadii) {
+        // Three orthogonal rings give the collider depth without blocking the hand view.
+        constexpr int segments = 48;
+        constexpr float turn = 6.28318530718F;
+        const auto& r = *guide.gripRadii;
+        for (int axis = 0; axis < 3; ++axis) {
+            prism::Vec2 last{};
+            bool hadLast = false;
+            for (int i = 0; i <= segments; ++i) {
+                const float angle = turn * static_cast<float>(i) / segments;
+                const float a = std::cos(angle), b = std::sin(angle);
+                const auto offset = axis == 0 ? Math::Vector3{0, r.y * a, r.z * b}
+                    : axis == 1 ? Math::Vector3{r.x * a, 0, r.z * b} : Math::Vector3{r.x * a, r.y * b, 0};
+                prism::Vec2 p;
+                const bool visible = project(*m_rigTarget + offset, p);
+                if (visible && hadLast) {
+                    c.line(last, p, t.info, 1.5F);
+                }
+                if (visible) {
+                    last = p;
+                }
+                hadLast = visible;
+            }
+        }
+        return;
+    }
     const auto dashed = [&](const prism::Vec2 a, const prism::Vec2 b, const prism::Color ink) {
         const float len = std::hypot(b.x - a.x, b.y - a.y);
         if (!std::isfinite(len) || len < 1.0F) {
@@ -1211,6 +1242,7 @@ void EditorViewportGizmos::paint(prism::Canvas& c) {
                 const bool lookAt = std::ranges::any_of(m_lookAtMarkers,
                     [](const EditorLookAtMarker& marker) { return marker.fixed && marker.selected; });
                 const std::string_view name = lookAt ? "Look At Target"
+                    : m_rigGuide && m_rigGuide->gripRadii ? "Adaptive Grip Sphere"
                     : (m_rigGuide && m_rigGuide->aiming ? "MotionRig Head Aim Target" : "MotionRig Hand Target");
                 const prism::Rect tag{p.x + 12.0F, p.y + 15.0F, t.small->width(name) + 12.0F, 18.0F};
                 c.fillRoundRect(tag, 3.0F, t.panel);

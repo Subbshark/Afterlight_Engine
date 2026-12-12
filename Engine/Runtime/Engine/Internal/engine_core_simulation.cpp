@@ -1117,8 +1117,12 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
         if (skeletonEntity != Scene::kInvalidEntity) {
             Scene::Skeleton3DComponent& skeleton =
                 m_entityManager->GetComponent<Scene::Skeleton3DComponent>(skeletonEntity);
+            const Scene::AnimationSceneGripTargetResolver resolvePrimitive = [this, skeletonEntity](const Scene::Entity prop, const bool preferMesh) {
+                return Scene::ResolveAnimationSceneGripTarget(*m_entityManager, skeletonEntity, prop, preferMesh,
+                    *m_assetManager, *m_assetDatabase);
+            };
             const bool posed = Scene::StepSkeletalAnimationGraph(tree, clipFor, animDeltaSeconds * mixer.speedScale,
-                                                                   skeleton, mixer, liveOwner);
+                                                                   skeleton, mixer, liveOwner, resolvePrimitive);
             if (posed && posedSkeletonSet.insert(skeletonEntity).second) {
                 posedSkeletons.push_back(skeletonEntity);
             }

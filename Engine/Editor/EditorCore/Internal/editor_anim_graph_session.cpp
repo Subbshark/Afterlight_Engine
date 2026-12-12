@@ -418,7 +418,12 @@ void Editor::StepAnimationGraphPreview(const double deltaSeconds) {
                                            : std::clamp(static_cast<float>(deltaSeconds), 0.0F, 0.1F) * view.previewRate;
     view.previewStepOnce = false;
     if (frame > 0.0F) {
-        static_cast<void>(Scene::StepSkeletalAnimationGraph(live, clipFor, frame * driver.speedScale, skeleton, mixer));
+        const Scene::AnimationSceneGripTargetResolver resolvePrimitive = [this, &entityManager, target = resolved.skeleton](const Scene::Entity prop, const bool preferMesh) {
+            return Scene::ResolveAnimationSceneGripTarget(entityManager, target, prop, preferMesh,
+                m_services->GetAssetManager(), m_services->GetAssetDatabase());
+        };
+        static_cast<void>(Scene::StepSkeletalAnimationGraph(live, clipFor, frame * driver.speedScale, skeleton, mixer,
+                                                              Scene::kInvalidEntity, resolvePrimitive));
         view.previewClock += static_cast<double>(frame);
         RecordAnimationGraphPreview(live);
     }

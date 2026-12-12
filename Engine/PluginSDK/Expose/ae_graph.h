@@ -70,11 +70,60 @@ typedef struct AeGraphPoseBone {
     const char* name;
     int32_t parent;
 } AeGraphPoseBone;
+/* A sphere collider sampled from a scene object. Coordinates and radius are in skeletal pose space. */
+typedef struct AeGraphTargetSphere {
+    float center[3];
+    float radius;
+} AeGraphTargetSphere;
+/* Optional convex primitive target. Rotation is collider-local to skeletal pose space (xyzw).
+ * Capsule height is end-to-end; cylinder height is flat end to flat end. */
+typedef enum AeGraphTargetShape {
+    AE_GRAPH_TARGET_BOX = 0,
+    AE_GRAPH_TARGET_SPHERE = 1,
+    AE_GRAPH_TARGET_CAPSULE = 2,
+    AE_GRAPH_TARGET_CYLINDER = 3
+} AeGraphTargetShape;
+typedef struct AeGraphTargetPrimitive {
+    float center[3];
+    float rotation[4];
+    float halfExtents[3];
+    float radius;
+    float height;
+    uint32_t shape;
+} AeGraphTargetPrimitive;
+/* Borrowed two-sided triangle surface. Inputs/nearest point and signed clearance
+ * are skeletal meters. Pass a=b for a point query; nearest may be NULL.
+ * The callback is valid only during modifyPose. Do not store its context. */
+typedef struct AeGraphTargetMesh {
+    const void* context;
+    float (*segmentDistance)(const void* context, const float a[3], const float b[3], float nearest[3]);
+} AeGraphTargetMesh;
+/* Copyable motion metadata for the selected target; no live handles. A sweep
+ * may compare origins only while entity, geometry and the linear transform match.
+ * signature stores three linear columns for meshes (rotation, scale and mirrors),
+ * or a rotation and shape dimensions for primitives. */
+typedef struct AeGraphTargetMotion {
+    uint64_t entity;
+    uint64_t geometry;
+    float origin[3];
+    float signature[9];
+} AeGraphTargetMotion;
 typedef struct AeGraphPose {
     uint32_t structSize;
     uint32_t boneCount;
     const AeGraphPoseBone* bones;
     AeBoneTransform* local;
+    /* Optional borrowed bind-pose locals. Check structSize before reading.
+     * This is the same bone order as local, not the current animation clip. */
+    const AeBoneTransform* restLocal;
+    /* Optional borrowed sphere. Check structSize; NULL means no supported bound collider this step. */
+    const AeGraphTargetSphere* targetSphere;
+    /* Optional borrowed collider. Check structSize; null for unsupported targets. */
+    const AeGraphTargetPrimitive* targetPrimitive;
+    /* Optional mesh path; check structSize before reading. */
+    const AeGraphTargetMesh* targetMesh;
+    /* Optional selected-target motion metadata; check structSize. */
+    const AeGraphTargetMotion* targetMotion;
 } AeGraphPose;
 
 /* A saved node of this type still loads, edits and steps, but cannot be added from the new-node palette. */

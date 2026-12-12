@@ -4,16 +4,20 @@
 
 #include <array>
 #include <functional>
+#include <optional>
 #include <string_view>
 #include <vector>
 
 #include "asset_guid.h"
 #include "animation_driver_component.h"
+#include "animation_external_node.h"
 #include "animation_graph_component.h"
 #include "entity.h"
 
 namespace AE::Asset {
 struct AnimationClipAsset;
+class IAssetDatabase;
+class IAssetManager;
 } // namespace AE::Asset
 
 namespace AE::Scene {
@@ -40,6 +44,15 @@ void ApplyAnimationGraphObjectDefinition(IEntityManager& entityManager, Entity e
 
 /// The loaded clip for a guid, or null when it is not set, not loaded yet or failed.
 using AnimationClipResolver = std::function<const Asset::AnimationClipAsset*(Asset::AssetGuid)>;
+using AnimationSceneGripTargetResolver = std::function<std::optional<AnimationSceneGripTarget>(Entity, bool)>;
+/// Captures the live authored primitive collider relative to a skeleton.
+[[nodiscard]] std::optional<AnimationSceneGripTarget> ResolveAnimationScenePrimitive(const IEntityManager& entities,
+                                                                               Entity skeleton, Entity prop);
+/// Static mesh surface on request (or when no supported enabled primitive is authored).
+/// Falling back from a requested mesh to its collider would hide an unavailable mesh.
+[[nodiscard]] std::optional<AnimationSceneGripTarget> ResolveAnimationSceneGripTarget(
+    const IEntityManager& entities, Entity skeleton, Entity prop, bool preferMesh,
+    Asset::IAssetManager& assets, Asset::IAssetDatabase& database);
 
 /// Advances the graph by `deltaSeconds` and writes the Output object's pose into `target` through the
 /// channel masks. Object state lives in `tree.nodeStates` and is rebuilt (every object back to its
@@ -64,7 +77,8 @@ using AnimationClipResolver = std::function<const Asset::AnimationClipAsset*(Ass
 /// Only the running game supplies `liveOwner`; previews leave it invalid.
 [[nodiscard]] bool StepSkeletalAnimationGraph(AnimationGraphComponent& tree, const AnimationClipResolver& clips,
                                                 float deltaSeconds, Skeleton3DComponent& skeleton,
-                                                const AnimationDriverComponent& mixer = {}, Entity liveOwner = kInvalidEntity);
+                                                const AnimationDriverComponent& mixer = {}, Entity liveOwner = kInvalidEntity,
+                                                const AnimationSceneGripTargetResolver& resolvePrimitive = {});
 
 /// A Blend Space 1D's weight for each of its (rising) points at `at`: the two either side share it
 /// by distance; before the first or past the last, that end takes everything.
