@@ -42,7 +42,8 @@ A plugin includes `ae_plugin_abi.h` and the service headers it uses. It never in
 4. **ae.windows.v1** (done): open an OS window (title bar, menus, toolbar, document tab, dirty mark), add a slot and tabs to an entity editor, add an entry to the menu bar.
 5. **ae.graph.v1** (done, runtime): register an animation graph node type (settings, validate, step).
 6. **ae.viewport.v1 / ae.animation.v1** (done): a studio preview view (bones), animation clips read only (rest pose, sampling).
-7. **PoseDrive** is a real plugin library on the SDK (`Plugins/Animation/PoseDrive`): its runtime core, its graph node and its editor (asset type, windows, entity tab) use these services and nothing of the engine's internals.
+7. **ae.renderdiagnostics.v1** (editor): read a copied Level Viewport snapshot with the requested/active backend, requested/effective renderer profile, whether the viewport recently produced an output texture, and elapsed CPU-side render time for that output. A successful read returns the size written in `structSize`; check it before reading the optional `cpuRenderNs` field. Capability `ae.editor.renderdiagnostics`.
+8. **PoseDrive** is a real plugin library on the SDK (`Plugins/Animation/PoseDrive`): its runtime core, its graph node and its editor (asset type, windows, entity tab) use these services and nothing of the engine's internals.
 
 ## The C++ wrapper
 
