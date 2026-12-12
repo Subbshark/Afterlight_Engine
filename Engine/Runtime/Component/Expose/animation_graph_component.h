@@ -538,6 +538,7 @@ struct AnimationGraphNodeState final {
     float externalFadeSeconds = 0.0F;
 
     AnimationLookAtSteeringState lookAtSteering;
+    bool rootWarpAligned = false;
 
     [[nodiscard]] bool operator==(const AnimationGraphNodeState&) const = default;
 };
@@ -592,6 +593,18 @@ struct AnimationHostClip final {
     [[nodiscard]] bool operator==(const AnimationHostClip&) const = default;
 };
 
+/// Scratch passed from the selected graph branch to the physical root-motion consumer.
+struct AnimationGraphRootWarp final {
+    std::size_t nodeIndex = kMaximumAnimationGraphNodes;
+    Asset::AssetGuid clip{};
+    Entity marker = kInvalidEntity;
+    double before{}, now{}, end{};
+    Math::Vector2 rawBefore{}, rawNow{}, rawEnd{}, markerOffset{};
+    float markerYawOffset{};
+    bool valid{};
+    [[nodiscard]] bool operator==(const AnimationGraphRootWarp&) const = default;
+};
+
 struct AnimationGraphComponent final {
     /// Outliner entity with AnimationSequencerComponent supplying clips to this graph.
     Entity sequencer = kInvalidEntity;
@@ -610,6 +623,7 @@ struct AnimationGraphComponent final {
     std::string activeStates;
     /// The root bone's ground travel over the last step, in the skeleton's space (root motion on).
     Math::Vector3 rootMotionDelta{};
+    AnimationGraphRootWarp rootWarp;
     /// Clip events the last step passed, in the clips that counted most (weight at least a half).
     std::vector<std::string> firedEvents;
     /// Montages playing on this graph's Slot nodes, set by the engine before each step.

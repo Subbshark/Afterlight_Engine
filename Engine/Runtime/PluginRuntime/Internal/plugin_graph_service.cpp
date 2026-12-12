@@ -157,6 +157,33 @@ public:
     }
 
     [[nodiscard]] bool IsPoseModifier() const noexcept override { return m_binding->type.modifyPose != nullptr; }
+    [[nodiscard]] bool IsRootWarp() const noexcept override { return m_binding->type.stepRootWarp != nullptr; }
+    [[nodiscard]] std::optional<Scene::AnimationRootWarpWindow> RootWarpWindow() override {
+        std::scoped_lock guard(m_instanceMutex);
+        std::shared_lock calls(m_binding->calls);
+        AeGraphWarpWindow out{};
+        if (!m_binding->alive.load() || !IsRootWarp() ||
+            m_binding->type.rootWarpWindow(m_binding->type.user, m_handle, &out) == 0) return std::nullopt;
+        if (!std::isfinite(out.startSeconds) || !std::isfinite(out.endSeconds) || out.startSeconds < 0 ||
+            out.endSeconds <= out.startSeconds || !std::isfinite(out.markerOffsetXZ[0]) ||
+            !std::isfinite(out.markerOffsetXZ[1]) || !std::isfinite(out.markerYawOffset)) return std::nullopt;
+        return Scene::AnimationRootWarpWindow{out.startSeconds, out.endSeconds,
+            {out.markerOffsetXZ[0], out.markerOffsetXZ[1]}, out.markerYawOffset};
+    }
+    [[nodiscard]] Scene::AnimationRootWarpOutput StepRootWarp(const Scene::AnimationRootWarpFrame& f) override {
+        std::scoped_lock guard(m_instanceMutex);
+        std::shared_lock calls(m_binding->calls);
+        if (!m_binding->alive.load() || !IsRootWarp()) return {};
+        const AeGraphWarpStep in{f.before, f.now, f.deltaSeconds, {f.rawBefore.x,f.rawBefore.y},
+            {f.rawNow.x,f.rawNow.y}, {f.rawEnd.x,f.rawEnd.y}, {f.actor.x,f.actor.y}, {f.target.x,f.target.y},
+            f.actorYaw,f.targetYaw,f.skeletonYaw,f.skeletonScale,f.clip.value,f.valid ? 1U : 0U};
+        AeGraphWarpOutput out{AE_GRAPH_WARP_UNAVAILABLE,{},0};
+        m_binding->type.stepRootWarp(m_binding->type.user, m_handle, &in, &out);
+        if (out.status > AE_GRAPH_WARP_UNAVAILABLE || !std::isfinite(out.moveXZ[0]) ||
+            !std::isfinite(out.moveXZ[1]) || !std::isfinite(out.yaw)) return {};
+        return {static_cast<Scene::AnimationRootWarpStatus>(out.status), {out.moveXZ[0],out.moveXZ[1]}, out.yaw};
+    }
+
     void ModifyPose(const Scene::AnimationExternalContext &context, std::span<const Scene::SkeletonBone> bones,
                     std::span<Core::TransformPose> pose) override {
         std::scoped_lock instanceGuard(m_instanceMutex);
@@ -286,6 +313,7 @@ public:
     explicit NodeType(std::shared_ptr<Binding> binding) : m_binding(std::move(binding)) {}
 
     [[nodiscard]] bool IsPoseModifier() const noexcept override { return m_binding->type.modifyPose != nullptr; }
+    [[nodiscard]] bool IsRootWarp() const noexcept override { return m_binding->type.stepRootWarp != nullptr; }
     [[nodiscard]] std::string_view TypeName() const noexcept override {
         return m_binding->name;
     }
@@ -369,6 +397,13 @@ AeResult RegisterNodeType(const AeHost* host, const AeGraphNodeType* type) {
         // The pre-merge experimental descriptor put a callback in the upstream flags slot.
         // Refuse reserved flags in that old layout instead of registering an inert playback node.
         return AE_ERR_INVALID_ARGUMENT;
+    }
+    constexpr auto warpEnd = offsetof(AeGraphNodeType, stepRootWarp) + sizeof(AeGraphNodeType::stepRootWarp);
+    if (type->structSize >= warpEnd) {
+        if ((type->rootWarpWindow == nullptr) != (type->stepRootWarp == nullptr) ||
+            (type->stepRootWarp && binding->type.modifyPose)) return AE_ERR_INVALID_ARGUMENT;
+        binding->type.rootWarpWindow = type->rootWarpWindow;
+        binding->type.stepRootWarp = type->stepRootWarp;
     }
     binding->name = type->typeName;
     // Whatever the plugin passed by pointer stays its own; the name is ours.

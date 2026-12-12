@@ -611,7 +611,7 @@ int Initialize() {
     const auto *graph = ae::Plugin::Graph();
     if (!graph || graph->header.version < AE_GRAPH_POSE_MODIFIER_VERSION ||
         graph->header.structSize < offsetof(AeGraphService, nodeTypeStructSize) + sizeof(graph->nodeTypeStructSize) ||
-        graph->nodeTypeStructSize < sizeof(AeGraphNodeType))
+        graph->nodeTypeStructSize < offsetof(AeGraphNodeType, rootWarpWindow))
         return 1;
     static int anchorMode = 1;
     for (int i = 0; i < 2; ++i) {

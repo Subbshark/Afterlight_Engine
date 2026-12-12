@@ -90,7 +90,7 @@ constexpr std::array<Kind, 16> kAddableKinds{Kind::Clip,       Kind::Blend2,    
 }
 
 // Semantic icons are keyed on the node type, so renaming a node never changes what it depicts.
-[[nodiscard]] prism::Icon MotionRigNodeIcon(const std::string_view type) {
+[[nodiscard]] prism::Icon ProceduralNodeIcon(const std::string_view type) {
     using Icon = prism::Icon;
     if (type == "motionrig.hand_anchor") return Icon::HandAnchor;
     if (type == "motionrig.two_bone_arm_ik") return Icon::TwoBoneIK;
@@ -98,6 +98,7 @@ constexpr std::array<Kind, 16> kAddableKinds{Kind::Clip,       Kind::Blend2,    
     if (type == "motionrig.eye_focus") return Icon::Eye;
     if (type == "motionrig.adaptive_grip") return Icon::AdaptiveGrip;
     if (type == "motionrig.prop_grip") return Icon::Collider;
+    if (type == "motionwarping.align") return Icon::Marker;
     return Icon::None;
 }
 
@@ -373,7 +374,7 @@ prism::BlueprintNode EditorAnimGraphPanel::MakeNode(const Node& node) const {
         case Kind::SavePose:
         case Kind::UsePose: n.icon = prism::Icon::AnimClipNode; break;
         case Kind::External:
-            n.icon = MotionRigNodeIcon(node.externalType);
+            n.icon = ProceduralNodeIcon(node.externalType);
             if (n.icon != prism::Icon::None) {
                 n.keepOverviewTitle = true;
                 if (n.subtitle.empty()) n.subtitle = "MotionRig";
@@ -430,7 +431,7 @@ std::vector<prism::BlueprintNodeSpec> EditorAnimGraphPanel::NodeLibrary() const 
     // a new node of it would have nothing to set (a graph that already holds one still shows what the file holds).
     for (const std::string& type : ExternalNodeTypesWithFields()) {
         prism::BlueprintNodeSpec spec;
-        spec.category = MotionRigNodeIcon(type) != prism::Icon::None ? "MotionRig" : "Plugins";
+        spec.category = ProceduralNodeIcon(type) != prism::Icon::None ? "MotionRig" : "Plugins";
         spec.name = ExternalNodeLabel(type);
         spec.keywords = type + " " + AnimationGraphKindHelp(Kind::External);
         spec.make = [this, type] {

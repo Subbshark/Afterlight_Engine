@@ -681,6 +681,115 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
                                      unrotated.z / safe(parentFrame.scale.z)};
         moved->localPosition = moved->localPosition + local;
     };
+    // Use current local poses: the character controller may have just moved
+    // before the ordinary scene-transform propagation for this rendered frame.
+    const auto currentWorld = [this](Scene::Entity e) -> std::optional<Scene::WorldTransformComponent> {
+        std::array<Scene::Entity,128> ancestry{};
+        std::size_t n = 0;
+        while (e != Scene::kInvalidEntity) {
+            if (!m_entityManager->IsAlive(e) || n == ancestry.size()) return std::nullopt;
+            ancestry[n++] = e;
+            e = m_entityManager->HasComponent<Scene::HierarchyComponent>(e)
+                ? m_entityManager->GetComponent<Scene::HierarchyComponent>(e).parent : Scene::kInvalidEntity;
+        }
+        Scene::WorldTransformComponent world;
+        while (n > 0) {
+            const auto here = ancestry[--n];
+            if (m_entityManager->HasComponent<Scene::TransformComponent>(here))
+                world = Scene::ComposeWorldTransform(world, m_entityManager->GetComponent<Scene::TransformComponent>(here));
+        }
+        return Scene::IsWorldTransformComponentValid(world) ? std::optional{world} : std::nullopt;
+    };
+    const auto applyWarp = [this, &currentWorld](
+        Scene::AnimationGraphComponent& tree, Scene::Entity self, Scene::Entity target,
+        Scene::Entity skeletonEntity, float seconds) -> Scene::AnimationRootWarpStatus {
+        const auto& sample = tree.rootWarp;
+        auto& node = tree.nodeStates[sample.nodeIndex];
+        auto* instance = dynamic_cast<Scene::IAnimationExternalNodeInstance*>(node.external.Get());
+        if (!instance || !instance->IsRootWarp()) return Scene::AnimationRootWarpStatus::Unavailable;
+        node.rootWarpAligned = false;
+        if (target == Scene::kInvalidEntity && m_entityManager->HasComponent<Scene::HierarchyComponent>(self))
+            target = m_entityManager->GetComponent<Scene::HierarchyComponent>(self).parent;
+        Scene::AnimationRootWarpFrame request;
+        request.before = sample.before;
+        request.now = sample.now;
+        request.deltaSeconds = seconds;
+        request.rawBefore = sample.rawBefore;
+        request.rawNow = sample.rawNow;
+        request.rawEnd = sample.rawEnd;
+        request.clip = sample.clip;
+        Scene::CharacterControllerComponent* body = m_entityManager->IsAlive(target) &&
+                m_entityManager->HasComponent<Scene::CharacterControllerComponent>(target)
+            ? &m_entityManager->GetComponent<Scene::CharacterControllerComponent>(target) : nullptr;
+        Scene::Entity parent = Scene::kInvalidEntity;
+        if (body && m_entityManager->HasComponent<Scene::HierarchyComponent>(target))
+            parent = m_entityManager->GetComponent<Scene::HierarchyComponent>(target).parent;
+        const auto uprightYaw = [](const Scene::WorldTransformComponent& world) -> std::optional<float> {
+            const auto up = Math::RotateVector(world.worldRotation, {0,1,0});
+            const auto axis = Math::RotateVector(world.worldRotation, {0,0,1});
+            if (!Math::IsFinite(up) || !Math::IsFinite(axis) || up.y < 0.99999F) return std::nullopt;
+            return std::atan2(axis.x,axis.z);
+        };
+        std::optional<float> parentYaw;
+        const auto bodyShape = sample.valid && body
+            ? Scene::ResolveCharacterShapeEntity(*m_entityManager,*m_sceneGraph,target) : Scene::kInvalidEntity;
+        const bool rotationallySymmetric = bodyShape != Scene::kInvalidEntity &&
+            m_entityManager->HasComponent<Scene::ColliderComponent>(bodyShape) &&
+            (m_entityManager->GetComponent<Scene::ColliderComponent>(bodyShape).shapeType == Scene::ColliderShapeType::Capsule ||
+             m_entityManager->GetComponent<Scene::ColliderComponent>(bodyShape).shapeType == Scene::ColliderShapeType::Sphere);
+        if (sample.valid && body && !body->builtInMovement && body->motionMode == Scene::CharacterMotionMode::Grounded && body->grounded &&
+            body->upDirection.y > 0.99999F &&
+            m_entityManager->HasComponent<Scene::TransformComponent>(target) && sample.marker != target && rotationallySymmetric) {
+            const auto actor = currentWorld(target), marker = currentWorld(sample.marker), rig = currentWorld(skeletonEntity);
+            const auto parentPose = currentWorld(parent);
+            const auto shape = currentWorld(bodyShape);
+            if (actor && marker && rig && parentPose && shape && uprightYaw(*shape)) {
+                const auto actorYaw = uprightYaw(*actor), targetYaw = uprightYaw(*marker), rigYaw = uprightYaw(*rig);
+                parentYaw = uprightYaw(*parentPose);
+                const auto uniform = [](const Math::Vector3 s) {
+                    return s.x > 0.0001F && std::abs(s.x-s.y) <= s.x*1.e-5F && std::abs(s.x-s.z) <= s.x*1.e-5F;
+                };
+                const float shapeOffset = std::hypot(shape->worldPosition.x-actor->worldPosition.x,
+                                                     shape->worldPosition.z-actor->worldPosition.z);
+                if (actorYaw && targetYaw && rigYaw && parentYaw && shapeOffset <= 0.001F &&
+                    uniform(rig->worldScale) &&
+                    uniform(parentPose->worldScale)) {
+                    const auto position = Scene::TransformWorldPoint(*marker,{sample.markerOffset.x,0,sample.markerOffset.y});
+                    request.actor = {actor->worldPosition.x,actor->worldPosition.z};
+                    request.target = {position.x,position.z};
+                    request.actorYaw = *actorYaw;
+                    request.targetYaw = *targetYaw + sample.markerYawOffset;
+                    request.skeletonYaw = *rigYaw;
+                    request.skeletonScale = rig->worldScale.x;
+                    request.valid = true;
+                }
+            }
+        }
+        auto output = instance->StepRootWarp(request);
+        if (!request.valid && (output.status == Scene::AnimationRootWarpStatus::Moving ||
+                               output.status == Scene::AnimationRootWarpStatus::Aligned)) return Scene::AnimationRootWarpStatus::Unavailable;
+        if (request.valid && output.status == Scene::AnimationRootWarpStatus::Moving && seconds > 0) {
+            const float vx = output.worldDelta.x / seconds, vz = output.worldDelta.y / seconds;
+            // Host-side bound on plugin data before it reaches the mover.
+            if (!std::isfinite(vx) || !std::isfinite(vz) || std::hypot(vx,vz) > 20.F) {
+                body->velocity.x = body->velocity.z = 0;
+                return Scene::AnimationRootWarpStatus::Blocked;
+            }
+            body->rootWarpMovePending = true;
+            body->rootWarpVelocityX = vx;
+            body->rootWarpVelocityZ = vz;
+            const float half = (output.yaw - *parentYaw) * 0.5F;
+            auto local = m_entityManager->GetComponent<Scene::TransformComponent>(target);
+            local.localRotation = {0,std::sin(half),0,std::cos(half)};
+            local.rotationEditMode = Scene::RotationEditMode::Quaternion;
+            m_sceneGraph->SetLocalTransform(*m_entityManager,target,local);
+        } else if (body && !body->builtInMovement && output.status != Scene::AnimationRootWarpStatus::Waiting) {
+            // Release the last commanded velocity on completion or abort.
+            body->velocity.x = body->velocity.z = 0;
+        }
+        node.rootWarpAligned = output.status == Scene::AnimationRootWarpStatus::Aligned;
+        return output.status;
+    };
     // The skeletons this pass poses, in the order they were posed. TwoBoneIK3D runs at the end of
     // this function and only touches these: its result is a rotation blended over the pose the
     // drivers wrote, so solving a skeleton the drivers did not write this pass would blend the same
@@ -1128,8 +1237,16 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
             }
             const std::vector<std::string> firedEvents = tree.firedEvents;
             const Math::Vector3 rootMotionDelta = tree.rootMotionDelta;
-            raiseAnimationEvents(entity, mixer.target, firedEvents);
-            if (posed && mixer.rootMotion == Scene::AnimationRootMotionMode::ApplyToTarget &&
+            const bool warping = tree.rootWarp.nodeIndex < tree.nodeStates.size();
+            bool applyOriginal = !warping;
+            bool allowEvents = !warping;
+            if (warping && posed && physicsStep && liveOwner != Scene::kInvalidEntity) {
+                const auto warpStatus = applyWarp(tree,entity,mixer.target,skeletonEntity,animDeltaSeconds);
+                applyOriginal = warpStatus == Scene::AnimationRootWarpStatus::Waiting;
+                allowEvents = warpStatus == Scene::AnimationRootWarpStatus::Aligned;
+            }
+            if (allowEvents) raiseAnimationEvents(entity, mixer.target, firedEvents);
+            if (applyOriginal && posed && mixer.rootMotion == Scene::AnimationRootMotionMode::ApplyToTarget &&
                 m_entityManager->IsAlive(entity) && m_entityManager->IsAlive(skeletonEntity)) {
                 applyRootMotion(entity, mixer.target, skeletonEntity, rootMotionDelta, animDeltaSeconds);
             }
@@ -1442,6 +1559,12 @@ void EngineCore::SyncCharacterControllers(const float fixedDeltaTimeSeconds) {
     // decides that instead of archetype storage order deciding it for them.
     for (const Scene::Entity entity :
          CollectFixedStepOrder<Scene::CharacterControllerComponent>(*m_entityManager, *m_sceneGraph)) {
+        auto& drive = m_entityManager->GetComponent<Scene::CharacterControllerComponent>(entity);
+        const bool warpStep = std::exchange(drive.rootWarpMovePending, false) && !drive.builtInMovement;
+        if (warpStep) {
+            drive.velocity.x = drive.rootWarpVelocityX;
+            drive.velocity.z = drive.rootWarpVelocityZ;
+        }
         const Physics::CharacterMotionInput motion =
             Scene::ResolveCharacterMotion(*m_entityManager, entity);
         // One call takes the body from intent to moved-and-written-back: built-in movement (or,
@@ -1454,7 +1577,9 @@ void EngineCore::SyncCharacterControllers(const float fixedDeltaTimeSeconds) {
             fixedDeltaTimeSeconds);
         // A script's jump is one press: the step that saw it took it.
         if (m_entityManager->HasComponent<Scene::CharacterControllerComponent>(entity)) {
-            m_entityManager->GetComponent<Scene::CharacterControllerComponent>(entity).scriptJump = false;
+            auto& moved = m_entityManager->GetComponent<Scene::CharacterControllerComponent>(entity);
+            moved.scriptJump = false;
+            if (warpStep) moved.velocity.x = moved.velocity.z = 0;
         }
         if (!report.stepped) {
             continue;

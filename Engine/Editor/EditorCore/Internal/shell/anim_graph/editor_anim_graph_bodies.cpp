@@ -93,7 +93,7 @@ struct ExternalLayout final {
                                                                               : Scene::AnimationExternalField::Kind::Text;
         layout.fields.push_back(std::move(raw));
     }
-    layout.rows += layout.fields.size() + (node.externalType == "motionrig.prop_grip" ? 1U : 0U);
+    layout.rows += layout.fields.size() + ((node.externalType == "motionrig.prop_grip" || node.externalType == "motionwarping.align") ? 1U : 0U);
     return layout;
 }
 
@@ -120,10 +120,12 @@ constexpr float kExternalLabelWidth = 120.0F;
 
 prism::Ref<prism::Widget> EditorAnimGraphPanel::BuildPropTarget(const Node& node) {
     const auto& em = m_editor.m_services->GetEntityManager();
-    const auto hasSurface = [](const Scene::IEntityManager& entities, const Scene::Entity candidate) {
+    const bool warp = node.externalType == "motionwarping.align";
+    const auto hasSurface = [warp](const Scene::IEntityManager& entities, const Scene::Entity candidate) {
         if (!entities.IsAlive(candidate)) {
             return false;
         }
+        if (warp) return entities.HasComponent<Scene::TransformComponent>(candidate);
         if (entities.HasComponent<Scene::MeshComponent>(candidate) &&
             Scene::HasAssignedMeshAsset(entities.GetComponent<Scene::MeshComponent>(candidate))) {
             return true;
@@ -149,10 +151,10 @@ prism::Ref<prism::Widget> EditorAnimGraphPanel::BuildPropTarget(const Node& node
     }
     if (selected == 0 && node.externalSceneTarget != Scene::kInvalidEntity) {
         selected = static_cast<int>(names.size());
-        names.push_back("(missing or unsupported prop)");
+        names.push_back(warp ? "(missing marker)" : "(missing or unsupported prop)");
     }
     auto picker = prism::make<prism::ComboBox>(names, selected);
-    picker->setTooltip("Select an Outliner object with a static mesh or enabled primitive collider. Use Mesh surface to override an authored collider.");
+    picker->setTooltip(warp ? "Select a fixed floor marker from the Outliner. Its transform is the arrival point and facing." : "Select an Outliner object with a static mesh or enabled primitive collider. Use Mesh surface to override an authored collider.");
     picker->onChange = [this, id = node.id, choices = std::move(choices), hasSurface](const int index) {
         if (index < 0 || static_cast<std::size_t>(index) >= choices.size()) {
             return;
@@ -734,8 +736,9 @@ prism::Ref<prism::Widget> EditorAnimGraphPanel::BuildBody(const Node& node) {
             line->setColor(status.empty() ? prism::ThemeColor(&prism::Theme::textDim) : prism::ThemeColor(&prism::Theme::error));
             line->setTooltip(status.empty() ? "The type of this node" : "What is wrong with the settings");
             body->add(line);
-            if (node.externalType == "motionrig.prop_grip") {
-                body->add(Row("Target Object", BuildPropTarget(node), kExternalLabelWidth));
+            if (node.externalType == "motionrig.prop_grip" || node.externalType == "motionwarping.align") {
+                body->add(Row(node.externalType == "motionwarping.align" ? "Arrival marker" : "Target Object",
+                              BuildPropTarget(node), kExternalLabelWidth));
             }
             for (const Scene::AnimationExternalField& field : layout.fields) {
                 const std::string label = field.label.empty() ? field.name : field.label;

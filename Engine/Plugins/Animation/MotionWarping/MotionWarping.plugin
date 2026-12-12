@@ -1,0 +1,15 @@
+{
+  "id": "ae.motionwarping",
+  "displayName": "Motion Warping",
+  "version": "0.1.0",
+  "description": "Align authored ground root motion to a scene marker without bypassing the character controller.",
+  "category": "Animation",
+  "author": "Westward Studio",
+  "libraries": {
+    "linux": "libMotionWarpingLibrary.so",
+    "windows": "MotionWarpingLibrary.dll",
+    "android": "libMotionWarpingLibrary.so"
+  },
+  "experimental": true,
+  "enabledByDefault": false
+}

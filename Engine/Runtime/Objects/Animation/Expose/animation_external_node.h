@@ -106,12 +106,36 @@ struct AnimationExternalField final {
     [[nodiscard]] bool operator==(const AnimationExternalField&) const = default;
 };
 
+// Host bridge for optional ground root-motion modifiers. No live scene pointers.
+struct AnimationRootWarpWindow final {
+    double startSeconds{}, endSeconds{};
+    Math::Vector2 markerOffset{};
+    float markerYawOffset{};
+};
+enum class AnimationRootWarpStatus : std::uint32_t { Waiting, Moving, Aligned, Blocked, OutOfRange, Unavailable };
+struct AnimationRootWarpFrame final {
+    double before{}, now{};
+    float deltaSeconds{};
+    Math::Vector2 rawBefore{}, rawNow{}, rawEnd{}, actor{}, target{};
+    float actorYaw{}, targetYaw{}, skeletonYaw{}, skeletonScale{};
+    Asset::AssetGuid clip{};
+    bool valid{};
+};
+struct AnimationRootWarpOutput final {
+    AnimationRootWarpStatus status = AnimationRootWarpStatus::Unavailable;
+    Math::Vector2 worldDelta{};
+    float yaw{};
+};
+
 /// One node's live state and decisions.
 class IAnimationExternalNodeInstance : public IAnimationExternalInstance {
 public:
     /// Called once per graph step. Returns the animation to switch to, or nothing to carry on with the current one.
     [[nodiscard]] virtual std::optional<AnimationExternalPlayback> Step(const AnimationExternalContext& context) = 0;
     [[nodiscard]] virtual bool IsPoseModifier() const noexcept { return false; }
+    [[nodiscard]] virtual bool IsRootWarp() const noexcept { return false; }
+    [[nodiscard]] virtual std::optional<AnimationRootWarpWindow> RootWarpWindow() { return std::nullopt; }
+    [[nodiscard]] virtual AnimationRootWarpOutput StepRootWarp(const AnimationRootWarpFrame&) { return {}; }
     virtual void ModifyPose(const AnimationExternalContext&, std::span<const SkeletonBone>,
                             std::span<Core::TransformPose>) {}
     /// Why the node is doing what it is, in a line, for tools. Empty when it has nothing to say.
@@ -131,6 +155,7 @@ public:
     /// A new instance for `node`, or null when it cannot be made (the node then shows no pose).
     [[nodiscard]] virtual std::unique_ptr<IAnimationExternalNodeInstance> Create(const AnimationGraphNode& node) const = 0;
     [[nodiscard]] virtual bool IsPoseModifier() const noexcept { return false; }
+    [[nodiscard]] virtual bool IsRootWarp() const noexcept { return false; }
     /// The settings an author can set on `node`, for the editor. They may depend on the node's own settings (the rows
     /// of an interaction depend on which set is chosen). Empty when the type does not describe them.
     [[nodiscard]] virtual std::vector<AnimationExternalField> Fields(const AnimationGraphNode& node) const {

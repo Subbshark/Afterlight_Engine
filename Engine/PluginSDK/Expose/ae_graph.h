@@ -129,6 +129,41 @@ typedef struct AeGraphPose {
 /* A saved node of this type still loads, edits and steps, but cannot be added from the new-node palette. */
 #define AE_GRAPH_NODE_HIDE_FROM_PALETTE 1u
 
+/* Optional single-input ground root-motion modifier. A host supplies a
+ * non-looping Clip's sampled skeleton-space ground path and observed actor
+ * transform before movement. All headings are radians about +Y.
+ * The host sends output through its character controller; never teleport.
+ * No state, pointers or scene handles may be retained from the input. */
+typedef struct AeGraphWarpWindow {
+    double startSeconds, endSeconds;
+    float markerOffsetXZ[2]; /* marker-local X/Z, in meters after marker scale */
+    float markerYawOffset;  /* radians */
+} AeGraphWarpWindow;
+typedef enum AeGraphWarpStatus {
+    AE_GRAPH_WARP_WAITING = 0,
+    AE_GRAPH_WARP_MOVING = 1,
+    AE_GRAPH_WARP_ALIGNED = 2,
+    AE_GRAPH_WARP_BLOCKED = 3,
+    AE_GRAPH_WARP_OUT_OF_RANGE = 4,
+    AE_GRAPH_WARP_UNAVAILABLE = 5
+} AeGraphWarpStatus;
+typedef struct AeGraphWarpStep {
+    double before, now;
+    float deltaSeconds;
+    float rawBeforeXZ[2], rawNowXZ[2], rawEndXZ[2];
+    float actorXZ[2], targetXZ[2];
+    float actorYaw, targetYaw, skeletonYaw, skeletonScale;
+    uint64_t clip;
+    /* valid false means a missing/changed target, unsupported controller,
+     * invalid trajectory or suspended evaluation. No correction may be made. */
+    uint32_t valid;
+} AeGraphWarpStep;
+typedef struct AeGraphWarpOutput {
+    uint32_t status; /* AeGraphWarpStatus */
+    float moveXZ[2]; /* world displacement for this physics step */
+    float yaw; /* desired world actor yaw, used only while MOVING */
+} AeGraphWarpOutput;
+
 typedef struct AeGraphNodeType {
     uint32_t structSize;
     /* What nodes call it ("vendor.name"). */
@@ -159,6 +194,10 @@ typedef struct AeGraphNodeType {
      * pose modifier, not a playback source. No pointer may be retained after the call. */
     AeResult (*modifyPose)(void* user, void* instance, const AeGraphStepContext* context,
                            float deltaSeconds, AeGraphPose* pose);
+    /* Optional pair, read only when both fields are covered by structSize.
+     * A root warp is a single-input modifier; it may not also modify bones. */
+    int32_t (*rootWarpWindow)(void* user, void* instance, AeGraphWarpWindow* out);
+    void (*stepRootWarp)(void* user, void* instance, const AeGraphWarpStep* step, AeGraphWarpOutput* out);
 } AeGraphNodeType;
 
 typedef struct AeGraphService {
