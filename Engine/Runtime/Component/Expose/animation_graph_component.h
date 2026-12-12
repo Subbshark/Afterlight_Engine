@@ -615,6 +615,11 @@ struct MantleHand final {
     Math::Quaternion rotation{};
     [[nodiscard]] bool operator==(const MantleHand&) const = default;
 };
+struct MantleRootKey final {
+    float phase{};
+    Math::Vector3 center{};
+    [[nodiscard]] bool operator==(const MantleRootKey&) const = default;
+};
 struct AnimationLowVault final {
     Entity actor = kInvalidEntity;
     Entity obstacle = kInvalidEntity;
@@ -625,6 +630,9 @@ struct AnimationLowVault final {
     // Optional authored grip, in clip-normalized time and static world-space wrist frames.
     float gripStart{}, gripEnd{}, gripBlend{};
     std::array<MantleHand,2> gripHands{};
+    std::vector<MantleRootKey> mantleRoute;
+    std::uint32_t mantleRootBone = kMaximumAnimationGraphNodes;
+    Math::Vector3 mantleRootRest{};
     bool pressed{};
     LowVaultPhase phase = LowVaultPhase::Idle;
     [[nodiscard]] bool operator==(const AnimationLowVault&) const = default;

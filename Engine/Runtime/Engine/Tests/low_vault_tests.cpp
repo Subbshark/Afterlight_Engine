@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "../Internal/low_vault.h"
 #include "../Internal/mantle_contact.h"
+#include "../Internal/mantle_root_route.h"
 #include <gtest/gtest.h>
 #include <limits>
 #include <utility>
@@ -283,6 +284,54 @@ TEST(MantleContactTest, UnreachableHandDoesNotPartiallyWritePoseAndReleaseRestor
     EXPECT_FALSE(MantleContact::Apply(arms,{},v,.25F));
     EXPECT_TRUE(MantleContact::Apply(arms,{},v,.6F));
     for (std::size_t i = 0; i < original.size(); ++i) EXPECT_EQ(arms.pose[i].rotation,original[i].rotation);
+}
+} // namespace
+} // namespace AE::Core
+
+namespace AE::Core {
+namespace {
+TEST(MantleRootRouteTest, FitsAuthoredTimingToLandingWithoutAddingApex) {
+    Scene::AnimationLowVault v;
+    v.start = {0,.81F,0};
+    v.landing = {0,2.06F,-.8F};
+    v.apexY = 5.F; // the authored route must not use the legacy apex
+    const std::vector<Scene::MantleRootKey> keys{{0,{}},{.2F,{}},{.4F,{0,.35F,-.05F}},
+        {.65F,{0,1.2F,-.2F}},{1.F,{0,1.2F,-.70F}}};
+    ASSERT_TRUE(MantleRootRoute::Fit(v,keys,{0,0,-1},1.5F));
+    EXPECT_EQ(LowVault::At(v,.2F),v.start);
+    EXPECT_NEAR(LowVault::At(v,.3F).y,.81F+.35F*(1.25F/1.2F)*.5F,1.e-4F);
+    EXPECT_EQ(LowVault::At(v,1.F),v.landing);
+    for (int i=0;i<=100;++i) EXPECT_LE(LowVault::At(v,i/100.F).y,v.landing.y);
+    EXPECT_TRUE(MantleRootRoute::NoEarlyLift(v,.2F));
+    EXPECT_FALSE(MantleRootRoute::NoEarlyLift(v,.3F));
+}
+
+TEST(MantleRootRouteTest, RefusesInPlaceJumpingAndPoorlyMatchedClips) {
+    Scene::AnimationLowVault v;
+    v.landing = {0,1.2F,-.8F};
+    EXPECT_FALSE(MantleRootRoute::Fit(v,{{0,{}},{1,{}}},{0,0,-1},1.5F));
+    EXPECT_FALSE(MantleRootRoute::Fit(v,{{0,{}},{.5F,{0,1.5F,-.2F}},{1,{0,1.2F,-.8F}}},{0,0,-1},1.5F));
+    EXPECT_FALSE(MantleRootRoute::Fit(v,{{0,{}},{1,{0,.4F,-.8F}}},{0,0,-1},1.5F));
+    EXPECT_FALSE(MantleRootRoute::Fit(v,{{0,{}},{.4F,{0,.2F,-.1F}},{.4F,{0,.3F,-.2F}},
+        {1,{0,1.2F,-.8F}}},{0,0,-1},1.5F));
+    EXPECT_TRUE(v.mantleRoute.empty());
+}
+
+TEST(MantleRootRouteTest, SweepsTheClipTrajectoryAndRefusesIfItMovesForwardTooSoon) {
+    VaultWorld ledge(.90F);
+    ledge.boxes[1].second.max.y=1.24F;
+    auto v = ledge.Plan({},true);
+    ASSERT_TRUE(v);
+    const auto travel = v->landing-v->start;
+    const Math::Vector3 up{0,travel.y,0};
+    const Math::Vector3 across{0,0,travel.z};
+    ASSERT_TRUE(MantleRootRoute::Fit(*v,{{0,{}},{.55F,up},{1,travel}},{0,0,-1},1.5F));
+    EXPECT_TRUE(LowVault::VerifyPath(ledge,*v,nullptr));
+    ASSERT_TRUE(MantleRootRoute::Fit(*v,{{0,{}},{.55F,across},{1,travel}},{0,0,-1},1.5F));
+    Scene::TraversalDebugTrace trace;
+    EXPECT_FALSE(LowVault::VerifyPath(ledge,*v,&trace));
+    EXPECT_TRUE(trace.blockedCenter);
+    EXPECT_EQ(trace.path.size(),1U);
 }
 } // namespace
 } // namespace AE::Core

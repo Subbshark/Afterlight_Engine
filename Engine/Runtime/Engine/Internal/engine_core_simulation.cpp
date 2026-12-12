@@ -204,6 +204,7 @@
 #include "character_world_query.h"
 #include "low_vault.h"
 #include "mantle_contact.h"
+#include "mantle_root_route.h"
 #include "predicted_character_component.h"
 #include "interaction_area.h"
 #include "kinematic_body.h"
@@ -1381,8 +1382,58 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
                                 if ((collider.shapeType == Scene::ColliderShapeType::Capsule ||
                                      collider.shapeType == Scene::ColliderShapeType::Sphere)
                                     && Math::RotateVector(pose->worldRotation,{0,1,0}).y > .99999F) {
+                                    const bool rootMantle = setting("mantle_root_motion",0.F) >= .5F;
                                     auto proposal = LowVault::Plan(world,world.GetHalfExtents(),forward,settings,bounds,
-                                                                   support,allowMantle,&rejection,trace);
+                                                                   support,allowMantle,&rejection,trace,rootMantle);
+                                    const auto bone = [&](std::string_view key,std::string_view fallback = {}) -> std::string_view {
+                                        for (const auto& p : parameters)
+                                            if (p.name == key && p.kind == Scene::AnimationExternalValueKind::Text) return p.text;
+                                        return fallback;
+                                    };
+                                    if (proposal && proposal->support == proposal->obstacle && rootMantle) {
+                                        const auto fitRoot = [&] {
+                                            const auto skel = currentWorld(skeletonEntity);
+                                            const auto name = bone("mantle_root_bone","Root");
+                                            std::uint32_t index{};
+                                            if (!skel || !MantleContact::Uniform(skel->worldScale) ||
+                                                !Scene::TryFindSkeletonBoneIndex(skeleton,name,index) ||
+                                                skeleton.bones[index].parentIndex >= 0) return false;
+                                            const auto track = std::find_if(mantle->bones.begin(),mantle->bones.end(),
+                                                [&](const auto& x) { return x.bone == name; });
+                                            if (track == mantle->bones.end() || track->samples.size() < 2 ||
+                                                track->samples.size() > MantleRootRoute::kMaximumKeys) return false;
+                                            const auto worldOffset = [&](Math::Vector3 local) {
+                                                return Math::RotateVector(skel->worldRotation,local*skel->worldScale.x);
+                                            };
+                                            std::vector<Scene::MantleRootKey> keys;
+                                            const double length = mantle->durationSeconds;
+                                            keys.reserve(track->samples.size()+2);
+                                            keys.push_back({0.F,worldOffset(Scene::SampleAnimationTrack(track->samples,0).position)});
+                                            for (const auto& sample : track->samples)
+                                                if (sample.timeSeconds > 0 && sample.timeSeconds < length)
+                                                    keys.push_back({static_cast<float>(sample.timeSeconds/length),
+                                                                    worldOffset(sample.pose.position)});
+                                            keys.push_back({1.F,worldOffset(Scene::SampleAnimationTrack(track->samples,length).position)});
+                                            if (!MantleRootRoute::Fit(*proposal,std::move(keys),forward,
+                                                                      setting("mantle_root_fit",1.5F))) return false;
+                                            proposal->mantleRootBone = index;
+                                            proposal->mantleRootRest = skeleton.bones[index].localPosition;
+                                            proposal->duration = static_cast<float>(length);
+                                            return true;
+                                        };
+                                        const bool fitted = fitRoot();
+                                        if (!fitted || !LowVault::VerifyPath(world,*proposal,trace)) {
+                                            const char* why = fitted ? "Authored mantle route is obstructed"
+                                                : "Mantle clip needs a top-level root with suitable rise and forward travel";
+                                            if (trace) {
+                                                trace->state = Scene::TraversalDebugState::Refused;
+                                                trace->reason = why;
+                                                if (!trace->blockedCenter) trace->blockedCenter = trace->obstacleCenter;
+                                            }
+                                            AE_INFO("Mantle root refused: {}",why);
+                                            proposal.reset();
+                                        }
+                                    }
                                     bool gripRefused = false;
                                     if (proposal && proposal->support == proposal->obstacle && setting("grip_enabled",0.F) >= .5F) {
                                         // Use the same clip sampler as the actual graph (including retargeting), without
@@ -1403,6 +1454,7 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
                                             trial.gripStart = window->start;
                                             trial.gripEnd = window->end;
                                             trial.gripBlend = window->blend;
+                                            if (!MantleRootRoute::NoEarlyLift(trial,window->start)) return false;
                                             Scene::AnimationGraphComponent sampleGraph;
                                             sampleGraph.nodes[1] = *vaultNodes->mantle;
                                             sampleGraph.nodes[1].id = 2U;
@@ -1410,16 +1462,17 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
                                             const auto sampleAt = [&](float t) {
                                                 sampleGraph.nodeStates.clear();
                                                 sampled.pose = skeleton.pose;
-                                                return Scene::StepSkeletalAnimationGraph(sampleGraph,clipFor,
-                                                    static_cast<float>(mantle->durationSeconds)*t,sampled,mixer);
+                                                auto sampleMixer = mixer;
+                                                if (!trial.mantleRoute.empty()) sampleMixer.rootMotion = Scene::AnimationRootMotionMode::Off;
+                                                if (!Scene::StepSkeletalAnimationGraph(sampleGraph,clipFor,
+                                                    static_cast<float>(mantle->durationSeconds)*t,sampled,sampleMixer)) return false;
+                                                if (!trial.mantleRoute.empty()) sampled.pose[trial.mantleRootBone].position = trial.mantleRootRest;
+                                                return true;
                                             };
                                             if (!sampleAt(window->start)) return false;
                                             const Scene::ObjectWorldFrame startFrame{skel->worldPosition,skel->worldRotation,skel->worldScale};
-                                            const auto bone = [&](std::string_view key) -> std::string_view {
-                                                for (const auto& p : parameters)
-                                                    if (p.name == key && p.kind == Scene::AnimationExternalValueKind::Text) return p.text;
-                                                return {};
-                                            };
+                                            auto plantFrame = startFrame;
+                                            plantFrame.position += LowVault::At(trial,window->start)-trial.start;
                                             const auto left = MantleContact::ResolveHand(sampled,bone("grip_left"));
                                             const auto right = MantleContact::ResolveHand(sampled,bone("grip_right"));
                                             if (!left || !right) return false;
@@ -1431,7 +1484,7 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
                                             const Math::Vector3 side{-forward.z,0,forward.x};
                                             for (auto& hand : trial.gripHands) {
                                                 Scene::ObjectWorldFrame authored;
-                                                if (!Scene::TryResolveSkeletonBoneWorldFrame(sampled,hand.wrist,startFrame,authored))
+                                                if (!Scene::TryResolveSkeletonBoneWorldFrame(sampled,hand.wrist,plantFrame,authored))
                                                     return false;
                                                 auto from = trial.start + side*Math::Dot(authored.position-trial.start,side);
                                                 constexpr float edgeProbe = .04F;
@@ -1487,6 +1540,12 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
                                         const bool climbing = v.support == v.obstacle;
                                         v.clip = climbing ? vaultNodes->mantle->clip : vaultNodes->clip->clip;
                                         v.pressed = true;
+                                        if (!v.mantleRoute.empty()) {
+                                            const auto highest = std::max_element(v.mantleRoute.begin(),v.mantleRoute.end(),
+                                                [](const auto& a,const auto& b){ return a.center.y < b.center.y; });
+                                            AE_INFO("Mantle root: authored route ({} segments, peak {:.3f}, landing {:.3f})",
+                                                    v.mantleRoute.size()-1,highest->center.y,v.landing.y);
+                                        }
                                         AE_INFO("Traversal acquired {} (landing {:.3f}, {:.3f}, {:.3f})",
                                                 climbing ? "mantle" : "vault",v.landing.x,v.landing.y,v.landing.z);
                                     }
@@ -1512,8 +1571,14 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
                 const float nextPose = eligible && v.phase != V::Idle && v.phase != V::Blocked && v.duration > 0
                     ? static_cast<float>(usingMantle ? mantle->durationSeconds : clip->durationSeconds)
                       *std::min(1.F,v.time/v.duration) : 0.F;
+                auto traversalMixer = mixer;
+                if (usingMantle && !v.mantleRoute.empty()) traversalMixer.rootMotion = Scene::AnimationRootMotionMode::Off;
                 const bool posed = Scene::StepSkeletalAnimationGraph(tree,clipFor,
-                    std::max(0.F,nextPose-v.poseTime),skeleton,mixer,liveOwner,resolvePrimitive);
+                    std::max(0.F,nextPose-v.poseTime),skeleton,traversalMixer,liveOwner,resolvePrimitive);
+                if (posed && usingMantle && !v.mantleRoute.empty() && v.mantleRootBone < skeleton.pose.size()) {
+                    // The checked capsule route already consumed this channel.
+                    skeleton.pose[v.mantleRootBone].position = v.mantleRootRest;
+                }
                 v.poseTime = nextPose;
                 if (posed && usingMantle && v.gripStart > 0 && v.duration > 0 && v.phase == V::Flying) {
                     const auto frame = currentWorld(skeletonEntity);

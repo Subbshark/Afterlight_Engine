@@ -30,6 +30,15 @@ struct Settings {
 // Complete horizontal movement before descending into the landing patch. Both functions have
 // zero velocity at the joins; the conservative sweep verifies the curved route before launch.
 [[nodiscard]] inline Math::Vector3 At(const Scene::AnimationLowVault& v, float t) noexcept {
+    if (!v.mantleRoute.empty()) {
+        const auto b = std::lower_bound(v.mantleRoute.begin(),v.mantleRoute.end(),t,
+            [](const Scene::MantleRootKey& key,float phase) { return key.phase < phase; });
+        if (b == v.mantleRoute.begin()) return b->center;
+        if (b == v.mantleRoute.end()) return v.mantleRoute.back().center;
+        if (b->phase == t) return b->center;
+        const auto& a = *(b-1);
+        return a.center + (b->center-a.center)*((t-a.phase)/(b->phase-a.phase));
+    }
     // With an authored grip, the capsule stays grounded until both hands have planted.
     if (v.gripStart > 0) t = std::clamp((t-v.gripStart)/(1.F-v.gripStart),0.F,1.F);
     auto p = v.start + (v.landing - v.start) * Ease((t-.30F)/.48F);
@@ -82,13 +91,35 @@ enum class Rejection { Invalid, NoObstacle, UnsupportedObstacle, OutsideReach, N
     return true;
 }
 
+// Use every authored root segment, or the legacy parametric path, for the same
+// conservative capsule checks. The live mover repeats clearance every step.
+[[nodiscard]] inline bool VerifyPath(const Scene::ICharacterWorldQuery& world,
+                                    const Scene::AnimationLowVault& v,Scene::TraversalDebugTrace* debug) {
+    constexpr int legacySegments = 32;
+    const auto segments = v.mantleRoute.empty() ? legacySegments : static_cast<int>(v.mantleRoute.size())-1;
+    if (debug) {
+        debug->path.clear();
+        debug->path.reserve(segments+1);
+        debug->path.push_back(v.start);
+    }
+    for (int i=1; i<=segments; ++i) {
+        const auto a = v.mantleRoute.empty() ? At(v,static_cast<float>(i-1)/segments) : v.mantleRoute[i-1].center;
+        const auto b = v.mantleRoute.empty() ? At(v,static_cast<float>(i)/segments) : v.mantleRoute[i].center;
+        if (!Clear(world,a,b,debug ? &debug->blockedCenter : nullptr)) return false;
+        if (debug) debug->path.push_back(b);
+    }
+    if (debug) debug->state = Scene::TraversalDebugState::Flying;
+    return true;
+}
+
 // The physics backend supplies bounds for a static candidate and a footprint check. The same
 // full-size envelope is then swept during preflight and at every live character step.
 template<class Bounds, class SoundFootprint>
 [[nodiscard]] std::optional<Scene::AnimationLowVault> Plan(
     const Scene::ICharacterWorldQuery& world, Math::Vector3 half, Math::Vector3 forward,
     const Settings& settings, Bounds&& bounds, SoundFootprint&& soundFootprint,
-    bool allowMantle = false, Rejection* rejection = nullptr, Scene::TraversalDebugTrace* debug = nullptr) {
+    bool allowMantle = false, Rejection* rejection = nullptr, Scene::TraversalDebugTrace* debug = nullptr,
+    bool authoredMantle = false) {
     const auto fail = [&](Rejection why) -> std::optional<Scene::AnimationLowVault> {
         if (rejection) *rejection = why;
         if (debug) { debug->state = Scene::TraversalDebugState::Refused; debug->reason = Reason(why); }
@@ -154,15 +185,7 @@ template<class Bounds, class SoundFootprint>
     v.obstacle = first->entity;
     v.support = down->entity;
     v.phase = Scene::LowVaultPhase::Flying;
-    constexpr int samples = 32;
-    if (debug) { debug->path.reserve(samples+1); debug->path.push_back(v.start); }
-    for (int i=1; i<=samples; ++i) {
-        const auto a = At(v,static_cast<float>(i-1)/samples);
-        const auto b = At(v,static_cast<float>(i)/samples);
-        if (!Clear(world,a,b,debug ? &debug->blockedCenter : nullptr)) return fail(Rejection::BlockedPath);
-        if (debug) debug->path.push_back(b);
-    }
-    if (debug) debug->state = Scene::TraversalDebugState::Flying;
+    if (!(mantle && authoredMantle) && !VerifyPath(world,v,debug)) return fail(Rejection::BlockedPath);
     return v;
 }
 } // namespace AE::Core::LowVault

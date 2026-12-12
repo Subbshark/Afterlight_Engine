@@ -127,3 +127,26 @@ are unchanged when this option is off. This version supports static, near-square
 ledges with a flat collider top and uniform arm scale. It does not move finger
 joints, infer a grip from posed geometry, track moving ledges or switch to another
 mantle clip automatically.
+
+### Use an authored root-motion mantle
+
+Enable **Mantle root motion** on Adaptive Traversal and select the clip's top-level
+**Mantle root bone**. The non-looping clip must key real forward travel and vertical
+rise on that bone. Put anticipation and crouching on the body bones, not a downward
+or jumping arc on the movement root. The clip runs at its authored duration in this
+mode; **Mantle duration** still applies to the legacy in-place mantle.
+
+Traversal probes for the stationary ledge and landing first. It fits the authored
+forward and vertical travel to the measured landing, within **Max root fit scale**,
+and checks the capsule along every segment. There is no added height arc: the route
+won't rise above the landing envelope. The controller applies the checked root
+translation once, removes that channel from the visible skeleton, and tests the
+capsule again during movement. A mismatched or blocked clip is refused; the legacy
+arc is not a fallback while this option is enabled.
+
+When **Adapt mantle grip** is also enabled, place **Grip Start** before the first
+upward root key. Hands keep their fixed contacts while in reach for the authored
+window. **Grip End** hands control back to the clip; it does not trigger an extra lift.
+Author the pull and the step onto the top in the clip. Foot planting and separate
+mesh collision are not implied by capsule clearance. Existing vaults and in-place
+mantles are unchanged with **Mantle root motion** off.
