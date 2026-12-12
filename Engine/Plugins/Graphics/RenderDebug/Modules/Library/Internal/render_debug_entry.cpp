@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
+#include <memory>
 #include <string>
 #include <utility>
 
@@ -16,14 +18,20 @@ const char* const kCapabilities[] = {
     AE_CAPABILITY_EDITOR_RENDER_DIAGNOSTICS,
 };
 
+constexpr std::uint64_t kRefreshIntervalNs = 250'000'000U;
 ae::Window g_window;
 
-struct Labels final {
-    ae::Widget status = ae::Label("Level Viewport");
-    ae::Widget backend = ae::Label("");
-    ae::Widget profile = ae::Label("");
-    ae::Widget size = ae::Label("");
-    ae::Widget reason = ae::Label("");
+struct Readout final {
+    std::string status;
+    std::string statusColor;
+    std::string hint;
+    std::string backend;
+    std::string backendRequest;
+    std::string profile;
+    std::string profileRequest;
+    std::string target;
+    std::string detail;
+    bool operator==(const Readout&) const = default;
 };
 
 template <std::size_t N>
@@ -32,40 +40,115 @@ std::string DisplayText(const char (&text)[N]) {
     return end == text ? "Unknown" : std::string(text, end);
 }
 
-void Refresh(Labels& labels) {
-    const auto* host = ae::Plugin::Host();
+const AeRenderDiagnosticsService* FindDiagnostics(const AeHost* host) {
+    if (host == nullptr || host->getService == nullptr) {
+        return nullptr;
+    }
     const auto* service = static_cast<const AeRenderDiagnosticsService*>(
         host->getService(host, AE_SERVICE_RENDER_DIAGNOSTICS));
+    return service != nullptr && service->header.version >= 1U &&
+                   service->header.structSize >= sizeof(AeRenderDiagnosticsService) &&
+                   service->readLevelViewport != nullptr
+               ? service : nullptr;
+}
+
+Readout ReadViewport(const AeRenderDiagnosticsService* service) {
+    if (service == nullptr) {
+        return {"Service unavailable", "error", "Update the editor and plugin together.",
+                "Unavailable", "", "Unavailable", "", "Unavailable", "This editor does not expose render diagnostics."};
+    }
+
     AeLevelRenderSnapshot snapshot{};
     snapshot.structSize = sizeof(snapshot);
-    if (service == nullptr || service->header.version < 1U ||
-        service->header.structSize < sizeof(AeRenderDiagnosticsService) || service->readLevelViewport == nullptr) {
-        labels.status.Text("Renderer diagnostics unavailable in this editor build.");
-    } else if (const AeResult result = service->readLevelViewport(host, &snapshot); result == AE_OK) {
-        labels.status.Text(snapshot.hasFrame != 0U ? "Level Viewport: Frame received" : "Level Viewport: No frame yet");
-        labels.backend.Text("Backend: " + DisplayText(snapshot.requestedBackend) + " requested / " +
-                            DisplayText(snapshot.activeBackend) + " active");
-        labels.profile.Text("Profile: " + DisplayText(snapshot.requestedProfile) + " requested / " +
-                            DisplayText(snapshot.effectiveProfile) + " effective");
-        labels.size.Text(snapshot.hasFrame != 0U
-                             ? "Viewport target: " + std::to_string(snapshot.width) + " x " +
-                                   std::to_string(snapshot.height) + " px"
-                             : "Viewport target: unavailable");
-        labels.reason.Text(snapshot.profileFallbackReason[0] != '\0'
-                               ? "Profile fallback: " + DisplayText(snapshot.profileFallbackReason)
-                               : "");
-        return;
-    } else {
-        labels.status.Text(result == AE_ERR_NOT_FOUND ? "Level Viewport: No frame yet" : "Renderer diagnostics unavailable.");
+    const AeResult result = service->readLevelViewport(ae::Plugin::Host(), &snapshot);
+    if (result == AE_ERR_NOT_FOUND) {
+        return {"No viewport", "dim", "Open a level to start sampling.",
+                "Unavailable", "", "Unavailable", "", "Unavailable", "The Level Viewport is not attached."};
     }
-    labels.backend.Text("");
-    labels.profile.Text("");
-    labels.size.Text("");
-    labels.reason.Text("");
+    if (result != AE_OK) {
+        return {"Read unavailable", "error", "No renderer data was returned.",
+                "Unavailable", "", "Unavailable", "", "Unavailable", "Try refreshing after the editor finishes loading."};
+    }
+
+    const bool hasFrame = snapshot.hasFrame != 0U;
+    return {
+        hasFrame ? "Frame received" : "Waiting for a frame",
+        hasFrame ? "accent" : "dim",
+        hasFrame ? "Level Viewport is producing frames." : "Bring the Level Viewport into view.",
+        DisplayText(snapshot.activeBackend),
+        "Requested: " + DisplayText(snapshot.requestedBackend),
+        DisplayText(snapshot.effectiveProfile),
+        "Requested: " + DisplayText(snapshot.requestedProfile),
+        hasFrame ? std::to_string(snapshot.width) + " × " + std::to_string(snapshot.height) + " px" : "Unavailable",
+        snapshot.profileFallbackReason[0] != '\0'
+            ? "Profile fallback: " + DisplayText(snapshot.profileFallbackReason)
+            : "Target size is for the composited viewport, not the internal 3D resolution.",
+    };
 }
+
+ae::Widget Caption(const std::string& text) {
+    ae::Widget label = ae::Label(text);
+    label.Font("small").Color("dim");
+    return label;
+}
+
+struct Metric final {
+    ae::Widget value = ae::Label("Unavailable");
+    ae::Widget caption = Caption("");
+
+    ae::Widget MakeCard(const std::string& title) {
+        ae::Widget card = ae::Panel();
+        card.Padding(13.0);
+        ae::Widget body = ae::VBox(5.0);
+        value.Font("semibold");
+        body.Add(Caption(title)).Add(value).Add(caption);
+        card.Add(body);
+        return card;
+    }
+};
+
+struct PanelState final {
+    const AeRenderDiagnosticsService* service = FindDiagnostics(ae::Plugin::Host());
+    bool live = true;
+    std::uint64_t lastSample = 0U;
+    Readout shown;
+    Metric backend;
+    Metric profile;
+    Metric target;
+    ae::Widget status = ae::Label("");
+    ae::Widget hint = Caption("");
+    ae::Widget detail = Caption("");
+    ae::Widget mode = Caption("LIVE");
+
+    void Sample(const bool force) {
+        const AeHost* host = ae::Plugin::Host();
+        const std::uint64_t now = host->monotonicTimeNs != nullptr ? host->monotonicTimeNs(host) : 0U;
+        if (!force && (!live || now == 0U || (now >= lastSample && now - lastSample < kRefreshIntervalNs))) {
+            return;
+        }
+        lastSample = now;
+        Readout next = ReadViewport(service);
+        if (next == shown) {
+            return;
+        }
+        status.Text(next.status).Color(next.statusColor);
+        hint.Text(next.hint);
+        backend.value.Text(next.backend);
+        backend.caption.Text(next.backendRequest);
+        profile.value.Text(next.profile);
+        profile.caption.Text(next.profileRequest);
+        target.value.Text(next.target);
+        target.caption.Text("Composited pixels");
+        detail.Text(next.detail);
+        shown = std::move(next);
+    }
+};
+
+std::shared_ptr<PanelState> g_panel;
 
 void ClosePanel() {
     std::exchange(g_window, ae::Window{}).Close();
+    g_panel.reset();
 }
 
 void OpenPanel() {
@@ -73,25 +156,80 @@ void OpenPanel() {
         g_window.Focus();
         return;
     }
-    Labels labels;
-    ae::Widget content = ae::VBox(8.0);
-    content.Add(labels.status).Add(labels.backend).Add(labels.profile).Add(labels.size).Add(labels.reason);
-    Refresh(labels);
-    ae::Widget refresh = ae::Button("Refresh");
-    refresh.OnClick([labels]() mutable { Refresh(labels); });
-    content.Add(refresh);
 
+    auto state = std::make_shared<PanelState>();
+    ae::Widget content = ae::VBox(14.0);
+    content.Padding(18.0);
+
+    ae::Widget header = ae::HBox(12.0);
+    ae::Widget title = ae::VBox(3.0);
+    ae::Widget heading = ae::Label("Level Viewport");
+    heading.Font("title");
+    title.Add(heading).Add(Caption("Renderer diagnostics  /  Read-only"));
+    state->mode.Font("semibold").Color("accent");
+    header.Add(title, ae::Slot{}.Stretch(1.0F));
+    header.Add(state->mode, ae::Slot::Aligned(AE_ALIGN_END, AE_ALIGN_CENTER));
+    content.Add(header);
+
+    ae::Widget statusCard = ae::Panel();
+    ae::Widget stateText = ae::VBox(4.0);
+    statusCard.Padding(12.0);
+    state->status.Font("semibold");
+    stateText.Add(state->status).Add(state->hint);
+    statusCard.Add(stateText);
+    content.Add(statusCard);
+
+    ae::Widget metrics = ae::HBox(8.0);
+    metrics.Add(state->backend.MakeCard("ACTIVE BACKEND"), ae::Slot{}.Stretch(1.0F));
+    metrics.Add(state->profile.MakeCard("EFFECTIVE PROFILE"), ae::Slot{}.Stretch(1.0F));
+    metrics.Add(state->target.MakeCard("VIEWPORT TARGET"), ae::Slot{}.Stretch(1.0F));
+    content.Add(metrics).Add(state->detail);
+
+    ae::Widget actions = ae::HBox(10.0);
+    ae::Widget live = ae::CheckBox("Auto-refresh", true);
+    live.Tooltip("Sample the viewport four times per second while the panel is open.");
+    ae::Widget refresh = ae::Button("Refresh now");
+    refresh.FixedWidth(112.0).Tooltip("Sample once, even when auto-refresh is paused.");
+    // Weak references avoid cycles between the window state and widgets with callbacks.
+    const std::weak_ptr<PanelState> weak = state;
+    live.OnChanged([weak](const ae::Event& event) {
+        if (const auto panel = weak.lock()) {
+            panel->live = event.value != 0.0F;
+            panel->mode.Text(panel->live ? "LIVE" : "PAUSED").Color(panel->live ? "accent" : "dim");
+            if (panel->live) {
+                panel->Sample(true);
+            }
+        }
+    });
+    refresh.OnClick([weak] {
+        if (const auto panel = weak.lock()) {
+            panel->Sample(true);
+        }
+    });
+    actions.Add(live, ae::Slot{}.Stretch(1.0F)).Add(refresh, ae::Slot::Aligned(AE_ALIGN_END, AE_ALIGN_CENTER));
+    content.Add(ae::Separator()).Add(actions);
+
+    ae::Widget scroll = ae::Scroll();
+    scroll.Add(content);
     ae::WindowSpec spec;
     spec.title = "Render Debug Panel";
-    spec.width = 580;
-    spec.height = 300;
-    spec.body = content;
+    spec.width = 680;
+    spec.height = 368;
+    spec.body = scroll;
+    spec.onFrame = [weak] {
+        if (const auto panel = weak.lock()) {
+            panel->Sample(false);
+        }
+    };
     spec.onCloseRequested = ClosePanel;
+    state->Sample(true);
     g_window = ae::Window::Open(std::move(spec));
+    if (g_window) {
+        g_panel = std::move(state);
+    }
 }
 
 int Initialize() {
-    // A game process has no editor service. The plugin does nothing there.
     if (ae::Plugin::Windows() == nullptr || ae::Plugin::Ui() == nullptr) {
         return 0;
     }
@@ -100,4 +238,4 @@ int Initialize() {
 
 } // namespace
 
-AE_DEFINE_PLUGIN("ae.renderdebug", "Render Debug Panel", 0U, 1U, 0U, kCapabilities, Initialize, ClosePanel)
+AE_DEFINE_PLUGIN("ae.renderdebug", "Render Debug Panel", 0U, 2U, 0U, kCapabilities, Initialize, ClosePanel)
