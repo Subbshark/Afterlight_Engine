@@ -11,3 +11,7 @@ A read-only panel for the PRISM Level Viewport. It does not change renderer sett
 5. Close and reopen the panel, then disable the plugin and restart if prompted. The menu and panel should no longer be present.
 
 If the engine doesn't offer the SDK service, the panel says diagnostics are unavailable. A profile fallback reason is shown only when the renderer provides one; the backend selection is reported separately.
+
+## Regression smoke test
+
+Run `python3 Engine/Plugins/Graphics/RenderDebug/Tests/run_smoke.py` with a C++23 compiler (GCC by default; set `CXX` to override). Ubuntu CI runs this before the full build. It exercises the real plugin entry point with a fake renderer/SDK host: rate limiting, stale readouts, pause/manual refresh, and callbacks after window close/reopen. It does not replace a graphical editor check.

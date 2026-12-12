@@ -221,7 +221,11 @@ void OpenPanel() {
             panel->Sample(false);
         }
     };
-    spec.onCloseRequested = ClosePanel;
+    spec.onCloseRequested = [weak] {
+        if (const auto panel = weak.lock(); panel && panel == g_panel) {
+            ClosePanel();
+        }
+    };
     state->Sample(true);
     g_window = ae::Window::Open(std::move(spec));
     if (g_window) {
