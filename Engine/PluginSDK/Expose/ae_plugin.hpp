@@ -1147,6 +1147,21 @@ struct ProjectFile final {
     return payload;
 }
 
+/// Scoped, caller-buffered read on new hosts; does not fall back to unscoped legacy I/O.
+[[nodiscard]] inline AeResult ReadProjectAssetRange(const std::string& absolutePath, const std::uint32_t kind,
+                                                     const std::uint64_t offset, std::uint8_t* data,
+                                                     const std::uint32_t capacity, AeProjectAssetRead& out) {
+    out = {sizeof(AeProjectAssetRead), 0U, 0U};
+    const auto* project = Plugin::Project();
+    constexpr auto end = offsetof(AeProjectService, readProjectAssetRange) +
+                         sizeof(AeProjectService::readProjectAssetRange);
+    if (project == nullptr || project->header.version < 3U || project->header.structSize < end ||
+        project->readProjectAssetRange == nullptr) {
+        return AE_ERR_UNSUPPORTED;
+    }
+    return project->readProjectAssetRange(Plugin::Host(), absolutePath.c_str(), kind, offset, data, capacity, &out);
+}
+
 /// Indexes an already-written native asset and assigns it a project GUID. Not available on v1 service hosts.
 [[nodiscard]] inline bool RegisterWrittenProjectAsset(const std::string& absolutePath, const std::uint32_t kind) {
     const AeAssetsService* const assets = Plugin::Assets();

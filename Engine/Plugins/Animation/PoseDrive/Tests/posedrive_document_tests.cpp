@@ -310,6 +310,33 @@ TEST_F(PoseDatabaseDocumentTest, ConcurrentDatabaseAndSearchEditorsDoNotOverwrit
     EXPECT_EQ(reopened.Schema(), Api::MakeStarterSchema());
 }
 
+TEST_F(PoseDatabaseDocumentTest, ClipStatusComesFromTheHostEvenWithoutALocalFile) {
+    auto io = Resolver();
+    io.resolve = [&](const AssetId guid) {
+        return PathToUtf8(root / (std::to_string(guid) + ".acast"));
+    };
+    io.inspectClip = [](const std::string& path, ClipFileSummary& out) {
+        const auto name = PathFromUtf8(path).filename();
+        if (name == "100.acast") {
+            out.hasBones = true;
+            out.durationSeconds = 2.0;
+            return ClipFileState::Ready;
+        }
+        return name == "101.acast" ? ClipFileState::Missing : ClipFileState::Unreadable;
+    };
+    PoseDatabaseDocument document(std::move(io));
+    ASSERT_TRUE(document.Open(assetPath).IsOk());
+    ASSERT_TRUE(document.SetAnimationLibrary(kLibrary, libraryPath).IsOk());
+    ASSERT_EQ(document.Clips().size(), 3U);
+    EXPECT_FALSE(document.Clips()[0].missing);
+    EXPECT_TRUE(document.Clips()[0].metadataValid);
+    EXPECT_TRUE(document.Clips()[0].hasBones);
+    EXPECT_TRUE(document.Clips()[1].missing);
+    EXPECT_FALSE(document.Clips()[1].metadataValid);
+    EXPECT_FALSE(document.Clips()[2].missing);
+    EXPECT_FALSE(document.Clips()[2].metadataValid);
+}
+
 TEST_F(PoseDatabaseDocumentTest, EmbeddedTakeIsPresentOnlyWhenTheHostFindsIt) {
     const auto model = root / "Hero.asset";
     const std::vector meshPayload{std::byte{0}};

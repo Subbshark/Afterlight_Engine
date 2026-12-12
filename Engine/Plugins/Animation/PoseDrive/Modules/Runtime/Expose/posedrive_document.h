@@ -41,9 +41,10 @@ inline constexpr std::uint32_t kPoseDatabaseKind = 20U;
 /// An asset's id: the 64-bit guid the engine's asset registry knows it by (0 is none).
 using AssetId = std::uint64_t;
 
-/// Lightweight clip metadata supplied by the host asset system.
+/// File-state and metadata supplied by the host asset system.
+enum class ClipFileState { Missing, Unreadable, Ready };
+
 struct ClipFileSummary final {
-    bool valid = false;
     bool conformed = false;
     bool hasRest = false;
     bool hasBones = false;
@@ -69,7 +70,7 @@ struct DocumentIo final {
     /// A clip file as PoseDrive's runtime sees a clip (null when it cannot be read).
     std::function<std::shared_ptr<const PoseClip>(const std::string& path)> loadClip;
     /// Host-side metadata inspection; Runtime does not depend on engine asset internals.
-    std::function<bool(const std::string& path, ClipFileSummary& out)> inspectClip;
+    std::function<ClipFileState(const std::string& path, ClipFileSummary& out)> inspectClip;
     /// Publishes a complete asset without replacing an existing destination and registers it with the project.
     std::function<ExclusiveAssetCreateResult(const std::string& path, std::uint32_t kind, const std::string& payload)>
         createExclusive;

@@ -25,10 +25,18 @@ int main() {
     assert(plugin->capabilityCount == 1);
     assert(std::string_view(plugin->capabilityIds[0]) == AE_CAPABILITY_EDITOR_OUTLINER_SEARCH);
     AeHost host{};
+    assert(plugin->initialize(nullptr) == AE_ERR_UNSUPPORTED);
+    assert(plugin->initialize(&host) == AE_ERR_UNSUPPORTED);
+    host.structSize = sizeof(host);
+    host.abiVersion = AE_PLUGIN_ABI_VERSION;
+    assert(plugin->initialize(&host) == AE_ERR_UNSUPPORTED);
     host.getService = [](const AeHost*, const char* id) -> const void* {
         assert(std::string_view(id) == AE_SERVICE_OUTLINER_SEARCH);
         return &service;
     };
+    host.abiVersion = AE_PLUGIN_ABI_VERSION + 1;
+    assert(plugin->initialize(&host) == AE_ERR_UNSUPPORTED);
+    host.abiVersion = AE_PLUGIN_ABI_VERSION;
     service.header.structSize = sizeof(AeServiceHeader);
     assert(plugin->initialize(&host) == AE_ERR_UNSUPPORTED && !match);
     service.header.structSize = sizeof(service);
