@@ -127,6 +127,8 @@ jobs:
             libglfw3-dev \
             libglew-dev \
             libgl1-mesa-dev \
+            libegl-mesa0 \
+            libgles2 \
             libglu1-mesa-dev \
             zlib1g-dev \
             libjpeg-dev \
@@ -267,6 +269,16 @@ jobs:
             echo "::error::The native bind-group contract was not exercised."
             exit 1
           fi
+
+      - name: Verify GLES 3.0 material graph draws on a mesh
+        env:
+          EGL_PLATFORM: surfaceless
+          LIBGL_ALWAYS_SOFTWARE: '1'
+          MESA_GLES_VERSION_OVERRIDE: '3.0'
+        run: |
+          set -o pipefail
+          python3 Engine/Tools/test_viewport_depth_gles.py -v ViewportDepthGlesTest.test_unshaded_material_graph_reaches_mesh_on_gles30 2>&1 | tee /tmp/material-graph-gles.log
+          grep -Eq '^test_unshaded_material_graph_reaches_mesh_on_gles30 .* \.\.\. ok$' /tmp/material-graph-gles.log
 
       - name: Upload test log
         if: failure() && env.AE_DIAGNOSTIC_ARTIFACTS == 'true'
