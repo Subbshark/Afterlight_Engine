@@ -50,6 +50,10 @@ struct AnimationSceneGripTarget final {
 
 /// Captured before graph evaluation from the controller's actual static floor.
 /// Tokens identify a binding only within this live graph. No world references.
+struct AnimationTerrainHit final {
+    Entity surface;
+    Math::Vector3 position, normal;
+};
 struct AnimationGroundFrame final {
     Entity skeleton{}, support{};
     Math::Vector3 position{};
@@ -57,6 +61,8 @@ struct AnimationGroundFrame final {
     float scale = 1.F, groundY = 0.F;
     Math::Vector2 minXZ{}, maxXZ{};
     float stepSeconds = 0.F;
+    bool levelBox = true;
+    std::function<std::optional<AnimationTerrainHit>(Math::Vector3, float)> terrainDown{};
 };
 
 struct AnimationFootWeights final {

@@ -1590,6 +1590,7 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
             if (tree.traversalDebug.state != Scene::TraversalDebugState::None) tree.traversalDebug = {};
             // Only the gameplay thread resolves a foot modifier's scene. Use the
             // actual support recorded by MoveAndSlide, never a global physics binding.
+            std::unique_ptr<Physics::IRaycastQuerySession> terrainQuery;
             const auto groundFrame = [&]() -> std::optional<Scene::AnimationGroundFrame> {
                 using namespace Scene;
                 if (!physicsStep || liveOwner == kInvalidEntity || !(animDeltaSeconds > 0.F) ||
@@ -1616,24 +1617,53 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
                 const auto& body = world.GetComponent<CharacterControllerComponent>(actor);
                 const auto support = body.platform;
                 if (!body.grounded || body.motionMode != CharacterMotionMode::Grounded ||
-                    body.upDirection.y < .99999F || body.floorNormal.y < .99999F ||
-                    Math::LengthSquared(body.platformVelocity) > 1.e-8F ||
+                    body.upDirection.y < .99999F || Math::LengthSquared(body.platformVelocity) > 1.e-8F ||
                     !IsStaticSurface(world, support) || !world.HasComponent<ColliderComponent>(support))
                     return std::nullopt;
-                const auto& box = world.GetComponent<ColliderComponent>(support);
-                const auto floor = currentWorld(support), rig = currentWorld(skeletonEntity);
-                if (box.disabled || box.shapeType != ColliderShapeType::Box || !floor || !rig ||
-                    std::abs(floor->worldRotation.x) > 1.e-6F || std::abs(floor->worldRotation.y) > 1.e-6F ||
-                    std::abs(floor->worldRotation.z) > 1.e-6F) return std::nullopt;
+                const auto rig = currentWorld(skeletonEntity);
+                if (!rig) return std::nullopt;
                 const auto scale = rig->worldScale;
-                const auto size = floor->worldScale;
                 if (!(scale.x > 0.F && std::abs(scale.x - scale.y) <= scale.x * 1.e-5F &&
-                      std::abs(scale.x - scale.z) <= scale.x * 1.e-5F &&
-                      size.x > 0.F && size.y > 0.F && size.z > 0.F)) return std::nullopt;
-                const auto p = floor->worldPosition;
-                const auto h = box.halfExtents * size;
-                return AnimationGroundFrame{skeletonEntity, support, rig->worldPosition, rig->worldRotation,
-                    scale.x, p.y + h.y, {p.x - h.x, p.z - h.z}, {p.x + h.x, p.z + h.z}, animDeltaSeconds};
+                      std::abs(scale.x - scale.z) <= scale.x * 1.e-5F)) return std::nullopt;
+                const auto floor = currentWorld(support);
+                const auto& box = world.GetComponent<ColliderComponent>(support);
+                AnimationGroundFrame frame{skeletonEntity, support, rig->worldPosition, rig->worldRotation,
+                    scale.x, 0.F, {}, {}, animDeltaSeconds, false};
+                if (floor && !box.disabled && box.shapeType == ColliderShapeType::Box &&
+                    body.floorNormal.y >= .99999F &&
+                    std::abs(floor->worldRotation.x) <= 1.e-6F && std::abs(floor->worldRotation.y) <= 1.e-6F &&
+                    std::abs(floor->worldRotation.z) <= 1.e-6F &&
+                    floor->worldScale.x > 0.F && floor->worldScale.y > 0.F && floor->worldScale.z > 0.F) {
+                    const auto p = floor->worldPosition;
+                    const auto h = box.halfExtents * floor->worldScale;
+                    frame.levelBox = true;
+                    frame.groundY = p.y + h.y;
+                    frame.minXZ = {p.x - h.x, p.z - h.z};
+                    frame.maxXZ = {p.x + h.x, p.z + h.z};
+                }
+                const auto shape = Scene::ResolveCharacterShapeEntity(world, *m_sceneGraph, actor);
+                if (m_raycastSystem && world.IsAlive(shape) && world.HasComponent<ColliderComponent>(shape)) {
+                    const auto layers = world.GetComponent<ColliderComponent>(shape).collisionMask;
+                    frame.terrainDown = [this, &terrainQuery, actor, shape, layers](Math::Vector3 from, float distance)
+                        -> std::optional<Scene::AnimationTerrainHit> {
+                        auto& w = *m_entityManager;
+                        if (!terrainQuery) terrainQuery = m_raycastSystem->CreateQuerySession(w);
+                        if (!terrainQuery) return std::nullopt;
+                        const std::array ignore{shape};
+                        const auto hit = terrainQuery->Raycast(
+                            Physics::RaycastQuery{{from,{0,-1,0}}, distance, layers, actor, ignore});
+                        if (!hit || !IsStaticSurface(w, hit->entity) ||
+                            !w.HasComponent<ColliderComponent>(hit->entity)) return std::nullopt;
+                        const auto& surface = w.GetComponent<ColliderComponent>(hit->entity);
+                        // The ray query is exact for these shapes. Refuse fallback AABBs for unknown shapes.
+                        if (surface.shapeType != ColliderShapeType::Box && surface.shapeType != ColliderShapeType::Sphere &&
+                            surface.shapeType != ColliderShapeType::Capsule && surface.shapeType != ColliderShapeType::Heightfield)
+                            return std::nullopt;
+                        return AnimationTerrainHit{hit->entity, hit->point, hit->normal};
+                    };
+                }
+                if (!frame.levelBox && !frame.terrainDown) return std::nullopt;
+                return frame;
             }();
             const bool posed = Scene::StepGroundedAnimationGraph(tree, clipFor, animDeltaSeconds * mixer.speedScale,
                 skeleton, mixer, liveOwner, resolvePrimitive, groundFrame ? &*groundFrame : nullptr);

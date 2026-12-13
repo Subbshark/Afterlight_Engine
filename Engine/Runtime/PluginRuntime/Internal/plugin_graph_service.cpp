@@ -269,7 +269,11 @@ public:
         }
         AeGraphFootContact contact{};
         const bool requested = (m_binding->type.flags & AE_GRAPH_NODE_FOOT_CONTACT) != 0U;
-        if (requested && context.ground && context.liveOwner != Scene::kInvalidEntity) {
+        const bool terrain = (m_binding->type.flags & AE_GRAPH_NODE_TERRAIN_CONTACT) != 0U;
+        struct TerrainCall { const Scene::AnimationGroundFrame* ground; mutable unsigned remaining; };
+        TerrainCall terrainCall{context.ground, 16};
+        if (requested && context.ground && (context.ground->levelBox || terrain) &&
+            context.liveOwner != Scene::kInvalidEntity) {
             const auto& g = *context.ground;
             const auto token = [](Scene::Entity e) {
                 return (static_cast<uint64_t>(e.generation) << 32U) | e.index;
@@ -278,7 +282,33 @@ public:
                 token(g.skeleton), token(g.support), {g.position.x, g.position.y, g.position.z},
                 {g.rotation.x, g.rotation.y, g.rotation.z, g.rotation.w}, g.scale, g.groundY,
                 {g.minXZ.x, g.minXZ.y}, {g.maxXZ.x, g.maxXZ.y},
-                {context.contacts.left, context.contacts.right}, g.stepSeconds};
+                {context.contacts.left, context.contacts.right}, g.stepSeconds, nullptr, nullptr};
+            if (!g.levelBox) {
+                // v4-style consumers must not solve a flat plane on terrain.
+                contact.minXZ[0] = contact.maxXZ[0] = 0.F;
+            }
+            if (terrain && g.terrainDown) {
+                contact.version = AE_GRAPH_TERRAIN_CONTACT_VERSION;
+                contact.terrainContext = &terrainCall;
+                contact.terrainDown = [](const void* raw, const float* from, float distance, AeGraphTerrainHit* out) -> int32_t {
+                    if (!raw || !from || !out || !(distance > 0.F && distance <= 1.5F)) return 0;
+                    const auto& call = *static_cast<const TerrainCall*>(raw);
+                    const Math::Vector3 origin{from[0],from[1],from[2]};
+                    if (!call.remaining || !Math::IsFinite(origin) ||
+                        Math::LengthSquared(origin - call.ground->position) > 9.F * call.ground->scale * call.ground->scale)
+                        return 0;
+                    --call.remaining;
+                    try {
+                        const auto hit = call.ground->terrainDown(origin, distance);
+                        if (!hit || hit->surface == Scene::kInvalidEntity ||
+                            !Math::IsFinite(hit->position) || !Math::IsFinite(hit->normal)) return 0;
+                        out->surface = (static_cast<uint64_t>(hit->surface.generation) << 32U) | hit->surface.index;
+                        CopyRouteVector(hit->position, out->position);
+                        CopyRouteVector(hit->normal, out->normal);
+                        return 1;
+                    } catch (...) { return 0; }
+                };
+            }
         }
         AeGraphPose view{sizeof(AeGraphPose), static_cast<uint32_t>(pose.size()), names.data(), local.data(), rest.data(),
                          context.targetPrimitive && !hasMesh && primitive.shape == AE_GRAPH_TARGET_SPHERE ? &sphere : nullptr,
@@ -732,6 +762,8 @@ AeResult RegisterNodeType(const AeHost* host, const AeGraphNodeType* type) {
         // Refuse reserved flags in that old layout instead of registering an inert playback node.
         return AE_ERR_INVALID_ARGUMENT;
     }
+    if ((binding->type.flags & AE_GRAPH_NODE_TERRAIN_CONTACT) &&
+        !(binding->type.flags & AE_GRAPH_NODE_FOOT_CONTACT)) return AE_ERR_INVALID_ARGUMENT;
     if ((binding->type.flags & (AE_GRAPH_NODE_WAIT_FOR_ROOT_WARP | AE_GRAPH_NODE_FOOT_CONTACT)) &&
         !binding->type.modifyPose)
         return AE_ERR_INVALID_ARGUMENT;
@@ -905,7 +937,7 @@ AeResult ParameterVector(const AeGraphStepContext* context, const char* name, fl
 }
 
 const AeGraphService kTable{
-    {static_cast<std::uint32_t>(sizeof(AeGraphService)), AE_GRAPH_FOOT_CONTACT_VERSION},
+    {static_cast<std::uint32_t>(sizeof(AeGraphService)), AE_GRAPH_TERRAIN_CONTACT_VERSION},
     &RegisterNodeType,
     &SettingCount,
     &SettingName,

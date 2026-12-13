@@ -115,11 +115,43 @@ passes through saved nodes. Existing Orientation and Stride remain available.
 
 Missing timing on either foot, more than 128 clip events, reversed or frozen
 playback, loss of ground, ragdoll, active slot overrides, direct transform
-root travel, moving bodies and slopes bypass correction. Invalid input
+root travel, moving bodies and slopes bypass flat-mode correction. Invalid input
 clears the lock immediately. Ordinary authored lift-off eases out. For
 unmarked idle, jump or traversal transitions, fade Weight out in advance.
 Keep lower-body blends upstream of the node. Use the animated leg bend
 plane when possible. A straight leg falls back to skeleton +Z.
+
+### Terrain Foot IK (static walking, Host Graph v5)
+
+Enable **Terrain Foot IK** on the same final Foot Plant node. Do not add
+another leg solver after it. Use in-place, controller-driven walking for
+initial setup. Keep the clip's authored contacts and use Map Stance. Set the
+sole gizmo at the middle of the shoe; the footprint extends along local
+Z (heel/toe) and X (sides). Match footprint dimensions to the rig, and set
+rise/drop, slope and plane-tolerance limits for the scene. This mode is off
+by default; existing graphs retain the original level-box behaviour.
+
+Each foot casts vertically using the controller's collision layers. Centre,
+heel, toe and side samples must share one reachable, approximately planar
+support: the solver never constructs a plane over a step edge or hole. The
+engine's narrow phase supplies normals from static primitive boxes, spheres,
+capsules and heightfields; rendered mesh without collision does not count.
+A briefly projected swing-foot sample can lift clearance for a low rise.
+This is a bounded look-ahead, not a search for alternative footholds.
+
+The marked contact blends to a fixed world anchor while keeping authored
+ankle rotation on top of the slope correction. On lift-off or loss of support
+it fades the last correction; it will not replant midway through that stance.
+The knee plane and leg lengths are preserved. Physics Play is required.
+The v5 callback is evaluation-scoped, lazily backs onto the live scene's
+read-only raycast session, and has a per-evaluation request cap. The rest of
+the pose, controller, root travel, and animation clock remain untouched.
+
+Not covered: moving platforms, balance/pelvis translation, dedicated
+heel/toe-roll markers or weight-shift authoring, a general footstep planner,
+or traversal. Large ledges and steep slopes require a different clip or
+traversal. Enable **Log bypass** to check the first successful terrain
+contact and why samples were declined during Play.
 
 ### Regression check
 

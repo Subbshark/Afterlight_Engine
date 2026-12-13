@@ -64,6 +64,57 @@ TEST(PluginGraphPoseService, CommitsRotationsAndRetainsSafeShellAfterUnload) {
     EXPECT_FLOAT_EQ(pose[0].rotation.z, 0);
     EXPECT_EQ(instance->Clone(), nullptr);
 }
+TEST(PluginGraphPoseService, TerrainProbeIsOptInAndBounded) {
+    for (bool optIn : {false,true}) {
+        Plugins::PluginHostContext host("test.terrain", {AE_CAPABILITY_RUNTIME_GRAPH}, nullptr, nullptr);
+        auto descriptor = Descriptor();
+        descriptor.typeName = "test.terrain";
+        descriptor.flags = AE_GRAPH_NODE_FOOT_CONTACT | (optIn ? AE_GRAPH_NODE_TERRAIN_CONTACT : 0U);
+        unsigned called = 0;
+        descriptor.user = &called;
+        descriptor.modifyPose = [](void* user,void*,const AeGraphStepContext*,float,AeGraphPose* pose)->AeResult {
+            if (!pose->footContact) return AE_OK;
+            const auto& f = *pose->footContact;
+            if (!f.terrainDown) return AE_OK;
+            EXPECT_EQ(f.version,AE_GRAPH_TERRAIN_CONTACT_VERSION);
+            const float tooFar[]{20.F,2.F,3.F}, nearby[]{1.F,2.F,3.F};
+            AeGraphTerrainHit hit{};
+            EXPECT_EQ(f.terrainDown(f.terrainContext,tooFar,.5F,&hit),0);
+            EXPECT_EQ(f.terrainDown(f.terrainContext,nearby,2.F,&hit),0);
+            for (int i=0;i<24;++i)
+                if (f.terrainDown(f.terrainContext,nearby,.5F,&hit))
+                    ++*static_cast<unsigned*>(user);
+            EXPECT_FLOAT_EQ(hit.position[1],1.75F);
+            return AE_OK;
+        };
+        ASSERT_EQ(GraphServiceTable()->registerNodeType(host.Host(),&descriptor),AE_OK);
+        Scene::AnimationGraphNode node;
+        ASSERT_TRUE(Scene::InitializeAnimationExternalNode(node,descriptor.typeName));
+        const auto type = Scene::AnimationExternalNodes().Find(descriptor.typeName);
+        ASSERT_TRUE(type);
+        auto instance = type->Create(node);
+        ASSERT_TRUE(instance);
+        const std::vector<Scene::AnimationParameter> parameters;
+        Scene::AnimationExternalContext context{node,parameters};
+        Scene::AnimationGroundFrame ground{{7,1},{8,2},{1,2,3},{},1.F,0.F,{},{},.02F,false};
+        unsigned probes = 0;
+        ground.terrainDown = [&](Math::Vector3 from,float)->std::optional<Scene::AnimationTerrainHit> {
+            ++probes;
+            return Scene::AnimationTerrainHit{{8,2},{from.x,from.y-.25F,from.z},{0,1,0}};
+        };
+        context.ground = &ground;
+        context.contacts = {.3F,.8F};
+        std::vector<Scene::SkeletonBone> bones(1);
+        std::vector<Core::TransformPose> pose(1);
+        instance->ModifyPose(context,bones,pose);
+        EXPECT_EQ(probes,0U);
+        context.liveOwner = {5,3};
+        instance->ModifyPose(context,bones,pose);
+        EXPECT_EQ(probes,optIn ? 16U : 0U);
+        EXPECT_EQ(called,probes);
+        host.RunUnload();
+    }
+}
 TEST(PluginGraphPoseService, ContactSnapshotRequiresBothOptInAndALiveOwner) {
     ASSERT_GE(GraphServiceTable()->header.version, AE_GRAPH_FOOT_CONTACT_VERSION);
     for (const bool optIn : {false, true}) {

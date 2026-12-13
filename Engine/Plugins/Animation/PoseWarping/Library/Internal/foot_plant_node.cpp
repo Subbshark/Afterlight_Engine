@@ -42,6 +42,14 @@ Settings Read(const AeGraphNodeView* node) {
     s.solver.release = Number(node, "release", s.solver.release);
     s.solver.maxCorrection = Number(node, "max_correction", s.solver.maxCorrection);
     s.solver.tolerance = Number(node, "tolerance", s.solver.tolerance);
+    s.solver.terrain.enabled = Number(node, "terrain", 0.F) > .5F;
+    auto& terrain = s.solver.terrain;
+    terrain.halfLength = Number(node, "foot_half_length", terrain.halfLength);
+    terrain.halfWidth = Number(node, "foot_half_width", terrain.halfWidth);
+    terrain.maxRise = Number(node, "terrain_rise", terrain.maxRise);
+    terrain.maxDrop = Number(node, "terrain_drop", terrain.maxDrop);
+    terrain.maxSlopeDegrees = Number(node, "terrain_slope", terrain.maxSlopeDegrees);
+    terrain.surfaceTolerance = Number(node, "terrain_tolerance", terrain.surfaceTolerance);
     return s;
 }
 std::uint32_t Validate(void*, const AeGraphNodeView* node, char* out, std::uint32_t size) {
@@ -78,6 +86,9 @@ AeResult Modify(void*, void* raw, const AeGraphStepContext* context, float, AeGr
     if (!pose || graph->header.version < AE_GRAPH_FOOT_CONTACT_VERSION) {
         instance.state = {};
         instance.status = FootPlantStatus::Unavailable;
+    } else if (s.solver.terrain.enabled && graph->header.version < AE_GRAPH_TERRAIN_CONTACT_VERSION) {
+        instance.state = {};
+        instance.status = FootPlantStatus::Unavailable;
     } else if ((!s.weightParameter.empty() &&
                 graph->parameterNumber(context, s.weightParameter.c_str(), &weight) != AE_OK) ||
                !(weight >= 0 && weight <= 1)) {
@@ -91,7 +102,8 @@ AeResult Modify(void*, void* raw, const AeGraphStepContext* context, float, AeGr
     if (s.logBypass && (instance.status == FootPlantStatus::Unavailable ||
                         instance.status == FootPlantStatus::MissingTiming ||
                         instance.status == FootPlantStatus::InvalidRig ||
-                        instance.status == FootPlantStatus::Limited)) {
+                        instance.status == FootPlantStatus::Limited ||
+                        (s.solver.terrain.enabled && instance.status == FootPlantStatus::Applied))) {
         const unsigned bit = 1U << static_cast<unsigned>(instance.status);
         if (!(instance.reported & bit)) {
             instance.reported |= bit;
@@ -106,6 +118,8 @@ std::uint32_t Explain(void*, void* raw, char* out, std::uint32_t size) {
     const auto& instance = *static_cast<Instance*>(raw);
     switch (instance.status) {
     case FootPlantStatus::Unavailable:
+        if (instance.settings.solver.terrain.enabled)
+            return Copy("Terrain Foot IK needs Graph v5, a grounded controller in Physics Play, and a direct Output connection.", out, size);
         return Copy("Foot Plant bypassed. Connect directly to Output. Use Graph v4, Physics Play, a grounded controller and a static level box.", out, size);
     case FootPlantStatus::MissingTiming:
         return Copy("Foot Plant bypassed. Supply alternating FootPlant_L/R and FootRelease_L/R markers on both feet.", out, size);
@@ -114,7 +128,8 @@ std::uint32_t Explain(void*, void* raw, char* out, std::uint32_t size) {
     case FootPlantStatus::Limited:
         return Copy("Foot Plant limited by reach, turn or support. Check sole offsets and step length.", out, size);
     case FootPlantStatus::Applied:
-        return Copy("Foot Plant holding a world contact.", out, size);
+        return Copy(instance.settings.solver.terrain.enabled ? "Terrain Foot IK holding a sampled world contact."
+            : "Foot Plant holding a world contact.", out, size);
     case FootPlantStatus::Releasing:
         return Copy("Foot Plant releasing into the animated swing.", out, size);
     case FootPlantStatus::Swing:
@@ -136,7 +151,14 @@ std::uint32_t Describe(void*, const AeGraphNodeView*, char* out, std::uint32_t s
         "number\trelease\tRelease (s)\tFade out at FootRelease_L or FootRelease_R\t0.02\t0.25\t0.005\t0.09\t\n"
         "number\tmax_correction\tReach fraction\tMaximum correction relative to leg length\t0.01\t0.3\t0.01\t0.12\t\n"
         "number\ttolerance\tFloor tolerance (m)\tWorld height allowance when taking a contact\t0.001\t0.1\t0.001\t0.025\t\n"
-        "bool\tlog_bypass\tLog bypass\tReport each unavailable, invalid or limited solve reason once in the Host log\t\t\t\t0\t\n"
+        "bool\tterrain\tTerrain Foot IK\tProbe independent static supports. Turn off for legacy flat-ground locking\t\t\t\t0\t\n"
+        "number\tfoot_half_length\tHalf sole length (m)\tFrom calibrated sole centre to heel/toe probe along foot local Z\t0.02\t0.3\t0.005\t0.09\t\n"
+        "number\tfoot_half_width\tHalf sole width (m)\tFrom sole centre to outer probe along foot local X\t0.015\t0.15\t0.005\t0.035\t\n"
+        "number\tterrain_rise\tMax rise (m)\tLimits static contact above the authored sole; scaled by rig\t0.01\t0.35\t0.005\t0.13\t\n"
+        "number\tterrain_drop\tMax drop (m)\tLimits static contact below the authored sole; scaled by rig\t0.01\t0.35\t0.005\t0.10\t\n"
+        "number\tterrain_slope\tMax slope (deg)\tReject steeper support rather than tipping the ankle\t5\t55\t1\t32\t\n"
+        "number\tterrain_tolerance\tSole plane tolerance (m)\tReject sharp edges or holes instead of averaging across them\t0.001\t0.05\t0.001\t0.018\t\n"
+        "bool\tlog_bypass\tLog bypass\tReport bypass reasons and the first successful terrain contact in the Host log\t\t\t\t0\t\n"
         "bool\tguide_right\tEdit right sole\tSwitch the calibration gizmo from left to right in Preview\t\t\t\t0\t\n"
         "number\tsole_l_x\tLeft sole X\tFoot-local metres\t-0.5\t0.5\t0.001\t0\t\n"
         "number\tsole_l_y\tLeft sole Y\tFoot-local metres\t-0.5\t0.5\t0.001\t0\t\n"
@@ -186,6 +208,8 @@ AeGraphNodeType MakeFootPlantNode() noexcept {
     type.editorIcon = AE_GRAPH_ICON_TWO_BONE_IK;
     type.flags = ae::Plugin::Graph()->header.version >= AE_GRAPH_FOOT_CONTACT_VERSION
         ? AE_GRAPH_NODE_FOOT_CONTACT : AE_GRAPH_NODE_HIDE_FROM_PALETTE;
+    if (ae::Plugin::Graph()->header.version >= AE_GRAPH_TERRAIN_CONTACT_VERSION)
+        type.flags |= AE_GRAPH_NODE_TERRAIN_CONTACT;
     type.validate = Validate;
     type.create = Create;
     type.clone = Clone;

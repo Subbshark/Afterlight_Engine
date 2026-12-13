@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "foot_plant_solver.h"
 #include "leg_ik.h"
+#include "terrain_foot_ik.h"
 
 namespace AE::PoseWarping {
 namespace {
@@ -59,12 +60,160 @@ Vector UpdateLock(FootLock& lock, const FootPlantSettings& s, const AeGraphFootC
     }
     return {};
 }
+// Terrain is opt-in. Keep the original level-box path exactly intact.
+FootPlantStatus ApplyTerrain(AeGraphPose& pose, const FootPlantSettings& s,
+                             FootPlantState& state, float weight,
+                             const AeGraphFootContact& f, Vector origin, Quaternion rotation,
+                             const std::array<Leg,2>& legs, const Frames& frames) noexcept {
+    using TerrainIK::Cast;
+    const auto& t = s.terrain;
+    if (f.version < AE_GRAPH_TERRAIN_CONTACT_VERSION ||
+        f.structSize < offsetof(AeGraphFootContact, terrainDown)+sizeof(f.terrainDown) || !f.terrainDown) {
+        state = {};
+        return FootPlantStatus::Unavailable;
+    }
+    if (state.owner != f.owner || state.skeleton != f.skeleton || state.scale != f.scale ||
+        Length(origin - Read(state.position)) > .5F*f.scale) state = {};
+    state.owner = f.owner;
+    state.skeleton = f.skeleton;
+    state.scale = f.scale;
+    state.position = Save(origin);
+    auto invalid = [&] { state = {}; return FootPlantStatus::InvalidRig; };
+    std::array<LegWrite,2> writes{};
+    bool applied = false, releasing = false, limited = false;
+    const auto inverse = Conjugate(rotation);
+    const float slopeDot = std::cos(t.maxSlopeDegrees * std::numbers::pi_v<float>/180.F);
+    for (std::size_t i=0; i<legs.size(); ++i) {
+        const auto& leg = legs[i];
+        const auto& foot = frames[leg[2]];
+        const Vector hip = frames[leg[0]].position, knee = frames[leg[1]].position;
+        const float a = Length(knee-hip), b = Length(foot.position-knee);
+        if (!(a > kEpsilon && b > kEpsilon && std::isfinite(a+b))) return invalid();
+        auto& lock = state.terrainFeet[i];
+        const auto worldFootRot = Multiply(rotation,foot.rotation);
+        auto heading = Rotate(worldFootRot,{0,0,1});
+        heading.y = 0.F;
+        if (!Normalize(heading)) {
+            lock = {};
+            limited = true;
+            continue;
+        }
+        const auto soleOffset = Read(s.sole[i]) * foot.scale;
+        const auto sole = origin + Rotate(rotation,(foot.position + Rotate(foot.rotation,soleOffset))*f.scale);
+        if (!Finite(sole)) return invalid();
+        const auto velocity = lock.hasPreviousSole ? (sole - Read(lock.previousSole))*(1.F/f.stepSeconds) : Vector{};
+        lock.previousSole = Save(sole);
+        lock.hasPreviousSole = true;
+        const float signal = f.contact[i], limit = (a+b)*f.scale*s.maxCorrection;
+        if (lock.phase == Phase::WaitForSwing && signal <= .35F) lock.phase = Phase::Swing;
+        std::optional<TerrainIK::Support> acquired;
+        if (lock.phase == Phase::Swing && signal >= .75F) {
+            const auto patch = TerrainIK::Footprint(f,t,sole,heading,foot.scale*f.scale);
+            if (!patch || Length(patch->point-sole) > limit) {
+                lock.phase = Phase::WaitForSwing; // don't acquire mid-stance after a missed step
+                limited = true;
+            } else {
+                lock.anchor = Save(patch->point);
+                lock.normal = Save(patch->normal);
+                lock.facing = Save(heading);
+                lock.surface = patch->surface;
+                acquired = patch;
+                lock.elapsed = 0.F;
+                lock.phase = Phase::Locked;
+            }
+        }
+        Vector correction{};
+        float tilt = 0.F;
+        if (lock.phase == Phase::Locked) {
+            const auto anchor = Read(lock.anchor);
+            const auto delta = anchor-sole;
+            const float margin = t.surfaceTolerance*f.scale;
+            // Sample the current footprint at the fixed anchor, not under a drifting animation foot.
+            // A surface which disappeared, shifted or no longer supports the sole gets a release.
+            const auto support = signal > .35F && Length(delta) <= limit &&
+                Dot(Read(lock.facing),heading) >= .819152F
+                ? (acquired ? acquired : TerrainIK::Footprint(f,t,anchor,Read(lock.facing),foot.scale*f.scale))
+                : std::nullopt;
+            if (!support || support->surface != lock.surface || support->normal.y < slopeDot ||
+                Length(support->point-anchor) > margin || Dot(support->normal,Read(lock.normal)) < .99F) {
+                limited |= signal > .35F;
+                lock.phase = Phase::Releasing;
+                lock.elapsed = 0.F;
+            } else {
+                lock.elapsed = std::min(s.blendIn,lock.elapsed+f.stepSeconds);
+                const float gain = Smooth(lock.elapsed/s.blendIn);
+                correction = delta*gain + Vector{0,lock.swingLift*(1.F-gain),0};
+                tilt = gain;
+                lock.lastCorrection = Save(correction);
+                lock.lastTilt = tilt;
+                applied = true;
+            }
+        }
+        if (lock.phase == Phase::Releasing) {
+            const float gain = 1.F-Smooth(lock.elapsed/s.release);
+            correction = Read(lock.lastCorrection)*gain;
+            tilt = lock.lastTilt*gain;
+            releasing |= gain > 0.F;
+            lock.elapsed += f.stepSeconds;
+            if (lock.elapsed > s.release+f.stepSeconds)
+                lock.phase = signal <= .35F ? Phase::Swing : Phase::WaitForSwing;
+        } else if (lock.phase == Phase::Swing) {
+            // Short bounded look-ahead while swinging. This lifts for a low obstacle
+            // without pinning a swinging foot or pulling it down to the surface.
+            auto lead = Vector{velocity.x,0,velocity.z}*s.release;
+            const float leadLength = Length(lead), maxLead = t.halfLength*foot.scale*f.scale;
+            if (leadLength > maxLead && leadLength > kEpsilon) lead = lead*(maxLead/leadLength);
+            const auto hit = Cast(f,sole+lead,t.maxRise*f.scale,0.F);
+            const float lift = hit && hit->normal.y >= slopeDot
+                ? std::clamp(hit->point.y-sole.y,0.F,limit) : 0.F;
+            const float step = limit*std::min(1.F,f.stepSeconds/s.blendIn);
+            lock.swingLift += std::clamp(lift-lock.swingLift,-step,step);
+            correction.y = lock.swingLift;
+        } else if (lock.phase == Phase::WaitForSwing) {
+            lock.swingLift = std::max(0.F,lock.swingLift-limit*f.stepSeconds/s.release);
+            correction.y = lock.swingLift;
+        }
+
+        Quaternion slopeRotation;
+        if (tilt > kEpsilon && !FromTo({0,1,0},Read(lock.normal),heading,slopeRotation)) return invalid();
+        const auto worldTilt = TerrainIK::Partial(slopeRotation,tilt*weight);
+        const auto rigTilt = Multiply(Multiply(inverse,worldTilt),rotation);
+        const auto newFootOrientation = Multiply(rigTilt,foot.rotation);
+        // Solve ankle after accounting for the changed sole offset. Rotations only.
+        const auto desired = foot.position-hip + Rotate(inverse,correction*(weight/f.scale))
+            + Rotate(foot.rotation,soleOffset)-Rotate(newFootOrientation,soleOffset);
+        if (Length(desired-(foot.position-hip)) < kEpsilon && tilt <= kEpsilon) continue;
+        const float distance = Length(desired);
+        const float inset = std::min(a,b)*kPoleTolerance;
+        if (!(distance > kEpsilon && std::isfinite(distance))) return invalid();
+        const float safe = std::clamp(distance,std::abs(a-b)+inset,a+b-inset);
+        if (std::abs(safe-distance) > kEpsilon) limited = true;
+        if (!SolveReach(pose,leg,frames,desired*(safe/distance),{0,0,1},writes[i],limited)) return invalid();
+        if (writes[i].changed && tilt > kEpsilon) {
+            // SolveReach retained input model-space ankle rotation; rotate it into
+            // slope space without overriding authored ankle roll.
+            const auto modelToAnkle = Multiply(writes[i].rotations[2],Conjugate(foot.rotation));
+            auto& ankle = writes[i].rotations[2];
+            ankle = Multiply(modelToAnkle,newFootOrientation);
+            if (!Normalize(ankle)) return invalid();
+        }
+    }
+    Commit(pose,legs,writes);
+    if (limited) return FootPlantStatus::Limited;
+    if (releasing) return FootPlantStatus::Releasing;
+    return applied ? FootPlantStatus::Applied : FootPlantStatus::Swing;
+}
 } // namespace
 
 bool ValidFootPlantSettings(const FootPlantSettings& s) noexcept {
     if (!(s.blendIn >= .005F && s.blendIn <= .25F && s.release >= .02F && s.release <= .25F &&
           s.maxCorrection > 0.F && s.maxCorrection <= .3F && s.tolerance > 0.F && s.tolerance <= .1F))
         return false;
+    const auto& t = s.terrain;
+    if (t.enabled && !(t.halfLength >= .02F && t.halfLength <= .3F && t.halfWidth >= .015F && t.halfWidth <= .15F &&
+        t.maxRise >= .01F && t.maxRise <= .35F && t.maxDrop >= .01F && t.maxDrop <= .35F &&
+        t.maxSlopeDegrees >= 5.F && t.maxSlopeDegrees <= 55.F &&
+        t.surfaceTolerance >= .001F && t.surfaceTolerance <= .05F)) return false;
     for (const auto& offset : s.sole)
         if (!Finite(Read(offset)) || Length(Read(offset)) > .5F) return false;
     for (int i = 0; i < 6; ++i) {
@@ -87,11 +236,8 @@ FootPlantStatus ApplyFootPlant(AeGraphPose& pose, const FootPlantSettings& s,
     const Vector origin{frame.position[0], frame.position[1], frame.position[2]};
     Quaternion rotation{frame.rotation[0], frame.rotation[1], frame.rotation[2], frame.rotation[3]};
     if (!Finite(origin) || !Normalize(rotation) || !std::isfinite(frame.scale) || frame.scale < kEpsilon ||
-        !std::isfinite(frame.groundY) || !(frame.stepSeconds > 0 && frame.stepSeconds <= .1F))
+        !(frame.stepSeconds > 0 && frame.stepSeconds <= .1F))
         return clear(FootPlantStatus::Unavailable);
-    const std::array bounds{frame.minXZ[0], frame.minXZ[1], frame.maxXZ[0], frame.maxXZ[1]};
-    if (!std::all_of(bounds.begin(), bounds.end(), [](float x) { return std::isfinite(x); }) ||
-        bounds[0] >= bounds[2] || bounds[1] >= bounds[3]) return clear(FootPlantStatus::Unavailable);
     for (float signal : frame.contact)
         if (!(signal >= 0.F && signal <= 1.F)) return clear(FootPlantStatus::MissingTiming);
 
@@ -99,6 +245,11 @@ FootPlantStatus ApplyFootPlant(AeGraphPose& pose, const FootPlantSettings& s,
     std::array<Leg, 2> legs{};
     if (!ValidFootPlantSettings(s) || !ResolveLegs(pose, s.legs, legs, frames))
         return clear(FootPlantStatus::InvalidRig);
+    if (s.terrain.enabled) return ApplyTerrain(pose,s,state,weight,frame,origin,rotation,legs,frames);
+    if (!std::isfinite(frame.groundY)) return clear(FootPlantStatus::Unavailable);
+    const std::array bounds{frame.minXZ[0], frame.minXZ[1], frame.maxXZ[0], frame.maxXZ[1]};
+    if (!std::all_of(bounds.begin(), bounds.end(), [](float x) { return std::isfinite(x); }) ||
+        bounds[0] >= bounds[2] || bounds[1] >= bounds[3]) return clear(FootPlantStatus::Unavailable);
     const bool sameSupport = state.scale > 0.F && state.owner == frame.owner &&
         state.skeleton == frame.skeleton && state.support == frame.support;
     // A script can move a collider even if it has no physics body. Keep the

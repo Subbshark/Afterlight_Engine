@@ -29,6 +29,7 @@ extern "C" {
 #define AE_CAPABILITY_RUNTIME_GRAPH "ae.runtime.graph"
 #define AE_GRAPH_POSE_MODIFIER_VERSION 3u
 #define AE_GRAPH_FOOT_CONTACT_VERSION 4u
+#define AE_GRAPH_TERRAIN_CONTACT_VERSION 5u
 
 /* What a node holds: its settings. Valid for the call it is passed to. */
 typedef struct AeGraphNodeView AeGraphNodeView;
@@ -115,6 +116,11 @@ typedef struct AeGraphTargetMotion {
  * Positions are world metres. The support is the top of a static level box.
  * Each contact is the sampled, blended marker weight (left, right), or -1
  * for missing / inconsistent timing. Never retain this pointer. */
+typedef struct AeGraphTerrainHit {
+    uint64_t surface;
+    float position[3], normal[3];
+} AeGraphTerrainHit;
+
 typedef struct AeGraphFootContact {
     uint32_t structSize, version;
     uint64_t owner, skeleton, support;
@@ -122,6 +128,13 @@ typedef struct AeGraphFootContact {
     float groundY, minXZ[2], maxXZ[2];
     float contact[2];
     float stepSeconds; /* physics clock, independent of clip speed */
+    /* v5 suffix. Only available synchronously inside modifyPose on live physics.
+     * Borrowed, read-only, bounded vertical casts against static exact colliders
+     * using the controller's collision mask. Do not retain or call on another thread.
+     * Returns 1 for a valid static hit, 0 for absent/unsupported/occluded support.
+     * groundY/bounds are only usable when they describe a level box. */
+    const void* terrainContext;
+    int32_t (*terrainDown)(const void*, const float from[3], float distance, AeGraphTerrainHit* hit);
 } AeGraphFootContact;
 
 typedef struct AeGraphPose {
@@ -153,6 +166,8 @@ typedef struct AeGraphPose {
 
 /* Opt in only on table v4 or newer. Pose modifier only. */
 #define AE_GRAPH_NODE_FOOT_CONTACT 4u
+/* Requires FOOT_CONTACT too. Opt in only on table v5 or newer. */
+#define AE_GRAPH_NODE_TERRAIN_CONTACT 8u
 
 /* Optional single-input ground root-motion modifier. A host supplies a
  * non-looping Clip's sampled skeleton-space ground path and observed actor

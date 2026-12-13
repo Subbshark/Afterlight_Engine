@@ -514,7 +514,7 @@ protected:
         ASSERT_TRUE(Scene::ValidateAnimationExternalNode(graph.nodes[2]).empty());
     }
 
-    void Advance(bool supported = true) {
+    void Advance(bool supported = true, bool preserveFlatFacing = true) {
         const auto clips = [this](Asset::AssetGuid) { return &clip; };
         ASSERT_TRUE(Scene::StepGroundedAnimationGraph(graph, clips, ground.stepSeconds, skeleton, mixer, owner,
                                                       {}, supported ? &ground : nullptr));
@@ -534,7 +534,7 @@ protected:
                 };
                 EXPECT_NEAR(length(skeleton), length(unwarped), 1.e-5F);
             }
-            ExpectYaw(leg[2],0.F);
+            if (preserveFlatFacing) ExpectYaw(leg[2],0.F);
         }
     }
     Math::Vector3 World(const Scene::Skeleton3DComponent& s, int index) const {
@@ -568,6 +568,74 @@ protected:
         RecordProperty("max_release_step_um", static_cast<int>(releaseJump * 1.e6F));
     }
 };
+
+TEST_F(FootPlantGraphTest, TerrainFeetPlantIndependentlyAcrossLowStep) {
+    Set("terrain",1.F);
+    Set("max_correction",.26F);
+    ground.levelBox = false;
+    clip.events = {{.02,"FootPlant_L"},{.02,"FootPlant_R"},{.36,"FootRelease_L"},{.36,"FootRelease_R"}};
+    ASSERT_NO_FATAL_FAILURE(Advance(false,false)); // seed the evaluated fixture pose before reading its bones
+    const float dividingLine = (World(skeleton,4).x + World(skeleton,7).x)*.5F;
+    const bool leftPositive = World(skeleton,4).x > dividingLine;
+    auto height = [&](float x) { return ((x>dividingLine)==leftPositive) ? 1.29F : 1.245F; };
+    ground.terrainDown = [&](Math::Vector3 from,float d)->std::optional<Scene::AnimationTerrainHit> {
+        const float y = height(from.x);
+        if (from.y < y || from.y-d > y) return {};
+        return Scene::AnimationTerrainHit{{from.x>dividingLine ? 20U : 21U,1},{from.x,y,from.z},{0,1,0}};
+    };
+    Math::Vector3 a{}, b{};
+    for (int frame=0; frame<30; ++frame) {
+        ground.position.z += .001F;
+        ASSERT_NO_FATAL_FAILURE(Advance(true,false));
+        if (frame == 10) { a=World(skeleton,4); b=World(skeleton,7); }
+        if (frame > 10) {
+            EXPECT_LT(Math::Length(World(skeleton,4)-a),.0002F);
+            EXPECT_LT(Math::Length(World(skeleton,7)-b),.0002F);
+            EXPECT_NEAR(a.y,height(a.x),.0002F);
+            EXPECT_NEAR(b.y,height(b.x),.0002F);
+            EXPECT_GT(std::abs(a.y-b.y),.04F);
+        }
+    }
+}
+
+TEST_F(FootPlantGraphTest, TerrainRampTiltsAndReleasesOnLostSupport) {
+    Set("terrain",1.F);
+    Set("max_correction",.25F);
+    ground.levelBox = false;
+    bool available = true;
+    ground.terrainDown = [&](Math::Vector3 from,float d)->std::optional<Scene::AnimationTerrainHit> {
+        const float y = ground.groundY + .20F*(from.z+4.F);
+        if (!available || from.y < y || from.y-d > y) return {};
+        return Scene::AnimationTerrainHit{{10,1},{from.x,y,from.z},{0,.980581F,-.196116F}};
+    };
+    for (int f=0; f<10; ++f) ASSERT_NO_FATAL_FAILURE(Advance(true,false));
+    EXPECT_NE(Status().find("holding"),std::string::npos);
+    EXPECT_GT(std::abs(skeleton.pose[4].rotation.x-unwarped.pose[4].rotation.x),.015F);
+    available = false;
+    ASSERT_NO_FATAL_FAILURE(Advance(true,false));
+    EXPECT_FALSE(SamePose());
+    for (int f=0; f<14; ++f) ASSERT_NO_FATAL_FAILURE(Advance(true,false));
+    EXPECT_TRUE(SamePose());
+}
+
+TEST_F(FootPlantGraphTest, TerrainRejectsUnsupportedEdgeAndPreservesLegacyOff) {
+    Set("terrain",1.F);
+    Set("max_correction",.25F);
+    ground.levelBox = false;
+    ASSERT_NO_FATAL_FAILURE(Advance(false,false));
+    const auto left = World(skeleton,4);
+    ground.terrainDown = [&](Math::Vector3 from,float d)->std::optional<Scene::AnimationTerrainHit> {
+        if (std::abs(from.x-left.x)>.025F || std::abs(from.z-left.z)>.025F ||
+            from.y < ground.groundY || from.y-d > ground.groundY) return {};
+        return Scene::AnimationTerrainHit{{10,1},{from.x,ground.groundY,from.z},{0,1,0}};
+    };
+    for (int f=0; f<15; ++f) ASSERT_NO_FATAL_FAILURE(Advance(true,false));
+    EXPECT_TRUE(SamePose());
+    Set("terrain",0.F);
+    ASSERT_NO_FATAL_FAILURE(Advance(true,false));
+    EXPECT_TRUE(SamePose());
+    EXPECT_NE(Status().find("bypassed"),std::string::npos);
+}
 
 TEST_F(FootPlantGraphTest, WorldLockAndSmoothReleaseAfterBothWarps) {
     ASSERT_TRUE(Math::TryMakeAxisAngle({0,1,0},1.1F,ground.rotation));
