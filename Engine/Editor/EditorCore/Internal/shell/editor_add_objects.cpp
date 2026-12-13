@@ -113,9 +113,7 @@ bool IsObjectOfferedForRoot(const Kind kind, const EntityRoot root) noexcept {
 }
 
 bool IsObjectOffered(const Kind kind, const AddObjectContext context) noexcept {
-    // Keep the runtime kind and its serialization so existing scenes still load.
-    // Do not offer the legacy solver for new objects, even in old Favorites/Recent lists.
-    if (kind == Kind::FullBodyIK3D) {
+    if (Scene::Objects::FindSceneObjectDescriptor(kind) == nullptr) {
         return false;
     }
     if (context == AddObjectContext::Entity) {

@@ -150,7 +150,6 @@
 #include "csg_shape_3d.h"
 #include "grid_map_3d.h"
 #include "two_bone_ik_3d.h"
-#include "full_body_ik_3d.h"
 #include "skeleton_3d.h"
 #include "animation_graph.h"
 #include "motion_montage.h"
@@ -245,7 +244,6 @@
 #include "entity_manager.h"
 #include "bone_attachment_pass.h"
 #include "two_bone_ik_pass.h"
-#include "full_body_ik_pass.h"
 #include "prefab_system.h"
 #include "scene_graph.h"
 #include "scene_serializer.h"
@@ -1696,18 +1694,12 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
         };
         m_entityManager->ForEach<Scene::TwoBoneIK3DComponent>(
             [&consider](const Scene::Entity, const Scene::TwoBoneIK3DComponent& chain) { consider(chain.skeleton); });
-        m_entityManager->ForEach<Scene::FullBodyIK3DComponent>(
-            [&consider](const Scene::Entity, const Scene::FullBodyIK3DComponent& solve) { consider(solve.skeleton); });
         for (auto it = m_authoredIkPoses.begin(); it != m_authoredIkPoses.end();) {
             it = !authoredSkeletonSet.contains(it->first) ? m_authoredIkPoses.erase(it) : std::next(it);
         }
         posedSkeletons.insert(posedSkeletons.end(), authoredSkeletons.begin(), authoredSkeletons.end());
     }
     static_cast<void>(Scene::SyncTwoBoneIK3DObjects(*m_entityManager, *m_sceneGraph, posedSkeletons));
-    // The whole-body solve runs after the limb chains: the chains have planted what they were asked
-    // to, and this reconciles those placements with every other pull in one pose. Its report is
-    // discarded for the same reason - a refused solve recorded why in its own runtime fields.
-    static_cast<void>(Scene::SyncFullBodyIK3DObjects(*m_entityManager, *m_sceneGraph, posedSkeletons));
     for (const Scene::Entity skeletonEntity : authoredSkeletons) {
         m_authoredIkPoses[skeletonEntity].written =
             m_entityManager->GetComponent<Scene::Skeleton3DComponent>(skeletonEntity).pose;

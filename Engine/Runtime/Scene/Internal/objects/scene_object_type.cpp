@@ -105,7 +105,6 @@ Objects::SceneObjectKind InferSceneObjectKind(const IEntityManager& entityManage
                            OwnComponent<Skeleton3DComponent>{Kind::Skeleton3D},
                            OwnComponent<BoneAttachment3DComponent>{Kind::BoneAttachment3D},
                            OwnComponent<TwoBoneIK3DComponent>{Kind::TwoBoneIK3D},
-                           OwnComponent<FullBodyIK3DComponent>{Kind::FullBodyIK3D},
                            OwnComponent<Ragdoll3DComponent>{Kind::Ragdoll3D},
                            OwnComponent<SpringArm3DComponent>{Kind::SpringArm3D},
                            OwnComponent<Marker3DComponent>{Kind::Marker3D},

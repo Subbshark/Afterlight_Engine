@@ -6,11 +6,12 @@
 
 namespace AE::Editor::Tests {
 
-TEST(EditorAddObjectsTest, LegacyFullBodyIKIsLoadableButCannotBeAdded) {
+TEST(EditorAddObjectsTest, RetiredObjectKindIsNotOffered) {
     using Kind = Scene::Objects::SceneObjectKind;
-    EXPECT_FALSE(IsObjectOffered(Kind::FullBodyIK3D, AddObjectContext::Level));
-    EXPECT_FALSE(IsObjectOffered(Kind::FullBodyIK3D, AddObjectContext::Entity));
-    EXPECT_NE(Scene::Objects::FindSceneObjectDescriptor("full_body_ik_3d"), nullptr);
+    const Kind retiredKind = static_cast<Kind>(static_cast<unsigned>(Kind::Player3D) + 1U);
+    EXPECT_FALSE(IsObjectOffered(retiredKind, AddObjectContext::Level));
+    EXPECT_FALSE(IsObjectOffered(retiredKind, AddObjectContext::Entity));
+    EXPECT_EQ(Scene::Objects::FindSceneObjectDescriptor("full_body_ik_3d"), nullptr);
     EXPECT_TRUE(IsObjectOffered(Kind::TwoBoneIK3D, AddObjectContext::Entity));
     EXPECT_TRUE(IsObjectOfferedForRoot(Kind::TwoBoneIK3D, EntityRoot::Character));
     EXPECT_TRUE(IsObjectOffered(Kind::BoneAttachment3D, AddObjectContext::Entity));
