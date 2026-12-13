@@ -1101,7 +1101,7 @@ ThumbnailTexture Editor::GetMaterialThumbnail(const std::filesystem::path& relat
     };
     const std::string cacheKey = relativePath.generic_string();
     if (const auto cached = m_materialThumbnailCache.find(cacheKey); cached != m_materialThumbnailCache.end()) {
-        return {cached->second, kMaterialThumbnailSize, kMaterialThumbnailSize};
+        return {cached->second.texture, kMaterialThumbnailSize, kMaterialThumbnailSize};
     }
     if (m_materialThumbnailRequests.contains(cacheKey) || m_materialThumbnailRequests.size() >= 2U) return {};
     const auto now = std::chrono::steady_clock::now();
@@ -1183,9 +1183,8 @@ ThumbnailTexture Editor::GetMaterialThumbnail(const std::filesystem::path& relat
                     payload->material, payload->textures, kMaterialThumbnailSize, kMaterialThumbnailSize);
                 static_cast<void>(m_materialThumbnailRenderer.SetGraphSnippet(std::string()));
                 if (texture != 0U) {
-                    m_materialThumbnailCache.insert_or_assign(cacheKey, texture);
+                    m_materialThumbnailCache.insert_or_assign(cacheKey, MaterialThumbnailEntry{texture, ++m_materialThumbnailGeneration});
                     m_materialThumbnailLastRequest.erase(cacheKey);
-                    ++m_materialThumbnailGeneration;
                 } else {
                     m_materialThumbnailLastRequest[cacheKey] = std::chrono::steady_clock::now();
                 }
@@ -1200,11 +1199,16 @@ ThumbnailTexture Editor::GetMaterialThumbnail(const std::filesystem::path& relat
     return {};
 }
 
+std::uint64_t Editor::GetMaterialThumbnailRevision(const std::filesystem::path& relativePath) const {
+    const auto cached = m_materialThumbnailCache.find(relativePath.generic_string());
+    return cached != m_materialThumbnailCache.end() ? cached->second.revision : 0U;
+}
+
 void Editor::ClearMaterialThumbnailCache() noexcept {
     for (const auto& [path, request] : m_materialThumbnailRequests) m_loadingManager->Cancel(request);
     m_materialThumbnailRequests.clear();
     m_materialThumbnailLastRequest.clear();
-    for (auto& [path, textureId] : m_materialThumbnailCache) EditorUiAssets::DeleteDynamicTexture(textureId);
+    for (auto& [path, entry] : m_materialThumbnailCache) EditorUiAssets::DeleteDynamicTexture(entry.texture);
     m_materialThumbnailCache.clear();
     for (std::uintptr_t& textureId : m_retiredMaterialThumbnailTextures) EditorUiAssets::DeleteDynamicTexture(textureId);
     m_retiredMaterialThumbnailTextures.clear();
@@ -1217,7 +1221,7 @@ void Editor::RetireAllMaterialThumbnails() noexcept {
     for (const auto& [path, request] : m_materialThumbnailRequests) m_loadingManager->Cancel(request);
     m_materialThumbnailRequests.clear();
     m_materialThumbnailLastRequest.clear();
-    for (auto& [path, textureId] : m_materialThumbnailCache) m_retiredMaterialThumbnailTextures.push_back(textureId);
+    for (const auto& [path, entry] : m_materialThumbnailCache) m_retiredMaterialThumbnailTextures.push_back(entry.texture);
     m_materialThumbnailCache.clear();
     ++m_materialThumbnailGeneration;
 }
@@ -1255,7 +1259,7 @@ void Editor::InvalidateMaterialThumbnailCache(const std::filesystem::path& absol
         return;
     }
     // Retired, not deleted: see m_retiredMaterialThumbnailTextures.
-    m_retiredMaterialThumbnailTextures.push_back(cachedIt->second);
+    m_retiredMaterialThumbnailTextures.push_back(cachedIt->second.texture);
     m_materialThumbnailCache.erase(cachedIt);
     ++m_materialThumbnailGeneration;
 }
