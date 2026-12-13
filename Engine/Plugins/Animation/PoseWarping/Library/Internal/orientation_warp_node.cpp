@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "ae_plugin.hpp"
 #include "orientation_warp_solver.h"
+#include "stride_warp_node.h"
 
 #include <algorithm>
 #include <atomic>
@@ -242,7 +243,9 @@ int Initialize() {
     type.modifyPose = Modify;
     type.quickSetupActions = AE_GRAPH_SETUP_STANCE;
     type.quickSetup = Setup;
-    return graph->registerNodeType(ae::Plugin::Host(), &type) == AE_OK ? 0 : 1;
+    if (graph->registerNodeType(ae::Plugin::Host(), &type) != AE_OK) return 1;
+    const auto stride = MakeStrideWarpNode();
+    return graph->registerNodeType(ae::Plugin::Host(), &stride) == AE_OK ? 0 : 1;
 }
 void Shutdown() {}
 const char* const capabilities[]{AE_CAPABILITY_RUNTIME_GRAPH};
