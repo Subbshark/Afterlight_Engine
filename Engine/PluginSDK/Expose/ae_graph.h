@@ -30,6 +30,7 @@ extern "C" {
 #define AE_GRAPH_POSE_MODIFIER_VERSION 3u
 #define AE_GRAPH_FOOT_CONTACT_VERSION 4u
 #define AE_GRAPH_TERRAIN_CONTACT_VERSION 5u
+#define AE_GRAPH_JOINT_GUIDES_VERSION 6u
 
 /* What a node holds: its settings. Valid for the call it is passed to. */
 typedef struct AeGraphNodeView AeGraphNodeView;
@@ -336,6 +337,18 @@ typedef struct AeGraphGuideLines {
     AeGraphGuideLine lines[AE_GRAPH_GUIDE_MAX_LINES];
 } AeGraphGuideLines;
 
+/* Read-only overlay edges for procedural joint helpers. Indices reference the
+ * borrowed skeleton passed to jointGuides. The host projects current posed joints.
+ * No graph settings, bones or scene objects are created by this callback. */
+#define AE_GRAPH_MAX_JOINT_GUIDES 32u
+typedef struct AeGraphJointGuide {
+    uint32_t fromBone, toBone, tone; /* AeGraphOverlayTone or AE_GRAPH_GUIDE_DIM */
+} AeGraphJointGuide;
+typedef struct AeGraphJointGuides {
+    uint32_t count;
+    AeGraphJointGuide edges[AE_GRAPH_MAX_JOINT_GUIDES];
+} AeGraphJointGuides;
+
 #define AE_GRAPH_ROUTE_DEBUG 1u
 #define AE_GRAPH_ROUTE_AUTHORED_ROOT 2u
 #define AE_GRAPH_ROUTE_PLANT_HANDS 4u
@@ -459,6 +472,9 @@ typedef struct AeGraphNodeType {
     void (*targetGuideLines)(void* user, const AeGraphNodeView* node, AeGraphGuideLines* out);
     /* Optional scene surface preference. Return 1 for mesh triangles, 0 for the collider. */
     int32_t (*preferMeshSurface)(void* user, const AeGraphNodeView* node);
+    /* Optional editor-only descriptor. The host zero-initializes out. */
+    void (*jointGuides)(void* user, const AeGraphNodeView* node, const AeGraphPoseBone* bones,
+                        uint32_t boneCount, AeGraphJointGuides* out);
 } AeGraphNodeType;
 
 typedef struct AeGraphService {

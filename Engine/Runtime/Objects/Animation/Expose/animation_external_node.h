@@ -228,6 +228,10 @@ struct AnimationGuideLine final {
     float minimumLength{};
     std::string label;
 };
+struct AnimationJointGuide final {
+    std::uint32_t from{}, to{};
+    AnimationOverlayTone tone{};
+};
 struct AnimationTargetGuide final {
     std::string label, frameBone, distanceKey;
     std::array<std::string,3> measureBones, offsetKeys;
@@ -313,6 +317,8 @@ public:
     [[nodiscard]] virtual bool OfferedInPalette() const noexcept { return true; }
     [[nodiscard]] virtual bool WantsFootContact() const noexcept { return false; }
     [[nodiscard]] virtual bool AcceptsRestPose() const noexcept { return false; }
+    [[nodiscard]] virtual std::vector<AnimationJointGuide> JointGuides(
+        const AnimationGraphNode&, std::span<const SkeletonBone>) const { return {}; }
 };
 
 /// The types plugins have registered. Thread-safe.

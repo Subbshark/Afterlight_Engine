@@ -80,6 +80,7 @@ public:
     [[nodiscard]] std::vector<EditorLookAtMarker> LookAtMarkers() const;
     bool SelectLookAtMarker(std::uint32_t node);
     [[nodiscard]] std::optional<Math::Vector3> RigTargetWorld(std::optional<EditorAnimationTargetGuide>& guide) const;
+    [[nodiscard]] std::vector<EditorRigJointGuide> RigJointGuides() const;
     bool BeginRigTargetDrag();
     bool MoveRigTarget(const Math::Vector3& worldDelta);
     void EndRigTargetDrag(bool commit);

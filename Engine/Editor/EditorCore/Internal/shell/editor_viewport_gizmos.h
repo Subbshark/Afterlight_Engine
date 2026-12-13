@@ -118,6 +118,7 @@ private:
     EditorAnimGraphPanel* m_animGraphPanel = nullptr;
     std::optional<Math::Vector3> m_rigTarget;
     std::optional<EditorAnimationTargetGuide> m_rigGuide;
+    std::vector<EditorRigJointGuide> m_rigJointGuides;
     void DrawRigGuide(prism::Canvas& c) const;
     std::vector<EditorLookAtMarker> m_lookAtMarkers;
     std::uint32_t m_hotLookAt = 0U;

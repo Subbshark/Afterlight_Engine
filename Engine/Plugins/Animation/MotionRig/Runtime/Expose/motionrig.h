@@ -13,6 +13,8 @@ struct ClearanceProxy final {
 struct ElbowClearanceState final {
     float bendAngle = 0.0F;
     bool initialized = false;
+    float poleBend[3]{};       // preceding projected pole, for near-collinear continuity
+    bool poleReady = false;
 };
 // Positions in meters. Bone names match exactly; parent-local rotations use x,y,z,w.
 struct ArmSettings final {
@@ -26,7 +28,12 @@ struct ArmSettings final {
     float pole[3]{0, -1, 0};               // skeleton-space elbow direction (not a point)
     bool poleAnchored = false;           // rotate elbow direction with the anchor when enabled
     std::string poleFrame;              // optional explicit torso-space frame, takes precedence
+    bool usePolePoint = false;
+    float polePoint[3]{0.25F, 1.0F, -0.3F}; // frame-local meters, or skeleton space without a frame
     bool avoidBody = false;
+    bool autoBody = false;              // Estimate missing proxies from available body bones.
+    float autoBodyScale = 1.0F;         // Artist adjustment for estimated proxy radii.
+    std::string headHint;               // Optional mapped head when the anchor is not the head.
     ClearanceProxy face{"head", {}, 0.12F};
     ClearanceProxy chest{"chest", {}, 0.16F};
     float forearmRadius = 0.035F;
@@ -108,6 +115,9 @@ constexpr int GripJoints = 3;
 struct GripSettings final {
     std::string hand = "hand_l";
     std::array<std::string, GripDigits> roots; // optional overrides for unusual names
+    bool manualPalmDirection = false;
+    float palmDirection[3]{0, 1, 0};          // toward the palm from the wrist, in hand-local space
+    float curlLimit = 1.0F;                   // fraction of the normal joint flexion limits
     float center[3]{};                         // skeleton-space sphere center
     float radius = 0.055F;                     // skeleton-space meters
     float approach = 0.18F;                    // range outside the hand's reach
@@ -119,6 +129,14 @@ struct GripSettings final {
     float palmPadRatio = 0.20F;                // capsule radius relative to wrist-to-knuckle span
     float palmClearance = 0.002F;             // skin margin, in skeleton meters
 };
+/// Virtual joints only: nothing is added to the scene or serialized.
+struct GripJointMap final {
+    SolveStatus status = SolveStatus::MissingBone;
+    int hand = -1;
+    std::array<std::array<int, GripJoints>, GripDigits> joints{}; // -1 for absent joints
+};
+[[nodiscard]] GripJointMap MapGripJoints(const AeGraphPoseBone *bones, uint32_t count,
+                                       const GripSettings &settings) noexcept;
 struct PalmClearanceState final {
     AeGraphTargetMotion target{};
     float wrist[3]{};
@@ -129,7 +147,8 @@ struct PalmClearanceState final {
 struct GripState final {
     float influence{};
     std::array<float, GripDigits> curl{};
-    std::array<std::array<std::array<float, 3>, GripJoints>, GripDigits> flex{};
+    std::array<std::array<float, GripJoints>, GripDigits> jointCurl{};
+    std::array<std::array<float, GripJoints>, GripDigits> jointSteering{};
     std::array<std::array<int, GripJoints>, GripDigits> joints{};
     unsigned mapped{};
     unsigned contacts{};

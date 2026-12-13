@@ -64,6 +64,51 @@ TEST(PluginGraphPoseService, CommitsRotationsAndRetainsSafeShellAfterUnload) {
     EXPECT_FLOAT_EQ(pose[0].rotation.z, 0);
     EXPECT_EQ(instance->Clone(), nullptr);
 }
+TEST(PluginGraphPoseService, JointGuidesRespectDescriptorSizeAndRejectInvalidEdges) {
+    Plugins::PluginHostContext host("test.joint_guides", {AE_CAPABILITY_RUNTIME_GRAPH}, nullptr, nullptr);
+    const auto* service = GraphServiceTable();
+    ASSERT_GE(service->header.version, AE_GRAPH_JOINT_GUIDES_VERSION);
+    auto descriptor = Descriptor();
+    descriptor.typeName = "test.joint_guides";
+    bool overflow = false;
+    descriptor.user = &overflow;
+    descriptor.jointGuides = [](void* user, const AeGraphNodeView*, const AeGraphPoseBone* bones,
+                                uint32_t size, AeGraphJointGuides* out) {
+        ASSERT_EQ(size, 3U);
+        EXPECT_STREQ(bones[1].name, "elbow");
+        EXPECT_EQ(bones[1].parent, 0);
+        out->count = *static_cast<bool*>(user) ? AE_GRAPH_MAX_JOINT_GUIDES + 1 : 5;
+        out->edges[0] = {0, 1, AE_GRAPH_GUIDE_DIM};
+        out->edges[1] = {1, 0, AE_GRAPH_GUIDE_DIM};
+        out->edges[2] = {1, 1, AE_GRAPH_GUIDE_DIM};
+        out->edges[3] = {1, 7, AE_GRAPH_GUIDE_DIM};
+        out->edges[4] = {1, 2, AE_GRAPH_OVERLAY_GOOD};
+    };
+    ASSERT_EQ(service->registerNodeType(host.Host(), &descriptor), AE_OK);
+    auto legacy = descriptor;
+    legacy.typeName = "test.before_joint_guides";
+    legacy.structSize = offsetof(AeGraphNodeType, jointGuides);
+    ASSERT_EQ(service->registerNodeType(host.Host(), &legacy), AE_OK);
+    Scene::AnimationGraphNode node;
+    ASSERT_TRUE(Scene::InitializeAnimationExternalNode(node, descriptor.typeName));
+    const auto type = Scene::AnimationExternalNodes().Find(descriptor.typeName);
+    ASSERT_NE(type, nullptr);
+    std::vector<Scene::SkeletonBone> bones(3);
+    bones[1].name = "elbow";
+    bones[1].parentIndex = 0;
+    const auto result = type->JointGuides(node, bones);
+    ASSERT_EQ(result.size(), 2U);
+    EXPECT_EQ(result[0].from, 0U);
+    EXPECT_EQ(result[1].to, 2U);
+    overflow = true;
+    EXPECT_TRUE(type->JointGuides(node, bones).empty());
+    ASSERT_TRUE(Scene::InitializeAnimationExternalNode(node, legacy.typeName));
+    const auto oldType = Scene::AnimationExternalNodes().Find(legacy.typeName);
+    ASSERT_NE(oldType, nullptr);
+    EXPECT_TRUE(oldType->JointGuides(node, bones).empty());
+    host.RunUnload();
+    EXPECT_TRUE(type->JointGuides(node, bones).empty());
+}
 TEST(PluginGraphPoseService, TerrainProbeIsOptInAndBounded) {
     for (bool optIn : {false,true}) {
         Plugins::PluginHostContext host("test.terrain", {AE_CAPABILITY_RUNTIME_GRAPH}, nullptr, nullptr);

@@ -780,7 +780,7 @@ void EditorAnimGraphPanel::CommitLive() {
 std::vector<EditorLookAtMarker> EditorAnimGraphPanel::LookAtMarkers() const {
     std::vector<EditorLookAtMarker> out;
     const Graph* graph = GraphPtr();
-    if (!m_graphShown || !graph || !m_editor.m_animGraph.previewing ||
+    if (!graph || !m_editor.m_animGraph.previewing ||
         m_editor.GetEntitySimulationState() == Editor::EntitySimulationState::Running ||
         !m_editor.IsAuthoringCommandAllowed()) {
         return out;
@@ -816,6 +816,11 @@ std::vector<EditorLookAtMarker> EditorAnimGraphPanel::LookAtMarkers() const {
             continue;
         }
         const bool selected = m_selected.size() == 1U && m_selected.front() == node.id;
+        // The viewport retains the selected control when the graph is hidden, but the other
+        // unselected markers are only an aid for browsing the open graph.
+        if (!m_graphShown && !selected) {
+            continue;
+        }
         if (node.targetSource == Scene::AnimationGraphTargetSource::Fixed) {
             const auto target = Math::TransformPoint(trs, node.target);
             if (Math::IsFinite(target)) {
@@ -855,13 +860,13 @@ bool EditorAnimGraphPanel::SelectLookAtMarker(const std::uint32_t node) {
 std::optional<EditorAnimGraphPanel::RigTarget> EditorAnimGraphPanel::SelectedRigTarget(
         std::optional<EditorAnimationTargetGuide>* guide) const {
     const Graph* graph = GraphPtr();
-    if (!m_graphShown || !graph || !m_editor.m_animGraph.previewing ||
+    if (!graph || !m_editor.m_animGraph.previewing ||
         m_editor.GetEntitySimulationState() == Editor::EntitySimulationState::Running ||
         !m_editor.IsAuthoringCommandAllowed() || m_selected.size() != 1U) {
         return std::nullopt;
     }
     const auto node = std::ranges::find(graph->nodes, m_selected.front(), &Node::id);
-    if (node == graph->nodes.end()) {
+    if (node == graph->nodes.end() || !(AnimationGraphScopeOf(graph->nodes, node->id) == Scope())) {
         return std::nullopt;
     }
     const bool lookAt = node->kind == Kind::LookAt;
@@ -941,6 +946,46 @@ std::optional<Math::Vector3> EditorAnimGraphPanel::RigTargetWorld(
         return Math::TransformPoint(target->frame, target->offset);
     }
     return std::nullopt;
+}
+
+std::vector<EditorRigJointGuide> EditorAnimGraphPanel::RigJointGuides() const {
+    const Graph* graph = GraphPtr();
+    if (!graph || !m_editor.m_animGraph.previewing || m_selected.size() != 1U ||
+        m_editor.GetEntitySimulationState() == Editor::EntitySimulationState::Running ||
+        !m_editor.IsAuthoringCommandAllowed()) return {};
+    const auto node = std::ranges::find(graph->nodes, m_selected.front(), &Node::id);
+    if (node == graph->nodes.end() || node->kind != Kind::External ||
+        !(AnimationGraphScopeOf(graph->nodes, node->id) == Scope())) return {};
+    const auto type = Scene::AnimationExternalNodes().Find(node->externalType);
+    if (!type) return {};
+    const auto& em = m_editor.m_services->GetEntityManager();
+    const auto entity = m_view.skeleton;
+    if (entity == Scene::kInvalidEntity || !em.IsAlive(entity) ||
+        !em.HasComponent<Scene::Skeleton3DComponent>(entity) ||
+        !em.HasComponent<Scene::WorldTransformComponent>(entity)) return {};
+    const auto& skeleton = em.GetComponent<Scene::Skeleton3DComponent>(entity);
+    if (!skeleton.enabled) return {};
+    const auto specs = type->JointGuides(*node, skeleton.bones);
+    if (specs.empty()) return {};
+    const auto& world = em.GetComponent<Scene::WorldTransformComponent>(entity);
+    const Scene::ObjectWorldFrame basis{world.worldPosition, world.worldRotation, world.worldScale};
+    std::array<std::optional<Math::Vector3>, Scene::kMaximumSkeletonBones> points{};
+    const auto point = [&](std::uint32_t index) -> std::optional<Math::Vector3> {
+        if (index >= skeleton.bones.size() || index >= points.size()) return std::nullopt;
+        if (!points[index]) {
+            Scene::ObjectWorldFrame posed;
+            if (Scene::TryResolveSkeletonBoneWorldFrame(skeleton, index, basis, posed) &&
+                Math::IsFinite(posed.position)) points[index] = posed.position;
+        }
+        return points[index];
+    };
+    std::vector<EditorRigJointGuide> result;
+    result.reserve(specs.size());
+    for (const auto& spec : specs) {
+        if (const auto a = point(spec.from), b = point(spec.to); a && b)
+            result.push_back({*a, *b, spec.tone});
+    }
+    return result;
 }
 
 bool EditorAnimGraphPanel::BeginRigTargetDrag() {
@@ -1070,18 +1115,29 @@ void EditorAnimGraphPanel::EndRigTargetDrag(const bool commit) {
 
 void EditorAnimGraphPanel::Refresh(const double deltaSeconds, const bool shown) {
     m_graphShown = shown;
-    if (!shown) {
-        EndRigTargetDrag(false);
+    if (!m_graph || (!shown && m_view.tree == Scene::kInvalidEntity &&
+                    m_editor.m_animGraph.previewSkeleton == Scene::kInvalidEntity)) {
+        return;
     }
     // The preview is the entity's animation, not a part of the panel: it keeps running with the dock closed.
     // (Started by looking at the page once; an entity whose graph page was never opened keeps its pose.)
     // The red cross only edits Blend Space coordinates: keep evaluating those values while held,
     // but do not relax the structural-refresh guard below. Explicit Pause/Step are handled by the preview.
     const bool mayStep = !m_liveBefore.has_value() || m_livePlayback == LivePlayback::KeepPlaying;
-    if (m_graph && mayStep && (shown || m_editor.m_animGraph.previewSkeleton != Scene::kInvalidEntity)) {
+    if (mayStep && (shown || m_editor.m_animGraph.previewSkeleton != Scene::kInvalidEntity ||
+                    m_selected.size() == 1U)) {
         m_editor.StepAnimationGraphPreview(deltaSeconds);
     }
-    if (!shown || !m_graph) {
+    auto resolved = m_editor.SyncAnimationGraphView();
+    if (resolved.tree != m_view.tree || resolved.skeleton != m_view.skeleton) {
+        // Selections are node IDs local to their graph. Never reuse a hidden selection or a
+        // gesture on a different tree/skeleton (which can have identical node IDs).
+        EndRigTargetDrag(false);
+        m_selected.clear();
+        m_sideDirty = true;
+    }
+    m_view = std::move(resolved);
+    if (!shown) {
         return;
     }
     const std::uint64_t revision = Scene::AnimationExternalNodes().Revision();
@@ -1092,7 +1148,6 @@ void EditorAnimGraphPanel::Refresh(const double deltaSeconds, const bool shown) 
         m_shown.reset();
         m_sideDirty = true;
     }
-    m_view = m_editor.SyncAnimationGraphView();
     const Graph* graph = GraphPtr();
     if (graph == nullptr) {
         return;

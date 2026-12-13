@@ -678,6 +678,33 @@ public:
             result.front().center != route.start || result.back().center != route.landing) return {};
         return result;
     }
+    [[nodiscard]] std::vector<Scene::AnimationJointGuide> JointGuides(const Scene::AnimationGraphNode& node,
+            std::span<const Scene::SkeletonBone> bones) const override {
+        std::shared_lock guard(m_binding->calls);
+        if (!m_binding->alive.load() || !m_binding->type.jointGuides ||
+            bones.empty() || bones.size() > Scene::kMaximumSkeletonBones) return {};
+        std::array<AeGraphPoseBone, Scene::kMaximumSkeletonBones> input{};
+        for (std::size_t i = 0; i < bones.size(); ++i)
+            input[i] = {bones[i].name.c_str(), bones[i].parentIndex};
+        const AeGraphNodeView view{&node};
+        AeGraphJointGuides out{};
+        m_binding->type.jointGuides(m_binding->type.user, &view, input.data(),
+                                   static_cast<std::uint32_t>(bones.size()), &out);
+        if (out.count > AE_GRAPH_MAX_JOINT_GUIDES) return {};
+        std::vector<Scene::AnimationJointGuide> guides;
+        guides.reserve(out.count);
+        for (std::uint32_t i = 0; i < out.count; ++i) {
+            const auto& edge = out.edges[i];
+            if (edge.fromBone >= bones.size() || edge.toBone >= bones.size() ||
+                edge.fromBone == edge.toBone || edge.tone > AE_GRAPH_GUIDE_DIM) continue;
+            if (std::ranges::any_of(guides, [&](const auto& old) {
+                    return (old.from == edge.fromBone && old.to == edge.toBone) ||
+                           (old.from == edge.toBone && old.to == edge.fromBone);
+                })) continue;
+            guides.push_back({edge.fromBone, edge.toBone, static_cast<Scene::AnimationOverlayTone>(edge.tone)});
+        }
+        return guides;
+    }
     [[nodiscard]] bool AcceptsRestPose() const noexcept override {
         return (m_binding->type.flags & AE_GRAPH_NODE_ACCEPTS_REST_POSE) != 0U;
     }
@@ -823,6 +850,8 @@ AeResult RegisterNodeType(const AeHost* host, const AeGraphNodeType* type) {
         binding->type.targetGuideLines=type->targetGuideLines;
     if (type->structSize >= offsetof(AeGraphNodeType, preferMeshSurface) + sizeof(type->preferMeshSurface))
         binding->type.preferMeshSurface=type->preferMeshSurface;
+    if (type->structSize >= offsetof(AeGraphNodeType, jointGuides) + sizeof(type->jointGuides))
+        binding->type.jointGuides = type->jointGuides;
     binding->name = type->typeName;
     // Whatever the plugin passed by pointer stays its own; the name is ours.
     binding->type.typeName = binding->name.c_str();
@@ -941,7 +970,7 @@ AeResult ParameterVector(const AeGraphStepContext* context, const char* name, fl
 }
 
 const AeGraphService kTable{
-    {static_cast<std::uint32_t>(sizeof(AeGraphService)), AE_GRAPH_TERRAIN_CONTACT_VERSION},
+    {static_cast<std::uint32_t>(sizeof(AeGraphService)), AE_GRAPH_JOINT_GUIDES_VERSION},
     &RegisterNodeType,
     &SettingCount,
     &SettingName,

@@ -286,6 +286,11 @@ bool EditorViewportGizmos::TryClaimAndroidTouch(const float physicalX, const flo
         invalidate();
         return true;
     }
+    // A visible rig handle owns this press, even when it overlaps a camera-control pad.
+    // Leave it unclaimed here so Android routes the gesture through the normal gizmo mouse path.
+    if (rect().contains(p) && m_rigTarget && TransformGizmoActive() && !m_nav.contains(p) && m_gizmo.hit(p) >= 0) {
+        return false;
+    }
     if (!m_touchControllerEnabled) {
         return false;
     }
@@ -459,12 +464,16 @@ bool EditorViewportGizmos::TransformGizmoActive() const {
 
 void EditorViewportGizmos::Sync() {
     if (!UpdateCamera()) {
+        if (m_dragging == Drag::RigTarget) {
+            EndRigDrag(false);
+        }
         m_billboards.clear();
         return;
     }
     // gizmoSizePx is the preference's on-screen size; 96 px is the widget's nominal (size == 1).
     m_gizmo.size = static_cast<float>(m_editor.GetExtendedPreferences().gizmoSizePx / 96.0);
-    m_gizmo.hitScale = prism::Application::get().platform().singleSurface() ? 2.0F : 1.0F;
+    const bool touchSurface = prism::Application::get().platform().singleSurface();
+    m_gizmo.hitScale = touchSurface ? 2.0F : 1.0F;
     // gizmoOpacity fades the axis and hot colours. Floored at 0.5 so the gizmo can never become hard to see.
     const double opacity = std::clamp(m_editor.GetExtendedPreferences().gizmoOpacity, 0.5, 1.0);
     const auto alphaByte = static_cast<std::uint8_t>(opacity * 255.0);
@@ -483,13 +492,16 @@ void EditorViewportGizmos::Sync() {
     m_rigGuide.reset();
     m_lookAtMarkers = m_animGraphPanel && !state.gameWorkspaceActive
         ? m_animGraphPanel->LookAtMarkers() : std::vector<EditorLookAtMarker>{};
-    m_rigTarget = m_animGraphPanel ? m_animGraphPanel->RigTargetWorld(m_rigGuide) : std::nullopt;
+    m_rigTarget = m_animGraphPanel && !state.gameWorkspaceActive ? m_animGraphPanel->RigTargetWorld(m_rigGuide) : std::nullopt;
     if (!m_rigTarget && m_dragging == Drag::RigTarget) {
         EndRigDrag(false);
     }
     m_gizmo.setCamera(m_camera);
     if (m_rigTarget && m_dragging != Drag::Transform) {
         m_gizmo.mode = prism::GizmoMode::Move;
+        if (touchSurface) {
+            m_gizmo.size = ResolveTouchRigGizmoSize(m_gizmo.size, rect().w, rect().h);
+        }
         // Translation-only: the drag solver retains its press origin and axis, while
         // the visible handles follow the target that the graph is evaluating now.
         const auto& p = *m_rigTarget;
@@ -497,6 +509,8 @@ void EditorViewportGizmos::Sync() {
     } else if (state.gizmoPivotValid && m_dragging != Drag::Transform) {
         m_gizmo.setTarget(prism::Mat4::translation(V3(state.gizmoPivot)));
     }
+    m_rigJointGuides = m_animGraphPanel && !state.gameWorkspaceActive
+        ? m_animGraphPanel->RigJointGuides() : std::vector<EditorRigJointGuide>{};
     m_nav.setCamera(m_camera);
     const prism::Rect r = rect();
 
@@ -645,6 +659,8 @@ void EditorViewportGizmos::Sync() {
     mix(&view, sizeof(view));
     mix(&state.gizmoPivot, sizeof(state.gizmoPivot));
     mix(&state.gizmoMode, sizeof(state.gizmoMode));
+    mix(&m_gizmo.size, sizeof(m_gizmo.size));
+    mix(&alphaByte, sizeof(alphaByte));
     const bool rigTarget = m_rigTarget.has_value();
     mix(&rigTarget, sizeof(rigTarget));
     const auto mixPoint = [&](const Math::Vector3& p) {
@@ -705,6 +721,11 @@ void EditorViewportGizmos::Sync() {
         if (grip) {
             mixPoint(*m_rigGuide->sphereRadii);
         }
+    }
+    const auto rigJointCount = m_rigJointGuides.size();
+    mix(&rigJointCount, sizeof(rigJointCount));
+    for (const auto& guide : m_rigJointGuides) {
+        mixPoint(guide.from); mixPoint(guide.to); mix(&guide.tone, sizeof(guide.tone));
     }
     const auto markerCount = m_lookAtMarkers.size();
     mix(&markerCount, sizeof(markerCount));
@@ -972,7 +993,11 @@ bool EditorViewportGizmos::onMouseUp(const prism::MouseEvent& e) {
         return false;
     }
     if (m_dragging == Drag::RigTarget) {
+#if defined(__ANDROID__)
+        EndRigDrag(!Window::AndroidGlfwMouseReleaseCancelled());
+#else
         EndRigDrag(true);
+#endif
         UpdateHover(e.pos);
         return true;
     }
@@ -1360,6 +1385,26 @@ void EditorViewportGizmos::paint(prism::Canvas& c) {
         }
     }
     DrawLookAtMarkers(c);
+    // Read-only pose helpers never steal picking from the target or mesh.
+    if (!m_gameWorkspace) {
+        const auto& theme = prism::theme();
+        const auto project = [&](const Math::Vector3& p, prism::Vec2& out) {
+            return m_camera.project(prism::Vec3{p.x, p.y, p.z}, out);
+        };
+        for (const auto& guide : m_rigJointGuides) {
+            prism::Vec2 a, b;
+            if (!project(guide.from, a) || !project(guide.to, b)) continue;
+            if (std::hypot(b.x - a.x, b.y - a.y) < 2.F) continue;
+            using Tone = Scene::AnimationOverlayTone;
+            const auto ink = guide.tone == Tone::Good ? theme.success
+                : guide.tone == Tone::Warn ? theme.warning : guide.tone == Tone::Error ? theme.error
+                : guide.tone == Tone::Dim ? theme.textDim : theme.info;
+            c.line(a, b, theme.window, 3.F);
+            c.line(a, b, ink, 1.5F);
+            c.fillCircle(a, 2.F, ink);
+            c.fillCircle(b, 2.F, ink);
+        }
+    }
     // The guide follows the solved pose and does not take mouse input from the target.
     if (TransformGizmoActive()) {
         DrawRigGuide(c);

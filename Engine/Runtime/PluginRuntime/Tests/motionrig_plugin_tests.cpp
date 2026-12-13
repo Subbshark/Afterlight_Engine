@@ -120,6 +120,33 @@ TEST(MotionRigPlugin, BothArmNodesUseRestPoseInRuntimeAndHeldEditorWithoutAClip)
     }
 }
 
+TEST(MotionRigPlugin, JointHelpersMatchTheConfiguredArmAndMappedFingerChain) {
+    Plugins::PluginServiceRegistry services;
+    ASSERT_TRUE(services.Register(AE_SERVICE_GRAPH, GraphServiceTable(), AE_CAPABILITY_RUNTIME_GRAPH));
+    Plugins::NativePluginRegistry registry;
+    Plugins::NativePluginHost host(registry, &services);
+    ASSERT_TRUE(host.Load(AE_MOTIONRIG_LIBRARY_PATH).IsLoaded());
+    std::array<Scene::SkeletonBone, 6> bones;
+    constexpr std::array names{"upperarm_l", "lowerarm_l", "hand_l", "LeftIndex1", "LeftIndex2", "LeftIndex3"};
+    for (int i = 0; i < 6; ++i) {
+        bones[i].name = names[i];
+        bones[i].parentIndex = i - 1;
+    }
+    for (const char* key : {"motionrig.hand_anchor", "motionrig.two_bone_arm_ik",
+                            "motionrig.adaptive_grip", "motionrig.prop_grip"}) {
+        SCOPED_TRACE(key);
+        Scene::AnimationGraphNode node;
+        ASSERT_TRUE(Scene::InitializeAnimationExternalNode(node, key));
+        const auto type = Scene::AnimationExternalNodes().Find(key);
+        ASSERT_NE(type, nullptr);
+        const auto guides = type->JointGuides(node, bones);
+        const bool arm = key == std::string_view{"motionrig.hand_anchor"} ||
+                         key == std::string_view{"motionrig.two_bone_arm_ik"};
+        ASSERT_EQ(guides.size(), arm ? 2U : 3U);
+        EXPECT_EQ(guides.front().from, arm ? 0U : 2U);
+        EXPECT_EQ(guides.back().to, arm ? 2U : 5U);
+    }
+}
 TEST(MotionRigPlugin, AllRegisteredNodesHaveReadableDisplayNames) {
     Plugins::PluginServiceRegistry services;
     ASSERT_TRUE(services.Register(AE_SERVICE_GRAPH, GraphServiceTable(), AE_CAPABILITY_RUNTIME_GRAPH));
@@ -135,6 +162,40 @@ TEST(MotionRigPlugin, AllRegisteredNodesHaveReadableDisplayNames) {
         EXPECT_TRUE(type->AcceptsRestPose());
         EXPECT_EQ(Scene::AnimationExternalDisplayName(types[i]), names[i]);
     }
+}
+
+TEST(MotionRigPlugin, HandAnchorElbowPoleUsesItsOwnEditableKeysAndJointHelpers) {
+    Plugins::PluginServiceRegistry services;
+    ASSERT_TRUE(services.Register(AE_SERVICE_GRAPH, GraphServiceTable(), AE_CAPABILITY_RUNTIME_GRAPH));
+    Plugins::NativePluginRegistry registry;
+    Plugins::NativePluginHost host(registry, &services);
+    ASSERT_TRUE(host.Load(AE_MOTIONRIG_LIBRARY_PATH).IsLoaded());
+    Scene::AnimationGraphNode anchor;
+    ASSERT_TRUE(Scene::InitializeAnimationExternalNode(anchor, "motionrig.hand_anchor"));
+    const auto type = Scene::AnimationExternalNodes().Find(anchor.externalType);
+    ASSERT_NE(type, nullptr);
+    const auto setting = [&](std::string_view id, float value, std::string_view text = {}) {
+        const auto fields = type->Fields(anchor);
+        const auto field = std::ranges::find(fields, id, &Scene::AnimationExternalField::name);
+        return field != fields.end() && Scene::SetAnimationExternalSetting(anchor, *field, value, std::string{text});
+    };
+    ASSERT_TRUE(setting("pole_point", 1.0F));
+    ASSERT_TRUE(setting("edit_pole", 1.0F));
+    ASSERT_TRUE(setting("pole_frame", 0.0F, "torso"));
+    ASSERT_TRUE(setting("target_parameter", 0.0F, "animated_wrist"));
+    ASSERT_TRUE(setting("pole_point_x", 0.65F));
+    const auto guide = type->TargetGuide(anchor);
+    ASSERT_TRUE(guide);
+    EXPECT_EQ(guide->frameBone, "torso");
+    EXPECT_EQ(guide->offsetKeys[0], "pole_point_x");
+    EXPECT_FLOAT_EQ(guide->offset.x, 0.65F);
+    EXPECT_EQ(guide->measureBones[0], "upperarm_l");
+    EXPECT_EQ(guide->measureBones[1], "lowerarm_l");
+    EXPECT_EQ(guide->measureBones[2], "hand_l");
+    ASSERT_EQ(guide->lines.size(), 3U);
+    EXPECT_EQ(guide->lines[2].to, AE_GRAPH_GUIDE_TARGET);
+    ASSERT_TRUE(setting("edit_pole", 0.0F));
+    EXPECT_FALSE(type->TargetGuide(anchor)); // Wrist still follows its parameter.
 }
 
 TEST(MotionRigPlugin, AdaptiveGripUsesTheRestSkeletonAndOnlyNeedsTheHandBone) {
@@ -178,6 +239,58 @@ TEST(MotionRigPlugin, AdaptiveGripUsesTheRestSkeletonAndOnlyNeedsTheHandBone) {
     EXPECT_FLOAT_EQ(pose[1].position.x, 0.04F);
     EXPECT_NE(instance->Explain().find("Index (mapped)"), std::string::npos);
     EXPECT_NE(instance->Clone(), nullptr);
+}
+
+TEST(MotionRigPlugin, CliplessPropGripDoesNotBendFingersTowardABackOfHandTarget) {
+    Plugins::PluginServiceRegistry services;
+    ASSERT_TRUE(services.Register(AE_SERVICE_GRAPH, GraphServiceTable(), AE_CAPABILITY_RUNTIME_GRAPH));
+    Plugins::NativePluginRegistry registry;
+    Plugins::NativePluginHost host(registry, &services);
+    ASSERT_TRUE(host.Load(AE_MOTIONRIG_LIBRARY_PATH).IsLoaded());
+    Scene::AnimationGraphNode grip, output;
+    ASSERT_TRUE(Scene::InitializeAnimationExternalNode(grip, "motionrig.prop_grip"));
+    grip.id = 2;
+    grip.externalSceneTarget = {8, 1};
+    grip.externalParameters = {{"hand", Scene::AnimationExternalValueKind::Text, 0, "LeftHand"}};
+    output.kind = Scene::AnimationGraphNodeKind::Output;
+    output.id = 1;
+    output.inputs = {2};
+    Scene::AnimationGraphComponent graph;
+    graph.nodes = {output, grip};
+    Scene::Skeleton3DComponent skeleton;
+    const char *names[]{"LeftHand", "LeftIndex1", "LeftIndex2", "LeftIndex3"};
+    for (int i = 0; i < 4; ++i) {
+        Scene::SkeletonBone bone;
+        bone.name = names[i];
+        bone.parentIndex = i - 1;
+        bone.localPosition.x = i ? .036F : 0;
+        skeleton.bones.push_back(bone);
+    }
+    float propY = .060F;
+    bool present = true;
+    const Scene::AnimationSceneGripTargetResolver scene = [&](Scene::Entity entity, bool preferMesh) {
+        EXPECT_EQ(entity, grip.externalSceneTarget);
+        EXPECT_FALSE(preferMesh);
+        return present ? std::optional{Scene::AnimationSceneGripTarget{{.10F, propY, 0}, .028F}}
+                       : std::nullopt;
+    };
+    const auto step = [&] {
+        return Scene::StepSkeletalAnimationGraph(graph, {}, 1.F / 60, skeleton, {}, Scene::Entity{7, 1}, scene);
+    };
+    ASSERT_TRUE(step());
+    EXPECT_GT(skeleton.pose[1].rotation.z, .01F);
+    for (int i = 0; i < 60; ++i) {
+        propY = std::lerp(.06F, -.030F, static_cast<float>(i) / 59);
+        ASSERT_TRUE(step());
+        for (unsigned j = 1; j < 4; ++j)
+            EXPECT_GE(skeleton.pose[j].rotation.z, -1e-6F);
+    }
+    EXPECT_LT(skeleton.pose[1].rotation.z, .01F);
+    present = false;
+    ASSERT_TRUE(step());
+    EXPECT_FLOAT_EQ(skeleton.pose[1].rotation.w, 1.F);
+    EXPECT_FLOAT_EQ(skeleton.pose[0].rotation.w, 1.F);
+    EXPECT_TRUE(graph.firedEvents.empty());
 }
 
 TEST(MotionRigPlugin, PropGripTracksAllScenePrimitivesAndReleasesWhenTheyDisappear) {
