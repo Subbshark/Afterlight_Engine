@@ -750,10 +750,13 @@ prism::Ref<prism::Widget> EditorAnimGraphPanel::BuildBody(const Node& node) {
                 prism::Ref<prism::Widget> control;
                 switch (field.kind) {
                     case Scene::AnimationExternalField::Kind::Number: {
-                        auto number = prism::make<prism::NumberField>(Scene::AnimationExternalNumber(node, field), field.step, 2);
+                        const bool contact = type && type->WantsFootContact();
+                        auto number = prism::make<prism::NumberField>(Scene::AnimationExternalNumber(node, field),
+                            field.step, contact && field.step < .01F ? 3 : 2);
                         number->setRange(field.minimum, field.maximum);
-                        number->onChange = [this, id, field](const float v) {
-                            LiveNode(id, [&field, v](Node& n) { Scene::SetAnimationExternalSetting(n, field, v, {}); });
+                        number->onChange = [this, id, field, contact](const float v) {
+                            LiveNode(id, [&field, v](Node& n) { Scene::SetAnimationExternalSetting(n, field, v, {}); },
+                                     contact ? LivePlayback::KeepPlaying : LivePlayback::Hold);
                         };
                         number->onCommit = [this](float) { CommitLive(); };
                         control = number;

@@ -1149,9 +1149,29 @@ void EditorAnimGraphPanel::RefreshLiveValues(const Graph& graph) {
         if (problem.empty() && m_view.skeleton == Scene::kInvalidEntity) {
             problem = "No skeleton to preview on: add a Skeleton3D to the entity";
         }
-        if (m_problem->tooltip() != problem) {
-            m_problem->setTooltip(problem);
-            m_problem->setVisible(!problem.empty());
+        std::string contactInfo;
+        // A selected contact modifier needs an actual physics tick.
+        // A held preview can author its guide but has no live floor.
+        if (problem.empty() && m_selected.size() == 1U) {
+            const auto node = std::ranges::find(graph.nodes, m_selected.front(), &Node::id);
+            if (node != graph.nodes.end() && node->kind == Kind::External) {
+                const auto type = Scene::AnimationExternalNodes().Find(node->externalType);
+                if (type && type->WantsFootContact()) {
+                    problem = Scene::ValidateAnimationExternalNode(*node);
+                    if (problem.empty()) {
+                        if (!state.previewing) contactInfo = Scene::ExplainAnimationExternalNode(graph, node->id);
+                        if (contactInfo.empty())
+                            contactInfo = "Preview calibrates the sole only. Test contact on a static box in Physics Play.";
+                    }
+                }
+            }
+        }
+        const auto& message = problem.empty() ? contactInfo : problem;
+        if (m_problem->tooltip() != message) {
+            m_problem->setIcon(problem.empty() ? prism::Icon::Info : prism::Icon::Warning);
+            m_problem->setIconColor(prism::ThemeColor(problem.empty() ? &prism::Theme::textDim : &prism::Theme::warning));
+            m_problem->setTooltip(message);
+            m_problem->setVisible(!message.empty());
         }
     }
     // The Blend Space fields: wherever the red cross, the parameter or the preview put it.

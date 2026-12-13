@@ -267,10 +267,23 @@ public:
                 motion.geometry = UINT64_MAX - s.shape;
             }
         }
+        AeGraphFootContact contact{};
+        const bool requested = (m_binding->type.flags & AE_GRAPH_NODE_FOOT_CONTACT) != 0U;
+        if (requested && context.ground && context.liveOwner != Scene::kInvalidEntity) {
+            const auto& g = *context.ground;
+            const auto token = [](Scene::Entity e) {
+                return (static_cast<uint64_t>(e.generation) << 32U) | e.index;
+            };
+            contact = {sizeof(contact), AE_GRAPH_FOOT_CONTACT_VERSION, token(context.liveOwner),
+                token(g.skeleton), token(g.support), {g.position.x, g.position.y, g.position.z},
+                {g.rotation.x, g.rotation.y, g.rotation.z, g.rotation.w}, g.scale, g.groundY,
+                {g.minXZ.x, g.minXZ.y}, {g.maxXZ.x, g.maxXZ.y},
+                {context.contacts.left, context.contacts.right}, g.stepSeconds};
+        }
         AeGraphPose view{sizeof(AeGraphPose), static_cast<uint32_t>(pose.size()), names.data(), local.data(), rest.data(),
                          context.targetPrimitive && !hasMesh && primitive.shape == AE_GRAPH_TARGET_SPHERE ? &sphere : nullptr,
                          context.targetPrimitive && !hasMesh ? &primitive : nullptr, hasMesh ? &mesh : nullptr,
-                         hasMotion ? &motion : nullptr};
+                         hasMotion ? &motion : nullptr, contact.structSize ? &contact : nullptr};
         const AeGraphStepContext step{&context.parameters};
         if (m_binding->type.modifyPose(m_binding->type.user, m_handle, &step, context.deltaSeconds, &view) != AE_OK)
             return;
@@ -635,6 +648,9 @@ public:
             result.front().center != route.start || result.back().center != route.landing) return {};
         return result;
     }
+    [[nodiscard]] bool WantsFootContact() const noexcept override {
+        return (m_binding->type.flags & AE_GRAPH_NODE_FOOT_CONTACT) != 0U;
+    }
     [[nodiscard]] bool OfferedInPalette() const noexcept override {
         return (m_binding->type.flags & AE_GRAPH_NODE_HIDE_FROM_PALETTE) == 0U;
     }
@@ -716,7 +732,8 @@ AeResult RegisterNodeType(const AeHost* host, const AeGraphNodeType* type) {
         // Refuse reserved flags in that old layout instead of registering an inert playback node.
         return AE_ERR_INVALID_ARGUMENT;
     }
-    if ((binding->type.flags & AE_GRAPH_NODE_WAIT_FOR_ROOT_WARP) && !binding->type.modifyPose)
+    if ((binding->type.flags & (AE_GRAPH_NODE_WAIT_FOR_ROOT_WARP | AE_GRAPH_NODE_FOOT_CONTACT)) &&
+        !binding->type.modifyPose)
         return AE_ERR_INVALID_ARGUMENT;
     constexpr auto warpEnd = offsetof(AeGraphNodeType, stepRootWarp) + sizeof(AeGraphNodeType::stepRootWarp);
     if (type->structSize >= warpEnd) {
@@ -888,7 +905,7 @@ AeResult ParameterVector(const AeGraphStepContext* context, const char* name, fl
 }
 
 const AeGraphService kTable{
-    {static_cast<std::uint32_t>(sizeof(AeGraphService)), AE_GRAPH_POSE_MODIFIER_VERSION},
+    {static_cast<std::uint32_t>(sizeof(AeGraphService)), AE_GRAPH_FOOT_CONTACT_VERSION},
     &RegisterNodeType,
     &SettingCount,
     &SettingName,

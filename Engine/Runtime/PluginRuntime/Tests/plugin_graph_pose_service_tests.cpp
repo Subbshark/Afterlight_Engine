@@ -64,6 +64,51 @@ TEST(PluginGraphPoseService, CommitsRotationsAndRetainsSafeShellAfterUnload) {
     EXPECT_FLOAT_EQ(pose[0].rotation.z, 0);
     EXPECT_EQ(instance->Clone(), nullptr);
 }
+TEST(PluginGraphPoseService, ContactSnapshotRequiresBothOptInAndALiveOwner) {
+    ASSERT_GE(GraphServiceTable()->header.version, AE_GRAPH_FOOT_CONTACT_VERSION);
+    for (const bool optIn : {false, true}) {
+        Plugins::PluginHostContext host("test.contact", {AE_CAPABILITY_RUNTIME_GRAPH}, nullptr, nullptr);
+        auto descriptor = Descriptor();
+        descriptor.flags = optIn ? AE_GRAPH_NODE_FOOT_CONTACT : 0U;
+        AeGraphFootContact seen{};
+        descriptor.user = &seen;
+        descriptor.modifyPose = [](void* user, void*, const AeGraphStepContext*, float, AeGraphPose* pose) -> AeResult {
+            if (pose->structSize >= offsetof(AeGraphPose, footContact) + sizeof(pose->footContact) && pose->footContact)
+                *static_cast<AeGraphFootContact*>(user) = *pose->footContact;
+            return AE_OK;
+        };
+        ASSERT_EQ(GraphServiceTable()->registerNodeType(host.Host(), &descriptor), AE_OK);
+        Scene::AnimationGraphNode node;
+        ASSERT_TRUE(Scene::InitializeAnimationExternalNode(node, descriptor.typeName));
+        const auto type = Scene::AnimationExternalNodes().Find(descriptor.typeName);
+        ASSERT_TRUE(type);
+        EXPECT_EQ(type->WantsFootContact(), optIn);
+        auto instance = type->Create(node);
+        ASSERT_TRUE(instance);
+        const std::vector<Scene::AnimationParameter> parameters;
+        Scene::AnimationExternalContext context{node, parameters};
+        const Scene::AnimationGroundFrame ground{{7,1}, {8,2}, {1,2,3}, {}, 2.F, 4.F, {-10,-10}, {10,10}, .02F};
+        context.ground = &ground;
+        context.contacts = {.3F,.8F};
+        std::vector<Scene::SkeletonBone> bones(1);
+        std::vector<Core::TransformPose> pose(1);
+        instance->ModifyPose(context, bones, pose);
+        EXPECT_EQ(seen.structSize, 0U);
+        context.liveOwner = {5,3};
+        instance->ModifyPose(context, bones, pose);
+        EXPECT_EQ(seen.structSize, optIn ? sizeof(seen) : 0U);
+        if (optIn) {
+            EXPECT_EQ(seen.version, AE_GRAPH_FOOT_CONTACT_VERSION);
+            EXPECT_NE(seen.owner, seen.support);
+            EXPECT_EQ(seen.position[2], 3.F);
+            EXPECT_EQ(seen.contact[0], .3F);
+            EXPECT_EQ(seen.contact[1], .8F);
+            EXPECT_EQ(seen.stepSeconds, .02F);
+        }
+        host.RunUnload();
+    }
+}
+
 TEST(PluginGraphPoseService, InvalidLaterBoneRejectsEntireOutput) {
     Plugins::PluginHostContext host("test.pose", {AE_CAPABILITY_RUNTIME_GRAPH}, nullptr, nullptr);
     auto descriptor = Descriptor();

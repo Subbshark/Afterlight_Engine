@@ -8,6 +8,7 @@
 #include "retarget_humanoid.h"
 #include "scalar.h"
 #include "skeleton_3d.h"
+#include "time_pose_contract.h"
 
 #include <algorithm>
 #include <array>
@@ -468,6 +469,347 @@ TEST_F(StrideWarpGraphTest, QuickSetupBindsTheWeightedFeetOnTheShippedHumanoid) 
     EXPECT_TRUE(host.Unload("ae.posewarping"));
     Step(.1F);
     EXPECT_TRUE(SamePose());
+}
+
+constexpr const char* kPlant = "posewarping.footplant";
+
+class FootPlantGraphTest : public StrideWarpGraphTest {
+protected:
+    Scene::AnimationGroundFrame ground{{9,1},{12,1},{3,1,-4},{},1.F,1.26F,{-20,-20},{20,20},.01F};
+    Scene::Entity owner{2,1};
+
+    void SetUp() override {
+        StrideWarpGraphTest::SetUp();
+        ASSERT_FALSE(HasFatalFailure());
+        MakeWalkFixture();
+        // Constant bent legs, nonzero root travel and a deliberately sliding input.
+        for (auto& track : clip.bones)
+            if (track.bone != "root") track.samples.back().pose = track.samples.front().pose;
+        clip.events = {{.02,"FootPlant_L"},{.15,"beat"},{.36,"FootRelease_L"},
+                       {.5,"FootPlant_R"},{.86,"FootRelease_R"}};
+        mixer.processCallback = Scene::AnimationProcessCallback::Physics;
+        Set("stride_scale",.96F);
+        Set("blend_rate",0.F);
+        auto stride = graph.nodes[2];
+        stride.id = 4;
+        Scene::AnimationGraphNode orientation;
+        orientation.id = 5;
+        ASSERT_TRUE(Scene::InitializeAnimationExternalNode(orientation,kNode));
+        orientation.inputs = {2};
+        graph.nodes[2] = orientation;
+        Set("pelvis",0.F,"pelvis");
+        Set("chest",0.F,"chest");
+        Set("target_heading",12.F);
+        Set("yaw_rate",0.F);
+        stride.inputs = {5};
+        graph.nodes.push_back(stride);
+        control = graph;
+        control.nodes[0].inputs = {4};
+        const auto configuredOrientation = graph.nodes[2];
+        graph.nodes.push_back(configuredOrientation);
+        graph.nodes[2] = {};
+        graph.nodes[2].id = 3;
+        ASSERT_TRUE(Scene::InitializeAnimationExternalNode(graph.nodes[2], kPlant));
+        graph.nodes[2].inputs = {4};
+        ASSERT_TRUE(Scene::ValidateAnimationExternalNode(graph.nodes[2]).empty());
+    }
+
+    void Advance(bool supported = true) {
+        const auto clips = [this](Asset::AssetGuid) { return &clip; };
+        ASSERT_TRUE(Scene::StepGroundedAnimationGraph(graph, clips, ground.stepSeconds, skeleton, mixer, owner,
+                                                      {}, supported ? &ground : nullptr));
+        ASSERT_TRUE(Scene::StepSkeletalAnimationGraph(control, clips, ground.stepSeconds, unwarped, mixer, owner));
+        EXPECT_EQ(graph.rootMotionDelta, control.rootMotionDelta);
+        EXPECT_EQ(graph.firedEvents, control.firedEvents);
+        EXPECT_EQ(graph.nodeStates[1].timeSeconds, control.nodeStates[1].timeSeconds);
+        for (std::size_t i = 0; i < skeleton.pose.size(); ++i) {
+            EXPECT_EQ(skeleton.pose[i].position, unwarped.pose[i].position);
+            EXPECT_EQ(skeleton.pose[i].scale, unwarped.pose[i].scale);
+            if (i < 2 || i == 8) EXPECT_EQ(skeleton.pose[i].rotation, unwarped.pose[i].rotation);
+        }
+        for (const auto& leg : legs) {
+            for (int i = 0; i < 2; ++i) {
+                const auto length = [&](const auto& s) {
+                    return Math::Length(GlobalPosition(s,leg[i+1])-GlobalPosition(s,leg[i]));
+                };
+                EXPECT_NEAR(length(skeleton), length(unwarped), 1.e-5F);
+            }
+            ExpectYaw(leg[2],0.F);
+        }
+    }
+    Math::Vector3 World(const Scene::Skeleton3DComponent& s, int index) const {
+        return ground.position + Math::RotateVector(ground.rotation, GlobalPosition(s,index)*ground.scale);
+    }
+    std::string Status() const { return Scene::ExplainAnimationExternalNode(graph,3); }
+
+    void Measure() {
+        Math::Vector3 anchor{}, baseline{}, lastCorrection{};
+        float drift = 0, slip = 0, releaseJump = 0;
+        for (int frame = 1; frame <= 50; ++frame) {
+            ground.position.x += .002F * ground.scale;
+            ASSERT_NO_FATAL_FAILURE(Advance());
+            const auto raw = World(unwarped,4), solved = World(skeleton,4);
+            const auto correction = solved-raw;
+            if (frame == 9) { anchor = solved; baseline = raw; }
+            if (frame >= 9 && frame <= 35) {
+                drift = std::max(drift,Math::Length(solved-anchor));
+                slip = std::max(slip,Math::Length(raw-baseline));
+                EXPECT_NEAR(solved.y,ground.groundY,.0001F);
+            }
+            if (frame >= 36) releaseJump = std::max(releaseJump,Math::Length(correction-lastCorrection));
+            if (frame >= 47) EXPECT_LT(Math::Length(correction),.00001F);
+            lastCorrection = correction;
+        }
+        EXPECT_GT(slip, .05F * ground.scale);
+        EXPECT_LT(drift,.0001F);
+        EXPECT_LT(releaseJump,.014F * ground.scale);
+        RecordProperty("raw_um", static_cast<int>(slip * 1.e6F));
+        RecordProperty("drift_um", static_cast<int>(drift * 1.e6F));
+        RecordProperty("max_release_step_um", static_cast<int>(releaseJump * 1.e6F));
+    }
+};
+
+TEST_F(FootPlantGraphTest, WorldLockAndSmoothReleaseAfterBothWarps) {
+    ASSERT_TRUE(Math::TryMakeAxisAngle({0,1,0},1.1F,ground.rotation));
+    Measure();
+}
+
+TEST_F(FootPlantGraphTest, RetargetedChainsWithDifferentProportionsAndScale) {
+    const auto type = Scene::AnimationExternalNodes().Find(kPlant);
+    ASSERT_TRUE(type && type->WantsFootContact());
+    std::vector<Scene::AnimationSetupBone> bones;
+    std::vector<std::string> roles;
+    for (std::size_t i = 0; i < skeleton.bones.size(); ++i) {
+        auto& b = skeleton.bones[i];
+        roles.push_back(b.name);
+        if (i >= 2 && i <= 7) {
+            b.name = clip.bones[i].bone = "custom_" + std::to_string(i);
+            if (i == 3 || i == 6) b.localPosition.y -= .06F;
+            if (i == 4 || i == 7) b.localPosition.y += .02F;
+            for (auto& sample : clip.bones[i].samples) sample.pose.position = b.localPosition;
+        }
+        bones.push_back({b.name,b.parentIndex,{},{}});
+    }
+    unwarped = skeleton;
+    const auto plan = type->QuickSetup({bones,[&](std::string_view role) -> int {
+        const auto found = std::ranges::find(roles,role);
+        return found == roles.end() ? -1 : static_cast<int>(found - roles.begin());
+    }}, Scene::AnimationSetupAction::Stance);
+    ASSERT_EQ(plan.values.size(),6U);
+    for (const auto& value : plan.values) {
+        Set(value.name.c_str(),0.F,value.text.c_str());
+        for (auto* n : {&graph.nodes[3],&control.nodes[3]}) {
+            const auto fields = Scene::DescribeAnimationExternalNode(*n);
+            const auto it = std::ranges::find(fields,value.name,&Scene::AnimationExternalField::name);
+            ASSERT_NE(it,fields.end());
+            ASSERT_TRUE(Scene::SetAnimationExternalSetting(*n,*it,0.F,value.text));
+        }
+    }
+    const auto guide = type->TargetGuide(graph.nodes[2]);
+    ASSERT_TRUE(guide);
+    EXPECT_EQ(guide->frameBone,"custom_4");
+    EXPECT_EQ(guide->lines.size(),3U);
+    ground.scale = 1.4F;
+    ground.groundY = 1.F + .22F * ground.scale;
+    Measure();
+}
+
+TEST_F(FootPlantGraphTest, AirborneMissingTimingAndPreviewBypass) {
+    for (int i=0;i<14;++i) { ground.position.x += .002F; ASSERT_NO_FATAL_FAILURE(Advance()); }
+    ASSERT_FALSE(SamePose());
+    ASSERT_NO_FATAL_FAILURE(Advance(false));
+    EXPECT_TRUE(SamePose());
+    EXPECT_NE(Status().find("bypassed"),std::string::npos);
+    ground.position.x += 2.F;
+    ASSERT_NO_FATAL_FAILURE(Advance());
+    EXPECT_LT(Math::Length(GlobalPosition(skeleton,4)-GlobalPosition(unwarped,4)),.0001F);
+    clip.events.erase(clip.events.begin());
+    ASSERT_NO_FATAL_FAILURE(Advance());
+    EXPECT_TRUE(SamePose());
+    EXPECT_NE(Status().find("markers"),std::string::npos);
+    owner = Scene::kInvalidEntity;
+    ASSERT_NO_FATAL_FAILURE(Advance());
+    EXPECT_TRUE(SamePose());
+    EXPECT_NE(Status().find("Physics"),std::string::npos);
+}
+
+TEST_F(FootPlantGraphTest, OffAndInvalidLegPreserveBothLegsAndPlayback) {
+    Set("weight",0.F);
+    for (int i=0;i<12;++i) { ground.position.z += .004F; ASSERT_NO_FATAL_FAILURE(Advance()); EXPECT_TRUE(SamePose()); }
+    Set("weight",1.F);
+    ASSERT_NO_FATAL_FAILURE(Advance());
+    EXPECT_GT(graph.nodeStates[1].timeSeconds,.12);
+    Set("shin_right",0.F,"missing");
+    ASSERT_NO_FATAL_FAILURE(Advance());
+    EXPECT_TRUE(SamePose());
+    EXPECT_NE(Status().find("Map Stance"),std::string::npos);
+}
+
+TEST_F(FootPlantGraphTest, WrappedRightContactAndIndependentSwing) {
+    graph.nodes[1].loop = control.nodes[1].loop = true;
+    graph.nodes[1].startSeconds = control.nodes[1].startSeconds = 1.9F;
+    clip.events = {{.2,"FootRelease_R"},{.35,"FootPlant_L"},{.65,"FootRelease_L"},{1.8,"FootPlant_R"}};
+    Math::Vector3 anchor{};
+    for (int i=0;i<23;++i) {
+        ground.position.x += .002F;
+        ASSERT_NO_FATAL_FAILURE(Advance());
+        if (i == 6) anchor = World(skeleton,7);
+        if (i > 6) EXPECT_LT(Math::Length(World(skeleton,7)-anchor),.0001F);
+        EXPECT_EQ(skeleton.pose[2].rotation,unwarped.pose[2].rotation);
+    }
+    EXPECT_GT(Math::Length(World(unwarped,7)-anchor),.025F);
+}
+
+TEST_F(FootPlantGraphTest, RejectsMovingSupportAndReacquiresAfterTeleport) {
+    for (int i = 0; i < 10; ++i) {
+        ground.position.x += .002F;
+        ASSERT_NO_FATAL_FAILURE(Advance());
+    }
+    ASSERT_FALSE(SamePose());
+    ground.position.x += 2.F;
+    ASSERT_NO_FATAL_FAILURE(Advance());
+    EXPECT_LT(Math::Length(World(skeleton,4) - World(unwarped,4)), .0001F);
+    for (int i = 0; i < 6; ++i) {
+        ground.position.x += .002F;
+        ground.minXZ.x += .001F;
+        ground.maxXZ.x += .001F;
+        ASSERT_NO_FATAL_FAILURE(Advance());
+        EXPECT_TRUE(SamePose());
+        EXPECT_NE(Status().find("bypassed"), std::string::npos);
+    }
+}
+
+TEST_F(FootPlantGraphTest, BlendUsesClipTimesAndHysteresisBeforeFinalWarpChain) {
+    // Same asset, opposite phases. Only the dominant clip emits events.
+    for (auto* tree : {&graph, &control}) {
+        auto other = tree->nodes[1];
+        other.id = 6;
+        other.startSeconds = 1.F;
+        tree->nodes.push_back(other);
+        Scene::AnimationGraphNode blend;
+        blend.id = 7;
+        blend.kind = Scene::AnimationGraphNodeKind::Blend2;
+        blend.inputs = {2,6};
+        blend.sync = false;
+        tree->nodes.push_back(blend);
+        const auto turn = std::ranges::find(tree->nodes, 5U, &Scene::AnimationGraphNode::id);
+        ASSERT_NE(turn,tree->nodes.end());
+        turn->inputs = {7};
+    }
+    const auto step = [&](float mix) {
+        graph.nodes.back().value = control.nodes.back().value = mix;
+        ground.position.x += .002F;
+        ASSERT_NO_FATAL_FAILURE(Advance());
+    };
+    for (int i = 0; i < 6; ++i) { ASSERT_NO_FATAL_FAILURE(step(.4F)); EXPECT_TRUE(SamePose()); }
+    for (int i = 0; i < 6; ++i) { ASSERT_NO_FATAL_FAILURE(step(.2F)); }
+    const auto anchor = World(skeleton,4);
+    ASSERT_NO_FATAL_FAILURE(step(.55F));
+    EXPECT_LT(Math::Length(World(skeleton,4) - anchor), .0001F);
+    EXPECT_NE(Status().find("holding"), std::string::npos);
+    ASSERT_NO_FATAL_FAILURE(step(.7F));
+    EXPECT_NE(Status().find("releasing"), std::string::npos);
+    for (int i = 0; i < 10; ++i) { ASSERT_NO_FATAL_FAILURE(step(.8F)); }
+    EXPECT_TRUE(SamePose());
+}
+
+TEST_F(FootPlantGraphTest, AuthoredLiftOffWinsOverSimultaneousReachLimit) {
+    clip.events[2].timeSeconds = .155;
+    for (int i = 0; i < 15; ++i) {
+        ground.position.x += .002F;
+        ASSERT_NO_FATAL_FAILURE(Advance());
+    }
+    EXPECT_NE(Status().find("holding"),std::string::npos);
+    ground.position.x += .15F;
+    ASSERT_NO_FATAL_FAILURE(Advance());
+    EXPECT_NE(Status().find("releasing"),std::string::npos);
+}
+
+TEST_F(FootPlantGraphTest, AClonedGraphCannotInheritAnotherScenesAnchor) {
+    for (int i = 0; i < 10; ++i) {
+        ground.position.x += .002F;
+        ASSERT_NO_FATAL_FAILURE(Advance());
+    }
+    ASSERT_FALSE(SamePose());
+    auto copy = graph;
+    ground.position.x += .05F; // Below the teleport threshold. Entity tokens are identical.
+    const auto clips = [this](Asset::AssetGuid) { return &clip; };
+    auto other = skeleton;
+    ASSERT_TRUE(Scene::StepGroundedAnimationGraph(copy, clips, ground.stepSeconds, other, mixer, owner, {}, &ground));
+    ASSERT_NO_FATAL_FAILURE(Advance());
+    EXPECT_LT(Math::Length(World(other,4) - World(unwarped,4)),.0001F);
+    EXPECT_GT(Math::Length(World(other,4) - World(skeleton,4)),.05F);
+}
+
+TEST_F(FootPlantGraphTest, BypassesWhenPlacedBeforeStride) {
+    graph.nodes[0].inputs = {4};
+    graph.nodes[3].inputs = {3};
+    graph.nodes[2].inputs = {5};
+    for (int i = 0; i < 12; ++i) {
+        ground.position.x += .002F;
+        ASSERT_NO_FATAL_FAILURE(Advance());
+        EXPECT_TRUE(SamePose());
+    }
+    EXPECT_NE(Status().find("Output"),std::string::npos);
+}
+
+TEST_F(FootPlantGraphTest, FastTurnReleasesOnceAndWaitsForSwing) {
+    for (int i = 0; i < 10; ++i) {
+        ground.position.x += .002F;
+        ASSERT_NO_FATAL_FAILURE(Advance());
+    }
+    ASSERT_TRUE(Math::TryMakeAxisAngle({0,1,0},1.F,ground.rotation));
+    ASSERT_NO_FATAL_FAILURE(Advance());
+    EXPECT_NE(Status().find("limited"),std::string::npos);
+    for (int i = 0; i < 12; ++i) {
+        ground.position.x += .002F;
+        ASSERT_NO_FATAL_FAILURE(Advance());
+    }
+    EXPECT_TRUE(SamePose());
+}
+
+TEST_F(FootPlantGraphTest, PausedReversedAndBrokenMarkerPairsBypass) {
+    graph.nodes[1].speed = control.nodes[1].speed = 0.F;
+    ASSERT_NO_FATAL_FAILURE(Advance());
+    EXPECT_TRUE(SamePose());
+    EXPECT_NE(Status().find("markers"),std::string::npos);
+    graph.nodes[1].speed = control.nodes[1].speed = -1.F;
+    ASSERT_NO_FATAL_FAILURE(Advance());
+    EXPECT_TRUE(SamePose());
+    EXPECT_NE(Status().find("markers"),std::string::npos);
+    graph.nodes[1].speed = control.nodes[1].speed = 1.F;
+    clip.events[1].eventId = "FootPlant_L";
+    ASSERT_NO_FATAL_FAILURE(Advance());
+    EXPECT_TRUE(SamePose());
+    EXPECT_NE(Status().find("markers"),std::string::npos);
+}
+
+TEST(FootPlantCompatibility, LegacyV3ServiceHidesPlantButKeepsExistingWarps) {
+    auto legacy = *GraphServiceTable();
+    legacy.header.version = AE_GRAPH_POSE_MODIFIER_VERSION;
+    Plugins::PluginServiceRegistry services;
+    Plugins::NativePluginRegistry registry;
+    Plugins::NativePluginHost host{registry,&services};
+    ASSERT_TRUE(services.Register(AE_SERVICE_GRAPH,&legacy,AE_CAPABILITY_RUNTIME_GRAPH));
+    ASSERT_TRUE(host.Load(AE_POSEWARPING_LIBRARY_PATH).IsLoaded());
+    for (const auto* name : {kStrideNode,kNode,kPlant}) {
+        const auto type = Scene::AnimationExternalNodes().Find(name);
+        ASSERT_TRUE(type);
+        EXPECT_EQ(type->OfferedInPalette(), name != kPlant);
+    }
+    Scene::AnimationGraphNode node;
+    ASSERT_TRUE(Scene::InitializeAnimationExternalNode(node,kPlant));
+    auto instance = Scene::AnimationExternalNodes().Find(kPlant)->Create(node);
+    ASSERT_NE(instance,nullptr);
+    const std::vector<Scene::AnimationParameter> params;
+    Scene::AnimationExternalContext context{node,params};
+    std::vector<Scene::SkeletonBone> bones(1);
+    std::vector<Core::TransformPose> pose(1);
+    const auto rotation = pose[0].rotation;
+    instance->ModifyPose(context,bones,pose);
+    EXPECT_EQ(pose[0].rotation,rotation);
+    EXPECT_NE(instance->Explain().find("bypassed"),std::string::npos);
+    EXPECT_TRUE(host.Unload("ae.posewarping"));
 }
 
 } // namespace

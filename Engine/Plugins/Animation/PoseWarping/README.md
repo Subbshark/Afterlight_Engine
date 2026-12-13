@@ -4,7 +4,7 @@
 the character already moves. It is a single-input Animation Graph node, separate
 from Motion Warping (which can adjust root travel). This node never moves the
 actor or capsule, replaces a clip, or changes the motion root, local translations,
-or bone lengths. It is not a Foot Plant or a replacement for reverse walk clips.
+or bone lengths. Use reverse walk clips for backward travel.
 
 ## Quick preview
 
@@ -44,8 +44,7 @@ receives new local rotations; the motion root remains untouched even when a rig
 has an animated root. The host owns animation evaluation, Inspector and undo;
 the opt-in plugin only uses the public Graph SDK. Ambiguous bones, unsupported
 nonuniform/negative scales on the mapped chain, and bad parameter bindings
-preserve the input pose. Actual terrain contact and planted-foot locks belong
-in a later pass, after Orientation Warp.
+preserve the input pose. Add Foot Plant after both warps for flat-ground contacts.
 
 ## Stride Warp
 
@@ -69,11 +68,65 @@ speed is far from the authored speed.
 4. If direction changes in play, optionally bind a Float with source
    **Character Direction** and set **Facing heading** as for Orientation
    Warp. To use both nodes, connect `Clip → Orientation Warp → Stride Warp →
-   Output`, then add any future Foot Plant pass after the warps.
+   Output`. Add Foot Plant immediately before Output for grounded locomotion.
 
 The leg solve uses animated knee planes where available. It adjusts each ankle
 target along the travel axis, clamps to the leg's reach without changing bone
 lengths or pulling the foot sideways/up, and preserves animated ankle facing.
-Both legs are committed together; invalid chains or bindings keep the input
-pose. This is **not** a foot lock or terrain interaction; feet can still slide
-against the world. Foot Plant and Slope Warp remain separate work.
+Both legs are committed together. Invalid chains or bindings keep the input
+pose. Feet can still slide against the world with Stride alone.
+
+## Foot Plant on static, flat ground
+
+1. Place **Foot Plant** as the final modifier, wired directly to **Output**.
+   The complete path is walk/run blend → Orientation Warp → Stride Warp →
+   Foot Plant → Output. Enable position, rotation and scale channels. Set
+   the driver to **Physics** and use a grounded Character3D on a static,
+   axis-aligned box. Use in-place locomotion or apply extracted root motion
+   directly to the controller, which consumes it as velocity on the next tick.
+2. On each contributing clip, add the timeline events `FootPlant_L`,
+   `FootRelease_L`, `FootPlant_R`, `FootRelease_R` at actual sole contact
+   and lift-off. Names are case sensitive. Each side needs alternating,
+   strictly ordered pairs. A loop may start mid-stance. For example, a 1 s
+   loop can use left 0–0.44 s and right 0.50–0.94 s. A linear blend samples
+   each clip at its own evaluated time and blends contact weights. A foot
+   locks at 0.75 and starts releasing at 0.35. Normal clip events still fire.
+3. Choose **Map Stance** or map both direct thigh → shin → foot chains.
+   Use Preview to move the sole guide from the ankle to the contact point,
+   in foot-local metres. Toggle **Edit right sole** for the other side.
+   Recalibrate offsets for different shoes or proportions. Use positive
+   uniform scales. Up to 256 bones are supported.
+4. In Level Play compare **Weight** 0 and 1, or bind a float for a live
+   fade. The default 45 ms plant starts within 25 mm of the floor. The
+   sole stays fixed in world space, preserving the animated foot facing.
+   On lift-off the last correction fades over 90 ms. A turn over 35 degrees
+   or a correction over 12% of leg length starts an early release. Shorten
+   the stride mismatch if the rig reaches this limit. No leg stretch,
+   pelvis translation, root travel, controller or clip-clock writes occur.
+5. Select the node for the graph toolbar hint. Enable **Log bypass** for
+   one Host log message per reason per instance, including missing markers,
+   unavailable support, bad mappings and reach limits. Preview has no live
+   support. Use Play to test the actual lock.
+
+The Host takes a read-only snapshot of the controller's current support and
+the skeleton transform in this scene. Only opted-in graph v4 modifiers get
+this evaluation-scoped data. A v3 Host hides Foot Plant in the palette and
+passes through saved nodes. Existing Orientation and Stride remain available.
+
+Missing timing on either foot, more than 128 clip events, reversed or frozen
+playback, loss of ground, ragdoll, active slot overrides, direct transform
+root travel, moving bodies and slopes bypass correction. Invalid input
+clears the lock immediately. Ordinary authored lift-off eases out. For
+unmarked idle, jump or traversal transitions, fade Weight out in advance.
+Keep lower-body blends upstream of the node. Use the animated leg bend
+plane when possible. A straight leg falls back to skeleton +Z.
+
+### Regression check
+
+With ThirdParty populated, build `MotionRigTests` from
+`Engine/Plugins/Animation/MotionRig/Tests` using CMake on Linux. Run
+`ctest --test-dir <build-dir> --output-on-failure`. The tests load the
+actual shared library, compare to a graph with both upstream warps, and
+measure world drift and release increments on two sets of leg proportions.
+Also check the same marked clip and controller in Level Play on each
+shipping platform. A headless graph check cannot validate scene binding.

@@ -18,6 +18,7 @@
 #include "asset_guid.h"
 #include "entity.h"
 #include "quaternion.h"
+#include "vector2.h"
 
 namespace AE::Core {
 struct TransformPose;
@@ -47,6 +48,21 @@ struct AnimationSceneGripTarget final {
     float meshBasis[9]{};
 };
 
+/// Captured before graph evaluation from the controller's actual static floor.
+/// Tokens identify a binding only within this live graph. No world references.
+struct AnimationGroundFrame final {
+    Entity skeleton{}, support{};
+    Math::Vector3 position{};
+    Math::Quaternion rotation{};
+    float scale = 1.F, groundY = 0.F;
+    Math::Vector2 minXZ{}, maxXZ{};
+    float stepSeconds = 0.F;
+};
+
+struct AnimationFootWeights final {
+    float left = -1.F, right = -1.F;
+};
+
 /// What a type is told each step.
 struct AnimationExternalContext final {
     const AnimationGraphNode& node;
@@ -60,7 +76,8 @@ struct AnimationExternalContext final {
     /// The actual AnimationGraph component's entity while the game runs; never supplied by preview playback.
     Entity liveOwner = kInvalidEntity;
     std::optional<AnimationSceneGripTarget> targetPrimitive;
-
+    const AnimationGroundFrame* ground = nullptr;
+    AnimationFootWeights contacts{};
 };
 
 /// What a type asks the node to play. Returned only when it wants a change; no answer means "keep going".
@@ -288,6 +305,7 @@ public:
         return {};
     }
     [[nodiscard]] virtual bool OfferedInPalette() const noexcept { return true; }
+    [[nodiscard]] virtual bool WantsFootContact() const noexcept { return false; }
 };
 
 /// The types plugins have registered. Thread-safe.

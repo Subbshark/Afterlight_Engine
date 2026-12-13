@@ -308,7 +308,7 @@ std::optional<VaultGraphNodes> FindLowVaultNodes(const Scene::AnimationGraphComp
         ? std::optional{VaultGraphNodes{vault,type,clip,mantle,input->parameter}} : std::nullopt;
 }
 
-bool IsStaticVaultSurface(Scene::IEntityManager& world, Scene::Entity surface) {
+bool IsStaticSurface(Scene::IEntityManager& world, Scene::Entity surface) {
     if (!world.IsAlive(surface)) return false;
     for (int i=0; i<32 && surface != Scene::kInvalidEntity; ++i) {
         if (!world.IsAlive(surface) || world.HasComponent<Scene::Rigid3DComponent>(surface) ||
@@ -1341,13 +1341,13 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
                                 const auto& collider = m_entityManager->GetComponent<Scene::ColliderComponent>(shape);
                                 const auto forward = Math::RotateVector(pose->worldRotation,{0,0,-1});
                                 const auto bounds = [&](Scene::Entity obstruction) -> std::optional<Math::Aabb> {
-                                    if (!IsStaticVaultSurface(*m_entityManager,obstruction)) return std::nullopt;
+                                    if (!IsStaticSurface(*m_entityManager,obstruction)) return std::nullopt;
                                     for (const auto& c : Physics::Detail::BuildColliderWorldAabbCache(*m_entityManager))
                                         if (c.entity == obstruction) return c.worldAabb;
                                     return std::nullopt;
                                 };
                                 const auto support = [&](Scene::Entity surface,Math::Vector3 point,Math::Vector3 half) {
-                                    if (!IsStaticVaultSurface(*m_entityManager,surface)) return false;
+                                    if (!IsStaticSurface(*m_entityManager,surface)) return false;
                                     const std::array ignore{shape};
                                     for (const auto probe : std::array<Math::Vector2,5>{{{0,0},{-.75F,-.75F},
                                                      {-.75F,.75F},{.75F,-.75F},{.75F,.75F}}}) {
@@ -1588,8 +1588,55 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
                 continue;  // Only the swept vault owns travel; a rejected vault has no root motion or clip events.
             }
             if (tree.traversalDebug.state != Scene::TraversalDebugState::None) tree.traversalDebug = {};
-            const bool posed = Scene::StepSkeletalAnimationGraph(tree, clipFor, animDeltaSeconds * mixer.speedScale,
-                                                                   skeleton, mixer, liveOwner, resolvePrimitive);
+            // Only the gameplay thread resolves a foot modifier's scene. Use the
+            // actual support recorded by MoveAndSlide, never a global physics binding.
+            const auto groundFrame = [&]() -> std::optional<Scene::AnimationGroundFrame> {
+                using namespace Scene;
+                if (!physicsStep || liveOwner == kInvalidEntity || !(animDeltaSeconds > 0.F) ||
+                    !std::any_of(tree.nodes.begin(), tree.nodes.end(), [](const AnimationGraphNode& node) {
+                        if (node.kind != AnimationGraphNodeKind::External) return false;
+                        const auto type = AnimationExternalNodes().Find(node.externalType);
+                        return type && type->WantsFootContact();
+                    })) return std::nullopt;
+                auto& world = *m_entityManager;
+                Entity target = mixer.target;
+                if (target == kInvalidEntity && world.HasComponent<HierarchyComponent>(entity))
+                    target = world.GetComponent<HierarchyComponent>(entity).parent;
+                // ApplyToTarget changes a non-controller's transform AFTER the
+                // graph. Only a controller target consumes this as next-step velocity.
+                Entity actor = target;
+                for (int i = 0; i < 32 && world.IsAlive(actor) &&
+                     !world.HasComponent<CharacterControllerComponent>(actor); ++i) {
+                    actor = world.HasComponent<HierarchyComponent>(actor)
+                        ? world.GetComponent<HierarchyComponent>(actor).parent : kInvalidEntity;
+                }
+                if (!world.IsAlive(actor) || !world.HasComponent<CharacterControllerComponent>(actor) ||
+                    (mixer.rootMotion == AnimationRootMotionMode::ApplyToTarget && actor != target))
+                    return std::nullopt;
+                const auto& body = world.GetComponent<CharacterControllerComponent>(actor);
+                const auto support = body.platform;
+                if (!body.grounded || body.motionMode != CharacterMotionMode::Grounded ||
+                    body.upDirection.y < .99999F || body.floorNormal.y < .99999F ||
+                    Math::LengthSquared(body.platformVelocity) > 1.e-8F ||
+                    !IsStaticSurface(world, support) || !world.HasComponent<ColliderComponent>(support))
+                    return std::nullopt;
+                const auto& box = world.GetComponent<ColliderComponent>(support);
+                const auto floor = currentWorld(support), rig = currentWorld(skeletonEntity);
+                if (box.disabled || box.shapeType != ColliderShapeType::Box || !floor || !rig ||
+                    std::abs(floor->worldRotation.x) > 1.e-6F || std::abs(floor->worldRotation.y) > 1.e-6F ||
+                    std::abs(floor->worldRotation.z) > 1.e-6F) return std::nullopt;
+                const auto scale = rig->worldScale;
+                const auto size = floor->worldScale;
+                if (!(scale.x > 0.F && std::abs(scale.x - scale.y) <= scale.x * 1.e-5F &&
+                      std::abs(scale.x - scale.z) <= scale.x * 1.e-5F &&
+                      size.x > 0.F && size.y > 0.F && size.z > 0.F)) return std::nullopt;
+                const auto p = floor->worldPosition;
+                const auto h = box.halfExtents * size;
+                return AnimationGroundFrame{skeletonEntity, support, rig->worldPosition, rig->worldRotation,
+                    scale.x, p.y + h.y, {p.x - h.x, p.z - h.z}, {p.x + h.x, p.z + h.z}, animDeltaSeconds};
+            }();
+            const bool posed = Scene::StepGroundedAnimationGraph(tree, clipFor, animDeltaSeconds * mixer.speedScale,
+                skeleton, mixer, liveOwner, resolvePrimitive, groundFrame ? &*groundFrame : nullptr);
             if (posed && posedSkeletonSet.insert(skeletonEntity).second) {
                 posedSkeletons.push_back(skeletonEntity);
             }

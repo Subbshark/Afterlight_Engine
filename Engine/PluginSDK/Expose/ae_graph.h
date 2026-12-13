@@ -28,6 +28,7 @@ extern "C" {
 #define AE_SERVICE_GRAPH "ae.graph.v1"
 #define AE_CAPABILITY_RUNTIME_GRAPH "ae.runtime.graph"
 #define AE_GRAPH_POSE_MODIFIER_VERSION 3u
+#define AE_GRAPH_FOOT_CONTACT_VERSION 4u
 
 /* What a node holds: its settings. Valid for the call it is passed to. */
 typedef struct AeGraphNodeView AeGraphNodeView;
@@ -108,6 +109,21 @@ typedef struct AeGraphTargetMotion {
     float origin[3];
     float signature[9];
 } AeGraphTargetMotion;
+/* Table v4. Immutable snapshot for this evaluation only. No world handles.
+ * owner, skeleton and support are opaque continuity tokens. A null snapshot
+ * means no safe live support (including authoring preview and direct root travel).
+ * Positions are world metres. The support is the top of a static level box.
+ * Each contact is the sampled, blended marker weight (left, right), or -1
+ * for missing / inconsistent timing. Never retain this pointer. */
+typedef struct AeGraphFootContact {
+    uint32_t structSize, version;
+    uint64_t owner, skeleton, support;
+    float position[3], rotation[4], scale; /* skeleton to world, xyzw, uniform */
+    float groundY, minXZ[2], maxXZ[2];
+    float contact[2];
+    float stepSeconds; /* physics clock, independent of clip speed */
+} AeGraphFootContact;
+
 typedef struct AeGraphPose {
     uint32_t structSize;
     uint32_t boneCount;
@@ -124,6 +140,8 @@ typedef struct AeGraphPose {
     const AeGraphTargetMesh* targetMesh;
     /* Optional selected-target motion metadata; check structSize. */
     const AeGraphTargetMotion* targetMotion;
+    /* Optional v4 suffix. Check structSize on both records and the table version. */
+    const AeGraphFootContact* footContact;
 } AeGraphPose;
 
 /* A saved node of this type still loads, edits and steps, but cannot be added from the new-node palette. */
@@ -132,6 +150,9 @@ typedef struct AeGraphPose {
 /* Pose modifiers may opt to wait until an upstream root warp reached its target.
  * With no upstream warp, the modifier runs normally. */
 #define AE_GRAPH_NODE_WAIT_FOR_ROOT_WARP 2u
+
+/* Opt in only on table v4 or newer. Pose modifier only. */
+#define AE_GRAPH_NODE_FOOT_CONTACT 4u
 
 /* Optional single-input ground root-motion modifier. A host supplies a
  * non-looping Clip's sampled skeleton-space ground path and observed actor

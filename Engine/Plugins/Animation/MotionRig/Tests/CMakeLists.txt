@@ -50,7 +50,21 @@ add_library(MotionWarpingLibrary SHARED
 target_include_directories(MotionWarpingLibrary PRIVATE
     "${AE_ROOT}/Engine/PluginSDK/Expose" "${MOTIONWARPING_ROOT}/Runtime/Expose")
 
+# Exercise all three pose modifiers through the public plugin boundary.
+set(POSEWARPING_ROOT "${MOTIONRIG_ROOT}/../PoseWarping")
+add_library(PoseWarpingLibrary SHARED
+    "${POSEWARPING_ROOT}/Runtime/Internal/orientation_warp_solver.cpp"
+    "${POSEWARPING_ROOT}/Runtime/Internal/stride_warp_solver.cpp"
+    "${POSEWARPING_ROOT}/Runtime/Internal/foot_plant_solver.cpp"
+    "${POSEWARPING_ROOT}/Library/Internal/orientation_warp_node.cpp"
+    "${POSEWARPING_ROOT}/Library/Internal/stride_warp_node.cpp"
+    "${POSEWARPING_ROOT}/Library/Internal/foot_plant_node.cpp")
+target_include_directories(PoseWarpingLibrary PRIVATE
+    "${AE_ROOT}/Engine/PluginSDK/Expose" "${POSEWARPING_ROOT}/Runtime/Expose")
+target_link_options(PoseWarpingLibrary PRIVATE -Wl,--no-undefined)
+
 set(AE_SOURCES
+    Engine/Runtime/PluginRuntime/Tests/pose_warping_plugin_tests.cpp
     Engine/Runtime/PluginRuntime/Internal/plugin_graph_service.cpp
     Engine/Runtime/Objects/Animation/Internal/animation_external_node.cpp
     Engine/Runtime/Component/Internal/animation_graph_component.cpp
@@ -104,10 +118,11 @@ add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/humanoid_reference_json.i
 target_sources(MotionRigTests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/humanoid_reference_json.inc")
 target_compile_definitions(MotionRigTests PRIVATE AE_BUILD_CONFIGURATION_RELEASE=1 AE_SHIPPING=0
     AE_PROFILE_ASSERTIONS_ENABLED=0 AE_PROFILE_DEFAULT_LOG_LEVEL=2 AE_COMPILED_LOG_LEVEL=0 AE_HAS_STD_FORMAT=0
+    AE_POSEWARPING_LIBRARY_PATH="$<TARGET_FILE:PoseWarpingLibrary>"
     AE_MOTIONRIG_LIBRARY_PATH="$<TARGET_FILE:MotionRigLibrary>"
     AE_MOTIONWARPING_LIBRARY_PATH="$<TARGET_FILE:MotionWarpingLibrary>")
 target_link_libraries(MotionRigTests PRIVATE GTest::gtest_main Threads::Threads ${CMAKE_DL_LIBS})
-add_dependencies(MotionRigTests MotionRigLibrary MotionWarpingLibrary)
+add_dependencies(MotionRigTests MotionRigLibrary MotionWarpingLibrary PoseWarpingLibrary)
 enable_testing()
 add_test(NAME MotionRigHeadless COMMAND MotionRigTests)
 
