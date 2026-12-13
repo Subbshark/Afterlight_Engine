@@ -167,11 +167,7 @@ prism::Ref<prism::Widget> EditorAnimGraphPanel::BuildExternalSceneTarget(
         if (target != Scene::kInvalidEntity && !hasSurface(m_editor.m_services->GetEntityManager(), target)) {
             return;
         }
-        if (EditNode(id, [target](Node& n) { n.externalSceneTarget = target; })) {
-            if (const Graph* graph = GraphPtr()) {
-                RefreshHeldRigPose(*graph);
-            }
-        }
+        EditNode(id, [target](Node& n) { n.externalSceneTarget = target; });
     };
     return picker;
 }
@@ -383,12 +379,12 @@ void EditorAnimGraphPanel::SetAxisValue(const Node& node, const bool y, const fl
     if (graph != nullptr && !binding.parameter.empty()) {
         for (std::size_t i = 0U; i < graph->parameters.size(); ++i) {
             if (graph->parameters[i].name == binding.parameter) {
-                LiveParameter(i, value, binding.component, LivePlayback::KeepPlaying);
+                LiveParameter(i, value, binding.component);
                 return;
             }
         }
     }
-    LiveNode(node.id, [value, y](Node& n) { (y ? n.valueY : n.value) = value; }, LivePlayback::KeepPlaying);
+    LiveNode(node.id, [value, y](Node& n) { (y ? n.valueY : n.value) = value; });
 }
 
 prism::Ref<prism::NumberField> EditorAnimGraphPanel::AxisField(const Node& node, const bool y, const bool side) {

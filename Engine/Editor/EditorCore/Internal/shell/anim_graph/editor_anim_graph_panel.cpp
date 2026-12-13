@@ -705,36 +705,41 @@ bool EditorAnimGraphPanel::EditNode(const std::uint32_t id, const std::function<
     });
 }
 
-void EditorAnimGraphPanel::BeginLiveEdit(const Graph& graph, const LivePlayback playback) {
+void EditorAnimGraphPanel::BeginLiveEdit(const Graph& graph) {
     if (!m_liveBefore.has_value() || m_liveTree != m_view.tree) {
-        m_liveBefore = graph;
+        m_liveBefore.emplace();
+        CopyAnimationGraphSettings(graph, *m_liveBefore);
         m_liveTree = m_view.tree;
-        m_livePlayback = playback;
-    } else if (playback == LivePlayback::Hold) {
-        // Mixing a blend-position change with any generic live edit uses the safe default.
-        m_livePlayback = LivePlayback::Hold;
+        m_livePreviewSafe = true;
     }
 }
 
-void EditorAnimGraphPanel::LiveNode(const std::uint32_t id, const std::function<void(Node&)>& change,
-                                    const LivePlayback playback) {
+void EditorAnimGraphPanel::UpdateLivePreview(const Graph& graph) {
+    m_livePreviewSafe = HasCompatibleAnimationGraphPlayback(*m_liveBefore, graph) &&
+        Scene::IsAnimationGraphComponentValid(graph);
+    if (m_livePreviewSafe) {
+        m_editor.m_animGraph.previewRefreshHeld = true;
+    }
+}
+
+void EditorAnimGraphPanel::LiveNode(const std::uint32_t id, const std::function<void(Node&)>& change) {
     Graph* graph = LiveGraph();
     if (graph == nullptr) {
         return;
     }
     if (auto node = std::ranges::find(graph->nodes, id, &Node::id); node != graph->nodes.end()) {
-        BeginLiveEdit(*graph, playback);
+        BeginLiveEdit(*graph);
         change(*node);
+        UpdateLivePreview(*graph);
     }
 }
 
-void EditorAnimGraphPanel::LiveParameter(const std::size_t index, const float value, const int axis,
-                                         const LivePlayback playback) {
+void EditorAnimGraphPanel::LiveParameter(const std::size_t index, const float value, const int axis) {
     Graph* graph = LiveGraph();
     if (graph == nullptr || index >= graph->parameters.size()) {
         return;
     }
-    BeginLiveEdit(*graph, playback);
+    BeginLiveEdit(*graph);
     Scene::AnimationParameter& parameter = graph->parameters[index];
     if (axis == 0) {
         parameter.vector.x = value;
@@ -745,25 +750,27 @@ void EditorAnimGraphPanel::LiveParameter(const std::size_t index, const float va
     } else {
         parameter.value = value;
     }
+    UpdateLivePreview(*graph);
 }
 
 void EditorAnimGraphPanel::CommitLive() {
     Graph* graph = LiveGraph();
     auto before = std::exchange(m_liveBefore, std::nullopt);
     const Scene::Entity tree = std::exchange(m_liveTree, Scene::kInvalidEntity);
-    const auto playback = std::exchange(m_livePlayback, LivePlayback::Hold);
+    m_livePreviewSafe = true;
     if (graph == nullptr || !before.has_value() || tree != m_view.tree) {
         return;
     }
     // Restore only authoring settings for the single undo entry; the running clip clocks stay live.
-    const Graph after = *graph;
-    graph->parameters = std::move(before->parameters);
-    graph->nodes = std::move(before->nodes);
+    Graph after;
+    CopyAnimationGraphSettings(*graph, after);
+    CopyAnimationGraphSettings(*before, *graph);
     m_sideDirty = true;
+    // Also refresh on rejection: the visible pose might still reflect an earlier value in the drag.
+    m_editor.m_animGraph.previewRefreshHeld = true;
     static_cast<void>(m_editor.EditAnimationGraph(tree, [&after](Graph& g) {
-        g.parameters = after.parameters;
-        g.nodes = after.nodes;
-    }, playback == LivePlayback::KeepPlaying ? Editor::GraphEditPlayback::Preserve : Editor::GraphEditPlayback::Reset));
+        CopyAnimationGraphSettings(after, g);
+    }));
 }
 
 // -------------------------------------------------------------------------------------- viewport targets
@@ -944,7 +951,7 @@ bool EditorAnimGraphPanel::BeginRigTargetDrag() {
         return false;
     }
     m_rigDrag = target;
-    BeginLiveEdit(*graph, LivePlayback::KeepPlaying);
+    BeginLiveEdit(*graph);
     return true;
 }
 
@@ -996,38 +1003,8 @@ bool EditorAnimGraphPanel::MoveRigTarget(const Math::Vector3& worldDelta) {
             set(current->offsetKeys[1], value.y);
             set(current->offsetKeys[2], value.z);
         }
-    }, LivePlayback::KeepPlaying);
-    if (const Graph* graph = GraphPtr()) {
-        RefreshHeldRigPose(*graph);
-    }
+    });
     return true;
-}
-
-void EditorAnimGraphPanel::RefreshHeldRigPose(const Graph& graph) {
-    if (!m_editor.m_animGraph.previewing || !m_editor.m_animGraph.previewPaused ||
-        graph.nodeStates.size() != graph.nodes.size()) {
-        return;
-    }
-    auto& em = m_editor.m_services->GetEntityManager();
-    if (!em.HasComponent<Scene::Skeleton3DComponent>(m_view.skeleton)) {
-        return;
-    }
-    // Evaluate a snapshot at the held time so the visible pose updates immediately
-    // without consuming events or modifying live playback and external-node state.
-    Graph probe = graph;
-    Scene::AnimationDriverComponent mixer = em.HasComponent<Scene::AnimationDriverComponent>(m_view.tree)
-        ? em.GetComponent<Scene::AnimationDriverComponent>(m_view.tree) : Scene::AnimationDriverComponent{};
-    mixer.active = true;
-    const Scene::AnimationClipResolver clips = [this](const Asset::AssetGuid guid) {
-        return m_editor.AnimationGraphPreviewClip(guid);
-    };
-    auto& skeleton = em.GetComponent<Scene::Skeleton3DComponent>(m_view.skeleton);
-    const Scene::AnimationSceneGripTargetResolver resolvePrimitive = [this, &em, target = m_view.skeleton](const Scene::Entity prop, const bool preferMesh) {
-        return Scene::ResolveAnimationSceneGripTarget(em, target, prop, preferMesh,
-            m_editor.m_services->GetAssetManager(), m_editor.m_services->GetAssetDatabase());
-    };
-    static_cast<void>(Scene::StepSkeletalAnimationGraph(probe, clips, 0.0F, skeleton, mixer,
-                                                          Scene::kInvalidEntity, resolvePrimitive));
 }
 
 void EditorAnimGraphPanel::EndRigTargetDrag(const bool commit) {
@@ -1041,7 +1018,7 @@ void EditorAnimGraphPanel::EndRigTargetDrag(const bool commit) {
     }
     const auto before = std::exchange(m_liveBefore, std::nullopt);
     const auto tree = std::exchange(m_liveTree, Scene::kInvalidEntity);
-    m_livePlayback = LivePlayback::Hold;
+    m_livePreviewSafe = true;
     auto& em = m_editor.m_services->GetEntityManager();
     if (before && tree != Scene::kInvalidEntity && em.IsAlive(tree) &&
         em.HasComponent<Scene::AnimationGraphComponent>(tree)) {
@@ -1056,7 +1033,7 @@ void EditorAnimGraphPanel::EndRigTargetDrag(const bool commit) {
                 node->externalParameters = original->externalParameters;
             }
             if (tree == m_view.tree) {
-                RefreshHeldRigPose(graph);
+                m_editor.m_animGraph.previewRefreshHeld = true;
             }
         }
     }
@@ -1071,9 +1048,9 @@ void EditorAnimGraphPanel::Refresh(const double deltaSeconds, const bool shown) 
     }
     // The preview is the entity's animation, not a part of the panel: it keeps running with the dock closed.
     // (Started by looking at the page once; an entity whose graph page was never opened keeps its pose.)
-    // The red cross only edits Blend Space coordinates: keep evaluating those values while held,
-    // but do not relax the structural-refresh guard below. Explicit Pause/Step are handled by the preview.
-    const bool mayStep = !m_liveBefore.has_value() || m_livePlayback == LivePlayback::KeepPlaying;
+    // Play through compatible value edits, but keep the last pose for invalid or structural drafts.
+    // Widgets still rebuild only after the gesture closes so they don't lose focus or capture.
+    const bool mayStep = !m_liveBefore.has_value() || m_livePreviewSafe;
     if (m_graph && mayStep && (shown || m_editor.m_animGraph.previewSkeleton != Scene::kInvalidEntity)) {
         m_editor.StepAnimationGraphPreview(deltaSeconds);
     }
@@ -1095,20 +1072,6 @@ void EditorAnimGraphPanel::Refresh(const double deltaSeconds, const bool shown) 
     }
     SyncFocus();
     if (!m_liveBefore.has_value()) {
-        if (m_editor.m_animGraph.previewPaused && m_shownTree == m_view.tree && m_shown) {
-            if (const auto target = SelectedRigTarget()) {
-                const auto past = std::ranges::find(m_shown->nodes, target->node, &Node::id);
-                const auto now = std::ranges::find(graph->nodes, target->node, &Node::id);
-                if (past != m_shown->nodes.end() && now != graph->nodes.end()) {
-                    const bool changed = target->lookAt
-                        ? now->target.x != past->target.x || now->target.y != past->target.y || now->target.z != past->target.z
-                        : now->externalParameters != past->externalParameters;
-                    if (changed) {
-                        RefreshHeldRigPose(*graph);
-                    }
-                }
-            }
-        }
         if (m_shownTree != m_view.tree || !m_shown.has_value() || !m_shown->HasSameSettings(*graph) || !(m_shownScope == Scope())) {
             RebuildGraph(*graph);
             m_sideDirty = true;

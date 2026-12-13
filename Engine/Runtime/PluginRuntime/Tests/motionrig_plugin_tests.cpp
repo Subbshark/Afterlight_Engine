@@ -5,6 +5,7 @@
 #include "animation_graph.h"
 #include "native_plugin_host.h"
 #include "quaternion.h"
+#include "retarget_humanoid.h"
 #include "plugin_service_registry.h"
 #include "skeleton_3d.h"
 #include "time_pose_contract.h"
@@ -386,6 +387,102 @@ class MotionRigGraphTest : public ::testing::Test {
         EXPECT_LT(std::abs(skeleton.pose[0].rotation.w), 0.99F);
     }
 };
+
+TEST_F(MotionRigGraphTest, HandAnchorInfersTheChainFromOneHandAndOptsInToBoundedShoulderAssist) {
+    ASSERT_TRUE(Scene::InitializeAnimationExternalNode(graph.nodes[2], "motionrig.hand_anchor"));
+    graph.nodes[2].inputs = {2};
+    skeleton.bones.clear();
+    clip.bones.clear();
+    const char *names[]{"AE_Hips_CE", "AE_Spine5_CE", "AE_Neck2_CE", "AE_Head_CE",
+                       "AE_Clavicle_LE", "AE_UpperArm_LE", "AE_ForeArm_LE", "AE_Hand_LE", "AE_Foot_LE"};
+    constexpr int parents[]{-1, 0, 1, 2, 1, 4, 5, 6, 0};
+    const Math::Vector3 positions[]{{0,1,0}, {0,.40F,0}, {0,.15F,0}, {0,.15F,0}, {.08F,.05F,0},
+                                   {.15F,0,0}, {.29F,0,0}, {.27F,0,0}, {.14F,-1,0}};
+    for (int i = 0; i < 9; ++i) {
+        auto &b = skeleton.bones.emplace_back();
+        b.name = names[i];
+        b.parentIndex = parents[i];
+        b.localPosition = positions[i];
+        if (i == 3) ASSERT_TRUE(Math::TryMakeAxisAngle({0,1,0}, -1.309F, b.localRotation));
+        Asset::AnimationAssetSample first;
+        first.pose.position = b.localPosition;
+        first.pose.rotation = b.localRotation;
+        auto last = first;
+        last.timeSeconds = 10;
+        clip.bones.push_back(Asset::AnimationAssetBoneTrack{b.name, {first, last}});
+    }
+    Set("shoulder_assist", 1);
+    Set("head_aim", 1);
+    Set("hand", 0, "AE_Hand_LE");
+    ASSERT_TRUE(Scene::ValidateAnimationExternalNode(graph.nodes[2]).empty());
+    Step();
+    ASSERT_EQ(skeleton.pose.size(), 9U);
+    EXPECT_NE(skeleton.pose[4].rotation, skeleton.bones[4].localRotation);
+    EXPECT_NE(skeleton.pose[1].rotation, skeleton.bones[1].localRotation);
+    EXPECT_EQ(skeleton.pose[0].rotation, skeleton.bones[0].localRotation);
+    EXPECT_EQ(skeleton.pose[8].rotation, skeleton.bones[8].localRotation);
+    const auto* instance = dynamic_cast<const Scene::IAnimationExternalNodeInstance*>(graph.nodeStates[2].external.Get());
+    ASSERT_NE(instance, nullptr);
+    EXPECT_NE(instance->Explain().find("Arm chain detected from Hand"), std::string::npos);
+    EXPECT_NE(instance->Explain().find("upper chest assist active"), std::string::npos);
+}
+
+TEST_F(MotionRigGraphTest, HandAnchorShoulderAssistUsesTheShippedHumanoidAxesAndNamedRig) {
+    const auto &reference = Retarget::GetHumanoidReference().skeleton;
+    const auto world = Retarget::ComputeWorldTransforms(reference);
+    const int head = Retarget::FindBone(reference, "AE_Head_CE");
+    const int collar = Retarget::FindBone(reference, "AE_Clavicle_LE");
+    const int shoulder = Retarget::FindBone(reference, "AE_UpperArm_LE");
+    const int elbow = Retarget::FindBone(reference, "AE_ForeArm_LE");
+    const int hand = Retarget::FindBone(reference, "AE_Hand_LE");
+    ASSERT_GE(head, 0); ASSERT_GE(collar, 0); ASSERT_GE(shoulder, 0); ASSERT_GE(elbow, 0); ASSERT_GE(hand, 0);
+    Math::Quaternion yaw;
+    ASSERT_TRUE(Math::TryMakeAxisAngle({0,1,0}, -1.309F, yaw));
+    const auto desiredGaze = Math::Multiply(yaw, world[head].rotation);
+    const auto desiredLocal = Math::Multiply(Math::Conjugate(world[reference.bones[head].parent].rotation), desiredGaze);
+    skeleton.bones.clear();
+    clip.bones.clear();
+    for (std::size_t i = 0; i < reference.bones.size(); ++i) {
+        const auto &r = reference.bones[i];
+        auto &b = skeleton.bones.emplace_back();
+        b.name = r.name;
+        b.parentIndex = r.parent;
+        b.localPosition = r.position;
+        b.localRotation = static_cast<int>(i) == head ? desiredLocal : r.rotation;
+        b.localScale = {r.scale,r.scale,r.scale};
+        Asset::AnimationAssetSample at;
+        at.pose.position = b.localPosition;
+        at.pose.rotation = b.localRotation;
+        at.pose.scale = b.localScale;
+        clip.bones.push_back({b.name, {at}});
+    }
+    Set("shoulder_assist", 1);
+    Set("head_aim", 1);
+    Set("aim_y", -1);
+    Set("aim_z", 0);
+    Set("hand", 0, "AE_Hand_LE");
+    Step();
+    const auto* instance = dynamic_cast<const Scene::IAnimationExternalNodeInstance*>(graph.nodeStates[2].external.Get());
+    ASSERT_NE(instance, nullptr);
+    EXPECT_NE(instance->Explain().find("assist active"), std::string::npos) << instance->Explain();
+    auto posed = reference;
+    ASSERT_EQ(skeleton.pose.size(), posed.bones.size());
+    for (std::size_t i = 0; i < posed.bones.size(); ++i) {
+        posed.bones[i].position = skeleton.pose[i].position;
+        posed.bones[i].rotation = skeleton.pose[i].rotation;
+    }
+    const auto solved = Retarget::ComputeWorldTransforms(posed);
+    const auto direction = Math::RotateVector(solved[head].rotation, {0,-1,0});
+    const auto expected = Math::RotateVector(desiredGaze, {0,-1,0});
+    EXPECT_NEAR(Math::Length(direction - expected), 0.0F, 2e-5F);
+    const auto offset = solved[hand].position - solved[head].position;
+    EXPECT_GT(Math::Dot(offset, direction), 0.0F);
+    EXPECT_NEAR(Math::Length(Math::Cross(offset, direction)), 0.0F, 2e-5F);
+    EXPECT_NEAR(Math::Length(solved[elbow].position - solved[shoulder].position),
+                Math::Length(world[elbow].position - world[shoulder].position), 2e-5F);
+    EXPECT_NEAR(Math::Length(solved[hand].position - solved[elbow].position),
+                Math::Length(world[hand].position - world[elbow].position), 2e-5F);
+}
 
 TEST_F(MotionRigGraphTest, EyeFocusTracksTheClipAndPassesThroughMissingEyes) {
     ASSERT_TRUE(Scene::InitializeAnimationExternalNode(graph.nodes[2], "motionrig.eye_focus"));

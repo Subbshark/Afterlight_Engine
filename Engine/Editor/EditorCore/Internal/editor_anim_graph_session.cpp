@@ -115,6 +115,7 @@ void Editor::StopAnimationGraphPreview() {
         entityManager.GetComponent<Scene::Skeleton3DComponent>(m_animGraph.previewSkeleton).pose.clear();
     }
     m_animGraph.previewSkeleton = Scene::kInvalidEntity;
+    m_animGraph.previewRefreshHeld = true;
     if (m_animGraph.tree != Scene::kInvalidEntity && entityManager.IsAlive(m_animGraph.tree) &&
         entityManager.HasComponent<Scene::AnimationGraphComponent>(m_animGraph.tree)) {
         // Back to the start, so the next preview (and Play) begins from the entry state.
@@ -123,8 +124,7 @@ void Editor::StopAnimationGraphPreview() {
 }
 
 bool Editor::EditAnimationGraph(const Scene::Entity tree,
-                                const std::function<void(Scene::AnimationGraphComponent&)>& change,
-                                const GraphEditPlayback playback) {
+                                const std::function<void(Scene::AnimationGraphComponent&)>& change) {
     if (!IsAuthoringCommandAllowed()) {
         return false;
     }
@@ -138,22 +138,28 @@ bool Editor::EditAnimationGraph(const Scene::Entity tree,
         return false;
     }
     auto& component = entityManager.GetComponent<Scene::AnimationGraphComponent>(tree);
-    const Scene::AnimationGraphComponent original = component;
-    Core::TypeInstance before = Core::TypeInstance::Clone(*entry, &component);
+    Scene::AnimationGraphComponent original;
+    CopyAnimationGraphSettings(component, original);
+    Core::TypeInstance before = Core::TypeInstance::Clone(*entry, &original);
+    if (!before.IsValid()) {
+        return false;
+    }
     change(component);
-    if (component.HasSameSettings(original) || !before.IsValid()) {
+    if (component.HasSameSettings(original)) {
         return false;
     }
     const std::string problem = Scene::DescribeAnimationGraphProblem(component);
-    Core::TypeInstance after = Core::TypeInstance::Clone(*entry, &component);
+    Scene::AnimationGraphComponent edited;
+    CopyAnimationGraphSettings(component, edited);
+    Core::TypeInstance after = Core::TypeInstance::Clone(*entry, &edited);
     if (!problem.empty() || !after.IsValid()) {
-        component = original;
+        CopyAnimationGraphSettings(original, component);
         m_animGraph.status = problem.empty() ? std::string{"That change could not be recorded."} : problem;
         return false;
     }
-    // Keep upstream Blend Space preview edits and MotionRig settings edits from rewinding the clips.
-    if (playback == GraphEditPlayback::Reset) {
-        UpdateAnimationGraphPlaybackAfterEdit(original, component);
+    UpdateAnimationGraphPlaybackAfterEdit(original, component);
+    if (m_animGraph.tree == tree) {
+        m_animGraph.previewRefreshHeld = true;
     }
     const EditorSelectionSnapshot selection = CaptureSelectionSnapshot();
     const bool dirtyBefore = m_sceneDirty;
@@ -380,6 +386,7 @@ const Asset::AnimationClipAsset* Editor::AnimationGraphPreviewClip(const Asset::
                 return;
             }
             current->second = std::make_shared<Asset::AnimationClipAsset>(std::move(payload->clip));
+            m_animGraph.previewRefreshHeld = true;
             m_animGraph.status.clear();
         });
     if (request == 0U) {
@@ -417,15 +424,25 @@ void Editor::StepAnimationGraphPreview(const double deltaSeconds) {
     const float frame = view.previewPaused ? (view.previewStepOnce ? 1.0F / 60.0F : 0.0F)
                                            : std::clamp(static_cast<float>(deltaSeconds), 0.0F, 0.1F) * view.previewRate;
     view.previewStepOnce = false;
+    const bool refreshHeld = std::exchange(view.previewRefreshHeld, false) && view.previewPaused;
+    if (frame <= 0.0F && !refreshHeld) {
+        return;
+    }
+    const Scene::AnimationSceneGripTargetResolver resolvePrimitive = [this, &entityManager, target = resolved.skeleton](const Scene::Entity prop, const bool preferMesh) {
+        return Scene::ResolveAnimationSceneGripTarget(entityManager, target, prop, preferMesh,
+            m_services->GetAssetManager(), m_services->GetAssetDatabase());
+    };
     if (frame > 0.0F) {
-        const Scene::AnimationSceneGripTargetResolver resolvePrimitive = [this, &entityManager, target = resolved.skeleton](const Scene::Entity prop, const bool preferMesh) {
-            return Scene::ResolveAnimationSceneGripTarget(entityManager, target, prop, preferMesh,
-                m_services->GetAssetManager(), m_services->GetAssetDatabase());
-        };
         static_cast<void>(Scene::StepSkeletalAnimationGraph(live, clipFor, frame * driver.speedScale, skeleton, mixer,
                                                               Scene::kInvalidEntity, resolvePrimitive));
         view.previewClock += static_cast<double>(frame);
         RecordAnimationGraphPreview(live);
+    } else {
+        // An edit while paused still changes the visible pose at the held playhead. Probe a
+        // snapshot so zero-time evaluation doesn't consume live triggers or mutate plugin state.
+        Scene::AnimationGraphComponent sample = live;
+        static_cast<void>(Scene::StepSkeletalAnimationGraph(sample, clipFor, 0.0F, skeleton, mixer,
+                                                               Scene::kInvalidEntity, resolvePrimitive));
     }
 }
 

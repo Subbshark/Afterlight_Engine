@@ -519,7 +519,6 @@ Scene::Entity Editor::CreateDocumentSceneObject(
                             entityManager.GetComponent<Scene::Skeleton3DComponent>(foundSkeleton),
                             m_selectedSkeletonBone, selectedIdx)) {
                         attachment.boneName = m_selectedSkeletonBone;
-                        attachment.boneIndex = selectedIdx;
                     }
                 }
                 entityManager.GetComponent<Scene::BoneAttachment3DComponent>(entity) = attachment;

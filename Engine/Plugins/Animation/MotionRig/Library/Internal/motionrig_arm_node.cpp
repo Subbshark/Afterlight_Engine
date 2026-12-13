@@ -24,6 +24,10 @@ ArmSettings Settings(void *mode, const AeGraphNodeView *node) {
     s.aimAxis[1] = Number(node, "aim_y", 0);
     s.aimAxis[2] = Number(node, "aim_z", 1);
     s.aimDistance = Number(node, "aim_distance", 0.4F);
+    s.shoulderAssist = s.anchored && Number(node, "shoulder_assist", 0) >= 0.5F;
+    s.assistStart = Number(node, "assist_start", 0.82F);
+    s.clavicleDegrees = Number(node, "clavicle_assist", 18);
+    s.chestDegrees = Number(node, "chest_assist", 8);
     s.target[0] = Number(node, "target_x", 0.25F);
     s.target[1] = Number(node, "target_y", -0.25F);
     s.target[2] = Number(node, "target_z", 0.35F);
@@ -54,22 +58,24 @@ struct Instance {
     ArmSettings settings;
     std::string targetParameter, weightParameter;
     std::atomic<SolveStatus> status{SolveStatus::Disabled};
+    std::atomic<unsigned> assistNotes{0};
     ElbowClearanceState clearanceState;
     Instance(void *mode, const AeGraphNodeView *node)
         : settings(Settings(mode, node)), targetParameter(Text(node, "target_parameter", "")),
           weightParameter(Text(node, "weight_parameter", "")) {}
     Instance(const Instance &from)
         : settings(from.settings), targetParameter(from.targetParameter), weightParameter(from.weightParameter),
-          status(from.status.load()), clearanceState(from.clearanceState) {}
+          status(from.status.load()), assistNotes(from.assistNotes.load()), clearanceState(from.clearanceState) {}
 };
 uint32_t Validate(void *mode, const AeGraphNodeView *node, char *out, uint32_t capacity) {
     try {
         const auto s = Settings(mode, node);
         if (s.avoidBody && ((s.face.radius > 0 && s.face.bone.empty()) || (s.chest.radius > 0 && s.chest.bone.empty())))
             return Copy("Choose a bone for each active clearance sphere, or set its radius to zero.", out, capacity);
-        if (s.upper.empty() || s.lower.empty() || s.hand.empty() || (s.anchored && s.anchor.empty()) ||
-            s.upper == s.lower || s.upper == s.hand || s.lower == s.hand)
-            return Copy("Choose three distinct arm bones and an anchor outside the arm chain.", out, capacity);
+        if (s.hand.empty() || (s.anchored && s.anchor.empty()) ||
+            (!s.shoulderAssist && (s.upper.empty() || s.lower.empty() ||
+                                   s.upper == s.lower || s.upper == s.hand || s.lower == s.hand)))
+            return Copy("Choose an arm chain and a separate anchor, or enable Shoulder Assist and choose a Hand.", out, capacity);
         if (s.headAim && !Text(node, "target_parameter", "").empty())
             return Copy("Head Aim and Target parameter cannot be used together.", out, capacity);
         if (s.headAim && (!std::isfinite(s.aimDistance) || s.aimDistance < 0 ||
@@ -117,11 +123,14 @@ AeResult Modify(void *, void *raw, const AeGraphStepContext *context, float delt
             valid && ae::Plugin::Graph()->parameterNumber(context, instance.weightParameter.c_str(), &value) == AE_OK;
         settings.weight = static_cast<float>(value);
     }
-    const auto status = valid && pose ? ApplyArm(*pose, settings, &instance.clearanceState, deltaSeconds)
+    ShoulderAssistReport report;
+    const auto status = valid && pose ? ApplyArm(*pose, settings, &instance.clearanceState, deltaSeconds, &report)
                                       : SolveStatus::InvalidSettings;
     std::copy_n(savedTarget, 3, settings.target);
     settings.weight = savedWeight;
     instance.status.store(status);
+    instance.assistNotes.store((report.clavicle ? 1U : 0U) | (report.chest ? 2U : 0U) |
+                               (report.unavailable ? 4U : 0U) | (report.inferredArm ? 8U : 0U));
     return status == SolveStatus::Applied || status == SolveStatus::Clamped ||
                    status == SolveStatus::Disabled || status == SolveStatus::AimUnreachable ||
                    status == SolveStatus::ClearanceLimited
@@ -129,10 +138,22 @@ AeResult Modify(void *, void *raw, const AeGraphStepContext *context, float delt
                : AE_ERR_INVALID_ARGUMENT;
 }
 uint32_t Explain(void *, void *raw, char *out, uint32_t capacity) {
-    return Copy(DescribeStatus(static_cast<Instance *>(raw)->status.load()), out, capacity);
+    const auto &instance = *static_cast<Instance *>(raw);
+    const char *status = DescribeStatus(instance.status.load());
+    const unsigned notes = instance.assistNotes.load();
+    if (!notes) return Copy(status, out, capacity);
+    try {
+        std::string message{status};
+        if (notes & 8U) message += " Arm chain detected from Hand.";
+        if ((notes & 3U) == 3U) message += " Clavicle/upper chest assist active.";
+        else if (notes & 2U) message += " Upper chest assist active.";
+        else if (notes & 1U) message += " Clavicle assist active.";
+        if (notes & 4U) message += " Some assist joints could not be mapped; no guessed joints moved.";
+        return Copy(message.c_str(), out, capacity);
+    } catch (...) { return Copy(status, out, capacity); }
 }
-uint32_t Describe(void *, const AeGraphNodeView *, char *out, uint32_t capacity) {
-    return Copy(
+uint32_t Describe(void *mode, const AeGraphNodeView *, char *out, uint32_t capacity) {
+    constexpr auto base =
         "bone\tupper\tUpper arm\tExact upper arm bone name\t\t\t\t\tupperarm_l\n"
         "bone\tlower\tForearm\tDirect child of upper arm\t\t\t\t\tlowerarm_l\n"
         "bone\thand\tHand\tDirect child of forearm\t\t\t\t\thand_l\n"
@@ -172,8 +193,17 @@ uint32_t Describe(void *, const AeGraphNodeView *, char *out, uint32_t capacity)
         "number\trotation_z\tRotation Z\tQuaternion\t-1\t1\t0.01\t0\t\n"
         "number\trotation_w\tRotation W\tQuaternion\t-1\t1\t0.01\t1\t\n"
         "text\ttarget_parameter\tTarget parameter\tOptional Vector3 parameter overriding target or offset\t\t\t\t\t\n"
-        "text\tweight_parameter\tWeight parameter\tOptional float parameter overriding weight\t\t\t\t\t\n",
-        out, capacity);
+        "text\tweight_parameter\tWeight parameter\tOptional float parameter overriding weight\t\t\t\t\t\n";
+    if (!mode) return Copy(base, out, capacity);
+    try {
+        std::string schema{base};
+        schema +=
+            "bool\tshoulder_assist\tShoulder Assist\tInfer the arm from Hand, and use the same-side clavicle and upper chest near the reach limit\t0\t1\t1\t0\t\n"
+            "number\tassist_start\tAssist start\tFraction of the arm's reachable distance; not a head angle\t0\t0.99\t0.01\t0.82\t\n"
+            "number\tclavicle_assist\tMax clavicle assist\tDegrees; zero disables clavicle rotation\t0\t45\t1\t18\t\n"
+            "number\tchest_assist\tMax chest assist\tDegrees; zero disables chest rotation\t0\t20\t1\t8\t\n";
+        return Copy(schema.c_str(), out, capacity);
+    } catch (...) { return Copy(base, out, capacity); }
 }
 
 int32_t ArmGuide(void* mode,const AeGraphNodeView* node,AeGraphTargetGuide* out) {

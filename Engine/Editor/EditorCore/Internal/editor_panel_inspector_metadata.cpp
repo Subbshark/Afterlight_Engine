@@ -20,6 +20,7 @@
 // would be wrong rather than merely plain, and each says so at its exclusion below.
 
 #include "editor.h"
+#include "animation_graph_editing.h"
 #include "asset_import_sidecar.h"
 #include "model_animations.h"
 #include "logging_macros.h"
@@ -780,6 +781,17 @@ bool Editor::SetSelectedComponentProperty(const TypeMetadataEntry& entry,
         return false;
     }
     property.setValue(instance, newValue);
+    // The named bone picker changes the addressing mode too. An index already stored by the Add
+    // Object tool or typed by the author would otherwise continue to win over the new name.
+    const bool pickedAttachmentBone =
+        entry.typeIndex == std::type_index(typeid(Scene::BoneAttachment3DComponent)) &&
+        property.name == "boneName";
+    if (pickedAttachmentBone) {
+        auto& attachment = *static_cast<Scene::BoneAttachment3DComponent*>(instance);
+        attachment.boneIndex = Scene::kInvalidSkeletonBoneIndex;
+        attachment.resolvedBoneIndex = Scene::kInvalidSkeletonBoneIndex;
+        attachment.bound = false;
+    }
     // A collider that has just been switched to Capsule inherits a Box's numbers, and the fields'
     // own defaults (height 1.0, radius 0.5) make the two caps meet exactly: no barrel, so the
     // author picks Capsule and is shown a sphere. The fit runs here rather than on every height
@@ -818,7 +830,15 @@ bool Editor::SetSelectedComponentProperty(const TypeMetadataEntry& entry,
     // An edit that changed nothing records no history, matching what the per-type commands do.
     // A property with no equality operator is treated as changed, which over-records rather than
     // silently dropping a real edit.
-    if (property.areEqual != nullptr && property.areEqual(before.Get(), instance)) {
+    // Picking the same name can still switch a legacy attachment from index to name binding.
+    const bool unchanged = pickedAttachmentBone
+        ? *static_cast<const Scene::BoneAttachment3DComponent*>(before.Get()) ==
+              *static_cast<const Scene::BoneAttachment3DComponent*>(instance)
+        : property.areEqual != nullptr && property.areEqual(before.Get(), instance);
+    if (unchanged) {
+        if (pickedAttachmentBone) {
+            entry.assignInstance(instance, before.Get());
+        }
         return false;
     }
 
@@ -966,7 +986,19 @@ bool Editor::ApplyComponentPropertySnapshot(const Scene::Entity entity,
         return false;
     }
     void* const instance = entityManager.GetComponentPointer(entity, metadata->typeIndex);
-    metadata->assignInstance(instance, snapshot);
+    if (metadata->typeIndex == std::type_index(typeid(Scene::AnimationGraphComponent))) {
+        auto& live = *static_cast<Scene::AnimationGraphComponent*>(instance);
+        const auto& settings = *static_cast<const Scene::AnimationGraphComponent*>(snapshot);
+        Scene::AnimationGraphComponent before;
+        CopyAnimationGraphSettings(live, before);
+        CopyAnimationGraphSettings(settings, live);
+        UpdateAnimationGraphPlaybackAfterEdit(before, live);
+        if (entity == m_animGraph.tree) {
+            m_animGraph.previewRefreshHeld = true;
+        }
+    } else {
+        metadata->assignInstance(instance, snapshot);
+    }
     return true;
 }
 

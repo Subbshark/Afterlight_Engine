@@ -135,6 +135,35 @@ partial weight still blends with the original pose. Head Aim cannot use a Target
 The dashed head guide shows the head ray, the label measures the actual head-to-hand distance, and
 the warning-colour segment shows any difference between the posed hand and the requested target.
 
+#### Shoulder Assist (Hand Anchor)
+
+Turn on **Shoulder Assist** and pick the **Hand** from a supported humanoid
+chain. If no valid arm chain is already bound, the solver follows that hand's
+actual forearm/upper arm parents and the same branch's clavicle; it does not
+infer them from sibling order or replace a valid authored chain. For
+standard named rigs, the default anchor can find the single head. Keep an
+existing explicit anchor or choose one on custom rigs. **Head Aim** and its
+rig-local forward axis remain independently authored; the head-to-hand
+ruler and target gizmo can still be bound with **Map Left/Right**.
+
+**Assist start** is a fraction of the current arm's permitted reach. Within
+comfortable reach, this option adds no clavicle or chest rotation. Near
+extension, the same-side clavicle turns toward the requested point; if the
+arm still needs help, the identified upper chest contributes a smaller
+bounded swing. **Max clavicle assist** and **Max chest assist** are angles
+in degrees, not a threshold for the head's yaw or pitch. The hand's incoming
+Look At direction, segment lengths, pelvis and feet are preserved. Lifting
+or lowering the head alone doesn't request whole-body motion.
+
+If the upper chest moves the head, the solver preserves the incoming head
+orientation and evaluates the ray once from the moved head position. The
+wrist can slide along that ray at the reach limit. If the ray is still
+unreachable, no partial pose is written. Unrecognized assist joints are
+skipped, using the valid arm chain alone; a twist/helper isn't silently
+removed. This option is off for saved graphs unless enabled. Use one
+chest-assisting Hand Anchor per upper body; this is not a simultaneous
+two-hand body solve.
+
 ### Look At spine assist
 
 For broad turns, select the head as the first **Bone** on the editor's built-in
