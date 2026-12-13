@@ -179,9 +179,10 @@ public:
     /// `skeleton` null: the graph animates one object, its clips' own object track.
     Evaluator(AnimationGraphComponent& tree, const AnimationClipResolver& clips,
                  const Skeleton3DComponent* const skeleton, const AnimationDriverComponent& mixer, const Entity liveOwner,
-                 const AnimationSceneGripTargetResolver* resolvePrimitive, const AnimationGroundFrame* ground)
+                 const AnimationSceneGripTargetResolver* resolvePrimitive, const AnimationGroundFrame* ground,
+                 const bool previewRestPose)
         : m_tree(tree), m_clips(clips), m_skeleton(skeleton), m_mixer(mixer), m_liveOwner(liveOwner),
-          m_resolvePrimitive(resolvePrimitive), m_ground(ground),
+          m_resolvePrimitive(resolvePrimitive), m_ground(ground), m_previewRestPose(previewRestPose),
           m_visiting(tree.nodes.size(), 0U), m_resetVisited(tree.nodes.size(), 0U), m_poseCache(tree.nodes.size()) {
         for (std::size_t index = 0U; index < tree.nodes.size(); ++index) {
             m_indexById.emplace(tree.nodes[index].id, index);
@@ -216,7 +217,7 @@ public:
         state.weight = std::clamp(weight, 0.0F, 1.0F);
         switch (node.kind) {
             case Kind::Output:
-                return EvaluateInput(node, 0U, deltaSeconds, weight, phase);
+                return EvaluatePoseInput(node, deltaSeconds, weight, phase, m_previewRestPose);
             case Kind::TimeScale:
                 return EvaluateInput(node, 0U, deltaSeconds * Read(node.parameter, node.speed), weight, phase);
             case Kind::Clip:
@@ -354,7 +355,8 @@ public:
         AnimationExternalContext context{node, m_tree.parameters, deltaSeconds, state.externalClip,
                                                state.externalTimeSeconds, state.externalStarted, m_liveOwner, primitive};
         if (instance->IsPoseModifier()) {
-            Result input = EvaluateInput(node, 0U, deltaSeconds, weight, phase);
+            Result input = EvaluatePoseInput(node, deltaSeconds, weight, phase,
+                                             state.externalDefinition->AcceptsRestPose());
             if (m_ground && m_skeleton && deltaSeconds > 0.F && weight >= .999F && !m_skeleton->ragdollWeight &&
                 input.warp.nodeIndex >= m_tree.nodeStates.size() && state.externalDefinition->WantsFootContact() &&
                 std::ranges::any_of(m_tree.nodes, [&](const AnimationGraphNode& output) {
@@ -591,6 +593,23 @@ private:
         }
         const std::optional<std::size_t> child = IndexOf(node.inputs[slot]);
         return child.has_value() ? Evaluate(*child, deltaSeconds, weight, phase) : Result{};
+    }
+
+    // Procedural modifiers can work before any clip is available.
+    // Always take the authored rest transforms, never the already modified viewport pose.
+    [[nodiscard]] Result EvaluatePoseInput(const AnimationGraphNode& node, const float deltaSeconds,
+                                          const float weight, const std::optional<float> phase,
+                                          const bool acceptsRestPose = true) {
+        Result result = EvaluateInput(node, 0U, deltaSeconds, weight, phase);
+        if (acceptsRestPose && m_skeleton && !result.pose) {
+            Channels rest;
+            rest.reserve(m_skeleton->bones.size());
+            for (const SkeletonBone& bone : m_skeleton->bones) {
+                rest.push_back(Pose{bone.localPosition, bone.localRotation, bone.localScale});
+            }
+            result.pose = std::move(rest);
+        }
+        return result;
     }
 
     /// Bone name to track, built once per clip per step.
@@ -1416,7 +1435,7 @@ private:
     /// The input with a two-bone chain bent so its tip reaches the effector.
     [[nodiscard]] Result EvaluateTwoBoneIK(const AnimationGraphNode& node, const float deltaSeconds, const float weight,
                                                  const std::optional<float> phase) {
-        Result result = EvaluateInput(node, 0U, deltaSeconds, weight, phase);
+        Result result = EvaluatePoseInput(node, deltaSeconds, weight, phase);
         const float alpha = Alpha(node);
         if (!result.pose.has_value() || m_skeleton == nullptr || node.bones.size() != 3U || !(alpha > 0.0F) ||
             result.pose->size() != m_skeleton->bones.size()) {
@@ -1463,7 +1482,7 @@ private:
     /// The input with one bone moved, turned and scaled.
     [[nodiscard]] Result EvaluateModifyBone(const AnimationGraphNode& node, const float deltaSeconds, const float weight,
                                                   const std::optional<float> phase) {
-        Result result = EvaluateInput(node, 0U, deltaSeconds, weight, phase);
+        Result result = EvaluatePoseInput(node, deltaSeconds, weight, phase);
         const float alpha = Alpha(node);
         if (!result.pose.has_value() || node.bones.empty() || !(alpha > 0.0F)) {
             return result;
@@ -1705,7 +1724,7 @@ private:
     /// The input with one bone turned to look at the target, no further than its clamp.
     [[nodiscard]] Result EvaluateLookAt(const AnimationGraphNode& node, AnimationGraphNodeState& state,
                                         const float deltaSeconds, const float weight, const std::optional<float> phase) {
-        Result result = EvaluateInput(node, 0U, deltaSeconds, weight, phase);
+        Result result = EvaluatePoseInput(node, deltaSeconds, weight, phase);
         const float alpha = Alpha(node);
         if (!result.pose.has_value() || m_skeleton == nullptr || node.bones.empty() || !(alpha > 0.0F) ||
             result.pose->size() != m_skeleton->bones.size()) {
@@ -1790,6 +1809,7 @@ private:
     const Entity m_liveOwner;
     const AnimationSceneGripTargetResolver* const m_resolvePrimitive;
     const AnimationGroundFrame* const m_ground;
+    const bool m_previewRestPose;
     std::unordered_map<std::uint32_t, std::size_t> m_indexById;
     std::unordered_map<const Asset::AnimationClipAsset*,
                        std::unordered_map<std::string_view, const Asset::AnimationAssetBoneTrack*>>
@@ -1826,7 +1846,8 @@ private:
                                                     const float deltaSeconds, const Skeleton3DComponent* skeleton,
                                                     const AnimationDriverComponent& mixer, const Entity liveOwner,
                                                     const AnimationSceneGripTargetResolver* resolvePrimitive = nullptr,
-                                                    const AnimationGroundFrame* ground = nullptr) {
+                                                    const AnimationGroundFrame* ground = nullptr,
+                                                    const bool previewRestPose = false) {
     tree.rootMotionDelta = Math::Vector3{};
     tree.rootWarp = {};
     tree.firedEvents.clear();
@@ -1846,7 +1867,7 @@ private:
     for (AnimationGraphNodeState& state : tree.nodeStates) {
         state.weight = 0.0F;
     }
-    Evaluator evaluator(tree, clips, skeleton, mixer, liveOwner, resolvePrimitive, ground);
+    Evaluator evaluator(tree, clips, skeleton, mixer, liveOwner, resolvePrimitive, ground, previewRestPose);
     const std::optional<std::size_t> output = evaluator.OutputIndex();
     if (!output.has_value()) {
         return std::nullopt;
@@ -1956,15 +1977,16 @@ bool StepSkeletalAnimationGraph(AnimationGraphComponent& tree, const AnimationCl
     return StepGroundedAnimationGraph(tree, clips, deltaSeconds, skeleton, mixer, liveOwner, resolvePrimitive, nullptr);
 }
 
-bool StepGroundedAnimationGraph(AnimationGraphComponent& tree, const AnimationClipResolver& clips,
+static bool StepSkeletalGraph(AnimationGraphComponent& tree, const AnimationClipResolver& clips,
     float deltaSeconds, Skeleton3DComponent& skeleton, const AnimationDriverComponent& mixer, Entity liveOwner,
-    const AnimationSceneGripTargetResolver& resolvePrimitive, const AnimationGroundFrame* ground) {
+    const AnimationSceneGripTargetResolver& resolvePrimitive, const AnimationGroundFrame* ground,
+    bool previewRestPose) {
     if (skeleton.bones.empty()) return false;
     if (liveOwner == kInvalidEntity || mixer.processCallback != AnimationProcessCallback::Physics ||
         !mixer.animateRotation || !mixer.animatePosition || !mixer.animateScale ||
         tree.hostClip.active || tree.hostClip.playRequested || !tree.slotPoses.empty()) ground = nullptr;
     const std::optional<Channels> pose = RunTree(tree, clips, deltaSeconds, &skeleton, mixer, liveOwner,
-                                               &resolvePrimitive, ground);
+                                               &resolvePrimitive, ground, previewRestPose);
     if (!pose.has_value() || pose->size() != skeleton.bones.size()) {
         return false;
     }
@@ -1986,6 +2008,18 @@ bool StepGroundedAnimationGraph(AnimationGraphComponent& tree, const AnimationCl
     }
     skeleton.pose = std::move(current);
     return true;
+}
+
+bool StepGroundedAnimationGraph(AnimationGraphComponent& tree, const AnimationClipResolver& clips,
+    float deltaSeconds, Skeleton3DComponent& skeleton, const AnimationDriverComponent& mixer, Entity liveOwner,
+    const AnimationSceneGripTargetResolver& resolvePrimitive, const AnimationGroundFrame* ground) {
+    return StepSkeletalGraph(tree, clips, deltaSeconds, skeleton, mixer, liveOwner, resolvePrimitive, ground, false);
+}
+
+bool StepSkeletalAnimationGraphPreview(AnimationGraphComponent& tree, const AnimationClipResolver& clips,
+    float deltaSeconds, Skeleton3DComponent& skeleton, const AnimationDriverComponent& mixer,
+    const AnimationSceneGripTargetResolver& resolvePrimitive) {
+    return StepSkeletalGraph(tree, clips, deltaSeconds, skeleton, mixer, kInvalidEntity, resolvePrimitive, nullptr, true);
 }
 
 std::vector<std::array<std::uint32_t, 3>> TriangulateBlendSpace(const std::vector<Math::Vector2>& points) {

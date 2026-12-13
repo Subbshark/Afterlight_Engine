@@ -169,6 +169,9 @@ typedef struct AeGraphPose {
 /* Requires FOOT_CONTACT too. Opt in only on table v5 or newer. */
 #define AE_GRAPH_NODE_TERRAIN_CONTACT 8u
 
+/* A pose modifier can use skeleton rest transforms when its input has no pose. */
+#define AE_GRAPH_NODE_ACCEPTS_REST_POSE 16u
+
 /* Optional single-input ground root-motion modifier. A host supplies a
  * non-looping Clip's sampled skeleton-space ground path and observed actor
  * transform before movement. All headings are radians about +Y.

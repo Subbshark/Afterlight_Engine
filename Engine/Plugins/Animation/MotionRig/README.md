@@ -10,7 +10,11 @@ pose modifiers.
    with the other plugins. Enable MotionRig for the project; it is disabled by default.
 2. Open an animation graph with a preview skeleton. Add **Hand Anchor**
    (registered name `motionrig.hand_anchor`) or **Two-Bone Arm IK** (`motionrig.two_bone_arm_ik`).
-3. Connect an animated pose to the node's input, then its output to the graph output.
+3. Connect the node to **Output**. An animated input is optional for MotionRig: leave
+   the pose input disconnected to test on the skeleton's rest pose, or connect a clip
+   to layer the solver onto that animation. This works in the editor and in a running
+   project without an Animation Sequencer, provided the graph targets the skeleton
+   and MotionRig is enabled. Targets and bone selections are still required.
 4. Choose the upper arm, its direct child forearm, and the forearm's direct child hand
    in the bone pickers. Twist bones between these joints are not supported in this milestone.
 5. For Hand Anchor, choose a head/chest/weapon bone outside the solved arm chain.
@@ -41,7 +45,10 @@ a MotionRig type. The plugin describes its Quick Setup actions and its
 editable rig guides, including measurement endpoints and labels. The editor
 provides a read-only rest-skeleton snapshot, standard humanoid role matching,
 pose transforms, generic projection and undo. A game can load the same library
-without supplying Editor services.
+without supplying Editor services. Its procedural pose modifiers opt into rest-pose
+input through SDK metadata. Unconnected input does not create a clip, playback
+clock, clip event, or root motion. Motion and pose warping that need motion or
+contact data still need a suitable animation.
 
 - `Runtime/Expose`: public settings and solver entry point.
 - `Runtime/Internal`: separate arm, planted-turn, eye-focus and grip solvers.

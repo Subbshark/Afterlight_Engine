@@ -76,7 +76,8 @@ uint32_t Validate(void *mode, const AeGraphNodeView *node, char *out, uint32_t c
                           !std::isfinite(std::hypot(s.aimAxis[0], s.aimAxis[1], s.aimAxis[2])) ||
                           std::hypot(s.aimAxis[0], s.aimAxis[1], s.aimAxis[2]) <= 1.0e-6F))
             return Copy("Head Aim needs a nonzero local forward axis and a nonnegative distance.", out, capacity);
-        AeGraphPose empty{sizeof(AeGraphPose), 0, nullptr, nullptr, nullptr, nullptr};
+        AeGraphPose empty{};
+        empty.structSize = sizeof(empty);
         if (ApplyArm(empty, s) == SolveStatus::InvalidSettings || s.weight < 0 || s.weight > 1)
             return Copy("Check finite transforms, weight (0..1), elbow limits, and nonnegative clearance radii.", out, capacity);
         return 0;
@@ -231,6 +232,7 @@ AeGraphNodeType MakeArmNode(bool anchored) {
     type.explain = Explain;
     type.describe = Describe;
     type.modifyPose = Modify;
+    type.flags |= AE_GRAPH_NODE_ACCEPTS_REST_POSE;
     type.quickSetupActions = AE_GRAPH_SETUP_LEFT | AE_GRAPH_SETUP_RIGHT;
     type.quickSetup = SetupArm;
     type.targetGuide = ArmGuide;

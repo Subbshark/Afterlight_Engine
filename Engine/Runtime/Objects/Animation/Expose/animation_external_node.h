@@ -312,6 +312,7 @@ public:
     }
     [[nodiscard]] virtual bool OfferedInPalette() const noexcept { return true; }
     [[nodiscard]] virtual bool WantsFootContact() const noexcept { return false; }
+    [[nodiscard]] virtual bool AcceptsRestPose() const noexcept { return false; }
 };
 
 /// The types plugins have registered. Thread-safe.

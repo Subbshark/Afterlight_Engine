@@ -80,6 +80,11 @@ using AnimationSceneGripTargetResolver = std::function<std::optional<AnimationSc
                                                 const AnimationDriverComponent& mixer = {}, Entity liveOwner = kInvalidEntity,
                                                 const AnimationSceneGripTargetResolver& resolvePrimitive = {});
 
+/// Editor authoring only: if a pose modifier has no input pose, evaluate it on skeleton rest transforms.
+[[nodiscard]] bool StepSkeletalAnimationGraphPreview(AnimationGraphComponent& tree, const AnimationClipResolver& clips,
+    float deltaSeconds, Skeleton3DComponent& skeleton, const AnimationDriverComponent& mixer = {},
+    const AnimationSceneGripTargetResolver& resolvePrimitive = {});
+
 /// Same evaluator with a caller-scoped, immutable live physics snapshot.
 [[nodiscard]] bool StepGroundedAnimationGraph(AnimationGraphComponent& tree, const AnimationClipResolver& clips,
     float deltaSeconds, Skeleton3DComponent& skeleton, const AnimationDriverComponent& mixer, Entity liveOwner,
