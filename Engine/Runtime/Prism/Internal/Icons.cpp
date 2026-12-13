@@ -340,6 +340,28 @@ void drawIcon(Canvas& c, Icon icon, Rect box, Color color, float stroke) {
   case Icon::AnimClipNode: { p.rrect(2, 4, 11, 8, 2); p.fillPoly({{6, 6}, {9.5f, 8}, {6, 10}}); p.dot(14.2f, 8, 1.3f); } break;
   case Icon::LayeredBlend: { p.poly({{2, 10.5f}, {8, 13.5f}, {14, 10.5f}}); p.poly({{2, 7}, {8, 10}, {14, 7}, {8, 4}}, true); p.line(8, 1.5f, 8, 4); } break;
   case Icon::TwoBoneIK: { p.line(2.5f, 13.5f, 6, 6.5f); p.line(6, 6.5f, 11, 9.5f); p.dot(2.5f, 13.5f, 1.4f); p.dot(6, 6.5f, 1.4f); p.circle(12.5f, 10.5f, 2.3f); p.line(12.5f, 2, 12.5f, 6.5f); } break;
+  case Icon::HandAnchor:
+    // Open hand plus a fixed pin at the wrist.
+    p.poly({{5, 13.5f}, {3.5f, 11.5f}, {2, 8.6f}, {2.7f, 7.6f}, {4.7f, 9.2f},
+            {4.7f, 3.5f}, {6.5f, 3.5f}, {6.5f, 7.4f}, {7.4f, 2.2f},
+            {9.2f, 2.2f}, {9.2f, 7.4f}, {10.3f, 4.1f}, {12, 4.1f}, {12, 8.7f}});
+    p.circle(11.9f, 12, 2.6f);
+    p.dot(11.9f, 12, 0.9f);
+    break;
+  case Icon::PlantedTurn:
+    // Ground line and planted boot, with a turning arrow above.
+    p.line(1.7f, 14, 14.3f, 14);
+    p.poly({{3.2f, 12}, {3.8f, 7.8f}, {7.3f, 7.8f}, {8.1f, 10},
+            {11.6f, 10}, {13.1f, 11.1f}, {13.1f, 12}, {3.2f, 12}});
+    p.arc(8, 6.1f, 4.9f, 3.9f, 205, 340, 12);
+    p.poly({{10.2f, 5.0f}, {12.8f, 5}, {13.3f, 2.6f}});
+    break;
+  case Icon::AdaptiveGrip:
+    // A ball enclosed by opposing fingers rather than an empty grasp.
+    p.circle(8.1f, 7.6f, 3.2f);
+    p.poly({{5.8f, 2.1f}, {3.4f, 3.6f}, {2.2f, 6.9f}, {3.3f, 10.6f}, {5.7f, 12.5f}, {8.7f, 13.6f}});
+    p.poly({{10.3f, 2.1f}, {12.6f, 3.8f}, {13.8f, 7}, {12.8f, 10.3f}, {10.5f, 11.8f}});
+    break;
   case Icon::LookAt: { p.circle(4.8f, 8, 3); p.line(8.5f, 8, 14, 8); p.poly({{11.5f, 5.5f}, {14, 8}, {11.5f, 10.5f}}); p.dot(4.8f, 8, 0.9f); } break;
   case Icon::ModifyBone: { p.line(3, 12, 10, 5); p.dot(2.6f, 12.4f, 1.5f); p.dot(10.4f, 4.6f, 1.5f); p.line(12.5f, 10, 12.5f, 15); p.line(10, 12.5f, 15, 12.5f); } break;
   case Icon::OneShot: { p.circle(8, 8, 6.2f); p.line(8.4f, 4.6f, 8.4f, 11.6f); p.line(6.4f, 6.4f, 8.4f, 4.6f); p.line(6.6f, 11.6f, 10.2f, 11.6f); } break;   // "1", once

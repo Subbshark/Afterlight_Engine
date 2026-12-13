@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <span>
 #include <string>
 #include <vector>
@@ -164,6 +165,20 @@ inline constexpr std::size_t kMaximumMeshSurfaces = 4096U;
 /// frustum culling once `MeshRenderer` exists, Increment 13). Purely CPU-side data — turning
 /// this into GPU buffers is a future increment's concern (Renderer3D's resource cache); this
 /// type has no dependency on `engine/render` at all.
+struct MeshContactGeometry;
+
+/// Runtime cache metadata does not copy between asset values. Asset users can copy or inspect
+/// the payload without touching the lazily populated weak reference.
+struct MeshContactCacheHook final {
+    std::weak_ptr<const MeshContactGeometry> geometry;
+    MeshContactCacheHook() = default;
+    MeshContactCacheHook(const MeshContactCacheHook&) noexcept {}
+    MeshContactCacheHook& operator=(const MeshContactCacheHook&) noexcept {
+        geometry.reset();
+        return *this;
+    }
+};
+
 struct MeshAsset {
     std::vector<MeshVertex> vertices;
     std::vector<std::uint32_t> indices;
@@ -210,6 +225,10 @@ struct MeshAsset {
     /// Empty is not the same as a vector of zeroes for serialization purposes: it is what a mesh
     /// without morph targets carries, and it costs nothing to write.
     std::vector<float> defaultMorphWeights;
+
+    /// Unserialized, weak association to the optional bounded scene-contact LRU. The asset
+    /// manager publishes a new MeshAsset on reload; no borrowed asset pointers enter the BVH.
+    mutable MeshContactCacheHook gripContactCache;
 
     /// True when this mesh carries skinning data. Both arrays are populated together or not at
     /// all; IsMeshSkinningDataValid() is what verifies that, this only asks the question.

@@ -4,7 +4,9 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
+#include <span>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -15,14 +17,35 @@
 #include "animation_graph_component.h"
 #include "asset_guid.h"
 #include "entity.h"
+#include "quaternion.h"
+
+namespace AE::Core {
+struct TransformPose;
+}
 
 namespace AE::Scene {
+struct SkeletonBone;
 
 // The seam through which a plugin supplies a graph node. An External node names a type; the type, registered here by
 // the plugin that owns it, decides each step which animation the node plays and where in it. The engine does the rest
 // the way it does for a Clip node: it samples the clip, conforms it to the skeleton, mixes root motion, fires the clip's
-// events and fades from the animation it leaves. A plugin therefore never touches bones or poses, and the engine does
-// not know what any type means.
+// events and fades from the animation it leaves. An optional modifier instead transforms the pose of its single input.
+
+/// Snapshot of the selected collider in skeletal pose space. No live scene pointers may escape into a plugin.
+struct AnimationSceneGripTarget final {
+    Math::Vector3 center{};
+    float radius = 0.0F;
+    Math::Quaternion rotation{};
+    Math::Vector3 halfExtents{};
+    float height = 0.0F;
+    std::uint32_t shape = 1U;
+    // Optional two-sided triangle contact (signed where the mesh encloses a volume).
+    // Arguments and distance are in skeletal pose meters. Owns the immutable geometry for this step.
+    std::function<float(Math::Vector3, Math::Vector3, Math::Vector3*)> sampleMesh;
+    Entity sourceEntity = kInvalidEntity;
+    std::uint64_t meshRevision = 0;
+    float meshBasis[9]{};
+};
 
 /// What a type is told each step.
 struct AnimationExternalContext final {
@@ -36,6 +59,8 @@ struct AnimationExternalContext final {
     bool playing = false;
     /// The actual AnimationGraph component's entity while the game runs; never supplied by preview playback.
     Entity liveOwner = kInvalidEntity;
+    std::optional<AnimationSceneGripTarget> targetPrimitive;
+
 };
 
 /// What a type asks the node to play. Returned only when it wants a change; no answer means "keep going".
@@ -61,6 +86,8 @@ struct AnimationExternalField final {
         Text,
         /// One of `choices` (stored as text); the empty text is "none".
         Choice,
+        /// A bone name chosen from the preview skeleton. Stored as text.
+        Bone,
     };
     /// The name the setting has in the node (`AnimationExternalParameter::name`).
     std::string name;
@@ -79,16 +106,146 @@ struct AnimationExternalField final {
     [[nodiscard]] bool operator==(const AnimationExternalField&) const = default;
 };
 
+// Host bridge for optional ground root-motion modifiers. No live scene pointers.
+struct AnimationRootWarpWindow final {
+    double startSeconds{}, endSeconds{};
+    Math::Vector2 markerOffset{};
+    float markerYawOffset{};
+};
+enum class AnimationRootWarpStatus : std::uint32_t { Waiting, Moving, Aligned, Blocked, OutOfRange, Unavailable };
+struct AnimationRootWarpFrame final {
+    double before{}, now{};
+    float deltaSeconds{};
+    Math::Vector2 rawBefore{}, rawNow{}, rawEnd{}, actor{}, target{};
+    float actorYaw{}, targetYaw{}, skeletonYaw{}, skeletonScale{};
+    Asset::AssetGuid clip{};
+    bool valid{};
+};
+struct AnimationRootWarpOutput final {
+    AnimationRootWarpStatus status = AnimationRootWarpStatus::Unavailable;
+    Math::Vector2 worldDelta{};
+    float yaw{};
+};
+
 /// One node's live state and decisions.
 class IAnimationExternalNodeInstance : public IAnimationExternalInstance {
 public:
     /// Called once per graph step. Returns the animation to switch to, or nothing to carry on with the current one.
     [[nodiscard]] virtual std::optional<AnimationExternalPlayback> Step(const AnimationExternalContext& context) = 0;
+    [[nodiscard]] virtual bool IsPoseModifier() const noexcept { return false; }
+    [[nodiscard]] virtual bool IsRootWarp() const noexcept { return false; }
+    [[nodiscard]] virtual bool WaitsForRootWarp() const noexcept { return false; }
+    [[nodiscard]] virtual std::optional<AnimationRootWarpWindow> RootWarpWindow() { return std::nullopt; }
+    [[nodiscard]] virtual AnimationRootWarpOutput StepRootWarp(const AnimationRootWarpFrame&) { return {}; }
+    virtual void ModifyPose(const AnimationExternalContext&, std::span<const SkeletonBone>,
+                            std::span<Core::TransformPose>) {}
     /// Why the node is doing what it is, in a line, for tools. Empty when it has nothing to say.
     [[nodiscard]] virtual std::string Explain() const {
         return {};
     }
 };
+
+struct AnimationExternalPresentation final {
+    std::string_view displayName, category, sceneTargetLabel;
+    enum class Icon : std::uint32_t { Default, HandAnchor, TwoBoneIK, Turn, Eye, Grip, Collider, Marker };
+    enum class Target : std::uint32_t { None, Transform, Surface };
+    Icon icon = Icon::Default;
+    Target target = Target::None;
+};
+
+struct AnimationRootRouteFit final {
+    std::span<const MantleRootKey> samples;
+    Math::Vector3 start{}, landing{}, forward{};
+};
+
+struct AnimationCharacterRouteHit final {
+    Entity entity = kInvalidEntity;
+    Math::Vector3 position{}, normal{};
+    float travel{};
+};
+struct AnimationCharacterRouteRequest final {
+    Math::Vector3 start{}, half{}, forward{};
+    bool canMantle{};
+    std::function<bool(Math::Vector3)> occupied;
+    std::function<std::optional<AnimationCharacterRouteHit>(Math::Vector3,Math::Vector3,float)> sweep;
+    std::function<std::optional<std::array<Math::Vector3,2>>(Entity)> staticBounds;
+    std::function<bool(Entity,Math::Vector3,Math::Vector3)> supported;
+};
+enum class AnimationCharacterRouteResult { Invalid, NoObstacle, Unsupported, OutsideReach, NoLanding, Accepted };
+struct AnimationCharacterRoute final {
+    AnimationCharacterRouteResult result{};
+    Entity obstacle = kInvalidEntity, support = kInvalidEntity;
+    std::optional<Math::Vector3> probeEnd, obstacleCenter, landing, blocked;
+    Math::Vector3 obstacleHalf{};
+    bool mantle{};
+    float apexY{}, duration{};
+};
+
+struct AnimationSetupBone final {
+    std::string name;
+    std::int32_t parent = -1;
+    Math::Vector3 position{};
+    Math::Quaternion rotation{};
+};
+enum class AnimationSetupAction : std::uint32_t { Stance=1, Left=2, Right=4 };
+struct AnimationSetupRig final {
+    std::span<const AnimationSetupBone> bones;
+    std::function<std::int32_t(std::string_view)> role;
+};
+struct AnimationSetupPlan final {
+    std::vector<AnimationExternalParameter> values;
+    std::string message;
+};
+
+enum class AnimationOverlayTone : std::uint32_t { Info, Good, Warn, Error, Dim };
+struct AnimationGuideLine final {
+    std::uint32_t from{}, to{}, measureFrom{}, measureTo{};
+    AnimationOverlayTone tone{};
+    bool dashed{}, dotFrom{}, dotTo{};
+    float minimumLength{};
+    std::string label;
+};
+struct AnimationTargetGuide final {
+    std::string label, frameBone, distanceKey;
+    std::array<std::string,3> measureBones, offsetKeys;
+    Math::Vector3 offset{}, aimAxis{};
+    float aimDistance{}, sphereRadius{};
+    std::vector<AnimationGuideLine> lines;
+};
+
+struct AnimationOverlayCommand final {
+    enum class Kind { Line, Box, Cross } kind{};
+    Math::Vector3 a{}, b{};
+    AnimationOverlayTone tone{};
+    float pixels{}, size{};
+};
+struct AnimationOverlayLabel final {
+    std::string text;
+    AnimationOverlayTone tone{};
+};
+struct AnimationRouteOverlay final {
+    std::vector<AnimationOverlayCommand> commands;
+    AnimationOverlayLabel title;
+    std::vector<AnimationOverlayLabel> labels;
+};
+struct AnimationRoutePolicy final {
+    bool debug{}, authoredRoot{}, plantHands{};
+    std::string rootBone;
+    std::array<std::string,2> wrists;
+    float reach{}, inset{}, lift{}, maxAdjustment{};
+};
+struct AnimationContactMarker final { std::string name; double seconds{}; };
+struct AnimationSurfaceHit final {
+    Entity entity = kInvalidEntity;
+    Math::Vector3 position{}, normal{};
+};
+struct AnimationSurfaceContactRequest final {
+    Entity surface = kInvalidEntity;
+    Math::Vector3 characterStart{}, forward{}, authoredPoint{};
+    float surfaceTop{}, probeReach{};
+    std::function<std::optional<AnimationSurfaceHit>(Math::Vector3,Math::Vector3,float)> raycast;
+};
+struct AnimationContactWindow final { float start{}, end{}, blend{}; };
 
 /// A kind of External node. Registered by the plugin that provides it.
 class IAnimationExternalNodeType {
@@ -96,10 +253,34 @@ public:
     virtual ~IAnimationExternalNodeType() = default;
     /// The name nodes refer to it by (`AnimationGraphNode::externalType`).
     [[nodiscard]] virtual std::string_view TypeName() const noexcept = 0;
+    [[nodiscard]] virtual AnimationExternalPresentation Presentation() const noexcept { return {}; }
+    [[nodiscard]] virtual std::optional<AnimationTargetGuide> TargetGuide(const AnimationGraphNode&) const {
+        return std::nullopt;
+    }
+    [[nodiscard]] virtual std::uint32_t SetupActions() const noexcept { return 0; }
+    [[nodiscard]] virtual AnimationSetupPlan QuickSetup(const AnimationSetupRig&, AnimationSetupAction) const { return {}; }
+    [[nodiscard]] virtual AnimationRoutePolicy RoutePolicy(const AnimationGraphNode&) const { return {}; }
+    [[nodiscard]] virtual std::optional<AnimationContactWindow> ContactWindow(
+        const AnimationGraphNode&,double,std::span<const AnimationContactMarker>) const { return std::nullopt; }
+    [[nodiscard]] virtual bool CanPlanCharacterRoute() const noexcept { return false; }
+    [[nodiscard]] virtual AnimationCharacterRoute PlanCharacterRoute(
+        const AnimationGraphNode&, const AnimationCharacterRouteRequest&) const { return {}; }
+    [[nodiscard]] virtual std::optional<AnimationRouteCurve> RouteCurve(const AnimationGraphNode&) const {
+        return std::nullopt;
+    }
+    [[nodiscard]] virtual std::optional<Math::Vector3> SurfaceContact(
+        const AnimationGraphNode&,const AnimationSurfaceContactRequest&) const { return std::nullopt; }
+    [[nodiscard]] virtual AnimationRouteOverlay RouteOverlay(const TraversalDebugTrace&) const { return {}; }
+    [[nodiscard]] virtual bool PrefersMeshSurface(const AnimationGraphNode&) const { return false; }
+    [[nodiscard]] virtual bool CanFitRootRoute() const noexcept { return false; }
+    [[nodiscard]] virtual std::vector<MantleRootKey> FitRootRoute(
+        const AnimationGraphNode&, const AnimationRootRouteFit&) const { return {}; }
     /// Why `node`'s settings are not usable, or empty when they are.
     [[nodiscard]] virtual std::string Validate(const AnimationGraphNode& node) const = 0;
     /// A new instance for `node`, or null when it cannot be made (the node then shows no pose).
     [[nodiscard]] virtual std::unique_ptr<IAnimationExternalNodeInstance> Create(const AnimationGraphNode& node) const = 0;
+    [[nodiscard]] virtual bool IsPoseModifier() const noexcept { return false; }
+    [[nodiscard]] virtual bool IsRootWarp() const noexcept { return false; }
     /// The settings an author can set on `node`, for the editor. They may depend on the node's own settings (the rows
     /// of an interaction depend on which set is chosen). Empty when the type does not describe them.
     [[nodiscard]] virtual std::vector<AnimationExternalField> Fields(const AnimationGraphNode& node) const {
@@ -118,14 +299,14 @@ public:
     bool Unregister(std::string_view typeName);
     [[nodiscard]] std::shared_ptr<const IAnimationExternalNodeType> Find(std::string_view typeName) const;
     [[nodiscard]] std::size_t Count() const;
+    /// Changes only when a type is added or removed. Lets graphs notice reloads without per-frame lookups.
+    [[nodiscard]] std::uint64_t Revision() const noexcept { return m_revision.load(std::memory_order_acquire); }
     /// The names of the registered types, in order.
     [[nodiscard]] std::vector<std::string> Names() const;
-    /// Changes when a type is added or removed, including reloads under the same name.
-    [[nodiscard]] std::uint64_t Revision() const noexcept { return m_revision.load(); }
 
 private:
     mutable std::mutex m_mutex;
-    std::atomic<std::uint64_t> m_revision{0U};
+    std::atomic<std::uint64_t> m_revision{1U};
     std::unordered_map<std::string, std::shared_ptr<const IAnimationExternalNodeType>> m_types;
 };
 
@@ -148,6 +329,7 @@ private:
 /// What an author reads for a type: its name without the plugin's prefix (everything up to the last '.'), with the
 /// underscores as spaces and each word capitalised, with an explicit alias for legacy display naming. The type's own name
 /// is still what a graph file holds.
+[[nodiscard]] std::string AnimationExternalFallbackName(std::string_view typeName);
 [[nodiscard]] std::string AnimationExternalDisplayName(std::string_view typeName);
 
 /// A new External node of the type, with every setting its type describes at its default. False when no such type is

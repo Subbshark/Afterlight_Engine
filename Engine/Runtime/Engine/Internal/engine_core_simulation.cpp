@@ -202,6 +202,10 @@
 #include "character_body_motion.h"
 #include "character_controller.h"
 #include "character_world_query.h"
+#include "low_vault.h"
+#include "mantle_contact.h"
+#include "mantle_root_route.h"
+#include "predicted_character_component.h"
 #include "interaction_area.h"
 #include "kinematic_body.h"
 #include "projectile_3d_step.h"
@@ -261,6 +265,62 @@
 #include "engine_core_internal.h"
 
 namespace AE::Core {
+namespace {
+struct VaultGraphNodes {
+    const Scene::AnimationGraphNode* node;
+    std::shared_ptr<const Scene::IAnimationExternalNodeType> type;
+    const Scene::AnimationGraphNode* clip;
+    const Scene::AnimationGraphNode* mantle{};
+    std::string_view selectMantle{};
+};
+
+std::optional<VaultGraphNodes> FindLowVaultNodes(const Scene::AnimationGraphComponent& tree) {
+    using K = Scene::AnimationGraphNodeKind;
+    const auto locate = [&](uint32_t id) -> const Scene::AnimationGraphNode* {
+        const auto it = std::find_if(tree.nodes.begin(), tree.nodes.end(),
+            [id](const auto& n) { return n.id == id; });
+        return it != tree.nodes.end() ? &*it : nullptr;
+    };
+    const auto out = std::find_if(tree.nodes.begin(),tree.nodes.end(),[](const auto& n){
+        return n.kind == K::Output;
+    });
+    if (out == tree.nodes.end() || out->inputs.size() != 1) return std::nullopt;
+    const auto* vault = locate(out->inputs.front());
+    if (!vault || vault->kind != K::External || vault->inputs.size() != 1) return std::nullopt;
+    const auto type = Scene::AnimationExternalNodes().Find(vault->externalType);
+    if (!type || !type->CanPlanCharacterRoute()) return std::nullopt;
+    const auto* input = locate(vault->inputs.front());
+    const auto valid = [](const Scene::AnimationGraphNode* clip) {
+        return clip && clip->kind == K::Clip && !clip->loop && clip->startSeconds == 0
+            && clip->speed == 1 && clip->parameter.empty();
+    };
+    if (valid(input)) return VaultGraphNodes{vault,type,input};
+    // Optional clip branch: True is mantle, False is vault. Choice is latched before playback.
+    if (!input || input->kind != K::BlendByBool || input->inputs.size() != 2 ||
+        input->fadeSeconds != 0.F || input->fadeBackSeconds != 0.F ||
+        std::none_of(tree.parameters.begin(),tree.parameters.end(),[&](const auto& p) {
+            return p.name == input->parameter && p.type == Scene::AnimationParameterType::Bool
+                && p.source == Scene::AnimationParameterSource::Script;
+        })) return std::nullopt;
+    const auto* mantle = locate(input->inputs[0]);
+    const auto* clip = locate(input->inputs[1]);
+    return valid(clip) && valid(mantle) && clip->clip != mantle->clip
+        ? std::optional{VaultGraphNodes{vault,type,clip,mantle,input->parameter}} : std::nullopt;
+}
+
+bool IsStaticVaultSurface(Scene::IEntityManager& world, Scene::Entity surface) {
+    if (!world.IsAlive(surface)) return false;
+    for (int i=0; i<32 && surface != Scene::kInvalidEntity; ++i) {
+        if (!world.IsAlive(surface) || world.HasComponent<Scene::Rigid3DComponent>(surface) ||
+            world.HasComponent<Scene::Kinematic3DComponent>(surface) ||
+            world.HasComponent<Scene::CharacterControllerComponent>(surface)) return false;
+        surface = world.HasComponent<Scene::HierarchyComponent>(surface)
+            ? world.GetComponent<Scene::HierarchyComponent>(surface).parent : Scene::kInvalidEntity;
+    }
+    return surface == Scene::kInvalidEntity;
+}
+}
+
 
 using namespace Internal;
 
@@ -680,6 +740,115 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
         const Math::Vector3 local{unrotated.x / safe(parentFrame.scale.x), unrotated.y / safe(parentFrame.scale.y),
                                      unrotated.z / safe(parentFrame.scale.z)};
         moved->localPosition = moved->localPosition + local;
+    };
+    // Use current local poses: the character controller may have just moved
+    // before the ordinary scene-transform propagation for this rendered frame.
+    const auto currentWorld = [this](Scene::Entity e) -> std::optional<Scene::WorldTransformComponent> {
+        std::array<Scene::Entity,128> ancestry{};
+        std::size_t n = 0;
+        while (e != Scene::kInvalidEntity) {
+            if (!m_entityManager->IsAlive(e) || n == ancestry.size()) return std::nullopt;
+            ancestry[n++] = e;
+            e = m_entityManager->HasComponent<Scene::HierarchyComponent>(e)
+                ? m_entityManager->GetComponent<Scene::HierarchyComponent>(e).parent : Scene::kInvalidEntity;
+        }
+        Scene::WorldTransformComponent world;
+        while (n > 0) {
+            const auto here = ancestry[--n];
+            if (m_entityManager->HasComponent<Scene::TransformComponent>(here))
+                world = Scene::ComposeWorldTransform(world, m_entityManager->GetComponent<Scene::TransformComponent>(here));
+        }
+        return Scene::IsWorldTransformComponentValid(world) ? std::optional{world} : std::nullopt;
+    };
+    const auto applyWarp = [this, &currentWorld](
+        Scene::AnimationGraphComponent& tree, Scene::Entity self, Scene::Entity target,
+        Scene::Entity skeletonEntity, float seconds) -> Scene::AnimationRootWarpStatus {
+        const auto& sample = tree.rootWarp;
+        auto& node = tree.nodeStates[sample.nodeIndex];
+        auto* instance = dynamic_cast<Scene::IAnimationExternalNodeInstance*>(node.external.Get());
+        if (!instance || !instance->IsRootWarp()) return Scene::AnimationRootWarpStatus::Unavailable;
+        node.rootWarpAligned = false;
+        if (target == Scene::kInvalidEntity && m_entityManager->HasComponent<Scene::HierarchyComponent>(self))
+            target = m_entityManager->GetComponent<Scene::HierarchyComponent>(self).parent;
+        Scene::AnimationRootWarpFrame request;
+        request.before = sample.before;
+        request.now = sample.now;
+        request.deltaSeconds = seconds;
+        request.rawBefore = sample.rawBefore;
+        request.rawNow = sample.rawNow;
+        request.rawEnd = sample.rawEnd;
+        request.clip = sample.clip;
+        Scene::CharacterControllerComponent* body = m_entityManager->IsAlive(target) &&
+                m_entityManager->HasComponent<Scene::CharacterControllerComponent>(target)
+            ? &m_entityManager->GetComponent<Scene::CharacterControllerComponent>(target) : nullptr;
+        Scene::Entity parent = Scene::kInvalidEntity;
+        if (body && m_entityManager->HasComponent<Scene::HierarchyComponent>(target))
+            parent = m_entityManager->GetComponent<Scene::HierarchyComponent>(target).parent;
+        const auto uprightYaw = [](const Scene::WorldTransformComponent& world) -> std::optional<float> {
+            const auto up = Math::RotateVector(world.worldRotation, {0,1,0});
+            const auto axis = Math::RotateVector(world.worldRotation, {0,0,1});
+            if (!Math::IsFinite(up) || !Math::IsFinite(axis) || up.y < 0.99999F) return std::nullopt;
+            return std::atan2(axis.x,axis.z);
+        };
+        std::optional<float> parentYaw;
+        const auto bodyShape = sample.valid && body
+            ? Scene::ResolveCharacterShapeEntity(*m_entityManager,*m_sceneGraph,target) : Scene::kInvalidEntity;
+        const bool rotationallySymmetric = bodyShape != Scene::kInvalidEntity &&
+            m_entityManager->HasComponent<Scene::ColliderComponent>(bodyShape) &&
+            (m_entityManager->GetComponent<Scene::ColliderComponent>(bodyShape).shapeType == Scene::ColliderShapeType::Capsule ||
+             m_entityManager->GetComponent<Scene::ColliderComponent>(bodyShape).shapeType == Scene::ColliderShapeType::Sphere);
+        if (sample.valid && body && !body->builtInMovement && body->motionMode == Scene::CharacterMotionMode::Grounded && body->grounded &&
+            body->upDirection.y > 0.99999F &&
+            m_entityManager->HasComponent<Scene::TransformComponent>(target) && sample.marker != target && rotationallySymmetric) {
+            const auto actor = currentWorld(target), marker = currentWorld(sample.marker), rig = currentWorld(skeletonEntity);
+            const auto parentPose = currentWorld(parent);
+            const auto shape = currentWorld(bodyShape);
+            if (actor && marker && rig && parentPose && shape && uprightYaw(*shape)) {
+                const auto actorYaw = uprightYaw(*actor), targetYaw = uprightYaw(*marker), rigYaw = uprightYaw(*rig);
+                parentYaw = uprightYaw(*parentPose);
+                const auto uniform = [](const Math::Vector3 s) {
+                    return s.x > 0.0001F && std::abs(s.x-s.y) <= s.x*1.e-5F && std::abs(s.x-s.z) <= s.x*1.e-5F;
+                };
+                const float shapeOffset = std::hypot(shape->worldPosition.x-actor->worldPosition.x,
+                                                     shape->worldPosition.z-actor->worldPosition.z);
+                if (actorYaw && targetYaw && rigYaw && parentYaw && shapeOffset <= 0.001F &&
+                    uniform(rig->worldScale) &&
+                    uniform(parentPose->worldScale)) {
+                    const auto position = Scene::TransformWorldPoint(*marker,{sample.markerOffset.x,0,sample.markerOffset.y});
+                    request.actor = {actor->worldPosition.x,actor->worldPosition.z};
+                    request.target = {position.x,position.z};
+                    request.actorYaw = *actorYaw;
+                    request.targetYaw = *targetYaw + sample.markerYawOffset;
+                    request.skeletonYaw = *rigYaw;
+                    request.skeletonScale = rig->worldScale.x;
+                    request.valid = true;
+                }
+            }
+        }
+        auto output = instance->StepRootWarp(request);
+        if (!request.valid && (output.status == Scene::AnimationRootWarpStatus::Moving ||
+                               output.status == Scene::AnimationRootWarpStatus::Aligned)) return Scene::AnimationRootWarpStatus::Unavailable;
+        if (request.valid && output.status == Scene::AnimationRootWarpStatus::Moving && seconds > 0) {
+            const float vx = output.worldDelta.x / seconds, vz = output.worldDelta.y / seconds;
+            // Host-side bound on plugin data before it reaches the mover.
+            if (!std::isfinite(vx) || !std::isfinite(vz) || std::hypot(vx,vz) > 20.F) {
+                body->velocity.x = body->velocity.z = 0;
+                return Scene::AnimationRootWarpStatus::Blocked;
+            }
+            body->rootWarpMovePending = true;
+            body->rootWarpVelocityX = vx;
+            body->rootWarpVelocityZ = vz;
+            const float half = (output.yaw - *parentYaw) * 0.5F;
+            auto local = m_entityManager->GetComponent<Scene::TransformComponent>(target);
+            local.localRotation = {0,std::sin(half),0,std::cos(half)};
+            local.rotationEditMode = Scene::RotationEditMode::Quaternion;
+            m_sceneGraph->SetLocalTransform(*m_entityManager,target,local);
+        } else if (body && !body->builtInMovement && output.status != Scene::AnimationRootWarpStatus::Waiting) {
+            // Release the last commanded velocity on completion or abort.
+            body->velocity.x = body->velocity.z = 0;
+        }
+        node.rootWarpAligned = output.status == Scene::AnimationRootWarpStatus::Aligned;
+        return output.status;
     };
     // The skeletons this pass poses, in the order they were posed. TwoBoneIK3D runs at the end of
     // this function and only touches these: its result is a rotation blended over the pose the
@@ -1117,15 +1286,325 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
         if (skeletonEntity != Scene::kInvalidEntity) {
             Scene::Skeleton3DComponent& skeleton =
                 m_entityManager->GetComponent<Scene::Skeleton3DComponent>(skeletonEntity);
+            const Scene::AnimationSceneGripTargetResolver resolvePrimitive = [this, skeletonEntity](const Scene::Entity prop, const bool preferMesh) {
+                return Scene::ResolveAnimationSceneGripTarget(*m_entityManager, skeletonEntity, prop, preferMesh,
+                    *m_assetManager, *m_assetDatabase);
+            };
+            const auto vaultNodes = FindLowVaultNodes(tree);
+            if (vaultNodes) {
+                auto& v = tree.lowVault;
+                const auto policy=vaultNodes->type->RoutePolicy(*vaultNodes->node);
+                const bool debugEnabled = m_transientSimulationSessionActive && policy.debug;
+                auto* trace = debugEnabled ? &tree.traversalDebug : nullptr;
+                if (!trace && tree.traversalDebug.state != Scene::TraversalDebugState::None)
+                    tree.traversalDebug = {};
+                auto actor = mixer.target;
+                if (actor == Scene::kInvalidEntity && m_entityManager->HasComponent<Scene::HierarchyComponent>(entity))
+                    actor = m_entityManager->GetComponent<Scene::HierarchyComponent>(entity).parent;
+                const auto* clip = clipFor(vaultNodes->clip->clip);
+                const auto* mantle = vaultNodes->mantle ? clipFor(vaultNodes->mantle->clip) : nullptr;
+                const bool allowMantle = mantle && mantle->durationSeconds > 0 && mantle->durationSeconds <= 30;
+                using V = Scene::LowVaultPhase;
+                const bool eligible = physicsStep && mixer.active && mixer.animatePosition
+                    && liveOwner != Scene::kInvalidEntity && !skeleton.bones.empty()
+                    && std::isfinite(skeleton.ragdollWeight) && skeleton.ragdollWeight <= 0.F
+                    && m_entityManager->IsAlive(actor) && actor == Scene::ResolvePossessedPlayer(*m_entityManager)
+                    && m_entityManager->HasComponent<Scene::CharacterControllerComponent>(actor)
+                    && !m_entityManager->HasComponent<Scene::PredictedCharacterComponent>(actor)
+                    && clip && clip->durationSeconds > 0 && clip->durationSeconds <= 30;
+                if (!eligible || (v.actor != Scene::kInvalidEntity &&
+                                 (v.actor != actor || (v.clip != vaultNodes->clip->clip &&
+                                   (!allowMantle || v.clip != vaultNodes->mantle->clip))))) v = {};
+                if (eligible && m_inputSystem) {
+                    const bool held = m_inputSystem->IsActionHeld(Gameplay::kInteractAction)
+                        || m_inputSystem->IsKeyDown(Input::KeyCode::E);
+                    const bool fresh = held && !v.pressed;
+                    v.pressed = held;
+                    if (fresh && v.phase != V::Flying) {
+                        v = {};
+                        v.pressed = true;
+                        tree.nodeStates.clear();
+                        if (trace) {
+                            *trace = {};
+                            trace->sourceType = vaultNodes->node->externalType;
+                        }
+                        auto rejection = LowVault::Rejection::Invalid;
+                        const auto& body = m_entityManager->GetComponent<Scene::CharacterControllerComponent>(actor);
+                        if (body.grounded && body.motionMode == Scene::CharacterMotionMode::Grounded
+                            && body.upDirection.y > .99999F) {
+                            m_sceneGraph->Update(*m_entityManager);
+                            const auto shape = Scene::ResolveCharacterShapeEntity(*m_entityManager,*m_sceneGraph,actor);
+                            Physics::CharacterWorldQuery world(*m_entityManager,*m_collisionSystem,actor,shape);
+                            const auto pose = currentWorld(actor);
+                            if (shape != Scene::kInvalidEntity && pose && world.IsMovableCharacter()
+                                && m_entityManager->HasComponent<Scene::ColliderComponent>(shape) && m_raycastSystem) {
+                                const auto& collider = m_entityManager->GetComponent<Scene::ColliderComponent>(shape);
+                                const auto forward = Math::RotateVector(pose->worldRotation,{0,0,-1});
+                                const auto bounds = [&](Scene::Entity obstruction) -> std::optional<Math::Aabb> {
+                                    if (!IsStaticVaultSurface(*m_entityManager,obstruction)) return std::nullopt;
+                                    for (const auto& c : Physics::Detail::BuildColliderWorldAabbCache(*m_entityManager))
+                                        if (c.entity == obstruction) return c.worldAabb;
+                                    return std::nullopt;
+                                };
+                                const auto support = [&](Scene::Entity surface,Math::Vector3 point,Math::Vector3 half) {
+                                    if (!IsStaticVaultSurface(*m_entityManager,surface)) return false;
+                                    const std::array ignore{shape};
+                                    for (const auto probe : std::array<Math::Vector2,5>{{{0,0},{-.75F,-.75F},
+                                                     {-.75F,.75F},{.75F,-.75F},{.75F,.75F}}}) {
+                                        const float floorY = point.y-half.y-2*LowVault::kSkin;
+                                        const auto hit = m_raycastSystem->Raycast(*m_entityManager,
+                                            Physics::RaycastQuery{{{point.x+half.x*probe.x,floorY+.05F,
+                                                point.z+half.z*probe.y},{0,-1,0}},.10F,collider.collisionMask,actor,ignore});
+                                        if (!hit || hit->entity != surface || hit->normal.y < .97F
+                                            || std::abs(hit->point.y-floorY) > .025F) {
+                                            if (trace) trace->blockedCenter = hit
+                                                ? hit->point + Math::Vector3{0,half.y,0}
+                                                : Math::Vector3{point.x+half.x*probe.x,point.y,point.z+half.z*probe.y};
+                                            return false;
+                                        }
+                                    }
+                                    return true;
+                                };
+                                if ((collider.shapeType == Scene::ColliderShapeType::Capsule ||
+                                     collider.shapeType == Scene::ColliderShapeType::Sphere)
+                                    && Math::RotateVector(pose->worldRotation,{0,1,0}).y > .99999F) {
+                                    const bool rootMantle = policy.authoredRoot;
+                                    const Scene::AnimationCharacterRouteRequest request{world.GetCenter(),
+                                        world.GetHalfExtents(),forward,allowMantle,
+                                        [&](Math::Vector3 p) { return !world.GetOverlapsAt(p).empty(); },
+                                        [&](Math::Vector3 p,Math::Vector3 step,float skin)->std::optional<Scene::AnimationCharacterRouteHit> {
+                                            const auto h=world.Sweep(p,step,skin);
+                                            return h ? std::optional{Scene::AnimationCharacterRouteHit{h->entity,h->position,h->normal,h->travel}}
+                                                     : std::nullopt;
+                                        },
+                                        [&](Scene::Entity e)->std::optional<std::array<Math::Vector3,2>> {
+                                            const auto b=bounds(e); return b ? std::optional{std::array{b->min,b->max}} : std::nullopt;
+                                        }, support};
+                                    const auto route=vaultNodes->type->PlanCharacterRoute(*vaultNodes->node,request);
+                                    const auto curve = route.mantle && rootMantle ? std::nullopt
+                                        : vaultNodes->type->RouteCurve(*vaultNodes->node);
+                                    auto proposal=LowVault::CheckProposal(world,request,route,curve,bounds,support,&rejection,trace,rootMantle);
+                                    if (proposal && proposal->support == proposal->obstacle && rootMantle) {
+                                        const auto fitRoot = [&] {
+                                            const auto skel = currentWorld(skeletonEntity);
+                                            const auto& name = policy.rootBone;
+                                            std::uint32_t index{};
+                                            if (!skel || !MantleContact::Uniform(skel->worldScale) ||
+                                                !Scene::TryFindSkeletonBoneIndex(skeleton,name,index) ||
+                                                skeleton.bones[index].parentIndex >= 0) return false;
+                                            const auto track = std::find_if(mantle->bones.begin(),mantle->bones.end(),
+                                                [&](const auto& x) { return x.bone == name; });
+                                            if (track == mantle->bones.end() || track->samples.size() < 2 ||
+                                                track->samples.size() > MantleRootRoute::kMaximumKeys) return false;
+                                            const auto worldOffset = [&](Math::Vector3 local) {
+                                                return Math::RotateVector(skel->worldRotation,local*skel->worldScale.x);
+                                            };
+                                            std::vector<Scene::MantleRootKey> keys;
+                                            const double length = mantle->durationSeconds;
+                                            keys.reserve(track->samples.size()+2);
+                                            keys.push_back({0.F,worldOffset(Scene::SampleAnimationTrack(track->samples,0).position)});
+                                            for (const auto& sample : track->samples)
+                                                if (sample.timeSeconds > 0 && sample.timeSeconds < length)
+                                                    keys.push_back({static_cast<float>(sample.timeSeconds/length),
+                                                                    worldOffset(sample.pose.position)});
+                                            keys.push_back({1.F,worldOffset(Scene::SampleAnimationTrack(track->samples,length).position)});
+                                            proposal->mantleRoute = vaultNodes->type->FitRootRoute(*vaultNodes->node,
+                                                {keys,proposal->start,proposal->landing,forward});
+                                            if (proposal->mantleRoute.empty()) return false;
+                                            proposal->mantleRootBone = index;
+                                            proposal->mantleRootRest = skeleton.bones[index].localPosition;
+                                            proposal->duration = static_cast<float>(length);
+                                            return true;
+                                        };
+                                        const bool fitted = fitRoot();
+                                        if (!fitted || !LowVault::VerifyPath(world,*proposal,trace)) {
+                                            const char* why = fitted ? "Authored mantle route is obstructed"
+                                                : "Mantle clip needs a top-level root with suitable rise and forward travel";
+                                            if (trace) {
+                                                trace->state = Scene::TraversalDebugState::Refused;
+                                                trace->reason = why;
+                                                if (!trace->blockedCenter) trace->blockedCenter = trace->obstacleCenter;
+                                            }
+                                            AE_INFO("Mantle root refused: {}",why);
+                                            proposal.reset();
+                                        }
+                                    }
+                                    bool gripRefused = false;
+                                    if (proposal && proposal->support == proposal->obstacle && policy.plantHands) {
+                                        // Use the same clip sampler as the actual graph (including retargeting), without
+                                        // running live nodes, dispatching events, writing the real skeleton or moving the body.
+                                        const auto fitGrip = [&] {
+                                            const auto skel = currentWorld(skeletonEntity);
+                                            const auto surface = bounds(proposal->obstacle);
+                                            std::vector<Scene::AnimationContactMarker> markers;
+                                            if (mantle->events.size()>4096) return false;
+                                            markers.reserve(mantle->events.size());
+                                            for (const auto& event:mantle->events) markers.push_back({event.eventId,event.timeSeconds});
+                                            const auto window=vaultNodes->type->ContactWindow(*vaultNodes->node,mantle->durationSeconds,markers);
+                                            const float adjust=policy.maxAdjustment;
+                                            if (!skel || !surface || !window || !mixer.animateRotation ||
+                                                !MantleContact::Uniform(skel->worldScale) ||
+                                                !(adjust >= .02F && adjust <= .70F)) return false;
+
+                                            auto& trial = *proposal;
+                                            trial.gripStart = window->start;
+                                            trial.gripEnd = window->end;
+                                            trial.gripBlend = window->blend;
+                                            if (!MantleRootRoute::NoEarlyLift(trial,window->start)) return false;
+                                            Scene::AnimationGraphComponent sampleGraph;
+                                            sampleGraph.nodes[1] = *vaultNodes->mantle;
+                                            sampleGraph.nodes[1].id = 2U;
+                                            Scene::Skeleton3DComponent sampled = skeleton;
+                                            const auto sampleAt = [&](float t) {
+                                                sampleGraph.nodeStates.clear();
+                                                sampled.pose = skeleton.pose;
+                                                auto sampleMixer = mixer;
+                                                if (!trial.mantleRoute.empty()) sampleMixer.rootMotion = Scene::AnimationRootMotionMode::Off;
+                                                if (!Scene::StepSkeletalAnimationGraph(sampleGraph,clipFor,
+                                                    static_cast<float>(mantle->durationSeconds)*t,sampled,sampleMixer)) return false;
+                                                if (!trial.mantleRoute.empty()) sampled.pose[trial.mantleRootBone].position = trial.mantleRootRest;
+                                                return true;
+                                            };
+                                            if (!sampleAt(window->start)) return false;
+                                            const Scene::ObjectWorldFrame startFrame{skel->worldPosition,skel->worldRotation,skel->worldScale};
+                                            auto plantFrame = startFrame;
+                                            plantFrame.position += LowVault::At(trial,window->start)-trial.start;
+                                            const auto left = MantleContact::ResolveHand(sampled,policy.wrists[0]);
+                                            const auto right = MantleContact::ResolveHand(sampled,policy.wrists[1]);
+                                            if (!left || !right) return false;
+                                            for (auto a : {left->shoulder,left->elbow,left->wrist})
+                                                for (auto b : {right->shoulder,right->elbow,right->wrist})
+                                                    if (a == b) return false;
+                                            trial.gripHands = {*left,*right};
+                                            const std::array omitted{shape};
+                                            const auto raycast = [&](Math::Vector3 from,Math::Vector3 dir,float maxDistance)
+                                                    ->std::optional<Scene::AnimationSurfaceHit> {
+                                                const auto hit=m_raycastSystem->Raycast(*m_entityManager,
+                                                    Physics::RaycastQuery{{from,dir},maxDistance,collider.collisionMask,actor,omitted});
+                                                if (!hit || hit->entity!=trial.obstacle) return std::nullopt;
+                                                return Scene::AnimationSurfaceHit{hit->entity,hit->point,hit->normal};
+                                            };
+                                            for (auto& hand : trial.gripHands) {
+                                                Scene::ObjectWorldFrame authored;
+                                                if (!Scene::TryResolveSkeletonBoneWorldFrame(sampled,hand.wrist,plantFrame,authored))
+                                                    return false;
+                                                const auto contact = vaultNodes->type->SurfaceContact(*vaultNodes->node,
+                                                    {trial.obstacle,trial.start,forward,authored.position,surface->max.y,
+                                                     policy.reach+Math::Length(world.GetHalfExtents()),raycast});
+                                                if (!contact) return false;
+                                                hand.position = *contact;
+                                                hand.rotation = authored.rotation;
+                                                if (Math::LengthSquared(hand.position-authored.position) > adjust*adjust) return false;
+                                            }
+
+                                            // Exercise the whole blend/hold/release against the planned capsule route,
+                                            // including exact authored boundaries even if they fall between samples.
+                                            const auto check = [&](float t) {
+                                                if (!sampleAt(t)) return false;
+                                                auto frame = startFrame;
+                                                frame.position += LowVault::At(trial,t)-trial.start;
+                                                return MantleContact::Apply(sampled,frame,trial,t);
+                                            };
+                                            if (!check(window->start) || !check(window->end)) return false;
+                                            constexpr int intervals = 40;
+                                            for (int i = 1; i < intervals; ++i) {
+                                                const float begin = window->start-window->blend;
+                                                const float end = window->end+window->blend;
+                                                if (!check(begin + (end-begin)*static_cast<float>(i)/intervals)) return false;
+                                            }
+                                            return true;
+                                        };
+                                        if (!fitGrip()) {
+                                            gripRefused = true;
+                                            proposal.reset();
+                                            if (trace) {
+                                                trace->state = Scene::TraversalDebugState::Refused;
+                                                trace->reason = "Authored grip needs two reachable wrists and a valid Grip Start / Grip End";
+                                                trace->blockedCenter = trace->obstacleCenter;
+                                            }
+                                        }
+                                    }
+                                    if (gripRefused)
+                                        AE_INFO("Mantle grip refused: invalid markers, wrist mapping, contact surface or reach");
+                                    if (proposal) {
+                                        v = *proposal;
+                                        v.actor = actor;
+                                        const bool climbing = v.support == v.obstacle;
+                                        v.clip = climbing ? vaultNodes->mantle->clip : vaultNodes->clip->clip;
+                                        v.pressed = true;
+                                        if (!v.mantleRoute.empty()) {
+                                            const auto highest = std::max_element(v.mantleRoute.begin(),v.mantleRoute.end(),
+                                                [](const auto& a,const auto& b){ return a.center.y < b.center.y; });
+                                            AE_INFO("Mantle root: authored route ({} segments, peak {:.3f}, landing {:.3f})",
+                                                    v.mantleRoute.size()-1,highest->center.y,v.landing.y);
+                                        }
+                                        AE_INFO("Traversal acquired {} (landing {:.3f}, {:.3f}, {:.3f})",
+                                                climbing ? "mantle" : "vault",v.landing.x,v.landing.y,v.landing.z);
+                                    }
+                                }
+                            }
+                        }
+                        if (v.phase != V::Flying) {
+                            if (trace && trace->state == Scene::TraversalDebugState::None) {
+                                trace->state = Scene::TraversalDebugState::Refused;
+                                trace->reason = LowVault::Reason(rejection);
+                            }
+                            AE_INFO("Traversal refused: {}",LowVault::Reason(rejection));
+                        }
+                    }
+                }
+                if (v.phase == V::Blocked && v.poseTime > 0) {
+                    tree.nodeStates.clear();
+                    v.poseTime = 0;
+                }
+                const bool usingMantle = allowMantle && v.clip == vaultNodes->mantle->clip && v.phase != V::Blocked;
+                if (!vaultNodes->selectMantle.empty())
+                    static_cast<void>(Scene::SetAnimationGraphParameter(tree,vaultNodes->selectMantle,usingMantle ? 1.F : 0.F));
+                const float nextPose = eligible && v.phase != V::Idle && v.phase != V::Blocked && v.duration > 0
+                    ? static_cast<float>(usingMantle ? mantle->durationSeconds : clip->durationSeconds)
+                      *std::min(1.F,v.time/v.duration) : 0.F;
+                auto traversalMixer = mixer;
+                if (usingMantle && !v.mantleRoute.empty()) traversalMixer.rootMotion = Scene::AnimationRootMotionMode::Off;
+                const bool posed = Scene::StepSkeletalAnimationGraph(tree,clipFor,
+                    std::max(0.F,nextPose-v.poseTime),skeleton,traversalMixer,liveOwner,resolvePrimitive);
+                if (posed && usingMantle && !v.mantleRoute.empty() && v.mantleRootBone < skeleton.pose.size()) {
+                    // The checked capsule route already consumed this channel.
+                    skeleton.pose[v.mantleRootBone].position = v.mantleRootRest;
+                }
+                v.poseTime = nextPose;
+                if (posed && usingMantle && v.gripStart > 0 && v.duration > 0 && v.phase == V::Flying) {
+                    const auto frame = currentWorld(skeletonEntity);
+                    if (!frame || !MantleContact::Apply(skeleton,
+                        {frame->worldPosition,frame->worldRotation,frame->worldScale},v,v.time/v.duration)) {
+                        v.phase = V::Blocked;
+                        if (trace) {
+                            trace->state = Scene::TraversalDebugState::Interrupted;
+                            trace->reason = "Wrist contact became unreachable";
+                        }
+                        AE_INFO("Mantle stopped: wrist contact became unreachable");
+                    }
+                }
+                if (posed && posedSkeletonSet.insert(skeletonEntity).second) posedSkeletons.push_back(skeletonEntity);
+                continue;  // Only the swept vault owns travel; a rejected vault has no root motion or clip events.
+            }
+            if (tree.traversalDebug.state != Scene::TraversalDebugState::None) tree.traversalDebug = {};
             const bool posed = Scene::StepSkeletalAnimationGraph(tree, clipFor, animDeltaSeconds * mixer.speedScale,
-                                                                   skeleton, mixer, liveOwner);
+                                                                   skeleton, mixer, liveOwner, resolvePrimitive);
             if (posed && posedSkeletonSet.insert(skeletonEntity).second) {
                 posedSkeletons.push_back(skeletonEntity);
             }
             const std::vector<std::string> firedEvents = tree.firedEvents;
             const Math::Vector3 rootMotionDelta = tree.rootMotionDelta;
-            raiseAnimationEvents(entity, mixer.target, firedEvents);
-            if (posed && mixer.rootMotion == Scene::AnimationRootMotionMode::ApplyToTarget &&
+            const bool warping = tree.rootWarp.nodeIndex < tree.nodeStates.size();
+            bool applyOriginal = !warping;
+            bool allowEvents = !warping;
+            if (warping && posed && physicsStep && liveOwner != Scene::kInvalidEntity) {
+                const auto warpStatus = applyWarp(tree,entity,mixer.target,skeletonEntity,animDeltaSeconds);
+                applyOriginal = warpStatus == Scene::AnimationRootWarpStatus::Waiting;
+                allowEvents = warpStatus == Scene::AnimationRootWarpStatus::Aligned;
+            }
+            if (allowEvents) raiseAnimationEvents(entity, mixer.target, firedEvents);
+            if (applyOriginal && posed && mixer.rootMotion == Scene::AnimationRootMotionMode::ApplyToTarget &&
                 m_entityManager->IsAlive(entity) && m_entityManager->IsAlive(skeletonEntity)) {
                 applyRootMotion(entity, mixer.target, skeletonEntity, rootMotionDelta, animDeltaSeconds);
             }
@@ -1436,8 +1915,136 @@ void EngineCore::SyncCharacterControllers(const float fixedDeltaTimeSeconds) {
     // Collected and ordered rather than iterated in place: two characters can push the same body,
     // and the order they meet it in changes the outcome, so physicsPriority is how an author
     // decides that instead of archetype storage order deciding it for them.
+    std::unordered_map<Scene::Entity, Scene::AnimationGraphComponent*> flights;
+    const auto interrupt = [](Scene::AnimationGraphComponent& graph,const char* reason) {
+        graph.lowVault.phase = Scene::LowVaultPhase::Blocked;
+        if (graph.traversalDebug.state == Scene::TraversalDebugState::Flying) {
+            graph.traversalDebug.state = Scene::TraversalDebugState::Interrupted;
+            graph.traversalDebug.reason = reason;
+        }
+    };
+    m_entityManager->ForEach<Scene::AnimationGraphComponent>(
+        [&](const Scene::Entity owner, Scene::AnimationGraphComponent& tree) {
+            auto& v = tree.lowVault;
+            if (v.phase != Scene::LowVaultPhase::Flying) return;
+            const auto nodes = FindLowVaultNodes(tree);
+            const auto* driver = m_entityManager->HasComponent<Scene::AnimationDriverComponent>(owner)
+                ? &m_entityManager->GetComponent<Scene::AnimationDriverComponent>(owner) : nullptr;
+            const auto target = !driver ? Scene::kInvalidEntity
+                : driver->target != Scene::kInvalidEntity ? driver->target
+                : m_entityManager->HasComponent<Scene::HierarchyComponent>(owner)
+                    ? m_entityManager->GetComponent<Scene::HierarchyComponent>(owner).parent : Scene::kInvalidEntity;
+            const bool valid = m_entityManager->IsAlive(v.actor) && target == v.actor &&
+                Scene::ResolvePossessedPlayer(*m_entityManager) == v.actor &&
+                !m_entityManager->HasComponent<Scene::PredictedCharacterComponent>(v.actor) &&
+                driver && driver->active && driver->processCallback == Scene::AnimationProcessCallback::Physics &&
+                nodes && (v.clip == nodes->clip->clip || (nodes->mantle && v.clip == nodes->mantle->clip));
+            if (!valid) { interrupt(tree,"Traversal driver or character changed"); return; }
+            const auto [slot, added] = flights.try_emplace(v.actor,&tree);
+            if (!added) {
+                if (slot->second) interrupt(*slot->second,"Multiple traversal drivers");
+                interrupt(tree,"Multiple traversal drivers");
+                slot->second = nullptr;
+            }
+        });
     for (const Scene::Entity entity :
          CollectFixedStepOrder<Scene::CharacterControllerComponent>(*m_entityManager, *m_sceneGraph)) {
+        auto& drive = m_entityManager->GetComponent<Scene::CharacterControllerComponent>(entity);
+        if (const auto it = flights.find(entity); it != flights.end() && it->second) {
+            auto& graph = *it->second;
+            auto& v = graph.lowVault;
+            auto* trace = graph.traversalDebug.state == Scene::TraversalDebugState::Flying
+                ? &graph.traversalDebug : nullptr;
+            m_sceneGraph->Update(*m_entityManager);
+            const auto shape = Scene::ResolveCharacterShapeEntity(*m_entityManager,*m_sceneGraph,entity);
+            Physics::CharacterWorldQuery world(*m_entityManager,*m_collisionSystem,entity,shape);
+            const auto actual = world.GetCenter();
+            float next = std::min(v.time+fixedDeltaTimeSeconds,v.duration);
+            // Give the pose pass one tick exactly at full plant before allowing any lift.
+            const float plant = v.gripStart*v.duration;
+            if (v.time < plant && next > plant) next = plant;
+            auto end = LowVault::At(v,next/v.duration);
+            const bool arrival = next >= v.duration;
+            // Confirm the actual full-body landing after the final flight segment. The short
+            // checked descent ends above the floor by its collision skin, not by a teleport.
+            const auto support = arrival ? world.Sweep(end,{0,-3*LowVault::kSkin,0},.001F) : std::nullopt;
+            if (support && support->entity == v.support && support->normal.y > .99F) end.y -= support->travel;
+            const auto move = end-actual;
+            Math::Vector3 localMove = move;
+            Math::Quaternion parentInverse{};
+            bool parentOK = true;
+            if (m_entityManager->HasComponent<Scene::HierarchyComponent>(entity)) {
+                const auto parent = m_entityManager->GetComponent<Scene::HierarchyComponent>(entity).parent;
+                if (parent != Scene::kInvalidEntity && m_entityManager->HasComponent<Scene::WorldTransformComponent>(parent)) {
+                    const auto& t = m_entityManager->GetComponent<Scene::WorldTransformComponent>(parent);
+                    const auto scale = t.worldScale;
+                    parentOK = Math::IsFinite(scale) && scale.x > .0001F && scale.y > .0001F && scale.z > .0001F;
+                    if (parentOK) {
+                        parentInverse = Math::Conjugate(t.worldRotation);
+                        const auto delta = Math::RotateVector(parentInverse,move);
+                        localMove = {delta.x/scale.x,delta.y/scale.y,delta.z/scale.z};
+                    }
+                }
+            }
+            if (shape != Scene::kInvalidEntity && world.IsMovableCharacter() && parentOK && Math::IsFinite(localMove) &&
+                drive.motionMode == Scene::CharacterMotionMode::Grounded && drive.upDirection.y > .99999F &&
+                Math::LengthSquared(actual-v.expected) < LowVault::kSkin*LowVault::kSkin &&
+                m_entityManager->HasComponent<Scene::TransformComponent>(entity) &&
+                m_entityManager->IsAlive(v.obstacle) && m_entityManager->IsAlive(v.support) &&
+                (!arrival || (support && support->entity == v.support && support->normal.y > .99F)) &&
+                LowVault::Clear(world,actual,end,trace ? &trace->blockedCenter : nullptr)) {
+                auto t = m_entityManager->GetComponent<Scene::TransformComponent>(entity);
+                t.localPosition += localMove;
+                const auto direction = v.landing-v.start;
+                const float halfYaw = .5F*std::atan2(-direction.x,-direction.z);
+                t.localRotation = Math::Multiply(parentInverse,{0,std::sin(halfYaw),0,std::cos(halfYaw)});
+                t.rotationEditMode = Scene::RotationEditMode::Quaternion;
+                m_sceneGraph->SetLocalTransform(*m_entityManager,entity,t);
+                drive.grounded = drive.onWall = drive.isOnCeiling = false;
+                drive.platform = Scene::kInvalidEntity;
+                drive.hasPlatformWorldPosition = false;
+                drive.platformVelocity = {};
+                drive.velocity = {};
+                drive.lastMotion = move;
+                drive.realVelocity = move * (1.F/fixedDeltaTimeSeconds);
+                drive.scriptJump = drive.rootWarpMovePending = false;
+                drive.jumpBufferRemaining = 0;
+                drive.timeSinceOnFloor += fixedDeltaTimeSeconds;
+                v.expected = end;
+                v.time = next;
+                if (trace) trace->reached = end;
+                if (arrival) {
+                    m_sceneGraph->Update(*m_entityManager);
+                    Physics::CharacterWorldQuery settled(*m_entityManager,*m_collisionSystem,entity,shape);
+                    const auto reached = settled.GetCenter();
+                    if (Math::LengthSquared(reached-end) < LowVault::kSkin*LowVault::kSkin) {
+                        drive.grounded = true;
+                        drive.floorNormal = support->normal;
+                        drive.timeSinceOnFloor = 0;
+                        v.phase = Scene::LowVaultPhase::Landed;
+                        if (trace) {
+                            trace->state = Scene::TraversalDebugState::Landed;
+                            trace->landingCenter = trace->reached = reached;
+                        }
+                        AE_INFO("Traversal landed {} (center {:.3f}, {:.3f}, {:.3f})",
+                                v.obstacle == v.support ? "mantle" : "vault",reached.x,reached.y,reached.z);
+                    } else {
+                        interrupt(graph,"Target position was not reached");
+                        AE_INFO("Traversal stopped: target position was not reached");
+                    }
+                }
+                continue;
+            }
+            if (trace && arrival && !trace->blockedCenter)
+                trace->blockedCenter = support ? support->position : end;
+            interrupt(graph,arrival ? "Landing is no longer clear" : "Path or character state changed");
+            AE_INFO("Traversal stopped: path became blocked");
+        }
+        const bool warpStep = std::exchange(drive.rootWarpMovePending, false) && !drive.builtInMovement;
+        if (warpStep) {
+            drive.velocity.x = drive.rootWarpVelocityX;
+            drive.velocity.z = drive.rootWarpVelocityZ;
+        }
         const Physics::CharacterMotionInput motion =
             Scene::ResolveCharacterMotion(*m_entityManager, entity);
         // One call takes the body from intent to moved-and-written-back: built-in movement (or,
@@ -1450,7 +2057,9 @@ void EngineCore::SyncCharacterControllers(const float fixedDeltaTimeSeconds) {
             fixedDeltaTimeSeconds);
         // A script's jump is one press: the step that saw it took it.
         if (m_entityManager->HasComponent<Scene::CharacterControllerComponent>(entity)) {
-            m_entityManager->GetComponent<Scene::CharacterControllerComponent>(entity).scriptJump = false;
+            auto& moved = m_entityManager->GetComponent<Scene::CharacterControllerComponent>(entity);
+            moved.scriptJump = false;
+            if (warpStep) moved.velocity.x = moved.velocity.z = 0;
         }
         if (!report.stepped) {
             continue;

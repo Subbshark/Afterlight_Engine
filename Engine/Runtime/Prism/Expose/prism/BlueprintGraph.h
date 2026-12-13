@@ -95,6 +95,8 @@ struct BlueprintNode {
   // What the host's own node this is (its catalogue key), kept through renames, undo and paste:
   // the title is only what it is called on screen.
   std::string typeKey;
+  // Host-only presentation: reserve room for both the name and glyph at overview zoom.
+  bool keepOverviewTitle = false;
 };
 
 struct BlueprintVariable {
@@ -169,6 +171,7 @@ class BlueprintGraph : public Widget {
 public:
   BlueprintGraph();
   ~BlueprintGraph() override;
+  static constexpr float kMinimumZoom = 0.3f;
 
   // ---- model
   // What the graph shows and does. Everything is on by default; a host embedding the graph for its
@@ -339,7 +342,7 @@ public:
   float zoom() const { return m_zoom; }
   Vec2 panOffset() const { return m_pan; }
   Vec2 pinScreenPos(int nodeId, int pin, bool isInput) const { const BlueprintNode* n = findNode(nodeId); return n ? pinScreen(*n, pin, isInput) : Vec2{}; }
-  void setView(Vec2 pan, float zoom) { m_pan = pan; m_zoom = std::clamp(zoom, 0.3f, 2.0f); m_needFrame = false; invalidate(); }
+  void setView(Vec2 pan, float zoom) { m_pan = pan; m_zoom = std::clamp(zoom, kMinimumZoom, 2.0f); m_needFrame = false; invalidate(); }
   void debugRunAt(float seconds);   // freeze the execution trace at a given time (docs, tests)
   void frameAll();
   void frameSelection();
