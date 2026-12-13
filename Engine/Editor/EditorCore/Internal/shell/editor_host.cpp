@@ -25,6 +25,7 @@
 #endif
 
 #include <algorithm>
+#include <chrono>
 #include <atomic>
 #include <array>
 #include <cmath>
@@ -1520,6 +1521,8 @@ void EditorHost::SyncSize(Window& w) {
         w.paintedGen = ~0ULL;
         m_app->windowResize(w.id, uiWidth, uiHeight);
         if (w.id == kMainWindow) {
+            // The backing texture can change even when rounding leaves the logical size unchanged.
+            m_mainPaintedGen = ~0ULL;
             if (m_backend != nullptr) {
                 m_backend->setPixelScale(scale);
                 m_backend->resize(width, height);
@@ -1731,15 +1734,12 @@ void EditorHost::Render(const std::span<const ViewImage> views) {
     if (!m_ready) {
         return;
     }
-    // UI into the backend's own texture, then composited into the default framebuffer. Only when
-    // something in it changed (a widget invalidated, its layout or size moved) - and at least four
-    // times a second, for anything that changed without saying so; the texture keeps the last frame
-    // in between. No read-back: the frame never leaves the GPU.
-    const auto now = std::chrono::steady_clock::now();
-    if (m_app->needsRender() || m_app->paintGeneration() != m_mainPaintedGen || now - m_mainPaintedAt > std::chrono::milliseconds(250)) {
+    // Widget invalidations (including viewport overlay changes), layout and backing-store
+    // changes request paint. The live 3D textures are still composited on every frame. Rebuilding
+    // an otherwise unchanged shell on a wall-clock interval only introduces periodic stalls.
+    if (m_app->needsRender() || m_app->paintGeneration() != m_mainPaintedGen) {
         m_app->renderFrame();
         m_mainPaintedGen = m_app->paintGeneration();
-        m_mainPaintedAt = now;
     }
     if (m_backend != nullptr && m_compositor != nullptr) {
         Composite(*m_main, m_backend->colorTexture(), m_compositor->vao, views);
@@ -1747,8 +1747,21 @@ void EditorHost::Render(const std::span<const ViewImage> views) {
     EndInputFrame(*m_main);
 }
 
-void EditorHost::BeginGpuTimer() {
+void EditorHost::BeginGpuTimer(const bool requested) {
+#if defined(__ANDROID__)
+    // Some Android GLES stacks report implausible elapsed-query values despite
+    // advertising the extension. Until device validation, don't issue queries
+    // or expose them as GPU frame duration on this platform.
+    static_cast<void>(requested);
+#else
     if (!m_ready) {
+        return;
+    }
+    if (!requested) {
+        if (m_gpuTimer != nullptr) {
+            m_gpuTimer->Shutdown();
+            m_gpuTimer.reset();
+        }
         return;
     }
     if (m_gpuTimer == nullptr) {
@@ -1756,6 +1769,7 @@ void EditorHost::BeginGpuTimer() {
         m_gpuTimer->Initialize();
     }
     m_gpuTimer->Begin();
+#endif
 }
 
 void EditorHost::EndGpuTimer() {
@@ -1765,7 +1779,7 @@ void EditorHost::EndGpuTimer() {
 }
 
 float EditorHost::GpuFrameMs() const noexcept {
-    return m_gpuTimer != nullptr ? m_gpuTimer->lastMs : 0.0F;
+    return m_gpuTimer != nullptr ? m_gpuTimer->lastMs : -1.0F;
 }
 
 void EditorHost::RenderWindow(const int id, const std::span<const ViewImage> views) {

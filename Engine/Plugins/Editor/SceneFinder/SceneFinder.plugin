@@ -1,0 +1,15 @@
+{
+  "id": "ae.scenefinder",
+  "displayName": "Scene Finder",
+  "version": "1.0.0",
+  "description": "Find objects by name, type or component in the Level Outliner and focus the selected result.",
+  "category": "Editor",
+  "libraries": {
+    "windows": "SceneFinderLibrary.dll",
+    "linux": "libSceneFinderLibrary.so",
+    "android": "libSceneFinderLibrary.so"
+  },
+  "editorOnly": true,
+  "experimental": true,
+  "enabledByDefault": false
+}

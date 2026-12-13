@@ -62,6 +62,22 @@ GLenum TextureBindingQueryForTarget(GLenum target) {
     }
 }
 
+// Render targets are also allocated in release builds. A texture name alone does not prove
+// the driver allocated its storage. Keep this check at allocation, not on the draw path.
+bool DrainTextureCreationErrors(const char* stage) noexcept {
+    bool failed = false;
+    for (int i = 0; i < 8; ++i) {
+        const GLenum error = glGetError();
+        if (error == GL_NO_ERROR) {
+            break;
+        }
+        failed = true;
+        AE_ERROR("GlRenderDevice: {} raised GL error 0x{:04X}", stage,
+                 static_cast<unsigned int>(error));
+    }
+    return failed;
+}
+
 #if defined(__ANDROID__)
 constexpr char kAndroidGlLogTag[] = "AEAndroidGLES";
 
@@ -579,13 +595,34 @@ BufferHandle GlRenderDevice::CreateBuffer(const BufferDesc& desc, std::span<cons
     glGetIntegerv(bindingQuery, &previousBufferBinding);
 
     GLuint glBuffer = 0;
-    m_impl->state.gl.glGenBuffers(1, &glBuffer);
-    m_impl->state.gl.glBindBuffer(target, glBuffer);
-    m_impl->state.gl.glBufferData(target, static_cast<GLsizeiptr>(desc.sizeBytes),
-                                    initialData.empty() ? nullptr : initialData.data(),
-                                    BufferHintsToGlUsage(desc.memory, desc.updateFrequency));
+    auto& gl = m_impl->state.gl;
+    gl.glGenBuffers(1, &glBuffer);
+    if (glBuffer == 0U) {
+        AE_GL_CHECK_ERROR_AE("CreateBuffer: object creation");
+        AE_ERROR("GlRenderDevice: CreateBuffer failed to create a buffer name");
+        return kInvalidBufferHandle;
+    }
+    gl.glBindBuffer(target, glBuffer);
+    const auto allocationSize = static_cast<GLsizeiptr>(desc.sizeBytes);
+    const bool fullUpload = initialData.size() == desc.sizeBytes;
+    // glBufferData copies allocationSize bytes from any non-null pointer. Partial data is
+    // uploaded separately so the driver only reads the bytes supplied by the caller.
+    gl.glBufferData(target, allocationSize, fullUpload ? initialData.data() : nullptr,
+                    BufferHintsToGlUsage(desc.memory, desc.updateFrequency));
+    GLint64 allocatedSize = -1;
+    gl.glGetBufferParameteri64v(target, GL_BUFFER_SIZE, &allocatedSize);
+    if (allocatedSize != allocationSize) {
+        AE_GL_CHECK_ERROR_AE("CreateBuffer: storage allocation");
+        gl.glBindBuffer(target, static_cast<GLuint>(previousBufferBinding));
+        gl.glDeleteBuffers(1, &glBuffer);
+        AE_ERROR("GlRenderDevice: CreateBuffer failed to allocate {} bytes", desc.sizeBytes);
+        return kInvalidBufferHandle;
+    }
+    if (!fullUpload && !initialData.empty()) {
+        gl.glBufferSubData(target, 0, static_cast<GLsizeiptr>(initialData.size()), initialData.data());
+    }
     AE_GL_CHECK_ERROR_AE("CreateBuffer");
-    m_impl->state.gl.glBindBuffer(target, static_cast<GLuint>(previousBufferBinding));
+    gl.glBindBuffer(target, static_cast<GLuint>(previousBufferBinding));
 
     const std::uint32_t handleValue = m_impl->state.nextBufferHandle++;
     m_impl->state.buffers.emplace(handleValue,
@@ -752,8 +789,15 @@ TextureHandle GlRenderDevice::CreateTexture(const TextureDesc& desc,
     glGetIntegerv(GL_ACTIVE_TEXTURE, &previousActiveTexture);
     glGetIntegerv(bindingQuery, &previousTextureBinding);
 
+    // A prior error is logged but does not make an otherwise valid texture allocation fail.
+    static_cast<void>(DrainTextureCreationErrors("before CreateTexture"));
     GLuint glTexture = 0;
     glGenTextures(1, &glTexture);
+    if (glTexture == 0U) {
+        static_cast<void>(DrainTextureCreationErrors("CreateTexture object creation"));
+        AE_ERROR("GlRenderDevice: CreateTexture failed to generate a texture name");
+        return kInvalidTextureHandle;
+    }
     glBindTexture(textureTarget, glTexture);
     // The upload contract is tightly packed rows. GL's default unpack alignment of 4 would
     // misread one- and two-byte texel rows whose width is not a multiple of 4 (a 3-wide
@@ -842,11 +886,16 @@ TextureHandle GlRenderDevice::CreateTexture(const TextureDesc& desc,
         glTexParameteri(textureTarget, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
     }
     glTexParameteri(textureTarget, GL_TEXTURE_MAX_LEVEL, static_cast<GLint>(desc.mipLevels - 1U));
-    AE_GL_CHECK_ERROR_AE("CreateTexture mip allocation/upload and sampler state");
+    const bool allocationFailed =
+        DrainTextureCreationErrors("CreateTexture mip allocation/upload and sampler state");
 
     m_impl->state.gl.glActiveTexture(static_cast<GLenum>(previousActiveTexture));
     glBindTexture(textureTarget, static_cast<GLuint>(previousTextureBinding));
 
+    if (allocationFailed) {
+        glDeleteTextures(1, &glTexture);
+        return kInvalidTextureHandle;
+    }
     const std::uint32_t handleValue = m_impl->state.nextTextureHandle++;
     m_impl->state.textures.emplace(handleValue, Detail::GlDeviceState::TextureRecord{glTexture, desc});
     return TextureHandle{handleValue};

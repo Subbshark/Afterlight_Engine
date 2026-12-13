@@ -10,6 +10,7 @@
 #include "editor_montage_timeline.h"
 
 #include "motion_montage_editing.h"
+#include "ae_file_envelope.h"
 #include "i_asset_database.h"
 #include "i_project_file_index.h"
 
@@ -68,7 +69,7 @@ EditorMontageEditor::~EditorMontageEditor() {
 // ------------------------------------------------------------------------------------- helpers
 
 std::filesystem::path EditorMontageEditor::ContentRoot() const {
-    return m_editor.m_services->GetProjectFileIndex().GetSnapshot().contentRoot;
+    return m_editor.m_services->GetProjectFileIndex().GetContentRoot();
 }
 
 std::string EditorMontageEditor::ClipName(const Asset::AssetGuid clip) const {
@@ -76,36 +77,86 @@ std::string EditorMontageEditor::ClipName(const Asset::AssetGuid clip) const {
     return path.empty() ? std::string("Missing clip") : path.stem().string();
 }
 
-std::vector<std::filesystem::path> EditorMontageEditor::ProjectClips() const {
-    std::vector<std::filesystem::path> clips;
-    const Asset::ProjectFileSnapshot snapshot = m_editor.m_services->GetProjectFileIndex().GetSnapshot();
+void EditorMontageEditor::RefreshClipCatalogue() {
+    const Asset::IProjectFileIndex& index = m_editor.m_services->GetProjectFileIndex();
+    if (m_catalogueGeneration == index.GetRefreshGeneration()) {
+        return;
+    }
+    const auto snapshot = index.GetSnapshot();
+    m_catalogueGeneration = snapshot.refreshGeneration;
+    m_catalogueClips.clear();
     for (const Asset::ProjectFileEntry& entry : snapshot.entries) {
-        if (entry.kind != Asset::ProjectFileEntryKind::Directory && (entry.relativePath.extension() == ".aeanim" || entry.relativePath.extension() == ".aanm")) {
-            clips.push_back(snapshot.contentRoot / entry.relativePath);
+        if (entry.kind != Asset::ProjectFileEntryKind::File) {
+            continue;
+        }
+        std::string extension = entry.relativePath.extension().string();
+        std::transform(extension.begin(), extension.end(), extension.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (extension != ".acast" && extension != ".aeanim" && extension != ".aanm") {
+            continue;
+        }
+        const auto absolute = snapshot.contentRoot / entry.relativePath;
+        const auto header = Asset::ReadAeFileHeader(absolute);
+        if (header && header->assetType == Asset::AssetKind::Animation) {
+            m_catalogueClips.push_back(absolute.lexically_normal());
         }
     }
-    std::sort(clips.begin(), clips.end());
-    return clips;
+    std::sort(m_catalogueClips.begin(), m_catalogueClips.end());
+    RebuildAssets();
+}
+
+bool EditorMontageEditor::AcceptsClip(const std::filesystem::path& relative) const {
+    if (relative.empty() || relative.is_absolute()) {
+        return false;
+    }
+    const auto path = (ContentRoot() / relative).lexically_normal();
+    return std::binary_search(m_catalogueClips.begin(), m_catalogueClips.end(), path);
+}
+
+void EditorMontageEditor::CommitClip(const Asset::AssetGuid guid, const std::filesystem::path& path,
+                                    const std::size_t index, const double length, const bool skeletal) {
+    auto* session = m_editor.MontageEditSessionPtr();
+    if (session == nullptr) return;
+    if (!std::isfinite(length) || length <= 0.0) {
+        session->status = "This clip has no playable duration.";
+        return;
+    }
+    const auto oldCount = session->montage.segments.size();
+    m_editor.EditMontage([&](Asset::MotionMontageAsset& montage) {
+        const auto at = Asset::AddMontageSegment(montage, guid, length, index);
+        if (at < montage.segments.size()) selection = Selection{Selection::Kind::Segment, at, 0U};
+    });
+    if (session->montage.segments.size() != oldCount) {
+        session->status = skeletal ? "Added " + path.stem().string()
+                                   : "Added " + path.stem().string() + " (object motion, no bone preview)";
+        if (m_sidebar) m_sidebar->setCurrent(0);
+    }
 }
 
 void EditorMontageEditor::AddClip(const std::filesystem::path& absolute, const std::size_t index) {
-    const Asset::AssetGuid guid = m_editor.m_services->GetAssetDatabase().Register(absolute);
-    const Asset::AnimationClipAsset* const clip = m_editor.MontageClip(guid);
-    Editor::MontageEditSession* const session = m_editor.MontageEditSessionPtr();
-    if (session == nullptr) {
+    auto* session = m_editor.MontageEditSessionPtr();
+    if (!session || m_pendingClip) return;
+    const auto normalized = absolute.lexically_normal();
+    if (!std::binary_search(m_catalogueClips.begin(), m_catalogueClips.end(), normalized)) {
+        session->status = "Choose an animation clip, not another montage or library.";
         return;
     }
-    if (clip == nullptr) {
-        session->status = "Could not read " + absolute.filename().string() + " as an animation clip.";
-        return;
+    const Asset::AssetGuid guid = m_editor.m_services->GetAssetDatabase().Register(normalized);
+    if (const auto* clip = m_editor.MontageClip(guid)) {
+        CommitClip(guid, normalized, index, clip->durationSeconds, clip->IsSkeletal());
+    } else if (m_editor.m_montageClipRequests.contains(guid.value)) {
+        m_pendingClip = PendingClip{guid, normalized, index};
+        session->status = "Loading " + normalized.stem().string() + "...";
+    } else {
+        session->status = "Could not read " + normalized.filename().string() + " as a clip.";
     }
-    const double length = clip->durationSeconds;
-    m_editor.EditMontage([&](Asset::MotionMontageAsset& m) {
-        const std::size_t at = Asset::AddMontageSegment(m, guid, length, index);
-        selection = Selection{Selection::Kind::Segment, at, 0U};
-    });
-    if (!clip->IsSkeletal()) {
-        session->status = absolute.filename().string() + " moves an object, not bones: the preview character will not move.";
+}
+
+void EditorMontageEditor::FinishQueuedClip() {
+    if (!m_pendingClip || m_editor.m_montageClipRequests.contains(m_pendingClip->guid.value)) return;
+    const auto pending = std::exchange(m_pendingClip, std::nullopt);
+    if (const auto* loaded = m_editor.MontageClip(pending->guid)) {
+        CommitClip(pending->guid, pending->path, pending->index, loaded->durationSeconds, loaded->IsSkeletal());
     }
 }
 
@@ -200,6 +251,7 @@ void EditorMontageEditor::AddAtPlayhead(const AddKind kind) {
                 break;
         }
     });
+    if (m_sidebar && (kind == AddKind::Notify || kind == AddKind::State)) m_sidebar->setCurrent(0);
 }
 
 // ------------------------------------------------------------------------------------- lifetime
@@ -219,6 +271,11 @@ void EditorMontageEditor::Sync() {
         m_details.reset();
         m_sections.reset();
         m_assets.reset();
+        m_sidebar.reset();
+        m_clipSearch.reset();
+        m_clipHelp.reset();
+        m_addSelectedClip.reset();
+        m_pendingClip.reset();
         m_tab.reset();
         m_shownValid = false;
     }
@@ -229,7 +286,9 @@ void EditorMontageEditor::Sync() {
         selection = Selection{};
         m_closeAsked = false;
         m_shownValid = false;
-        m_shownClipCount = static_cast<std::size_t>(-1);
+        m_catalogueGeneration = ~std::uint64_t{0};
+        m_pendingClip.reset();
+        m_selectedClip = -1;
         m_window = m_host.OpenWindow(Build(), "Motion Montage Editor - " + path.filename().string(), kWindowWidth,
                                         kWindowHeight);
         if (m_window == 0) {
@@ -250,7 +309,7 @@ void EditorMontageEditor::Sync() {
     const auto now = std::chrono::steady_clock::now();
     const double dt = m_lastTick.time_since_epoch().count() == 0 ? 0.0 : std::chrono::duration<double>(now - m_lastTick).count();
     m_lastTick = now;
-    m_editor.TickMontageEditor(std::min(dt, 0.1));
+    if (session->playing || session->previewVfxDrainSeconds > 0.0F) m_editor.TickMontageEditor(std::min(dt, 0.1));
     m_host.App().runInWindow(m_window, [this] { Refresh(); });
 }
 
@@ -295,43 +354,53 @@ prism::Ref<prism::Widget> EditorMontageEditor::Build() {
     m_timeline = prism::make<MontageTimeline>(*this);
     auto timelineScroll = prism::make<prism::ScrollBox>();
     timelineScroll->setContent(m_timeline);
+    m_previewRoute = prism::make<prism::Label>("Checking montage route...", prism::FontRole::Small);
+    m_sectionRoute = prism::make<prism::Label>("", prism::FontRole::Small);
+    m_sectionRoute->setColor(prism::ThemeColor(&prism::Theme::textDim));
+    auto diagnostics = prism::vbox(2.0F);
+    diagnostics->setPadding(prism::Margin(8.0F, 4.0F, 8.0F, 4.0F));
+    diagnostics->add(m_previewRoute);
+    diagnostics->add(m_sectionRoute);
+    auto timelinePane = prism::vbox();
+    timelinePane->add(diagnostics);
+    timelinePane->add(timelineScroll, prism::Slot{1.0F});
     auto centre = prism::make<prism::Splitter>(prism::Orientation::Vertical);
     centre->add(m_viewport, prism::Splitter::Pane{480.0F, 160.0F, 1e9F, true});
-    centre->add(Panel(timelineScroll), prism::Splitter::Pane{230.0F, 120.0F, 1e9F, false});
+    centre->add(Panel(timelinePane), prism::Splitter::Pane{230.0F, 140.0F, 1e9F, false});
     EditorLayoutStore::Instance().BindSplitter("montage.centre", *centre);
 
     m_details = prism::make<prism::ScrollBox>();
     m_sections = prism::make<prism::ScrollBox>();
     m_assets = prism::make<prism::TableView>();
-    m_assets->addColumn(prism::TableColumn{"name", "Clip", 180.0F});
-    m_assets->addColumn(prism::TableColumn{"length", "Length", 70.0F, 40.0F, true, true, prism::HAlign::Right});
-    m_assets->addColumn(prism::TableColumn{"bones", "Bones", 60.0F, 40.0F, true, true, prism::HAlign::Right});
-    m_assets->cellText = [this](const int row, const int col) -> std::string {
-        if (row < 0 || static_cast<std::size_t>(row) >= m_assetRows.size()) {
-            return {};
-        }
-        const std::filesystem::path& path = m_assetRows[static_cast<std::size_t>(row)];
-        if (col == 0) {
-            return path.stem().string();
-        }
-        const Asset::AnimationClipAsset* const clip =
-            m_editor.MontageClip(m_editor.m_services->GetAssetDatabase().Register(path));
-        if (clip == nullptr) {
-            return "-";
-        }
-        return col == 1 ? Seconds(clip->durationSeconds) + " s" : std::to_string(clip->bones.size());
+    m_assets->addColumn(prism::TableColumn{"name", "Animation clip", 250.0F});
+    m_assets->cellText = [this](const int row, const int) -> std::string {
+        if (row < 0 || static_cast<std::size_t>(row) >= m_assetRows.size()) return {};
+        return m_assetRows[static_cast<std::size_t>(row)].stem().string();
     };
-    m_assets->onActivate = [this](const int row) {
+    const auto addSelected = [this](int row) {
         if (row >= 0 && static_cast<std::size_t>(row) < m_assetRows.size()) {
             AddClip(m_assetRows[static_cast<std::size_t>(row)], static_cast<std::size_t>(-1));
         }
     };
-    auto assetsPage = prism::vbox(4.0F);
-    auto assetsNote = prism::make<prism::Label>("Double-click a clip to add it to the Slot track.", prism::FontRole::Small);
-    assetsNote->setColor(prism::ThemeColor(&prism::Theme::textDim));
-    assetsNote->setPadding(prism::Margin(8.0F, 4.0F, 8.0F, 0.0F));
-    assetsPage->add(assetsNote);
+    m_assets->onActivate = addSelected;
+    m_assets->onSelect = [this](const std::vector<int>& rows) {
+        m_selectedClip = rows.empty() ? -1 : rows.front();
+        if (m_addSelectedClip) m_addSelectedClip->setEnabled(m_selectedClip >= 0 && !m_pendingClip);
+    };
+    auto assetsPage = prism::vbox(6.0F);
+    assetsPage->setPadding(prism::Margin(8.0F));
+    m_clipSearch = prism::make<prism::TextInput>("", "Find an animation clip...");
+    m_clipSearch->onChanged = [this](const std::string&) { RebuildAssets(); };
+    m_clipHelp = prism::make<prism::Label>("Select a clip, then Add Selected Clip.", prism::FontRole::Small);
+    m_clipHelp->setColor(prism::ThemeColor(&prism::Theme::textDim));
+    m_addSelectedClip = ToolButton(prism::Icon::Plus, "Append the selected animation to the timeline", "Add Selected Clip");
+    m_addSelectedClip->setEnabled(false);
+    m_addSelectedClip->onClick = [this, addSelected] { addSelected(m_selectedClip); };
+    assetsPage->add(m_clipSearch);
+    assetsPage->add(m_clipHelp);
     assetsPage->add(m_assets, prism::Slot{1.0F});
+    assetsPage->add(m_addSelectedClip);
+    RefreshClipCatalogue();
 
     // Every notify and state in one list (click picks it), and the curves with their keys.
     m_notifyList = prism::make<prism::TableView>();
@@ -360,7 +429,9 @@ prism::Ref<prism::Widget> EditorMontageEditor::Build() {
             return;
         }
         const auto [state, index] = m_notifyRows[static_cast<std::size_t>(rows.front())];
-        selection = Selection{state ? Selection::Kind::State : Selection::Kind::Notify, index, 0U};
+        const Selection picked{state ? Selection::Kind::State : Selection::Kind::Notify, index, 0U};
+        if (!(selection == picked) && m_sidebar) m_sidebar->setCurrent(0);
+        selection = picked;
     };
     m_curveList = prism::make<prism::ScrollBox>();
     auto notifiesPage = prism::make<prism::Splitter>(prism::Orientation::Vertical);
@@ -368,11 +439,14 @@ prism::Ref<prism::Widget> EditorMontageEditor::Build() {
     notifiesPage->add(m_curveList, prism::Splitter::Pane{220.0F, 100.0F, 1e9F, false});
     EditorLayoutStore::Instance().BindSplitter("montage.notifies", *notifiesPage);
 
-    auto tabs = prism::make<prism::TabView>();
-    tabs->addTab("Inspector", prism::Icon::Properties, Panel(m_details));
+    auto tabs = m_sidebar = prism::make<prism::TabView>();
+    tabs->addTab("Settings", prism::Icon::Properties, Panel(m_details));
     tabs->addTab("Sections", prism::Icon::MontageSections, Panel(m_sections));
-    tabs->addTab("Notifies & Curves", prism::Icon::AnimEvent, Panel(notifiesPage));
-    tabs->addTab("Asset Browser", prism::Icon::AssetBrowser, Panel(assetsPage));
+    tabs->addTab("Events", prism::Icon::AnimEvent, Panel(notifiesPage));
+    tabs->addTab("Clips", prism::Icon::AssetBrowser, Panel(assetsPage));
+    if (const auto* session = m_editor.MontageEditSessionPtr(); session && session->montage.segments.empty()) {
+        tabs->setCurrent(3);
+    }
 
     auto columns = prism::make<prism::Splitter>(prism::Orientation::Horizontal);
     columns->add(centre, prism::Splitter::Pane{900.0F, 400.0F, 1e9F, true});
@@ -435,6 +509,12 @@ prism::Ref<prism::Widget> EditorMontageEditor::BuildToolbar() {
     auto save = ToolButton(prism::Icon::Save, "Save the motion montage", "Save");
     save->onClick = [this] { static_cast<void>(m_editor.SaveMontageEditor()); };
     row->add(save, Centre());
+    auto addClip = ToolButton(prism::Icon::Plus, "Find a clip and append it to the montage", "Add Clip");
+    addClip->onClick = [this] {
+        if (m_sidebar) m_sidebar->setCurrent(3);
+        if (m_clipSearch) prism::Application::get().setFocus(m_clipSearch.get());
+    };
+    row->add(addClip, Centre());
     row->add(HSeparator(), Centre());
     m_previewButton = ToolButton(prism::Icon::PreviewCharacter, "The character the motion montage is previewed on", "Preview");
     m_previewButton->onClick = [this] { ShowPreviewMenu(); };
@@ -474,17 +554,22 @@ prism::Ref<prism::Widget> EditorMontageEditor::BuildToolbar() {
     row->add(undo, Centre());
     row->add(redo, Centre());
     row->add(HSeparator(), Centre());
-    // Add at the playhead, no questions asked: named on its own, picked, edited in Details.
-    const auto adder = [this, &row](const prism::Icon icon, const char* label, const char* tip, const AddKind kind) {
-        auto button = ToolButton(icon, tip, label);
-        button->onClick = [this, kind] { AddAtPlayhead(kind); };
-        row->add(button, Centre());
+    auto addEvent = ToolButton(prism::Icon::AnimEvent, "Add a section, event, curve or track at the playhead", "Add Event");
+    addEvent->onClick = [this, anchor = std::weak_ptr<prism::Button>(addEvent)] {
+        const auto button = anchor.lock();
+        if (!button) return;
+        std::vector<prism::MenuItem> items;
+        const auto item = [this, &items](const char* name, const AddKind kind) {
+            items.push_back(prism::MenuItem::Item(name, [this, kind] { AddAtPlayhead(kind); }));
+        };
+        item("Notify at Playhead", AddKind::Notify);
+        item("Notify State at Playhead", AddKind::State);
+        item("Section at Playhead", AddKind::Section);
+        item("Curve at Playhead", AddKind::Curve);
+        item("Notify Track", AddKind::Track);
+        prism::showMenu(std::move(items), button->rect(), prism::PopupPlacement::Below);
     };
-    adder(prism::Icon::AnimEvent, "Notify", "Add a notify at the playhead, on the picked notify's track", AddKind::Notify);
-    adder(prism::Icon::NodeTimer, "State", "Add a notify state (a window of time) at the playhead", AddKind::State);
-    adder(prism::Icon::MontageSections, "Section", "Add a section at the playhead", AddKind::Section);
-    adder(prism::Icon::Curve, "Curve", "Add a curve with a key at the playhead", AddKind::Curve);
-    adder(prism::Icon::Layers, "Track", "Add a notify track", AddKind::Track);
+    row->add(addEvent, Centre());
     m_status = prism::make<prism::Label>("", prism::FontRole::Small);
     m_status->setColor(prism::ThemeColor(&prism::Theme::textDim));
     row->add(m_status, prism::Slot{1.0F, prism::Margin(12.0F, 0.0F, 0.0F, 0.0F), prism::HAlign::Right, prism::VAlign::Center});
@@ -553,11 +638,39 @@ void EditorMontageEditor::Refresh() {
         }
         m_status->setText(text);
     }
-    if (m_timeline) {
-        m_timeline->relayout();
+    if (m_previewRoute) {
+        m_previewRoute->setColor(session->previewRouteWarning ? prism::ThemeColor(&prism::Theme::warning)
+                                                             : prism::ThemeColor(&prism::Theme::text));
+        if (m_previewRoute->text() != session->previewRoute) {
+            m_previewRoute->setText(session->previewRoute);
+            m_previewRoute->setTooltip(session->previewRoute +
+                "  Preview uses authoring graph parameters and full montage weight; gameplay scripts are not running.");
+        }
+    }
+    if (m_sectionRoute) {
+        const auto* current = session->playing
+            ? Asset::FindMontageSection(session->montage, session->playback.section)
+            : Asset::MontageSectionAt(session->montage, session->playhead);
+        const auto* next = current ? Asset::FindMontageSection(session->montage, current->next) : nullptr;
+        std::string route = current ? "Section: " + current->name : "Section: None";
+        if (session->montage.segments.empty()) {
+            route += "  |  Add a clip to play.";
+        } else if (next) {
+            route += "  |  Next: " + next->name + (current == next ? " (loop)" : "");
+        } else {
+            route += session->montage.autoBlendOut ? "  |  Next: End" : "  |  Next: Hold final pose in game";
+        }
+        m_sectionRoute->setText(std::move(route));
+    }
+    FinishQueuedClip();
+    if (m_addSelectedClip) m_addSelectedClip->setEnabled(m_selectedClip >= 0 && !m_pendingClip);
+    if (m_timeline && (session->playhead != m_shownPlayhead || session->playing != m_shownPlaying)) {
+        m_shownPlayhead = session->playhead;
+        m_shownPlaying = session->playing;
         m_timeline->invalidate();
     }
     if (!m_shownValid || !(m_shownMontage == session->montage) || !(m_shownSelection == selection)) {
+        if (m_timeline) m_timeline->relayout();
         m_shownMontage = session->montage;
         m_shownSelection = selection;
         m_shownValid = true;
@@ -565,19 +678,32 @@ void EditorMontageEditor::Refresh() {
         RebuildSections();
         RebuildNotifies();
     }
-    const std::vector<std::filesystem::path> clips = ProjectClips();
-    if (clips.size() != m_shownClipCount) {
-        m_shownClipCount = clips.size();
-        m_assetRows = clips;
-        RebuildAssets();
-    }
+    RefreshClipCatalogue();
 }
 
 void EditorMontageEditor::RebuildAssets() {
-    if (m_assets) {
-        m_assets->setRowCount(static_cast<int>(m_assetRows.size()));
-        m_assets->invalidate();
+    if (!m_assets || !m_clipSearch) return;
+    const auto lower = [](std::string value) {
+        std::transform(value.begin(), value.end(), value.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        return value;
+    };
+    const std::string filter = lower(m_clipSearch->text());
+    m_assetRows.clear();
+    m_selectedClip = -1;
+    m_assets->select({});
+    for (const auto& clip : m_catalogueClips) {
+        if (filter.empty() || lower(clip.stem().string()).find(filter) != std::string::npos) {
+            m_assetRows.push_back(clip);
+        }
     }
+    m_assets->setRowCount(static_cast<int>(m_assetRows.size()));
+    m_assets->invalidate();
+    if (m_clipHelp) {
+        m_clipHelp->setText(m_catalogueClips.empty() ? "Import an animation clip to get started."
+            : m_assetRows.empty() ? "No clips match that search." : "Select a clip, then Add Selected Clip.");
+    }
+    if (m_addSelectedClip) m_addSelectedClip->setEnabled(false);
 }
 
 void EditorMontageEditor::RebuildDetails() {
@@ -629,9 +755,11 @@ void EditorMontageEditor::RebuildDetails() {
         });
     };
     // The project's files with one of `extensions`, as the paths a notify names them by.
-    const auto projectFiles = [this](const std::vector<std::string>& extensions) {
+    const auto projectFiles = [this](const std::vector<std::string>& extensions, const bool particles = false) {
+        const auto& index = m_editor.m_services->GetProjectFileIndex();
+        if (particles && m_effectCatalogueGeneration == index.GetRefreshGeneration()) return m_effectCatalogue;
         std::vector<std::string> found;
-        const Asset::ProjectFileSnapshot snapshot = m_editor.m_services->GetProjectFileIndex().GetSnapshot();
+        const Asset::ProjectFileSnapshot snapshot = index.GetSnapshot();
         for (const Asset::ProjectFileEntry& entry : snapshot.entries) {
             if (entry.kind == Asset::ProjectFileEntryKind::Directory) {
                 continue;
@@ -639,26 +767,44 @@ void EditorMontageEditor::RebuildDetails() {
             std::string extension = entry.relativePath.extension().string();
             std::transform(extension.begin(), extension.end(), extension.begin(),
                            [](const unsigned char c) { return static_cast<char>(std::tolower(c)); });
-            if (std::find(extensions.begin(), extensions.end(), extension) != extensions.end()) {
-                found.push_back(entry.relativePath.generic_string());
+            if (std::find(extensions.begin(), extensions.end(), extension) == extensions.end()) {
+                continue;
             }
+            if (particles) {
+                const auto header = Asset::ReadAeFileHeader(snapshot.contentRoot / entry.relativePath);
+                if (!header || header->assetType != Asset::AssetKind::ParticleSystem) continue;
+            }
+            found.push_back(entry.relativePath.generic_string());
         }
         std::sort(found.begin(), found.end());
+        if (particles) {
+            m_effectCatalogueGeneration = snapshot.refreshGeneration;
+            m_effectCatalogue = found;
+        }
         return found;
     };
-    const auto actionRows = [&grid, changeAction, projectFiles](const int category, const Asset::MontageNotifyAction& action,
+    const auto actionRows = [this, &grid, changeAction, projectFiles](const int category, const Asset::MontageNotifyAction& action,
                                                                          const ActionPicker& pick, const bool isState) {
-        static const std::vector<std::string> kEffectFiles{".aefx"};
+        static const std::vector<std::string> kEffectFiles{".asset", ".avfx", ".aefx"};
         static const std::vector<std::string> kSoundFiles{".wav", ".ogg", ".mp3", ".flac"};
         auto kind = prism::make<prism::ComboBox>(std::vector<std::string>{"Event only", "Play Effect", "Play Sound", "Camera Shake"},
                                                  static_cast<int>(action.kind));
-        kind->onChange = [changeAction, projectFiles, pick](const int v) {
+        kind->onChange = [this, changeAction, projectFiles, pick,
+                          combo = std::weak_ptr<prism::ComboBox>(kind),
+                          previous = static_cast<int>(action.kind)](const int v) {
             const auto chosen = static_cast<Asset::MontageNotifyKind>(std::clamp(v, 0, 3));
-            // A new kind starts on a file the project has (else a placeholder the author then replaces).
+            // A new effect starts on a particle asset this project actually contains.
             std::string file;
             if (chosen == Asset::MontageNotifyKind::Vfx) {
-                const std::vector<std::string> files = projectFiles(kEffectFiles);
-                file = files.empty() ? std::string("Effects/Effect.aefx") : files.front();
+                const std::vector<std::string> files = projectFiles(kEffectFiles, true);
+                if (files.empty()) {
+                    if (auto* session = m_editor.MontageEditSessionPtr()) {
+                        session->status = "Save a Particle System in this project's content first.";
+                    }
+                    if (const auto control = combo.lock()) control->setSelected(previous);
+                    return;
+                }
+                file = files.front();
             } else if (chosen == Asset::MontageNotifyKind::Sound) {
                 const std::vector<std::string> files = projectFiles(kSoundFiles);
                 file = files.empty() ? std::string("Sounds/Sound.wav") : files.front();
@@ -712,7 +858,7 @@ void EditorMontageEditor::RebuildDetails() {
             return field;
         };
         if (action.kind == Asset::MontageNotifyKind::Vfx) {
-            grid->addRow(category, "Effect", filePicker(projectFiles(kEffectFiles), action.asset), "The effect (.aefx file) it plays");
+            grid->addRow(category, "Effect", filePicker(projectFiles(kEffectFiles, true), action.asset), "The saved Particle System it plays");
             grid->addRow(category, "Bone", boneField(action.bone), "The bone the effect is on; empty is the character itself");
             grid->addRow(category, "Offset X", actionNumber(action.offset.x, 0.01F, 3, [](auto& a, double v) { a.offset.x = static_cast<float>(v); }),
                          "Metres from the bone, turned with it");

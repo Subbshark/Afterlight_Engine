@@ -4,6 +4,7 @@
 
 #include "ae_file_envelope.h"
 #include "animation_clip_asset.h"
+#include "model_animations.h"
 #include "posedrive_asset_clip_support.h"
 #include "posedrive_document.h"
 
@@ -43,8 +44,18 @@ inline DocumentIo MakeIo(const std::map<std::uint64_t, std::filesystem::path>& f
         return MakeAssetClip(std::move(clip));
     };
     io.inspectClip = [](const std::string& path, ClipFileSummary& out) {
-        const Asset::AnimationClipSummary summary = Asset::InspectAnimationClipFileSummary(PathFromUtf8(path));
-        out.valid = summary.valid;
+        const auto native = PathFromUtf8(path);
+        std::filesystem::path model;
+        std::string take;
+        const bool embedded = Asset::SplitEmbeddedClipPath(native, model, take);
+        std::error_code error;
+        if (!std::filesystem::is_regular_file(embedded ? model : native, error)) {
+            return ClipFileState::Missing;
+        }
+        const Asset::AnimationClipSummary summary = Asset::InspectAnimationClipFileSummary(native);
+        if (!summary.valid) {
+            return embedded ? ClipFileState::Missing : ClipFileState::Unreadable;
+        }
         out.conformed = summary.conformed;
         out.hasRest = summary.hasRest;
         out.hasBones = summary.hasBones;
@@ -55,7 +66,7 @@ inline DocumentIo MakeIo(const std::map<std::uint64_t, std::filesystem::path>& f
         out.objectTrackCount = summary.objectTrackCount;
         out.restBoneCount = summary.restBoneCount;
         out.morphTrackCount = summary.morphTrackCount;
-        return true;
+        return ClipFileState::Ready;
     };
     return io;
 }

@@ -1,0 +1,15 @@
+{
+  "id": "ae.leveldiff",
+  "displayName": "Level Diff",
+  "version": "0.2.0",
+  "description": "Compare two saved versions of a Level without modifying them.",
+  "category": "Editor",
+  "libraries": {
+    "windows": "LevelDiffLibrary.dll",
+    "linux": "libLevelDiffLibrary.so",
+    "android": "libLevelDiffLibrary.so"
+  },
+  "editorOnly": true,
+  "experimental": true,
+  "enabledByDefault": false
+}

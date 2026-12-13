@@ -1283,7 +1283,7 @@ void EngineCore::InitPlugins() {
     PluginRuntime::BindProject(m_projectFileIndex.get(), m_assetDatabase.get());
     PluginRuntime::BindPhysics(m_entityManager.get(), m_raycastSystem.get());
     PluginRuntime::BindCharacters(m_entityManager.get(), m_sceneGraph.get());
-    m_pluginManager->LoadAll();
+    m_pluginManager->LoadAll({}, m_config.editorPluginHost);
     for (const Plugins::PluginInfo& plugin : m_pluginManager->Plugins()) {
         if (plugin.state == Plugins::PluginState::Loaded) {
             AE_INFO("EngineCore: plugin {} {}.{}.{} loaded", plugin.id, plugin.version.major, plugin.version.minor, plugin.version.patch);
@@ -1726,8 +1726,8 @@ void EngineCore::TickFrame() {
                                        const std::chrono::steady_clock::time_point to) {
             return std::chrono::duration<double>(to - from).count();
         };
-        FrameTrace::Instance().Record(m_frameStats.frameNumber, m_frameStats.frameTimeSeconds,
-                                      m_frameStats.deltaTimeSeconds,
+        FrameTrace::Instance().Record(m_frameStats.frameNumber, m_frameStartTime,
+                                      m_frameStats.frameTimeSeconds, m_frameStats.deltaTimeSeconds,
                                       secondsBetween(updateBegin, lateUpdateBegin),
                                       secondsBetween(lateUpdateBegin, renderBegin),
                                       secondsBetween(renderBegin, renderEnd));

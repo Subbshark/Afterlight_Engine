@@ -10,6 +10,7 @@
 #include "i_asset_database.h"
 #include "i_asset_manager.h"
 #include "i_event_system.h"
+#include "vector2.h"
 #include "vector3.h"
 #include "i_camera_system.h"
 #include "i_light_system.h"
@@ -68,6 +69,11 @@ public:
                                 TextureHandle colorTarget, TextureHandle depthTarget,
                                 std::uint32_t width = 0U, std::uint32_t height = 0U,
                                 std::uint32_t colorLayer = 0U, std::uint32_t depthLayer = 0U) override;
+    /// A color-only editor target may be downscaled independently of its logical screen UI.
+    /// Use the canonical UI renderer once while keeping its coordinates in that logical space.
+    void RenderFrameToTargetWithUiExtent(Scene::IEntityManager& entityManager, Scene::Entity cameraEntity,
+                                         TextureHandle colorTarget, std::uint32_t width, std::uint32_t height,
+                                         const Math::Vector2& screenUiExtent);
     void SetPostProcessSettings(const PostProcessSettings& settings) override;
     [[nodiscard]] PostProcessSettings GetPostProcessSettings() const noexcept override;
     void SetPreviewEnvironment(const std::optional<Scene::WorldEnvironmentFrame>& frame) override;
@@ -83,6 +89,8 @@ public:
     void SetMeshUploadBudget(std::size_t meshesPerFrame) noexcept override;
     void SetUIRuntime(const UI::UIRuntime* uiRuntime) noexcept override;
     void SetVfxDrawList(const VfxDrawList* vfxDrawList) noexcept override;
+    /// The editor will composite its own backdrop; the scene sky still lights the meshes.
+    void SetExternalEditorBackdrop(bool enabled) noexcept;
     void SetStudioFloor(const std::optional<StudioFloorSettings>& settings) noexcept override;
     /// Renders every 3D View the UI drew last frame (UIView3DComponent) into its own picture,
     /// which the UI pass then draws in its rect. Called at the start of each frame.

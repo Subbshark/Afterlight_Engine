@@ -375,6 +375,11 @@ void MenuExtensions::addSeparator(std::string path, int order, int owner) {
 void MenuExtensions::remove(int owner) {
   m_entries.erase(std::remove_if(m_entries.begin(), m_entries.end(), [&](const Entry& e) { return e.owner == owner; }), m_entries.end());
 }
+const MenuItem* MenuExtensions::find(const std::string& path) const {
+  for (const auto& entry : m_entries) if (entry.path == path && entry.item.action) return &entry.item;
+  return nullptr;
+}
+
 std::vector<std::string> MenuExtensions::topLevelMenus() const {
   std::vector<std::string> v;
   for (auto& e : m_entries) {

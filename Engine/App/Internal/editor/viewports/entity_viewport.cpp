@@ -70,7 +70,7 @@ std::uint64_t EntityViewport::Render(const Math::Vector2& availableSize,
     m_interaction.ExportViewForHost(overlayState, width, height, wantOverlay);
     outUsedSize = Math::Vector2{static_cast<float>(width), static_cast<float>(height)};
 
-    const GLint previousFbo = m_surface.BeginPass(width, height);
+    const auto previousFbos = m_surface.BeginPass(width, height);
     const bool neutralFallback = !m_surface.HasActiveWorldEnvironment();
     const ae::render::StudioBackdropRenderer* const studio = m_surface.StudioBackdrop();
     if (neutralFallback && studio != nullptr && !m_interaction.IsPreviewingCamera()) {
@@ -103,7 +103,7 @@ std::uint64_t EntityViewport::Render(const Math::Vector2& availableSize,
         m_interaction.RenderSelectionOutlineOrMask(m_surface, overlayState, width, height);
     }
     m_surface.RenderPass().RenderOverlay(m_interaction.Camera(), width, height);
-    return m_surface.EndPassAndResolve(width, height, previousFbo);
+    return m_surface.EndPassAndResolve(width, height, previousFbos);
 }
 
 } // namespace AE::App::Viewports

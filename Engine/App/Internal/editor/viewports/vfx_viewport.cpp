@@ -211,12 +211,12 @@ std::uint64_t VfxViewport::Render(const Math::Vector2& availableSize,
     m_studioCamera.ExportCameraForHost(overlayState, width, height);
     outUsedSize = Math::Vector2{static_cast<float>(width), static_cast<float>(height)};
 
-    const GLint previousFbo = m_surface.BeginPass(width, height);
+    const auto previousFbos = m_surface.BeginPass(width, height);
     glClearColor(0.028F, 0.031F, 0.038F, 1.0F);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     m_surface.BlitMeshLayer(meshResult, m_studioCamera.Camera(), width, height);
     renderPass.RenderOverlay(m_studioCamera.Camera(), width, height);
-    return m_surface.EndPassAndResolve(width, height, previousFbo);
+    return m_surface.EndPassAndResolve(width, height, previousFbos);
 }
 
 } // namespace AE::App::Viewports

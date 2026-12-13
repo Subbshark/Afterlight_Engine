@@ -7,9 +7,12 @@
 #include "i_asset_database.h"
 #include "i_project_file_index.h"
 #include "plugin_services_runtime.h"
+#include "plugin_host_context.h"
 
 #include <algorithm>
 #include <cstring>
+#include <fstream>
+#include <thread>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -22,6 +25,7 @@ struct Bound final {
     Asset::IProjectFileIndex* index = nullptr;
     const Asset::IAssetDatabase* database = nullptr;
     bool initializedByEnumeration = false;
+    std::thread::id hostThread{};
 };
 
 std::mutex g_mutex;
@@ -74,7 +78,7 @@ std::uint32_t CopyContentRoot(const AeHost*, char* buffer, const std::uint32_t c
     if (bound.index == nullptr) {
         return 0U;
     }
-    const std::filesystem::path root = bound.index->GetSnapshot().contentRoot;
+    const std::filesystem::path root = bound.index->GetContentRoot();
     return root.empty() ? 0U : CopyOut(Utf8(root), buffer, capacity);
 }
 
@@ -136,35 +140,108 @@ std::uint32_t ListAssets(const AeHost*, const std::uint32_t kind, AeProjectFileF
 }
 
 std::uint32_t ReadAssetFile(const AeHost*, const char* absolutePath, const std::uint32_t kind, std::uint8_t* data,
-                            const std::uint32_t capacity) {
+                            const std::uint32_t capacity) try {
     if (absolutePath == nullptr) {
         return 0U;
     }
-    const auto path = FromUtf8(absolutePath);
-    // A typed lookup on the generic .asset extension is often a deliberate negative.
-    // Reject by header before allocating or reading a potentially large unrelated asset.
-    const auto header = Asset::ReadAeFileHeader(path);
-    if (!header.has_value() || static_cast<std::uint32_t>(header->assetType) != kind) {
+    // Keep legacy loose-file behavior, but validate and copy through one open stream.
+    std::ifstream file(FromUtf8(absolutePath), std::ios::binary);
+    std::uint64_t payloadSize = 0U;
+    const auto header = Asset::ReadAeFileHeader(file, payloadSize);
+    if (!header || static_cast<std::uint32_t>(header->assetType) != kind ||
+        payloadSize == 0U || payloadSize > UINT32_MAX) {
         return 0U;
     }
-    const auto file = Asset::ReadAeFile(path);
-    if (!file.has_value() || static_cast<std::uint32_t>(file->first.assetType) != kind || file->second.empty() ||
-        file->second.size() > 0xFFFFFFFFU) {
+    const auto count = std::min<std::uint64_t>(capacity, payloadSize);
+    if (data != nullptr && count != 0U &&
+        !file.read(reinterpret_cast<char*>(data), static_cast<std::streamsize>(count))) {
         return 0U;
     }
-    if (data != nullptr) {
-        std::memcpy(data, file->second.data(), std::min<std::size_t>(capacity, file->second.size()));
+    return static_cast<std::uint32_t>(payloadSize);
+} catch (...) {
+    return 0U;
+}
+
+AeResult ReadProjectAssetRange(const AeHost* host, const char* absolutePath, const std::uint32_t kind,
+                               const std::uint64_t offset, std::uint8_t* data, const std::uint32_t capacity,
+                               AeProjectAssetRead* out) try {
+    if (absolutePath == nullptr || out == nullptr || out->structSize < sizeof(AeProjectAssetRead) ||
+        (capacity != 0U && data == nullptr)) {
+        return AE_ERR_INVALID_ARGUMENT;
     }
-    return static_cast<std::uint32_t>(file->second.size());
+    *out = {sizeof(AeProjectAssetRead), 0U, 0U};
+    const Bound bound = Current();
+    if (bound.index == nullptr) {
+        return AE_ERR_UNSUPPORTED;
+    }
+    if (std::this_thread::get_id() != bound.hostThread) {
+        return AE_ERR_WRONG_THREAD;
+    }
+    const auto* context = Plugins::PluginHostContext::From(host);
+    if (context == nullptr || !context->HasCapability(AE_CAPABILITY_PROJECT_READ)) {
+        return AE_ERR_DENIED;
+    }
+    if (context->IsShuttingDown()) {
+        return AE_ERR_SHUTTING_DOWN;
+    }
+
+    namespace fs = std::filesystem;
+    const auto requested = FromUtf8(absolutePath);
+    if (!requested.is_absolute()) {
+        return AE_ERR_INVALID_ARGUMENT;
+    }
+    const auto contentRoot = bound.index->GetContentRoot();
+    if (contentRoot.empty()) {
+        return AE_ERR_UNSUPPORTED;
+    }
+    std::error_code error;
+    const auto root = fs::canonical(contentRoot, error);
+    if (error || !fs::is_directory(root, error) || error) {
+        return AE_ERR_UNSUPPORTED;
+    }
+    const auto path = fs::canonical(requested, error);
+    if (error) {
+        return error == std::errc::no_such_file_or_directory ? AE_ERR_NOT_FOUND : AE_ERR_FAILED;
+    }
+    const auto relative = path.lexically_relative(root);
+    if (relative.empty() || relative == "." || relative.is_absolute() || *relative.begin() == "..") {
+        return AE_ERR_DENIED;
+    }
+    if (!fs::is_regular_file(path, error) || error) {
+        return AE_ERR_NOT_FOUND;
+    }
+
+    std::ifstream file(path, std::ios::binary);
+    std::uint64_t payloadSize = 0U;
+    const auto header = Asset::ReadAeFileHeader(file, payloadSize);
+    if (!header || static_cast<std::uint32_t>(header->assetType) != kind) {
+        return AE_ERR_FAILED;
+    }
+    if (offset > payloadSize) {
+        return AE_ERR_INVALID_ARGUMENT;
+    }
+    const auto count = std::min<std::uint64_t>(capacity, payloadSize - offset);
+    if (count != 0U) {
+        // The envelope parser already bounds payloadSize; offset + header fits the stream offset.
+        file.seekg(static_cast<std::streamoff>(Asset::kAeFileEnvelopeHeaderBytes + offset), std::ios::beg);
+        if (!file || !file.read(reinterpret_cast<char*>(data), static_cast<std::streamsize>(count))) {
+            return AE_ERR_FAILED;
+        }
+    }
+    *out = {sizeof(AeProjectAssetRead), static_cast<std::uint32_t>(count), payloadSize};
+    return AE_OK;
+} catch (...) {
+    return AE_ERR_FAILED;
 }
 
 const AeProjectService kTable{
-    {static_cast<std::uint32_t>(sizeof(AeProjectService)), 2U},
+    {static_cast<std::uint32_t>(sizeof(AeProjectService)), 3U},
     &CopyContentRoot,
     &ListFiles,
     &ResolveGuid,
     &ReadAssetFile,
     &ListAssets,
+    &ReadProjectAssetRange,
 };
 
 } // namespace
@@ -175,7 +252,7 @@ const AeProjectService* ProjectServiceTable() noexcept {
 
 void BindProject(Asset::IProjectFileIndex* index, const Asset::IAssetDatabase* database) {
     std::scoped_lock lock(g_mutex);
-    g_bound = Bound{index, database};
+    g_bound = Bound{index, database, false, std::this_thread::get_id()};
 }
 
 void UnbindProject(const Asset::IProjectFileIndex* index) {

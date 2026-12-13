@@ -472,8 +472,10 @@ public:
     /// `colorTarget`/`depthTarget` (caller-owned offscreen textures) instead of the backend's
     /// presentation surface - an editor viewport (or any other host compositing the result itself,
     /// e.g. as an image in the editor's view) rather than a real on-screen window region (that case is
-    /// RenderFrameToRegion() above). Both targets must be valid, matching-size textures created
-    /// through this renderer's own IRenderDevice; Present() is never implied by this call.
+    /// RenderFrameToRegion() above). The color texture must be valid. The optional depth texture,
+    /// if present, must match its size. Pass kInvalidTextureHandle for a color-only resolve;
+    /// GetLastSceneDepth() still exposes the internal depth. All supplied textures must use this
+    /// renderer's IRenderDevice. Present() is never implied by this call.
     /// `width`/`height` name that matching size in pixels - TextureHandle has no queryable size
     /// on IRenderDevice, so the caller (which just created these textures) supplies it directly;
     /// this is also what sizes the "UIOverlay" pass's orthographic projection for this target, so a

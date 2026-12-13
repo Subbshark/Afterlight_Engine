@@ -24,6 +24,7 @@
 
 #include "crash_reporter.h"
 #include "engine_core.h"
+#include "profiler_diagnostics.h"
 #include "project_launcher.h"
 #include "project_template.h"
 #include "project_registry.h"
@@ -460,10 +461,10 @@ int AE::App::RunEditor(const int argc, char** argv, const EditorPlatform& platfo
         config.projectChangeWatchPollIntervalSeconds = 86400.0;
     }
 
+    // Register editor services before constructing the host that loads editor-only plugins.
+    config.editorPluginHost = AE::PluginServices::RegisterEditorPluginServices(AE::Plugins::GlobalPluginServices());
     AE::Core::EngineCore engine(config);
     AE::Platform::CrashReporter crashReporter;
-    // What plugins find through the plugin host is registered before they load (Init loads them).
-    static_cast<void>(AE::PluginServices::RegisterEditorPluginServices(AE::Plugins::GlobalPluginServices()));
     try {
         engine.Init();
         if (!options.headless && !options.bridgeStdio) {
@@ -512,7 +513,7 @@ int AE::App::RunEditor(const int argc, char** argv, const EditorPlatform& platfo
         }
 
         AE::Editor::Editor editor(engine.GetServices(), options.scenePath, 100U, &engine);
-        AE::PluginServices::BindEditor(&editor);
+        AE::PluginServices::BindEditor(&editor, project.has_value() ? project->projectRoot : std::filesystem::path{});
         struct UnbindEditor final {
             ~UnbindEditor() { AE::PluginServices::BindEditor(nullptr); }
         } unbindEditor;
@@ -736,6 +737,8 @@ int AE::App::RunEditor(const int argc, char** argv, const EditorPlatform& platfo
         engine.SetPostRenderCallback([&editor, &engine] {
             const auto& frame = engine.GetFrameStats();
             AE::PluginServices::CapturePluginReplayFrame(editor, frame.frameNumber, frame.totalTimeSeconds);
+            const AE::Core::ScopedDiagnosticSpan shell(engine.GetProfilerCapture(),
+                AE::Core::DiagnosticCategory::Render, "Editor shell (CPU)", 0U, frame.frameNumber);
             editor.RenderOverlay();
         });
 

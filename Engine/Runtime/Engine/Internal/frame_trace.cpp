@@ -42,8 +42,9 @@ FrameTrace::~FrameTrace() {
     static_cast<void>(Flush());
 }
 
-void FrameTrace::Record(const std::uint64_t frameNumber, const double frameSeconds,
-                        const double deltaSeconds, const double updateSeconds,
+void FrameTrace::Record(const std::uint64_t frameNumber,
+                        const std::chrono::steady_clock::time_point frameStart,
+                        const double frameSeconds, const double deltaSeconds, const double updateSeconds,
                         const double lateUpdateSeconds, const double renderSeconds) {
     if (!m_enabled || m_records.size() >= m_maximumFrames) {
         return;
@@ -55,6 +56,10 @@ void FrameTrace::Record(const std::uint64_t frameNumber, const double frameSecon
     record.updateSeconds = updateSeconds;
     record.lateUpdateSeconds = lateUpdateSeconds;
     record.renderSeconds = renderSeconds;
+    if (!m_records.empty()) {
+        record.intervalSeconds = std::chrono::duration<double>(frameStart - m_previousFrameStart).count();
+    }
+    m_previousFrameStart = frameStart;
     m_records.push_back(record);
 }
 
@@ -70,7 +75,7 @@ bool FrameTrace::Flush() {
     if (!out) {
         return false;
     }
-    out << "frame,frame_ms,delta_ms,fps,update_ms,lateupdate_ms,render_ms\n";
+    out << "frame,frame_ms,delta_ms,fps,update_ms,lateupdate_ms,render_ms,interval_ms\n";
     out.setf(std::ios::fixed, std::ios::floatfield);
     out.precision(6);
     for (const FrameRecord& record : m_records) {
@@ -79,7 +84,7 @@ bool FrameTrace::Flush() {
         out << record.frameNumber << ',' << frameMilliseconds << ','
             << record.deltaSeconds * 1000.0 << ',' << fps << ','
             << record.updateSeconds * 1000.0 << ',' << record.lateUpdateSeconds * 1000.0 << ','
-            << record.renderSeconds * 1000.0 << '\n';
+            << record.renderSeconds * 1000.0 << ',' << record.intervalSeconds * 1000.0 << '\n';
     }
     out.flush();
     if (!out) {

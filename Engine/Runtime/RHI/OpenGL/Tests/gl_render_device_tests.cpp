@@ -625,6 +625,32 @@ TEST_F(GlRenderDeviceTest, BufferMemoryHintsBecomeTheGlUsageTokenAndEveryPlaceme
     EXPECT_EQ(glGetError(), static_cast<GLenum>(GL_NO_ERROR));
 }
 
+TEST_F(GlRenderDeviceTest, CreateBuffer_PartialInitialDataKeepsFullCapacityAndRestoresBinding) {
+    GLuint previous = 0U;
+    glGenBuffers(1, &previous);
+    glBindBuffer(GL_ARRAY_BUFFER, previous);
+    const std::array<std::uint32_t, 2> prefix{7U, 35U};
+    const BufferHandle buffer = renderDevice->CreateBuffer(
+        BufferDesc{4U * sizeof(std::uint32_t), BufferUsage::Vertex}, std::as_bytes(std::span(prefix)));
+    GLint bound = 0;
+    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &bound);
+    EXPECT_EQ(static_cast<GLuint>(bound), previous);
+    glDeleteBuffers(1, &previous);
+    ASSERT_NE(buffer, kInvalidBufferHandle);
+
+    std::array<std::uint32_t, 2> observed{};
+    EXPECT_TRUE(renderDevice->ReadbackBuffer(buffer, std::as_writable_bytes(std::span(observed))));
+    EXPECT_EQ(observed, prefix);
+    const std::array<std::uint32_t, 2> suffix{54U, 198U};
+    EXPECT_TRUE(renderDevice->UpdateBuffer(buffer, std::as_bytes(std::span(suffix)), sizeof(prefix)));
+    std::array<std::uint32_t, 4> all{};
+    EXPECT_TRUE(renderDevice->ReadbackBuffer(buffer, std::as_writable_bytes(std::span(all))));
+    EXPECT_EQ(all, (std::array<std::uint32_t, 4>{7U, 35U, 54U, 198U}));
+    EXPECT_EQ(glGetError(), static_cast<GLenum>(GL_NO_ERROR));
+    renderDevice->DestroyBuffer(buffer);
+    EXPECT_EQ(renderDevice->GetLiveResourceCount(), 0U);
+}
+
 TEST_F(GlRenderDeviceTest, CreateBuffer_SizeExceedsGlsizeiptr_ReturnsInvalidBeforeAllocation) {
     ASSERT_EQ(renderDevice->GetLiveResourceCount(), 0U);
     const BufferDesc oversizedDesc{
@@ -650,6 +676,43 @@ TEST_F(GlRenderDeviceTest, CreateTexture_DimensionExceedsGlsizei_ReturnsInvalidB
     const TextureHandle valid = renderDevice->CreateTexture(TextureDesc{1U, 1U});
     ASSERT_NE(valid, kInvalidTextureHandle);
     EXPECT_EQ(valid.value, 1U);
+}
+
+TEST_F(GlRenderDeviceTest, CreateTexture_DriverRejectionPreservesStateAndDoesNotIssueHandle) {
+    GLint maxTextureSize = 0;
+    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTextureSize);
+    ASSERT_GT(maxTextureSize, 0);
+
+    GLuint previousTexture = 0;
+    glActiveTexture(GL_TEXTURE1);
+    glGenTextures(1, &previousTexture);
+    glBindTexture(GL_TEXTURE_2D, previousTexture);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 8);
+
+    const TextureDesc invalid{static_cast<std::uint32_t>(maxTextureSize) + 1U, 1U};
+    EXPECT_EQ(renderDevice->CreateTexture(invalid), kInvalidTextureHandle);
+    EXPECT_EQ(renderDevice->GetLiveResourceCount(), 0U);
+
+    GLint activeUnit = 0, binding = 0, unpackAlignment = 0;
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &activeUnit);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &binding);
+    glGetIntegerv(GL_UNPACK_ALIGNMENT, &unpackAlignment);
+    EXPECT_EQ(activeUnit, static_cast<GLint>(GL_TEXTURE1));
+    EXPECT_EQ(binding, static_cast<GLint>(previousTexture));
+    EXPECT_EQ(unpackAlignment, 8);
+    EXPECT_EQ(glGetError(), static_cast<GLenum>(GL_NO_ERROR));
+
+    // A stale error from another caller must not reject a valid new texture.
+    glEnable(0U);
+    const TextureHandle valid = renderDevice->CreateTexture(TextureDesc{1U, 1U});
+    EXPECT_EQ(valid.value, 1U);
+    EXPECT_EQ(glGetError(), static_cast<GLenum>(GL_NO_ERROR));
+    if (valid != kInvalidTextureHandle) {
+        renderDevice->DestroyTexture(valid);
+    }
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    glDeleteTextures(1, &previousTexture);
+    glActiveTexture(GL_TEXTURE0);
 }
 
 TEST_F(GlRenderDeviceTest, CreatePipeline_VertexLayoutExceedsGlLimit_ReturnsInvalidBeforeAllocation) {

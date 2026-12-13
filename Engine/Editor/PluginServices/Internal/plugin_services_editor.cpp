@@ -2,17 +2,106 @@
 
 #include "plugin_services_editor.h"
 
+#include "ae_asset_doctor.h"
+#include "ae_level_diff.h"
+#include "ae_outliner_search.h"
+#include "editor_outliner_search.h"
+
+#include <cstddef>
+#include <cstring>
+#include <utility>
+
+#include "plugin_host_context.h"
 #include "plugin_services_internal.h"
 
 namespace AE::PluginServices {
 
+const AeAssetDoctorService* AssetDoctorServiceTable() noexcept;
+void ResetAssetDoctorScan() noexcept;
+const AeLevelDiffService* LevelDiffServiceTable() noexcept;
+void ResetLevelDiff() noexcept;
+const AeLevelCameraService* LevelCameraServiceTable() noexcept;
+
 namespace {
 Editor::Editor* g_editor = nullptr;
+std::filesystem::path g_projectRoot;
 std::thread::id g_uiThread{};
+const void* g_levelRenderUser = nullptr;
+LevelRenderSnapshotReader g_levelRenderReader = nullptr;
+
+std::thread::id g_registrationThread{};
+
+AeResult RegisterMatcher(const AeHost* host, const char* title, const char* placeholder,
+                         const char* help, AeOutlinerMatch matches) {
+    auto* context = Plugins::PluginHostContext::From(host);
+    if (!context || !context->HasCapability(AE_CAPABILITY_EDITOR_OUTLINER_SEARCH)) {
+        return AE_ERR_DENIED;
+    }
+    if (std::this_thread::get_id() != g_registrationThread) {
+        return AE_ERR_WRONG_THREAD;
+    }
+    if (context->IsShuttingDown()) {
+        return AE_ERR_SHUTTING_DOWN;
+    }
+    if (!title || !*title || !placeholder || !help || !matches) {
+        return AE_ERR_INVALID_ARGUMENT;
+    }
+    auto& provider = Editor::OutlinerSearch();
+    if (provider.owner) {
+        return AE_ERR_BUSY;
+    }
+    context->OnUnload([context] {
+        if (Editor::OutlinerSearch().owner == context) {
+            Editor::OutlinerSearch() = {};
+        }
+    });
+    provider = {context, title, placeholder, help, matches};
+    return AE_OK;
+}
+
+const AeOutlinerSearchService kOutlinerSearch{{sizeof(AeOutlinerSearchService), 1U}, RegisterMatcher};
+
+AeResult ReadLevelViewport(const AeHost* host, AeLevelRenderSnapshot* out) {
+    const auto* context = Plugins::PluginHostContext::From(host);
+    if (context == nullptr || !context->HasCapability(AE_CAPABILITY_EDITOR_RENDER_DIAGNOSTICS)) {
+        return AE_ERR_DENIED;
+    }
+    if (std::this_thread::get_id() != BoundUiThread()) {
+        return AE_ERR_WRONG_THREAD;
+    }
+    if (context->IsShuttingDown()) {
+        return AE_ERR_SHUTTING_DOWN;
+    }
+    constexpr auto baseSize = offsetof(AeLevelRenderSnapshot, cpuRenderNs);
+    static_assert(baseSize == 272U); // Original v1 snapshot size, including on 32-bit callers.
+    if (out == nullptr || out->structSize < baseSize) {
+        return AE_ERR_INVALID_ARGUMENT;
+    }
+    if (g_levelRenderReader == nullptr) {
+        return AE_ERR_NOT_FOUND;
+    }
+    AeLevelRenderSnapshot snapshot{};
+    const auto written = out->structSize >= sizeof(snapshot) ? sizeof(snapshot) : baseSize;
+    snapshot.structSize = static_cast<uint32_t>(written);
+    g_levelRenderReader(g_levelRenderUser, snapshot);
+    std::memcpy(out, &snapshot, written);
+    return AE_OK;
+}
+
+const AeRenderDiagnosticsService kRenderDiagnostics{
+    {sizeof(AeRenderDiagnosticsService), 1U}, &ReadLevelViewport,
+};
 } // namespace
 
-void BindEditor(Editor::Editor* editor) noexcept {
+void BindEditor(Editor::Editor* editor, std::filesystem::path projectRoot) noexcept {
+    BindLevelCamera(nullptr, nullptr);
+    if (editor == nullptr) {
+        BindLevelRenderDiagnostics(nullptr, nullptr);
+    }
+    ResetAssetDoctorScan();
+    ResetLevelDiff();
     g_editor = editor;
+    g_projectRoot = editor != nullptr ? std::move(projectRoot) : std::filesystem::path{};
     g_uiThread = editor != nullptr ? std::this_thread::get_id() : std::thread::id{};
 }
 
@@ -22,6 +111,15 @@ std::thread::id BoundUiThread() noexcept {
 
 Editor::Editor* BoundEditor() noexcept {
     return g_editor;
+}
+
+const std::filesystem::path& BoundProjectRoot() noexcept {
+    return g_projectRoot;
+}
+
+void BindLevelRenderDiagnostics(const void* user, LevelRenderSnapshotReader reader) noexcept {
+    g_levelRenderUser = reader != nullptr ? user : nullptr;
+    g_levelRenderReader = reader;
 }
 
 bool RegisterEditorPluginServices(Plugins::PluginServiceRegistry& registry) {
@@ -43,12 +141,70 @@ bool RegisterEditorPluginServices(Plugins::PluginServiceRegistry& registry) {
         registry.Unregister(AE_SERVICE_ASSETS);
         return false;
     }
+    if (!registry.Register(AE_SERVICE_RENDER_DIAGNOSTICS, &kRenderDiagnostics,
+                           AE_CAPABILITY_EDITOR_RENDER_DIAGNOSTICS)) {
+        registry.Unregister(AE_SERVICE_VIEWPORT);
+        registry.Unregister(AE_SERVICE_WINDOWS);
+        registry.Unregister(AE_SERVICE_UI);
+        registry.Unregister(AE_SERVICE_ASSETS);
+        return false;
+    }
+    if (!registry.Register(AE_SERVICE_ASSET_DOCTOR, AssetDoctorServiceTable(), AE_CAPABILITY_EDITOR_ASSET_DOCTOR)) {
+        registry.Unregister(AE_SERVICE_RENDER_DIAGNOSTICS);
+        registry.Unregister(AE_SERVICE_VIEWPORT);
+        registry.Unregister(AE_SERVICE_WINDOWS);
+        registry.Unregister(AE_SERVICE_UI);
+        registry.Unregister(AE_SERVICE_ASSETS);
+        return false;
+    }
+    if (!registry.Register(AE_SERVICE_LEVEL_DIFF, LevelDiffServiceTable(), AE_CAPABILITY_EDITOR_LEVEL_DIFF)) {
+        registry.Unregister(AE_SERVICE_ASSET_DOCTOR);
+        registry.Unregister(AE_SERVICE_RENDER_DIAGNOSTICS);
+        registry.Unregister(AE_SERVICE_VIEWPORT);
+        registry.Unregister(AE_SERVICE_WINDOWS);
+        registry.Unregister(AE_SERVICE_UI);
+        registry.Unregister(AE_SERVICE_ASSETS);
+        return false;
+    }
+    if (!registry.Register(AE_SERVICE_LEVEL_CAMERA, LevelCameraServiceTable(), AE_CAPABILITY_EDITOR_LEVEL_CAMERA)) {
+        registry.Unregister(AE_SERVICE_LEVEL_DIFF);
+        registry.Unregister(AE_SERVICE_ASSET_DOCTOR);
+        registry.Unregister(AE_SERVICE_RENDER_DIAGNOSTICS);
+        registry.Unregister(AE_SERVICE_VIEWPORT);
+        registry.Unregister(AE_SERVICE_WINDOWS);
+        registry.Unregister(AE_SERVICE_UI);
+        registry.Unregister(AE_SERVICE_ASSETS);
+        return false;
+    }
+    if (!registry.Register(AE_SERVICE_OUTLINER_SEARCH, &kOutlinerSearch, AE_CAPABILITY_EDITOR_OUTLINER_SEARCH)) {
+        registry.Unregister(AE_SERVICE_LEVEL_CAMERA);
+        registry.Unregister(AE_SERVICE_LEVEL_DIFF);
+        registry.Unregister(AE_SERVICE_ASSET_DOCTOR);
+        registry.Unregister(AE_SERVICE_RENDER_DIAGNOSTICS);
+        registry.Unregister(AE_SERVICE_VIEWPORT);
+        registry.Unregister(AE_SERVICE_WINDOWS);
+        registry.Unregister(AE_SERVICE_UI);
+        registry.Unregister(AE_SERVICE_ASSETS);
+        return false;
+    }
+    g_registrationThread = std::this_thread::get_id();
     RegisterPluginWindowHost();
     return true;
 }
 
 void UnregisterEditorPluginServices(Plugins::PluginServiceRegistry& registry) {
     UnregisterPluginWindowHost();
+    g_registrationThread = {};
+    Editor::OutlinerSearch() = {};
+    registry.Unregister(AE_SERVICE_OUTLINER_SEARCH);
+    BindLevelCamera(nullptr, nullptr);
+    registry.Unregister(AE_SERVICE_LEVEL_CAMERA);
+    registry.Unregister(AE_SERVICE_LEVEL_DIFF);
+    ResetAssetDoctorScan();
+    ResetLevelDiff();
+    registry.Unregister(AE_SERVICE_ASSET_DOCTOR);
+    BindLevelRenderDiagnostics(nullptr, nullptr);
+    registry.Unregister(AE_SERVICE_RENDER_DIAGNOSTICS);
     registry.Unregister(AE_SERVICE_VIEWPORT);
     registry.Unregister(AE_SERVICE_WINDOWS);
     registry.Unregister(AE_SERVICE_UI);

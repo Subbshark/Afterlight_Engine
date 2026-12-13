@@ -1,0 +1,15 @@
+{
+  "id": "ae.assetdoctor",
+  "displayName": "Asset Doctor",
+  "version": "0.3.0",
+  "description": "Read-only checks for broken references and material textures in the saved Level.",
+  "category": "Editor",
+  "libraries": {
+    "windows": "AssetDoctorLibrary.dll",
+    "linux": "libAssetDoctorLibrary.so",
+    "android": "libAssetDoctorLibrary.so"
+  },
+  "editorOnly": true,
+  "experimental": true,
+  "enabledByDefault": false
+}

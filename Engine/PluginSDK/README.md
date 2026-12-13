@@ -14,6 +14,16 @@ How a plugin, in this repository or outside it, reaches the engine: through one 
 
 A plugin includes `ae_plugin_abi.h` and the service headers it uses. It never includes an engine header, never links an engine library and never sees a C++ type of the engine.
 
+AEBT compiles native plugins against a staged copy of only the public `ae_*.h` headers and `ae_plugin.hpp`.
+The module may include its own sources and depend on `PluginCore` modules of the same plugin. The build also
+checks the compiler-reported dependencies, so a relative include of an engine or host header fails the build.
+The editor and game link the engine-only Rust archive. PoseDrive's Rust core stays in the PoseDrive library;
+only the separate white-box test archive links both cores.
+
+The optional manifest field `"editorOnly": true` keeps editor tools out of a game host, including
+when the same project's enable list names them. Mixed plugins such as PoseDrive keep their
+runtime services available in-game and use the editor services only when the host offers them.
+
 ## ABI rules
 
 - Plain C: fixed-width integers, pointers, structs of function pointers. No exceptions, no standard-library types across the boundary.
@@ -27,8 +37,11 @@ A plugin includes `ae_plugin_abi.h` and the service headers it uses. It never in
 ## Services
 
 1. **Core** (done): `AeHost` with log, memory, time, `getService`, `onUnload`; descriptor ABI 3; per-plugin context with capability checks and cleanups; the engine's service registry.
-2. **ae.assets.v1** (done, editor): register an asset type (extension, label, Add-menu group, create, open) and write the files of the plugin's own types (`writeAssetFile`; a write to any other extension is `AE_ERR_DENIED`).
+2. **ae.assets.v1** (done, editor): register an asset type (extension, label, Add-menu group, create, open) and write the files of the plugin's own types (`writeAssetFile`; a write to any other extension is `AE_ERR_DENIED`). Minor v3 adds `createProjectAssetExclusive` for an owned typed asset inside the project content root. It publishes without replacing an existing path; `AE_ERR_ASSET_NOT_INDEXED` reports an indexing failure that occurred after publication.
    **ae.project.v1** (done, runtime: editor and game): the project's content root, its files with their GUIDs, an asset's file from its GUID, and the payload of an `.ae*` file by kind (`copyContentRoot`, `listFiles`, `resolveGuid`, `readAssetFile`). Capability `ae.project.read`; the engine binds it to its file index and asset database before plugins load.
+   Revision 3 adds `readProjectAssetRange`: caller-buffered reads of typed assets under the active
+   Content root. A zero-capacity call inspects the size without reading the payload. Consecutive
+   reads do not lock the asset against changes. The legacy reader retains loose-file support.
    **ae.character.v1** (done, runtime): act on a character by its entity id: `isCharacter`, `pose` / `setPose` (position and yaw; unparented characters only), `playClip` / `releaseClip` / `clipState` (the host plays a clip on the character over its graph, even a bare one, with fade in and out). Capability `ae.character.control`.
 
    **ae.ragdoll.v1** (done, runtime): `hasRagdoll`, `activate` (limp or powered, with an extra velocity), `recover`, `release`, `state` for a character's ragdoll (the Ragdoll3D on it or below it). Capability `ae.ragdoll.control`.
@@ -42,7 +55,9 @@ A plugin includes `ae_plugin_abi.h` and the service headers it uses. It never in
 4. **ae.windows.v1** (done): open an OS window (title bar, menus, toolbar, document tab, dirty mark), add a slot and tabs to an entity editor, add an entry to the menu bar.
 5. **ae.graph.v1** (done, runtime): register an animation graph node type (settings, validate, step).
 6. **ae.viewport.v1 / ae.animation.v1** (done): a studio preview view (bones), animation clips read only (rest pose, sampling).
-7. **PoseDrive** is a real plugin library on the SDK (`Plugins/Animation/PoseDrive`): its runtime core, its graph node and its editor (asset type, windows, entity tab) use these services and nothing of the engine's internals.
+7. **ae.renderdiagnostics.v1** (editor): read a copied Level Viewport snapshot with the requested/active backend, requested/effective renderer profile, whether the viewport recently produced an output texture, and elapsed CPU-side render time for that output. A successful read returns the size written in `structSize`; check it before reading the optional `cpuRenderNs` field. Capability `ae.editor.renderdiagnostics`.
+8. **ae.assetdoctor.v2** (editor): scan known asset slots and assigned material textures in the active saved level without blocking on file reads and optionally select a uniquely matching live object. Does not write the scene or asset database. Capability `ae.editor.assetdoctor`.
+8. **PoseDrive** is a real plugin library on the SDK (`Plugins/Animation/PoseDrive`): its runtime core, its graph node and its editor (asset type, windows, entity tab) use these services and nothing of the engine's internals.
 
 ## The C++ wrapper
 

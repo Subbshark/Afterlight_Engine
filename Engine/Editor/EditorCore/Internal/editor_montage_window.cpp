@@ -6,6 +6,11 @@
 
 #include "animation_clip_asset.h"
 #include "motion_montage.h"
+#include "particle_render_bridge.h"
+#include "montage_slot_preview.h"
+#include "abstract_animation_objects_3d.h"
+#include "hierarchy_component.h"
+#include "name_component.h"
 #include "motion_montage_editing.h"
 #include "document_scene.h"
 #include "i_asset_database.h"
@@ -111,6 +116,8 @@ const Asset::AnimationClipAsset* Editor::MontageClip(const Asset::AssetGuid guid
             // When no preview entity supplies a rig, the first loaded clip supplies the skeleton.
             if (m_montageEdit->previewSkeleton == Scene::kInvalidEntity) {
                 RebuildMontagePreview();
+            } else if (!m_montageEdit->playing) {
+                TickMontageEditor(0.0);
             }
         });
     if (request != 0U) {
@@ -197,6 +204,7 @@ bool Editor::OpenMontageEditor(const std::filesystem::path& path) {
             session.guid = m_services->GetAssetDatabase().Register(path);
             session.montage = payload->montage;
             session.saved = std::move(payload->montage);
+            session.previewVfx.SetProjectRoot(m_services->GetProjectFileIndex().GetContentRoot().parent_path());
             session.overlay.studioView = true;
             session.overlay.entityAuthoringView = true;
             m_montageEdit = std::move(session);
@@ -279,6 +287,8 @@ void Editor::EditMontage(const std::function<void(Asset::MotionMontageAsset&)>& 
     m_montageEdit->playhead = std::clamp(m_montageEdit->playhead, 0.0, Asset::MontageLength(m_montageEdit->montage));
     if (previewChanged) {
         RebuildMontagePreview();
+    } else if (!m_montageEdit->playing) {
+        TickMontageEditor(0.0);
     }
 }
 
@@ -315,6 +325,8 @@ void Editor::RebuildMontagePreview() {
     MontageEditSession& session = *m_montageEdit;
     Core::EngineServices& services = m_montageScene->GetServices();
     Scene::IEntityManager& em = services.GetEntityManager();
+    session.ResetNotifyPreview();
+    std::fill(session.playback.activeStates.begin(), session.playback.activeStates.end(), false);
     // The preview is rebuilt whole: what was there is gone.
     if (session.previewRoot != Scene::kInvalidEntity && em.IsAlive(session.previewRoot)) {
         std::vector<Scene::Entity> doomed{session.previewRoot};
@@ -370,6 +382,22 @@ void Editor::RebuildMontagePreview() {
             session.previewSkeleton = skeletonEntity;
         }
     }
+    session.previewGraphs.clear();
+    if (session.previewSkeleton != Scene::kInvalidEntity &&
+        session.montage.previewEntity != Asset::kInvalidAssetGuid) {
+        em.ForEach<Scene::AnimationGraphComponent>([&](const Scene::Entity object, const auto&) {
+            const auto driver = Scene::ResolveAnimationDriver(em, object);
+            Scene::Entity target = driver.target;
+            if (target == Scene::kInvalidEntity || !em.IsAlive(target)) {
+                target = em.HasComponent<Scene::HierarchyComponent>(object)
+                    ? em.GetComponent<Scene::HierarchyComponent>(object).parent : Scene::kInvalidEntity;
+            }
+            // Same nearest-skeleton rule as gameplay; ignore graphs posing other rigs.
+            if (FindSkeletonUnder(services, target) == session.previewSkeleton) {
+                session.previewGraphs.push_back(object);
+            }
+        });
+    }
     session.overlay.studioFramingSerial += 1U;
     TickMontageEditor(0.0);
 }
@@ -379,12 +407,24 @@ void Editor::PlayMontagePreview(const std::string_view section) {
         return;
     }
     MontageEditSession& session = *m_montageEdit;
+    if (section.empty() && session.playback.phase == Scene::MontagePhase::Playing &&
+        session.playhead == session.playback.time) {
+        session.playing = true; // Resume the same playback, including active notify states.
+        return;
+    }
     std::string from(section);
     if (from.empty()) {
         if (const Asset::MontageSection* const at = Asset::MontageSectionAt(session.montage, session.playhead)) {
             from = at->name;
         }
     }
+    Core::MontageNotifyEffects::Host stopHost;
+    stopHost.stopEffect = [&session](const std::int64_t effect) {
+        static_cast<void>(session.previewVfx.Stop(VFX::VfxHandle::FromPackedInt64(effect)));
+    };
+    session.previewNotifyEffects.StopStates(session.previewRoot, stopHost);
+    session.previewVfxDrainSeconds = 0.0F;
+    if (!session.playing) static_cast<void>(session.previewVfx.PollHotReload());
     session.playback = Scene::MontagePlayback{};
     if (!Scene::StartMontage(session.montage, session.playback, from)) {
         session.status = session.montage.segments.empty() ? "Add a clip to the Slot track first." : "Nothing to play.";
@@ -410,6 +450,8 @@ void Editor::PauseMontagePreview() {
 void Editor::StopMontagePreview() {
     if (m_montageEdit.has_value()) {
         m_montageEdit->playing = false;
+        m_montageEdit->ResetNotifyPreview();
+        m_montageEdit->playback = {};
         m_montageEdit->playhead = 0.0;
         TickMontageEditor(0.0);
     }
@@ -419,6 +461,8 @@ void Editor::SetMontagePlayhead(const double time) {
     if (!m_montageEdit.has_value()) {
         return;
     }
+    m_montageEdit->ResetNotifyPreview();
+    m_montageEdit->playback = {};
     m_montageEdit->playhead = std::clamp(std::isfinite(time) ? time : 0.0, 0.0, Asset::MontageLength(m_montageEdit->montage));
     m_montageEdit->playback.time = m_montageEdit->playhead;
     if (const Asset::MontageSection* const at = Asset::MontageSectionAt(m_montageEdit->montage, m_montageEdit->playhead)) {
@@ -431,8 +475,21 @@ void Editor::TickMontageEditor(const double deltaSeconds) {
         return;
     }
     MontageEditSession& session = *m_montageEdit;
+    const float dt = static_cast<float>(std::max(0.0, deltaSeconds));
+    if (!session.playing && dt > 0.0F) {
+        // After a non-looping preview ends, let one-shots and particles already emitted finish.
+        session.previewVfx.Tick(dt);
+        session.previewVfxDrainSeconds -= dt;
+        if (session.previewVfxDrainSeconds <= 0.0F ||
+            session.previewVfx.GetStats().activeInstanceCount == 0U) {
+            session.ResetNotifyPreview();
+        }
+        return;
+    }
+    bool restart = false;
+    bool ended = false;
+    std::vector<Scene::MontageEvent> events;
     if (session.playing) {
-        std::vector<Scene::MontageEvent> events;
         // The preview plays at full weight (the blends matter against a pose the editor has none of)
         // and never blends out early: it shows the whole montage.
         Asset::MotionMontageAsset timing = session.montage;
@@ -448,29 +505,108 @@ void Editor::TickMontageEditor(const double deltaSeconds) {
                 case Scene::MontageEvent::Kind::Ended: break;
             }
         }
-        if (session.playback.phase == Scene::MontagePhase::Stopped) {
-            if (session.loop) {
-                PlayMontagePreview(session.previewSection);
-            } else {
-                session.playing = false;
-            }
-        } else {
-            session.playhead = session.playback.time;
-        }
+        session.playhead = session.playback.time;
+        ended = session.playback.phase == Scene::MontagePhase::Stopped;
+        restart = ended && session.loop;
     }
+    const auto finishPlayback = [&]() {
+        if (restart) {
+            const std::string section = session.previewSection;
+            session.playhead = 0.0;
+            PlayMontagePreview(section);
+        } else if (ended) {
+            session.playing = false;
+            session.previewVfxDrainSeconds =
+                session.previewVfx.GetStats().activeInstanceCount != 0U ? 5.0F : 0.0F;
+        }
+    };
+    session.previewRouteWarning = false;
     if (m_montageScene == nullptr || session.previewSkeleton == Scene::kInvalidEntity) {
+        session.previewRoute = session.montage.segments.empty()
+            ? "Add a clip to preview the montage." : "No preview skeleton. Select a rig or use a skeletal clip.";
+        finishPlayback();
         return;
     }
     Core::EngineServices& services = m_montageScene->GetServices();
     Scene::IEntityManager& em = services.GetEntityManager();
     if (!em.IsAlive(session.previewSkeleton) || !em.HasComponent<Scene::Skeleton3DComponent>(session.previewSkeleton)) {
+        session.previewRoute = "Preview skeleton unavailable.";
+        finishPlayback();
         return;
     }
     Scene::Skeleton3DComponent& skeleton = em.GetComponent<Scene::Skeleton3DComponent>(session.previewSkeleton);
     skeleton.pose.clear();
     const Scene::AnimationClipResolver clipFor = [this](const Asset::AssetGuid guid) { return MontageClip(guid); };
-    static_cast<void>(Scene::BlendMontagePose(session.montage, session.playhead, 1.0F, clipFor, skeleton));
+    Scene::Entity chosen = Scene::kInvalidEntity;
+    for (const auto candidate : session.previewGraphs) {
+        if (!em.IsAlive(candidate) || !em.HasComponent<Scene::AnimationGraphComponent>(candidate)) continue;
+        if (chosen == Scene::kInvalidEntity) chosen = candidate;
+        const auto& graph = em.GetComponent<Scene::AnimationGraphComponent>(candidate);
+        if (std::any_of(graph.nodes.begin(), graph.nodes.end(), [&](const auto& node) {
+                return Scene::IsMatchingMontageSlot(node, session.montage.slot);
+            })) {
+            chosen = candidate;
+            break;
+        }
+    }
+    if (chosen == Scene::kInvalidEntity) {
+        static_cast<void>(Scene::BlendMontagePose(session.montage, session.playhead, 1.0F, clipFor, skeleton));
+        session.previewRoute = session.montage.previewEntity == Asset::kInvalidAssetGuid
+            ? "Clip skeleton preview  |  Choose a Preview Entity to check its AnimGraph."
+            : "Whole-body preview  |  No AnimGraph targets this preview skeleton.";
+    } else {
+        auto& graph = em.GetComponent<Scene::AnimationGraphComponent>(chosen);
+        const auto driver = Scene::ResolveAnimationDriver(em, chosen);
+        const auto result = Scene::StepMontageSlotPreview(graph, driver, skeleton, session.montage, session.playhead,
+            session.playing ? static_cast<float>(std::max(0.0, deltaSeconds) * session.speed) : 0.0F, clipFor);
+        const std::string name = em.HasComponent<Scene::NameComponent>(chosen)
+            ? em.GetComponent<Scene::NameComponent>(chosen).name : std::string{"AnimGraph"};
+        const std::string route = name + " / " + session.montage.slot + "  |  ";
+        session.previewRouteWarning = result.route == Scene::MontageSlotRoute::Disconnected ||
+            (result.route == Scene::MontageSlotRoute::Connected && result.montagePoseReady && !result.slotEvaluated);
+        if (result.route == Scene::MontageSlotRoute::Missing) {
+            session.previewRoute = route + "No matching Slot; whole-body fallback.";
+        } else if (result.route == Scene::MontageSlotRoute::Disconnected) {
+            session.previewRoute = route + "Disconnected from Output; montage not applied.";
+        } else if (!driver.active) {
+            session.previewRouteWarning = true;
+            session.previewRoute = route + "Connected, but the Animation Driver is disabled.";
+        } else if (!result.montagePoseReady) {
+            session.previewRoute = route + "Connected; no skeletal clip pose at this time.";
+        } else if (!result.slotEvaluated) {
+            session.previewRoute = route + "Connected, but not evaluated in the current graph state.";
+        } else {
+            session.previewRoute = route + "Slot evaluated in preview.";
+        }
+    }
     services.GetSceneGraph().Update(em);
+    if (session.playing) {
+        Core::MontageNotifyEffects::Host host;
+        host.startEffect = [&session, &em](const Asset::MontageNotifyAction& action) -> std::int64_t {
+            const auto target = action.bone.empty() ? session.previewRoot : session.previewSkeleton;
+            constexpr float kRadians = 0.01745329252F;
+            Math::Quaternion rotation{};
+            static_cast<void>(Math::TryMakeEuler(
+                Math::Vector3{action.rotationDegrees.x * kRadians, action.rotationDegrees.y * kRadians,
+                              action.rotationDegrees.z * kRadians}, rotation));
+            const auto handle = session.previewVfxAttachments.SpawnAttached(
+                session.previewVfx, em, action.asset, target, action.bone, action.offset, rotation, action.follow);
+            if (!handle.IsValid()) {
+                session.lastEvent += " | Effect unavailable: " + action.asset;
+                if (!action.bone.empty()) session.lastEvent += " (bone: " + action.bone + ")";
+                return 0;
+            }
+            return handle.ToPackedInt64();
+        };
+        host.stopEffect = [&session](const std::int64_t effect) {
+            static_cast<void>(session.previewVfx.Stop(VFX::VfxHandle::FromPackedInt64(effect)));
+        };
+        session.previewNotifyEffects.Run(session.previewRoot, events, host);
+        session.previewVfxAttachments.Update(session.previewVfx, em, dt);
+        if (dt > 0.0F) session.previewVfx.Tick(dt);
+        // Dispatch the final frame's events before starting the next loop.
+        finishPlayback();
+    }
 }
 
 std::uint64_t Editor::RenderMontagePreview(const Math::Vector2& size, Math::Vector2& outUsed,
@@ -495,13 +631,28 @@ std::uint64_t Editor::RenderMontagePreview(const Math::Vector2& size, Math::Vect
     state.colliderLines.clear();
     BuildSkeletonOverlay(state.bones);
     state.input = input;
+    m_services->SetVfxWorld(&session.previewVfx);
+    auto& renderer = m_services->GetRenderer3D();
+    const bool drawVfx = session.previewVfx.GetStats().totalLiveParticles != 0U;
+    if (drawVfx) {
+        const Math::Vector3 eye = state.viewCamera.valid
+            ? Math::Vector3{state.viewCamera.eye[0], state.viewCamera.eye[1], state.viewCamera.eye[2]}
+            : Math::Vector3{0.0F, 1.0F, 4.0F};
+        const Math::Vector3 forward = state.viewCamera.valid
+            ? Math::Vector3{state.viewCamera.forward[0], state.viewCamera.forward[1], state.viewCamera.forward[2]}
+            : Math::Vector3{0.0F, 0.0F, -1.0F};
+        Render::ParticleRenderBridge::ExtractVfx(session.previewVfx, session.previewVfxDrawList, eye, forward);
+        renderer.SetVfxDrawList(&session.previewVfxDrawList);
+    }
     std::uint64_t texture = 0U;
     try {
         texture = m_viewports.montage(size, outUsed, state);
     } catch (...) {
+        if (drawVfx) renderer.SetVfxDrawList(nullptr);
         m_services = previous;
         throw;
     }
+    if (drawVfx) renderer.SetVfxDrawList(nullptr);
     m_services = previous;
     return texture;
 }

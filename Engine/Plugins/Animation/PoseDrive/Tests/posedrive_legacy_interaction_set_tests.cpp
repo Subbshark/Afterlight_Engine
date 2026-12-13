@@ -107,10 +107,27 @@ TEST(InteractionVariantsTest, ExplicitExportCopiesSavedRowsAndNeverReplacesAsset
         if (kind == kPoseInteractionKind) return read(PathFromUtf8(path));
         return std::nullopt;
     };
-    io.write = [](const std::string& path, const std::uint32_t kind, const std::string& payload) {
-        if (kind != kPoseInteractionKind) return false;
-        std::ofstream file(PathFromUtf8(path), std::ios::binary);
-        return static_cast<bool>(file << payload);
+    bool failPublication = false;
+    bool addDestinationDuringPublication = false;
+    int writesOutsideHostOperation = 0;
+    io.write = [&](const auto&, std::uint32_t, const auto&) {
+        ++writesOutsideHostOperation;
+        return false;
+    };
+    io.createExclusive = [&](const std::string& path, const std::uint32_t kind, const std::string& payload) {
+        using Result = ExclusiveAssetCreateResult;
+        EXPECT_EQ(kind, kPoseInteractionKind);
+        EXPECT_EQ(PathFromUtf8(path), dest);
+        if (addDestinationDuringPublication) {
+            std::ofstream file(dest, std::ios::binary);
+            file << "concurrent asset";
+        }
+        if (fs::exists(dest)) return Result::AlreadyExists;
+        if (failPublication) return Result::Failed;
+        std::ofstream file(dest, std::ios::binary);
+        file << payload;
+        file.close();
+        return file ? Result::Created : Result::Failed;
     };
     // Reject an ID collision without even staging a destination.
     EXPECT_FALSE(ExportLegacyInteractionCopy(io, source, [](const auto& id) { return id == "silent"; }).IsOk());
@@ -122,22 +139,20 @@ TEST(InteractionVariantsTest, ExplicitExportCopiesSavedRowsAndNeverReplacesAsset
     EXPECT_EQ(read(source), legacy);
 
     ASSERT_TRUE(fs::remove(dest));
-    DocumentIo racing = io;
-    racing.write = [&](const std::string& path, const std::uint32_t kind, const std::string& payload) {
-        std::ofstream file(dest, std::ios::binary);
-        file << "concurrent asset";
-        file.close();
-        return io.write(path, kind, payload);
-    };
-    EXPECT_FALSE(ExportLegacyInteractionCopy(racing, source, unused).IsOk());
+    addDestinationDuringPublication = true;
+    EXPECT_FALSE(ExportLegacyInteractionCopy(io, source, unused).IsOk());
+    addDestinationDuringPublication = false;
     EXPECT_EQ(read(dest), "concurrent asset");
     ASSERT_TRUE(fs::remove(dest));
 
-    DocumentIo corrupt = io;
-    corrupt.write = [&](const std::string& path, const std::uint32_t kind, const std::string&) {
-        return io.write(path, kind, "incomplete");
-    };
-    EXPECT_FALSE(ExportLegacyInteractionCopy(corrupt, source, unused).IsOk());
+    failPublication = true;
+    EXPECT_FALSE(ExportLegacyInteractionCopy(io, source, unused).IsOk());
+    EXPECT_FALSE(fs::exists(dest));
+    failPublication = false;
+
+    auto oldHost = io;
+    oldHost.createExclusive = {};
+    EXPECT_FALSE(ExportLegacyInteractionCopy(oldHost, source, unused).IsOk());
     EXPECT_FALSE(fs::exists(dest));
 
     fs::path createdPath;
@@ -149,6 +164,7 @@ TEST(InteractionVariantsTest, ExplicitExportCopiesSavedRowsAndNeverReplacesAsset
     ASSERT_TRUE(ParseInteractionVariants(read(dest), actual).IsValid());
     EXPECT_EQ(actual, expected);
     EXPECT_EQ(read(source), legacy);
+    EXPECT_EQ(writesOutsideHostOperation, 0);
     EXPECT_EQ(std::distance(fs::directory_iterator(root), {}), 2);
 }
 

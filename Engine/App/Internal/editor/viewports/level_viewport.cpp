@@ -7,17 +7,14 @@
 #include <filesystem>
 #include <optional>
 #include <string>
-#include <string_view>
 #include <utility>
 
 #include "camera_3d.h"
 #include "engine_core.h"
 #include "engine_services.h"
 #include "i_entity_manager.h"
-#include "logging_macros.h"
 #include "player_3d.h"
-#include "ui_draw_batch.h"
-#include "ui_font_atlas.h"
+#include "profiler_diagnostics.h"
 #include "vector3.h"
 #include "world_transform_component.h"
 
@@ -26,39 +23,6 @@ namespace {
 
 using VpInput = Editor::EditorViewportInput;
 using VpKey = VpInput::Key;
-
-// Game HUD overlay over the resolved Play-in-Editor image (view pixels, top-left origin).
-constexpr std::string_view kUIOverlayVertexShader = R"(#version 330 core
-layout(location = 0) in vec2 aPos;
-layout(location = 1) in vec2 aUv;
-layout(location = 2) in vec4 aColor;
-layout(location = 3) in float aTextured;
-uniform vec2 uViewSize;
-out vec2 vUv;
-out vec4 vColor;
-out float vTextured;
-void main() {
-    vUv = aUv;
-    vColor = aColor;
-    vTextured = aTextured;
-    gl_Position = vec4(aPos.x / uViewSize.x * 2.0 - 1.0, 1.0 - aPos.y / uViewSize.y * 2.0, 0.0, 1.0);
-}
-)";
-
-constexpr std::string_view kUIOverlayFragmentShader = R"(#version 330 core
-uniform sampler2D uAtlas;
-in vec2 vUv;
-in vec4 vColor;
-in float vTextured;
-out vec4 FragColor;
-void main() {
-    vec4 color = vColor;
-    if (vTextured > 0.5) {
-        color *= texture(uAtlas, vUv);
-    }
-    FragColor = color;
-}
-)";
 
 } // namespace
 
@@ -79,18 +43,6 @@ LevelViewport::~LevelViewport() {
         m_engine.SetQuitGameHandler({});
         m_engine.SetOpenLevelHandler({});
         m_pieCallbacksRegistered = false;
-    }
-    if (m_uiFontAtlasTexture != 0U) {
-        glDeleteTextures(1, &m_uiFontAtlasTexture);
-        m_uiFontAtlasTexture = 0U;
-    }
-    if (m_uiOverlayVao != 0U) {
-        glDeleteVertexArrays(1, &m_uiOverlayVao);
-        m_uiOverlayVao = 0U;
-    }
-    if (m_uiOverlayVbo != 0U) {
-        glDeleteBuffers(1, &m_uiOverlayVbo);
-        m_uiOverlayVbo = 0U;
     }
 }
 
@@ -134,43 +86,60 @@ std::uint64_t LevelViewport::Render(const Math::Vector2& availableSize,
 
     m_surface.ApplyPreviewLighting(overlayState, !gameWorkspaceActive);
 
-    const ae::integration::EditorMeshLayerResult meshResult =
-        m_surface.RenderSceneMeshLayer(m_interaction.Camera(), width, height, lookThroughCamera);
+    auto* const capture = m_engine.GetProfilerCapture();
+    const auto frame = m_engine.GetFrameStats().frameNumber;
+    const ae::integration::EditorMeshLayerResult meshResult = [&] {
+        const Core::ScopedDiagnosticSpan scene(capture, Core::DiagnosticCategory::Render,
+                                              "Level viewport: scene submission", 0U, frame);
+        const std::optional<Math::Vector2> uiExtent = gameWorkspaceActive
+            ? std::make_optional(Math::Vector2{availableSize.x / appliedScale, availableSize.y / appliedScale})
+            : std::nullopt;
+        return m_surface.RenderSceneMeshLayer(m_interaction.Camera(), width, height, lookThroughCamera, uiExtent);
+    }();
 
     const bool wantOverlay = !gameWorkspaceActive && !m_interaction.IsPreviewingCamera();
     m_interaction.UpdateObjectGizmoOverlay(m_surface, overlayState, width, height, lookThroughCamera, wantOverlay);
     m_interaction.ExportViewForHost(overlayState, width, height, wantOverlay);
     outUsedSize = Math::Vector2{static_cast<float>(width), static_cast<float>(height)};
 
-    const GLint previousFbo = m_surface.BeginPass(width, height);
-    const bool neutralMainFallback = !m_surface.HasActiveWorldEnvironment();
-    m_surface.RenderPass().RenderBackground(neutralMainFallback);
-    m_surface.BlitMeshLayer(meshResult, m_interaction.Camera(), width, height);
+    const auto previousFbos = [&] {
+        const Core::ScopedDiagnosticSpan overlays(capture, Core::DiagnosticCategory::Render,
+                                                 "Level viewport: composite and overlays", 0U, frame);
+        const auto previousFbos = m_surface.BeginPass(width, height);
+        const bool neutralMainFallback = !m_surface.HasActiveWorldEnvironment();
+        m_surface.RenderPass().RenderBackground(neutralMainFallback);
+        m_surface.BlitMeshLayer(meshResult, m_interaction.Camera(), width, height);
 
-    overlayState.selectionMask.clear();
-    overlayState.selectionMaskWidth = overlayState.selectionMaskHeight = 0;
-    overlayState.hoverMask.clear();
-    overlayState.hoverMaskWidth = overlayState.hoverMaskHeight = 0;
-    m_interaction.ExportGridForHost(m_surface, overlayState, false);
-    if (overlayState.hostDrawsGizmos && !lookThroughCamera.has_value()) {
-        m_interaction.ExportSceneDepthForHost(m_surface, overlayState, width, height);
-    } else {
-        overlayState.sceneDepth.reset();
-        overlayState.sceneDepthWidth = overlayState.sceneDepthHeight = 0;
-    }
+        overlayState.selectionMask.clear();
+        overlayState.selectionMaskWidth = overlayState.selectionMaskHeight = 0;
+        overlayState.hoverMask.clear();
+        overlayState.hoverMaskWidth = overlayState.hoverMaskHeight = 0;
+        m_interaction.ExportGridForHost(m_surface, overlayState, false);
+        if (overlayState.hostDrawsGizmos && !lookThroughCamera.has_value()) {
+            m_interaction.ExportSceneDepthForHost(m_surface, overlayState, width, height);
+        } else {
+            overlayState.sceneDepth.reset();
+            overlayState.sceneDepthWidth = overlayState.sceneDepthHeight = 0;
+        }
 
-    if (!m_interaction.IsPreviewingCamera()) {
-        m_surface.RenderPass().RenderGrid(m_interaction.Camera(), width, height);
-    }
-    if (wantOverlay) {
-        m_interaction.RenderSelectionOutlineOrMask(m_surface, overlayState, width, height);
-    }
-    m_surface.RenderPass().RenderOverlay(m_interaction.Camera(), width, height);
+        if (!m_interaction.IsPreviewingCamera()) {
+            m_surface.RenderPass().RenderGrid(m_interaction.Camera(), width, height);
+        }
+        if (wantOverlay) {
+            m_interaction.RenderSelectionOutlineOrMask(m_surface, overlayState, width, height);
+        }
+        m_surface.RenderPass().RenderOverlay(m_interaction.Camera(), width, height);
 
-    const std::uint64_t resolvedTexture = m_surface.EndPassAndResolve(width, height, previousFbo);
-    if (gameWorkspaceActive) {
-        DrawUIOverlay(width, height, appliedScale);
-    }
+        return previousFbos;
+    }();
+    const std::uint64_t resolvedTexture = [&] {
+        const Core::ScopedDiagnosticSpan resolve(capture, Core::DiagnosticCategory::Render,
+                                                "Level viewport: resolve and post-AA", 0U, frame);
+        return m_surface.EndPassAndResolve(width, height, previousFbos,
+                                           !gameWorkspaceActive && overlayState.skipPreviewPostAa);
+    }();
+    // Renderer3D already includes the runtime HUD in the scene layer. Drawing it again here
+    // duplicates glyphs (at a different scale on Mobile/Compatibility) and covers image widgets.
     return resolvedTexture;
 }
 
@@ -277,107 +246,6 @@ void LevelViewport::UpdatePlayCapturedCamera(const Editor::EditorViewportInput& 
         moveDir = moveDir * (flySpeed / moveLen);
         camera.SetTarget(camera.Target() + moveDir);
     }
-}
-
-void LevelViewport::EnsureUIFontAtlasTexture(const UI::UIFontAtlas& fontAtlas) {
-    if (m_uiFontAtlasTexture != 0U || !fontAtlas.IsValid()) {
-        return;
-    }
-    glGenTextures(1, &m_uiFontAtlasTexture);
-    glBindTexture(GL_TEXTURE_2D, m_uiFontAtlasTexture);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, UI::UIFontAtlas::kAtlasWidth, UI::UIFontAtlas::kAtlasHeight,
-                 0, GL_RGBA, GL_UNSIGNED_BYTE, fontAtlas.GetBitmap().data());
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glBindTexture(GL_TEXTURE_2D, 0);
-}
-
-bool LevelViewport::EnsureUIOverlayResources() {
-    if (m_uiOverlayProgram.has_value()) {
-        return true;
-    }
-    std::string error;
-    m_uiOverlayProgram =
-        ae::render::ShaderProgram::Build(kUIOverlayVertexShader, kUIOverlayFragmentShader, error);
-    if (!m_uiOverlayProgram.has_value()) {
-        AE_ERROR("ae_editor_app: game UI overlay shader build failed: {}", error);
-        return false;
-    }
-    glGenVertexArrays(1, &m_uiOverlayVao);
-    glGenBuffers(1, &m_uiOverlayVbo);
-    glBindVertexArray(m_uiOverlayVao);
-    glBindBuffer(GL_ARRAY_BUFFER, m_uiOverlayVbo);
-    constexpr GLsizei stride = 9 * sizeof(float);
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<const void*>(0));
-    glEnableVertexAttribArray(1);
-    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<const void*>(2 * sizeof(float)));
-    glEnableVertexAttribArray(2);
-    glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<const void*>(4 * sizeof(float)));
-    glEnableVertexAttribArray(3);
-    glVertexAttribPointer(3, 1, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<const void*>(8 * sizeof(float)));
-    glBindVertexArray(0);
-    glBindBuffer(GL_ARRAY_BUFFER, 0);
-    return true;
-}
-
-void LevelViewport::DrawUIOverlay(const int width, const int height, const float renderScale) {
-    const UI::UIDrawBatch& batch = m_engine.GetUIRuntime().GetDrawBatch();
-    if (batch.quads.empty() || width <= 0 || height <= 0 || !EnsureUIOverlayResources()) {
-        return;
-    }
-    EnsureUIFontAtlasTexture(m_engine.GetUIRuntime().GetFontAtlas());
-    m_uiOverlayVertices.clear();
-    m_uiOverlayVertices.reserve(batch.quads.size() * 6U * 9U);
-    for (const UI::UIQuad& quad : batch.quads) {
-        const float x0 = quad.rect.position.x;
-        const float y0 = quad.rect.position.y;
-        const float x1 = x0 + quad.rect.size.x;
-        const float y1 = y0 + quad.rect.size.y;
-        const float textured =
-            quad.kind == UI::UIDrawItemKind::Glyph && m_uiFontAtlasTexture != 0U ? 1.0F : 0.0F;
-        const auto vertex = [&](const float x, const float y, const float u, const float v) {
-            m_uiOverlayVertices.insert(m_uiOverlayVertices.end(),
-                                       {x, y, u, v, quad.color.x, quad.color.y, quad.color.z, quad.alpha, textured});
-        };
-        vertex(x0, y0, quad.u0, quad.v0);
-        vertex(x1, y0, quad.u1, quad.v0);
-        vertex(x1, y1, quad.u1, quad.v1);
-        vertex(x0, y0, quad.u0, quad.v0);
-        vertex(x1, y1, quad.u1, quad.v1);
-        vertex(x0, y1, quad.u0, quad.v1);
-    }
-
-    GLint previousFbo = 0;
-    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previousFbo);
-    GLint previousViewport[4] = {0, 0, 0, 0};
-    glGetIntegerv(GL_VIEWPORT, previousViewport);
-    glBindFramebuffer(GL_FRAMEBUFFER, m_surface.OutputFbo());
-    glViewport(0, 0, width, height);
-    glDisable(GL_DEPTH_TEST);
-    glDisable(GL_CULL_FACE);
-    glEnable(GL_BLEND);
-    glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-    m_uiOverlayProgram->Use();
-    const float invRenderScale = renderScale > 0.1F ? (1.0F / renderScale) : 1.0F;
-    glUniform2f(m_uiOverlayProgram->UniformLocation("uViewSize"), static_cast<float>(width) * invRenderScale,
-                static_cast<float>(height) * invRenderScale);
-    glUniform1i(m_uiOverlayProgram->UniformLocation("uAtlas"), 0);
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, m_uiFontAtlasTexture);
-    glBindVertexArray(m_uiOverlayVao);
-    glBindBuffer(GL_ARRAY_BUFFER, m_uiOverlayVbo);
-    glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(m_uiOverlayVertices.size() * sizeof(float)),
-                 m_uiOverlayVertices.data(), GL_STREAM_DRAW);
-    glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(m_uiOverlayVertices.size() / 9U));
-    glBindVertexArray(0);
-    glBindBuffer(GL_ARRAY_BUFFER, 0);
-    glBindTexture(GL_TEXTURE_2D, 0);
-    glDisable(GL_BLEND);
-    glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(previousFbo));
-    glViewport(previousViewport[0], previousViewport[1], previousViewport[2], previousViewport[3]);
 }
 
 } // namespace AE::App::Viewports

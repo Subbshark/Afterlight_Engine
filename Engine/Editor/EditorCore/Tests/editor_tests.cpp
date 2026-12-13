@@ -300,21 +300,21 @@ struct EditorAccess final {
     }
     [[nodiscard]] static std::uintptr_t GetTextureThumbnail(Editor& editor,
                                                                 const std::filesystem::path& relativePath) {
-        return editor.GetTextureThumbnail(relativePath);
+        return editor.GetTextureThumbnail(relativePath).id;
     }
     [[nodiscard]] static std::size_t GetTextureThumbnailCacheSize(const Editor& editor) noexcept {
         return editor.m_textureThumbnailCache.size();
     }
     [[nodiscard]] static std::uintptr_t GetMeshThumbnail(Editor& editor,
                                                              const std::filesystem::path& relativePath) {
-        return editor.GetMeshThumbnail(relativePath);
+        return editor.GetMeshThumbnail(relativePath).id;
     }
     [[nodiscard]] static std::size_t GetMeshThumbnailCacheSize(const Editor& editor) noexcept {
         return editor.m_meshThumbnailCache.size();
     }
     [[nodiscard]] static std::uintptr_t GetMaterialThumbnail(Editor& editor,
                                                                  const std::filesystem::path& relativePath) {
-        return editor.GetMaterialThumbnail(relativePath);
+        return editor.GetMaterialThumbnail(relativePath).id;
     }
     static void InvalidateMaterialThumbnailCache(Editor& editor, const std::filesystem::path& absolutePath) {
         editor.InvalidateMaterialThumbnailCache(absolutePath);
@@ -4765,6 +4765,30 @@ TEST(EditorTest, PlayModeSandbox_InstantiatesDefaultPlayerAndUsesItsCamera) {
         editor.Shutdown();
     }
 
+    engine.Shutdown();
+}
+
+TEST(EditorTest, SavedLevelRequiresSuccessfulLoadOrSave) {
+    Core::EngineCore engine(MakeEditorTestConfig());
+    engine.Init();
+    ASSERT_TRUE(engine.Load());
+    {
+        Editor editor(engine.GetServices(), "ae_bookmarks_saved.asset", 100U, &engine);
+        editor.Init();
+        EXPECT_FALSE(editor.HasSavedLevel());
+        EXPECT_FALSE(editor.LoadScene());
+        EXPECT_FALSE(editor.HasSavedLevel());
+        ASSERT_TRUE(editor.SaveScene());
+        EXPECT_TRUE(editor.HasSavedLevel());
+        editor.SetActiveScenePath("ae_bookmarks_other.asset");
+        EXPECT_FALSE(editor.HasSavedLevel());
+        ASSERT_TRUE(editor.OpenSceneAsset("ae_bookmarks_saved.asset"));
+        EXPECT_TRUE(editor.HasSavedLevel());
+        EXPECT_FALSE(editor.OpenSceneAsset("ae_bookmarks_other.asset"));
+        EXPECT_TRUE(editor.HasSavedLevel());
+        editor.Shutdown();
+        std::filesystem::remove("ae_bookmarks_saved.asset");
+    }
     engine.Shutdown();
 }
 

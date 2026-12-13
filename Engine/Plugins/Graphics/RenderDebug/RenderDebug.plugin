@@ -1,0 +1,15 @@
+{
+  "id": "ae.renderdebug",
+  "displayName": "Render Debug Panel",
+  "version": "0.3.0",
+  "description": "Read-only diagnostics for the PRISM Level Viewport.",
+  "category": "Graphics",
+  "libraries": {
+    "windows": "RenderDebugLibrary.dll",
+    "linux": "libRenderDebugLibrary.so",
+    "android": "libRenderDebugLibrary.so"
+  },
+  "editorOnly": true,
+  "experimental": true,
+  "enabledByDefault": false
+}

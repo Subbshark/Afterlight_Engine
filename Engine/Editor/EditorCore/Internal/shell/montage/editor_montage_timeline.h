@@ -26,7 +26,13 @@ namespace AE::Editor {
 /// Browser lands where it is dropped.
 class MontageTimeline final : public prism::Widget {
 public:
-    explicit MontageTimeline(EditorMontageEditor& window) : m_window(window) {}
+    explicit MontageTimeline(EditorMontageEditor& window) : m_window(&window) {}
+
+    /// The Entity Editor uses the same tracks, with a local playhead and no asset writes.
+    explicit MontageTimeline(std::function<std::string(Asset::AssetGuid)> clipLabel)
+        : m_previewClipLabel(std::move(clipLabel)) {}
+    void SetPreviewMontage(std::optional<Asset::MotionMontageAsset> montage);
+    [[nodiscard]] double PreviewPlayhead() const noexcept { return m_previewPlayhead; }
 
     prism::Vec2 measure(prism::Vec2 avail) override;
     void paint(prism::Canvas& c) override;
@@ -61,7 +67,13 @@ private:
     void DeleteSelection();
     void CommitDrag(prism::Vec2 p);
 
-    EditorMontageEditor& m_window;
+    [[nodiscard]] const Asset::MotionMontageAsset* CurrentMontage() const noexcept;
+    void SeekPreview(double time);
+
+    EditorMontageEditor* m_window = nullptr;
+    std::optional<Asset::MotionMontageAsset> m_previewMontage;
+    std::function<std::string(Asset::AssetGuid)> m_previewClipLabel;
+    double m_previewPlayhead = 0.0;
     double m_scroll = 0.0;          ///< seconds at the left edge
     float m_pixelsPerSecond = 220.0F;
     bool m_scrubbing = false;

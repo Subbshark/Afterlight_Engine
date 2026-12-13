@@ -1,5 +1,8 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "editor_shell.h"
+#include "editor_outliner_page.h"
+#include "editor_outliner_search.h"
+#include "scene_component_metadata.h"
 #include "editor_asset_type_extension.h"
 #include "prism/Frames.h"
 #include "editor_soft_keyboard.h"
@@ -899,7 +902,8 @@ void EditorShell::ShowTerrainBrushMenu() {
 
 prism::Ref<prism::Widget> EditorShell::BuildOutliner() {
     // #6 tab, #7 '+', #8 filter, #10 search, #11 tree (#12 its scrollbar).
-    auto page = prism::vbox(4.0F);
+    auto page = prism::make<OutlinerPage>();
+    m_outlinerPage = page;
     page->setPadding(prism::Margin(4.0F));
 
     // The create row first, with words on the buttons so a finger finds them (the same "+ Add" as the
@@ -915,7 +919,9 @@ prism::Ref<prism::Widget> EditorShell::BuildOutliner() {
     };
     m_outlinerSearch = prism::makeSearchField("Search");
     m_outlinerSearch->onChanged = [this](const std::string& text) {
-        if (m_outliner) {
+        if (m_outlinerPage->Enabled()) {
+            RefreshOutliner();
+        } else if (m_outliner) {
             m_outliner->setFilter(text);
         }
     };
@@ -1014,7 +1020,21 @@ prism::Ref<prism::Widget> EditorShell::BuildOutliner() {
     // Content dragged from the Asset Table lands here, under the row it is dropped on.
     auto drop = prism::make<OutlinerDrop>(*this);
     drop->setChild(m_outliner);
-    page->add(drop, prism::Slot{1.0F});
+    page->Attach(m_outlinerSearch, drop);
+    page->results->onActivate = [this](Scene::Entity entity) {
+        // Revalidate the original generation, document and match even within the refresh interval.
+        m_outlinerCheckedAt = {};
+        RefreshOutliner();
+        if (!m_outlinerPage->Searching() || m_outlinerPage->results->Current() != entity ||
+            !m_editor.IsDocumentEntity(entity)) {
+            return;
+        }
+        m_editor.SelectEntity(entity);
+        if (!m_editor.RequestViewportFocus(entity)) {
+            m_outlinerPage->hint->setText("Selected · No viewport bounds");
+        }
+        m_host.App().setFocus(m_outlinerSearch.get());
+    };
 
     m_outlinerTabs = prism::make<prism::TabView>();
     m_outlinerTabs->setFramed(true);
@@ -1123,8 +1143,8 @@ bool EditorShell::CanPlaceDroppedContent(const std::string& relativePath) const 
     const auto contentRoot = m_editor.m_services->GetProjectFileIndex().GetContentRoot();
     const auto kind = contentRoot.empty() ? std::nullopt : Asset::ExpectedAssetKindForPath(contentRoot / relative);
     return kind == Asset::AssetKind::Prefab || kind == Asset::AssetKind::Mesh ||
-           extension == ".aemodel" || extension == ".amdl" || extension == ".aeanim" || extension == ".aanm" ||
-           Editor::IsModelSourcePath(relative);
+           (kind == Asset::AssetKind::Animation && !m_editor.FindAnimationClipSource(relative).empty()) ||
+           extension == ".aemodel" || extension == ".amdl" || Editor::IsModelSourcePath(relative);
 }
 
 bool EditorShell::PlaceDroppedContent(const std::string& relativePath, const Scene::Entity parent,
@@ -1133,8 +1153,6 @@ bool EditorShell::PlaceDroppedContent(const std::string& relativePath, const Sce
     const Asset::ProjectFileSnapshot snapshot = m_editor.m_services->GetProjectFileIndex().GetSnapshot();
     const std::filesystem::path relative(relativePath);
     const std::string extension = LowerExtension(relative);
-    const std::filesystem::path clipSource =
-        (extension == ".aeanim" || extension == ".aanm") ? m_editor.FindAnimationClipSource(relative) : std::filesystem::path{};
     m_editor.m_contentStatusMessage.clear();
     Scene::Entity placed = Scene::kInvalidEntity;
     if (relative.empty() || relative.has_root_path() ||
@@ -1143,16 +1161,19 @@ bool EditorShell::PlaceDroppedContent(const std::string& relativePath, const Sce
     } else if (const auto kind = Asset::ExpectedAssetKindForPath(snapshot.contentRoot / relative);
                kind == Asset::AssetKind::Prefab) {
         placed = m_editor.PlaceEntityAsset(snapshot.contentRoot / relative, parent);
-    } else if (kind == Asset::AssetKind::Mesh) {
+    } else if (kind == Asset::AssetKind::Mesh || Editor::IsModelSourcePath(relative)) {
         if (m_editor.TryQueueHeavyMeshPlacement(snapshot.contentRoot / relative, parent)) {
             m_editor.m_nextPlacementPoint.reset();
             return true;
         }
         placed = m_editor.PlaceModelSource(relative, parent);
-    } else if (Editor::IsModelSourcePath(relative) || extension == ".aemodel" || extension == ".amdl") {
+    } else if (extension == ".aemodel" || extension == ".amdl") {
         placed = m_editor.PlaceModelSource(relative, parent);
-    } else if (!clipSource.empty()) {
-        // The Asset Table lists an animation-only file as its clips: one places the file, playing it.
+    } else if (const auto clipSource = kind == Asset::AssetKind::Animation
+                                           ? m_editor.FindAnimationClipSource(relative)
+                                           : std::filesystem::path{};
+               !clipSource.empty()) {
+        // The Asset Table lists an animation-only file as its clips: preserve the dropped take.
         placed = m_editor.PlaceModelSource(clipSource, parent, relative);
     } else {
         m_editor.m_contentStatusMessage =
@@ -1451,11 +1472,19 @@ Scene::Entity EditorShell::EntityForTreeId(const int id) const {
 
 std::uint64_t EditorShell::OutlinerSignature() {
     std::uint64_t h = 1469598103934665603ULL;
+    std::uint64_t types = 0;
     Scene::IEntityManager& em = m_editor.m_services->GetEntityManager();
     const std::function<void(Scene::Entity, int)> visit = [&](const Scene::Entity e, const int depth) {
         Hash(h, (static_cast<std::uint64_t>(e.index) << 32U) | e.generation);
         Hash(h, static_cast<std::uint64_t>(depth));
         Hash(h, m_editor.GetEntityDisplayLabel(e));
+        if (m_outlinerPage->Searching()) {
+            Hash(types, m_editor.GetOutlinerTypeTag(e));
+            Hash(types, std::string(m_editor.GetObjectTypeName(e)));
+            for (const auto type : em.GetComponentTypes(e)) {
+                Hash(types, type.hash_code());
+            }
+        }
         Hash(h, m_editor.IsEntitySelected(e) ? 1U : 0U);
         if (m_editor.IsSealedHierarchyRow(e)) {
             return; // a placed entity is one row: its inside is the Entity Editor's
@@ -1470,12 +1499,72 @@ std::uint64_t EditorShell::OutlinerSignature() {
     for (const Scene::Entity e : m_editor.GetSelectedEntities()) {
         Hash(h, (static_cast<std::uint64_t>(e.index) << 32U) | e.generation);
     }
+    // A change of query or component membership does not require rebuilding the hierarchy.
+    m_outlinerPage->typeSignature = types;
     return h;
+}
+
+void EditorShell::RefreshSearchResults() {
+    const auto& provider = OutlinerSearch();
+    const auto& metadata = Scene::GetSceneComponentMetadataRegistry();
+    auto& em = m_editor.GetActiveServices().GetEntityManager();
+    std::vector<OutlinerResults::Row> rows;
+    std::vector<const char*> components;
+    const auto sceneRoot = m_editor.GetDocumentSceneRoot();
+    std::unordered_map<std::string, std::size_t> occurrences;
+    // Use exactly the same entities as the tree, including its sealed-instance boundary.
+    for (const auto entity : m_treeEntities) {
+        components.clear();
+        for (const auto type : em.GetComponentTypes(entity)) {
+            if (const auto* entry = metadata.FindTypeByIndex(type)) {
+                components.push_back(entry->displayName.c_str());
+                components.push_back(entry->cppName.c_str());
+            }
+        }
+        const auto label = m_editor.GetEntityDisplayLabel(entity);
+        const std::string type(m_editor.GetObjectTypeName(entity));
+        const auto tag = m_editor.GetOutlinerTypeTag(entity);
+        if (!provider.matches(m_outlinerPage->query.c_str(), label.c_str(), type.c_str(), tag.c_str(),
+                              components.data(), static_cast<std::uint32_t>(components.size()))) {
+            continue;
+        }
+        std::string path;
+        for (const auto ancestor : m_editor.GetDocumentAncestry(entity)) {
+            if (ancestor != entity && ancestor != sceneRoot) {
+                if (!path.empty()) {
+                    path += " / ";
+                }
+                path += m_editor.GetEntityDisplayLabel(ancestor);
+            }
+        }
+        if (path.empty()) {
+            path = "Level root";
+        }
+        const auto icon = m_icons.Object(Scene::ResolveSceneObjectKind(em, entity), 16);
+        const auto fullPath = path + " / " + label;
+        ++occurrences[fullPath];
+        rows.push_back({entity, label, type, path, fullPath, icon});
+    }
+    for (auto& row : rows) {
+        // Siblings may have identical labels. Only show a disambiguator when paths collide.
+        if (occurrences.at(row.tooltip) > 1) {
+            row.name += "  #" + std::to_string(row.entity.index);
+            row.tooltip += "  #" + std::to_string(row.entity.index);
+        }
+        row.tooltip += "\n" + row.type;
+    }
+    m_outlinerPage->Show(std::move(rows));
 }
 
 void EditorShell::RefreshOutliner() {
     if (!m_outliner) {
         return;
+    }
+    const bool extended = m_outlinerPage->Sync(&m_editor.GetActiveServices(), m_editor.GetActiveScenePath(),
+        m_editor.GetPlayModeState() == EditorPlayModeState::Edit && !m_editor.IsGameWorkspaceActive() &&
+        !m_editor.IsEntityDocumentActive() && m_editor.GetPreviewCamera() == Scene::kInvalidEntity);
+    if (m_outlinerPage->changed) {
+        m_outliner->setFilter(extended ? "" : m_outlinerSearch->text());
     }
     // Walking the whole level for its signature is done a dozen times a second, not every frame;
     // a change of selection is taken at once (the tree shows it).
@@ -1485,14 +1574,21 @@ void EditorShell::RefreshOutliner() {
             selection = (selection ^ ((static_cast<std::uint64_t>(e.index) << 32U) | e.generation)) * 1099511628211ULL;
         }
         const auto now = std::chrono::steady_clock::now();
-        if (selection == m_outlinerSelection && now - m_outlinerCheckedAt < std::chrono::milliseconds(80)) {
+        if (!m_outlinerPage->changed && selection == m_outlinerSelection &&
+            now - m_outlinerCheckedAt < std::chrono::milliseconds(80)) {
             return;
         }
         m_outlinerSelection = selection;
         m_outlinerCheckedAt = now;
     }
+    const auto previousTypes = m_outlinerPage->typeSignature;
     const std::uint64_t signature = OutlinerSignature();
     if (signature == m_outlinerSignature) {
+        if (m_outlinerPage->Searching() &&
+            (m_outlinerPage->changed || previousTypes != m_outlinerPage->typeSignature)) {
+            RefreshSearchResults();
+        }
+        m_outlinerPage->changed = false;
         return;
     }
     m_outlinerSignature = signature;
@@ -1536,10 +1632,12 @@ void EditorShell::RefreshOutliner() {
         }
     }
     m_outliner->setSelection(selected);
-    if (m_outlinerSearch) {
-        m_outliner->setFilter(m_outlinerSearch->text());
-    }
+    m_outliner->setFilter(extended ? "" : m_outlinerSearch->text());
     m_outliner->refresh();
+    if (m_outlinerPage->Searching()) {
+        RefreshSearchResults();
+    }
+    m_outlinerPage->changed = false;
     m_syncingSelection = false;
 }
 
@@ -1677,7 +1775,10 @@ void EditorShell::Frame() {
     if (!m_host.IsReady()) {
         return;
     }
-    m_host.BeginGpuTimer();
+    const int activeDockPage = m_dockPages ? m_dockPages->activeIndex() : 0;
+    const bool profilerShown = m_dockVisible && activeDockPage == 3 &&
+                               !m_host.HasOpaqueFullPage() && !m_startupCovered;
+    m_host.BeginGpuTimer(profilerShown);
     if (m_safeFrame) {
         const std::array<float, 4> area = m_editor.SafeAreaInsets();
         if (area != m_safeArea) {
@@ -1721,9 +1822,14 @@ void EditorShell::Frame() {
         RefreshOutliner();
         RefreshDetails();
         RefreshToolbar();
-        m_assetTable.Refresh();
         const int page = m_dockPages ? m_dockPages->activeIndex() : 0;
-        m_dockPanels.Refresh(m_dockVisible && page == 2, m_dockVisible && page == 3, m_host.GpuFrameMs());
+        // Rebuilding hidden asset tiles can read GPU thumbnail textures back to the UI thread.
+        // Keep file watching/imports independent; the visible browser catches up on reveal.
+        if (m_dockVisible && page == 0) {
+            m_assetTable.Refresh();
+        }
+        m_dockPanels.Refresh(m_dockVisible && page == 1, m_dockVisible && page == 2,
+                             m_dockVisible && page == 3, m_host.GpuFrameMs());
     }
     // The Entity Editor's window follows the entity session; its panels read the entity's document.
     m_entityEditor.Sync();
@@ -1895,6 +2001,10 @@ void EditorShell::Frame() {
                 view.textureHeight = used.y;
                 views.push_back(view);
                 m_lastView = view;
+            } else {
+                // Failed resize/render can retire the old texture. Do not replay its GL
+                // name on the next warm-up frame or while another editor has focus.
+                m_lastView = {};
             }
         }
     }

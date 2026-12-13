@@ -4,7 +4,7 @@
 // editor Viewport panel, so what the panel shows is the engine's own render of the live scene.
 //
 // Owns two hidden, non-persisted entities (never serialized, never shown in the Scene panel) and
-// one offscreen color+depth texture pair (recreated on resize) that
+// one offscreen color texture (recreated on resize) that
 // Renderer3D::RenderFrameToTarget() renders the live scene into - reusing
 // EngineServices's real, already-populated entity/asset/shader state directly, not a second
 // renderer or a duplicate scene. The hidden entities are a camera kept in sync with the
@@ -15,6 +15,8 @@
 
 #include <cstdint>
 #include <optional>
+
+#include "vector2.h"
 
 #include "engine_services.h"
 #include "texture_handle.h"
@@ -38,7 +40,6 @@ namespace ae::integration {
 /// tone-mapping pass clears it and never writes it, so it currently reports nothing useful.
 struct EditorMeshLayerResult final {
     std::uint32_t colorTextureId = 0U;
-    std::uint32_t depthTextureId = 0U;
 };
 
 /// True when the document lights something by itself: at least one light the light system would
@@ -89,7 +90,8 @@ public:
     /// panel.
     [[nodiscard]] EditorMeshLayerResult Render(
         const ae::camera::OrbitCamera& camera, std::uint32_t width, std::uint32_t height,
-        std::optional<AE::Scene::Entity> gameCameraOverride = std::nullopt);
+        std::optional<AE::Scene::Entity> gameCameraOverride = std::nullopt,
+        std::optional<AE::Math::Vector2> screenUiExtent = std::nullopt);
 
     /// Editor preview lighting for this frame (see Scene::PreviewLightingFrame).
     ///
@@ -115,7 +117,6 @@ private:
     AE::Scene::Entity cameraEntity_ = AE::Scene::kInvalidEntity;
     AE::Scene::Entity headlightEntity_ = AE::Scene::kInvalidEntity;
     AE::Render::TextureHandle colorTarget_ = AE::Render::kInvalidTextureHandle;
-    AE::Render::TextureHandle depthTarget_ = AE::Render::kInvalidTextureHandle;
     std::uint32_t targetWidth_ = 0U;
     std::uint32_t targetHeight_ = 0U;
     AE::Scene::PreviewLightingFrame previewLighting_{};

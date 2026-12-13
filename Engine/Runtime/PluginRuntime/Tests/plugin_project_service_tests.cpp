@@ -5,9 +5,12 @@
 #include "asset_database.h"
 #include "native_plugin_host.h"
 #include "plugin_services_runtime.h"
+#include "plugin_host_context.h"
 #include "project_file_index.h"
 
 #include <algorithm>
+#include <array>
+#include <thread>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -167,6 +170,73 @@ TEST(PluginProjectService, TypedReadSkipsUnrelatedLooseAssetsAndKeepsBoundedCopy
     std::filesystem::remove_all(root);
 }
 
+TEST(PluginProjectService, ScopedRangeReadsUseCallerBufferAndRejectInvalidRequests) {
+    const auto root = std::filesystem::temp_directory_path() / "ae_plugin_project_scoped_range";
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(root / "Content");
+    const auto in = root / "Content" / "clip.asset";
+    const auto external = root / "outside.asset";
+    const std::vector<std::byte> payload{
+        std::byte{10}, std::byte{20}, std::byte{30}, std::byte{40}, std::byte{50}};
+    ASSERT_TRUE(Asset::WriteAeFile(in, Asset::AssetKind::Animation, payload));
+    ASSERT_TRUE(Asset::WriteAeFile(external, Asset::AssetKind::Animation, payload));
+
+    Plugins::PluginServiceRegistry services;
+    ASSERT_TRUE(RegisterRuntimePluginServices(services));
+    const auto* table = static_cast<const AeProjectService*>(services.Find(AE_SERVICE_PROJECT).table);
+    ASSERT_NE(table, nullptr);
+    auto range = table->readProjectAssetRange;
+    ASSERT_NE(range, nullptr);
+    Asset::AssetDatabase database;
+    Asset::ProjectFileIndex index(root / "Content");
+    BindProject(&index, &database);
+    Plugins::PluginHostContext allowed("test.range", {AE_CAPABILITY_PROJECT_READ}, &services, nullptr);
+    Plugins::PluginHostContext denied("test.denied", {}, &services, nullptr);
+    const auto inText = in.generic_string();
+    constexpr auto kind = AE_ASSET_KIND_ANIMATION;
+    AeProjectAssetRead read{sizeof(read), 0U, 0U};
+    std::array<std::uint8_t, 4> bytes{0xAAU, 0xBBU, 0xCCU, 0xDDU};
+
+    EXPECT_EQ(range(allowed.Host(), inText.c_str(), kind, 0U, nullptr, 0U, &read), AE_OK);
+    EXPECT_EQ(read.payloadSize, 5U);
+    EXPECT_EQ(read.bytesRead, 0U);
+    EXPECT_EQ(range(allowed.Host(), inText.c_str(), kind, 3U, bytes.data(), bytes.size(), &read), AE_OK);
+    EXPECT_EQ(read.bytesRead, 2U);
+    EXPECT_EQ((std::array<std::uint8_t, 4>{40U, 50U, 0xCCU, 0xDDU}), bytes);
+    EXPECT_EQ(range(allowed.Host(), inText.c_str(), kind, 5U, bytes.data(), bytes.size(), &read), AE_OK);
+    EXPECT_EQ(read.bytesRead, 0U);
+    EXPECT_EQ(range(allowed.Host(), inText.c_str(), kind, UINT64_MAX, bytes.data(), bytes.size(), &read),
+              AE_ERR_INVALID_ARGUMENT);
+    EXPECT_EQ(range(allowed.Host(), inText.c_str(), kind, 0U, nullptr, 1U, &read), AE_ERR_INVALID_ARGUMENT);
+    EXPECT_EQ(range(allowed.Host(), inText.c_str(), AE_ASSET_KIND_TEXTURE, 0U, nullptr, 0U, &read), AE_ERR_FAILED);
+    EXPECT_EQ(range(allowed.Host(), "clip.asset", kind, 0U, nullptr, 0U, &read), AE_ERR_INVALID_ARGUMENT);
+    EXPECT_EQ(range(allowed.Host(), external.generic_string().c_str(), kind, 0U, nullptr, 0U, &read),
+              AE_ERR_DENIED);
+    EXPECT_EQ(range(denied.Host(), inText.c_str(), kind, 0U, nullptr, 0U, &read), AE_ERR_DENIED);
+    read.structSize = sizeof(std::uint32_t);
+    EXPECT_EQ(range(allowed.Host(), inText.c_str(), kind, 0U, nullptr, 0U, &read), AE_ERR_INVALID_ARGUMENT);
+    read.structSize = sizeof(read);
+
+    std::error_code linkError;
+    const auto link = in.parent_path() / "external-link.asset";
+    std::filesystem::create_symlink(external, link, linkError);
+    if (!linkError) {
+        EXPECT_EQ(range(allowed.Host(), link.generic_string().c_str(), kind, 0U, nullptr, 0U, &read),
+                  AE_ERR_DENIED);
+    }
+    AeResult threadResult = AE_OK;
+    std::thread background([&] {
+        threadResult = range(allowed.Host(), inText.c_str(), kind, 0U, nullptr, 0U, &read);
+    });
+    background.join();
+    EXPECT_EQ(threadResult, AE_ERR_WRONG_THREAD);
+    allowed.RunUnload();
+    EXPECT_EQ(range(allowed.Host(), inText.c_str(), kind, 0U, nullptr, 0U, &read), AE_ERR_SHUTTING_DOWN);
+    UnbindProject(&index);
+    UnregisterRuntimePluginServices(services);
+    std::filesystem::remove_all(root);
+}
+
 TEST(PluginProjectService, WithoutAProjectTheQueriesAnswerNothing) {
     BindProject(nullptr, nullptr);
     Plugins::PluginServiceRegistry services;
@@ -179,7 +249,7 @@ TEST(PluginProjectService, WithoutAProjectTheQueriesAnswerNothing) {
     EXPECT_EQ(table->copyContentRoot(nullptr, buffer, sizeof(buffer)), 0U);
     EXPECT_EQ(table->resolveGuid(nullptr, 5U, buffer, sizeof(buffer)), 0U);
     EXPECT_EQ(table->listFiles(nullptr, ".aeanim", nullptr, nullptr), 0U);
-    ASSERT_EQ(table->header.version, 2U);
+    ASSERT_GE(table->header.version, 3U);
     ASSERT_NE(table->listAssets, nullptr);
     EXPECT_EQ(table->listAssets(nullptr, AE_ASSET_KIND_ANIMATION_LIBRARY, nullptr, nullptr), 0U);
     UnregisterRuntimePluginServices(services);

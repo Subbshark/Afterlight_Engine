@@ -441,7 +441,7 @@ prism::Ref<prism::Widget> EditorVfxEditor::BuildTitleBar() {
     }});
     desc.menus.push_back({"Help", [] {
         return std::vector<prism::MenuItem>{
-            prism::MenuItem::Item("Spawn from Blueprint: vfx.spawn(\"assets/VFX_Effect.aefx\", pos)", {}).disabled(),
+            prism::MenuItem::Item("Spawn from Blueprint: vfx.spawn(\"assets/VFX_Effect.asset\", pos)", {}).disabled(),
             prism::MenuItem::Item("Right-click the Particle Graph canvas to add modules", {}).disabled(),
             prism::MenuItem::Item("Press Space to Play/Pause preview; scrub the timeline below the viewport", {}).disabled(),
         };
@@ -464,7 +464,7 @@ prism::Ref<prism::Widget> EditorVfxEditor::BuildToolbar() {
     auto row = prism::hbox(3.0F);
     row->setPadding(prism::Margin(5.0F, 1.0F, 5.0F, 1.0F));
 
-    auto save = ToolButton(prism::Icon::Save, "Save Particle System (.aefx) (Ctrl+S)", "Save");
+    auto save = ToolButton(prism::Icon::Save, "Save Particle System (Ctrl+S)", "Save");
     save->onClick = [this] { static_cast<void>(m_editor.SaveVfxEditor()); };
     row->add(save, CentreSlot());
 

@@ -123,11 +123,56 @@ AeResult RegisterProjectAsset(const AeHost* host, const char* absolutePath, cons
     return editor->RegisterExistingProjectAsset(path, kind) ? AE_OK : AE_ERR_FAILED;
 }
 
+AeResult CreateProjectAssetExclusive(const AeHost* host, const char* absolutePath, const std::uint32_t kind,
+                                     const std::uint8_t* data, const std::uint32_t size) try {
+    const auto* const context = Plugins::PluginHostContext::From(host);
+    if (context == nullptr || !context->HasCapability(AE_CAPABILITY_EDITOR_ASSETS)) {
+        return AE_ERR_DENIED;
+    }
+    if (absolutePath == nullptr || data == nullptr || size == 0U || !Asset::IsAeFilePayloadSizeValid(size)) {
+        return AE_ERR_INVALID_ARGUMENT;
+    }
+    if (std::this_thread::get_id() != BoundUiThread()) {
+        return AE_ERR_WRONG_THREAD;
+    }
+    if (context->IsShuttingDown()) {
+        return AE_ERR_SHUTTING_DOWN;
+    }
+    auto* const editor = BoundEditor();
+    if (editor == nullptr) {
+        return AE_ERR_UNSUPPORTED;
+    }
+    const auto path = FromUtf8(absolutePath);
+    if (!path.is_absolute()) {
+        return AE_ERR_INVALID_ARGUMENT;
+    }
+    {
+        std::lock_guard lock(g_ownedMutex);
+        const auto owned = Owned().find(context);
+        if (owned == Owned().end() || !owned->second.contains(path.extension().string() + "#" + std::to_string(kind))) {
+            return AE_ERR_DENIED;
+        }
+    }
+    using Result = Editor::Editor::ExclusiveAssetCreateResult;
+    switch (editor->CreateProjectAssetExclusive(path, kind, {reinterpret_cast<const std::byte*>(data), size})) {
+    case Result::Created: return AE_OK;
+    case Result::AlreadyExists: return AE_ERR_BUSY;
+    case Result::InvalidPath: return AE_ERR_INVALID_ARGUMENT;
+    case Result::PublishedIndexFailed: return AE_ERR_ASSET_NOT_INDEXED;
+    case Result::Failed: return AE_ERR_FAILED;
+    }
+    return AE_ERR_FAILED;
+} catch (...) {
+    // Exceptions must not escape across the native C ABI.
+    return AE_ERR_FAILED;
+}
+
 const AeAssetsService kTable{
-    {static_cast<std::uint32_t>(sizeof(AeAssetsService)), 2U},
+    {static_cast<std::uint32_t>(sizeof(AeAssetsService)), 3U},
     &RegisterAssetType,
     &WriteAssetFile,
     &RegisterProjectAsset,
+    &CreateProjectAssetExclusive,
 };
 
 } // namespace

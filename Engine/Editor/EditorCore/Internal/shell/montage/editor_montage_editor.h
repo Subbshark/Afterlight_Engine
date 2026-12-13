@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -24,6 +25,8 @@ class EngineView;
 class Label;
 class ScrollBox;
 class TableView;
+class TabView;
+class TextInput;
 } // namespace prism
 
 namespace AE::Editor {
@@ -76,8 +79,9 @@ public:
     [[nodiscard]] static std::string UniqueCurveName(const Asset::MotionMontageAsset& montage, const std::string& base);
     /// Asks for a name in a small dialog of this window; `done` gets it.
     void AskName(const std::string& title, const std::string& initial, std::function<void(const std::string&)> done);
-    /// The project's clips (content-relative .aeanim), for the Slot track's menus.
-    [[nodiscard]] std::vector<std::filesystem::path> ProjectClips() const;
+    /// Header-classified clips; .acast is shared by several non-clip formats.
+    [[nodiscard]] const std::vector<std::filesystem::path>& ProjectClips() const noexcept { return m_catalogueClips; }
+    [[nodiscard]] bool AcceptsClip(const std::filesystem::path& relative) const;
     /// Adds the clip at `absolute` to the slot track at `index` (past the end: last).
     void AddClip(const std::filesystem::path& absolute, std::size_t index);
     /// A clip's name (its file's stem), or "Missing clip".
@@ -94,6 +98,9 @@ private:
     void RebuildDetails();
     void RebuildSections();
     void RebuildAssets();
+    void RefreshClipCatalogue();
+    void CommitClip(Asset::AssetGuid guid, const std::filesystem::path& path, std::size_t index, double length, bool skeletal);
+    void FinishQueuedClip();
     void RebuildNotifies();
 
     Editor& m_editor;
@@ -110,6 +117,8 @@ private:
     std::shared_ptr<prism::Button> m_loopButton;
     std::shared_ptr<prism::ComboBox> m_speed;
     std::shared_ptr<prism::Label> m_status;
+    std::shared_ptr<prism::Label> m_previewRoute;
+    std::shared_ptr<prism::Label> m_sectionRoute;
     std::shared_ptr<prism::EngineView> m_viewport;
     std::shared_ptr<MontageTimeline> m_timeline;
     std::shared_ptr<prism::ScrollBox> m_details;
@@ -119,13 +128,29 @@ private:
     /// The Notifies list's rows: (is a state, index).
     std::vector<std::pair<bool, std::size_t>> m_notifyRows;
     std::shared_ptr<prism::TableView> m_assets;
+    std::shared_ptr<prism::TabView> m_sidebar;
+    std::shared_ptr<prism::TextInput> m_clipSearch;
+    std::shared_ptr<prism::Label> m_clipHelp;
+    std::shared_ptr<prism::Button> m_addSelectedClip;
+    std::vector<std::filesystem::path> m_catalogueClips;
+    std::uint64_t m_catalogueGeneration = ~std::uint64_t{0};
+    std::uint64_t m_effectCatalogueGeneration = ~std::uint64_t{0};
+    std::vector<std::string> m_effectCatalogue;
+    struct PendingClip {
+        Asset::AssetGuid guid;
+        std::filesystem::path path;
+        std::size_t index;
+    };
+    std::optional<PendingClip> m_pendingClip;
+    int m_selectedClip = -1;
     std::vector<std::filesystem::path> m_assetRows;
 
     /// What the panels last showed, so they are rebuilt only when it changes.
     Asset::MotionMontageAsset m_shownMontage;
     Selection m_shownSelection;
     bool m_shownValid = false;
-    std::size_t m_shownClipCount = static_cast<std::size_t>(-1);
+    double m_shownPlayhead = -1.0;
+    bool m_shownPlaying = false;
 };
 
 } // namespace AE::Editor
