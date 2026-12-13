@@ -44,8 +44,13 @@ pose transforms, generic projection and undo. A game can load the same library
 without supplying Editor services.
 
 - `Runtime/Expose`: public settings and solver entry point.
-- `Runtime/Internal`: analytic two-bone solve and transform calculations.
-- `Library/Internal`: plugin registration, graph parameters and editor field descriptions.
+- `Runtime/Internal`: separate arm, planted-turn, eye-focus and grip solvers.
+  Shared pose math stays private to the runtime module. Grip solves optional
+  palm clearance from the incoming wrist pose, not another node's settings.
+- `Library/Internal`: feature-specific graph callbacks and metadata. Hand
+  Anchor and Two-Bone Arm IK share the arm adapter; Adaptive Grip and Prop Grip
+  share the grip adapter. Registration stays in `motionrig_plugin.cpp`.
+- The files compile separately but still ship in one MotionRig library.
 - SDK `ae.graph.v1` minor 3 appends a size-checked pose-modifier callback after the existing
   palette flags. Older playback descriptors remain supported. Rebuild early experimental
   MotionRig binaries for this layout; new binaries check host support before registering.
