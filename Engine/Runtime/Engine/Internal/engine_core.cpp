@@ -1283,7 +1283,7 @@ void EngineCore::InitPlugins() {
     PluginRuntime::BindProject(m_projectFileIndex.get(), m_assetDatabase.get());
     PluginRuntime::BindPhysics(m_entityManager.get(), m_raycastSystem.get());
     PluginRuntime::BindCharacters(m_entityManager.get(), m_sceneGraph.get());
-    m_pluginManager->LoadAll();
+    m_pluginManager->LoadAll({}, m_config.editorPluginHost);
     for (const Plugins::PluginInfo& plugin : m_pluginManager->Plugins()) {
         if (plugin.state == Plugins::PluginState::Loaded) {
             AE_INFO("EngineCore: plugin {} {}.{}.{} loaded", plugin.id, plugin.version.major, plugin.version.minor, plugin.version.patch);

@@ -48,10 +48,12 @@ Renderer3D::Renderer3D(IRenderDevice& renderDevice, IRenderSystem& renderSystem,
         whiteCubeDesc, std::as_bytes(std::span(whiteCubePixels)));
     m_impl->fallbackNormalTexture = renderDevice.CreateTexture(
         TextureDesc{1, 1, TextureFormat::RGBA8Unorm, 1}, std::as_bytes(std::span(kFlatNormalPixel)));
-    for (TextureHandle& shadowMapTarget : m_impl->shadowMapTargets) {
-        shadowMapTarget = renderDevice.CreateTexture(
-            TextureDesc{shadowMapResolution, shadowMapResolution, TextureFormat::Depth32Float, 1});
-    }
+    const auto initialProfile = m_impl->rendererProfileResolution.effective;
+    m_impl->ConfigureShadowMapTargets(
+        initialProfile == Platform::RendererProfile::Mobile
+            ? std::min(shadowMapResolution, kMobileShadowMapResolution)
+            : shadowMapResolution,
+        ShadowCascadeBudget(initialProfile));
 
     // Tier 2.2: the shadow/depth point sampler — point/point, no mips, clamp-to-edge.
     // Creation failure is non-fatal (invalid handle ⇒ binds skipped).
@@ -1048,7 +1050,8 @@ void Renderer3D::SetRendererProfile(const Platform::RendererProfile profile) noe
     if (resolved.effective == Platform::RendererProfile::Compatibility) {
         m_impl->scalabilityMode = 0;
         m_impl->shadowPcfKernelRadius = 0;
-        m_impl->EnsureShadowMapResolution(512U);
+        m_impl->ConfigureShadowMapTargets(0U, 0U);
+        m_impl->shadowAtlas.reset();
         m_impl->activeMaxLightsPerFrame = 4U;
         m_impl->activeMaxClusteredLights = 16U;
         m_impl->activeMaxInstancesPerFrame = 16'384U;
@@ -1067,8 +1070,8 @@ void Renderer3D::SetRendererProfile(const Platform::RendererProfile profile) noe
         m_impl->postProcessSettings.gBufferEnabled = false;
     } else if (resolved.effective == Platform::RendererProfile::Mobile) {
         m_impl->scalabilityMode = 1;
-        m_impl->shadowPcfKernelRadius = 1;
-        m_impl->EnsureShadowMapResolution(1024U);
+        m_impl->shadowPcfKernelRadius = 0;
+        m_impl->ConfigureShadowMapTargets(kMobileShadowMapResolution, ShadowCascadeBudget(resolved.effective));
         m_impl->activeMaxLightsPerFrame = 8U;
         m_impl->activeMaxClusteredLights = 64U;
         m_impl->activeMaxInstancesPerFrame = 65'536U;
@@ -1088,7 +1091,7 @@ void Renderer3D::SetRendererProfile(const Platform::RendererProfile profile) noe
     } else {
         m_impl->scalabilityMode = 2;
         m_impl->shadowPcfKernelRadius = 2;
-        m_impl->EnsureShadowMapResolution(2048U);
+        m_impl->ConfigureShadowMapTargets(2048U, ShadowCascadeBudget(resolved.effective));
         m_impl->activeMaxLightsPerFrame = kMaxLights;
         m_impl->activeMaxClusteredLights = kMaxClusteredLights;
         m_impl->activeMaxInstancesPerFrame = kMaximumInstancesPerFrame;

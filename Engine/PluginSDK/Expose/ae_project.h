@@ -26,6 +26,12 @@ extern "C" {
 /* Called once per file. `relativePath` is from the project's content root. */
 typedef void (*AeProjectFileFn)(void* user, const char* relativePath, uint64_t guid);
 
+typedef struct AeProjectAssetRead {
+    uint32_t structSize;
+    uint32_t bytesRead;
+    uint64_t payloadSize;
+} AeProjectAssetRead;
+
 typedef struct AeProjectService {
     AeServiceHeader header;
 
@@ -48,6 +54,16 @@ typedef struct AeProjectService {
     /* Minor version 2: calls `callback` for registered project assets whose envelope header has `kind`.
      * Reads only the fixed-size asset header, never the payload. */
     uint32_t (*listAssets)(const AeHost* host, uint32_t kind, AeProjectFileFn callback, void* user);
+
+    /* Minor version 3: bounded read of a typed asset inside the active Content root. Uses the
+     * host thread. Set out->structSize before calling. offset is relative to the payload, not the
+     * envelope. capacity=0 (data may be NULL) inspects the size without reading the payload.
+     * offset=payloadSize is a successful empty read; larger offsets are invalid.
+     * Success reports at most capacity bytes; callers must discard data after an error.
+     * A single call uses one open file, but successive reads are not a snapshot of a changing asset. */
+    AeResult (*readProjectAssetRange)(const AeHost* host, const char* absolutePath, uint32_t kind,
+                                      uint64_t offset, uint8_t* data, uint32_t capacity,
+                                      AeProjectAssetRead* out);
 } AeProjectService;
 
 /* Stable kind numbers used by typed asset registration and project read/write services. */

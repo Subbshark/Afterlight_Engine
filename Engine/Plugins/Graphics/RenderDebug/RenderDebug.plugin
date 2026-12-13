@@ -9,6 +9,7 @@
     "linux": "libRenderDebugLibrary.so",
     "android": "libRenderDebugLibrary.so"
   },
+  "editorOnly": true,
   "experimental": true,
   "enabledByDefault": false
 }

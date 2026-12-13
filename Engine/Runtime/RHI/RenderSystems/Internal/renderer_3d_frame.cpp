@@ -496,19 +496,14 @@ void Renderer3D::RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity
     m_impl->lastFrameDiagnostics.primitiveItemsExtracted = m_impl->primitiveItems.size();
     m_impl->lastFrameDiagnostics.skinnedMeshesDrawn = m_impl->skinnedMeshesThisFrame;
 
-    const LightData* const shadowCaster = FindShadowCaster(lights);
+    const auto effectiveProfile = m_impl->rendererProfileResolution.effective;
+    const std::size_t activeCascadeCount = ShadowCascadeBudget(effectiveProfile);
+    const LightData* const shadowCaster = activeCascadeCount > 0U ? FindShadowCaster(lights) : nullptr;
     bool shadowsReady = !capturingProbe && shadowCaster != nullptr && m_impl->shadowProgram->IsValid() &&
-                        AreShadowMapTargetsValid(m_impl->shadowMapTargets);
+                        AreShadowMapTargetsValid(m_impl->shadowMapTargets, activeCascadeCount);
     ShadowCascadeMatrices lightSpaceMatrices{};
     ShadowCascadeSplits cascadeSplits{};
     std::int32_t cascadeCount = 0;
-    const Platform::RendererProfile effectiveProfile = m_impl->rendererProfileResolution.effective;
-    const std::size_t activeCascadeCount =
-        effectiveProfile == Platform::RendererProfile::Compatibility
-            ? 1U
-            : (effectiveProfile == Platform::RendererProfile::Mobile
-                   ? std::min<std::size_t>(2U, kShadowCascadeCount)
-                   : kShadowCascadeCount);
     if (shadowsReady) {
         // The caster may keep its shadow closer than the camera sees (a sharper shadow where it
         // matters) and choose how its cascades share that distance.
@@ -529,13 +524,9 @@ void Renderer3D::RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity
             AE_ERROR("Renderer3D: shadow cascade split math produced invalid output; skipping shadow cascades");
             shadowsReady = false;
         } else {
-            if (activeCascadeCount < kShadowCascadeCount) {
-                if (activeCascadeCount == 1U) {
-                    cascadeSplits[0] = std::min(shadowFar, std::max(camera.nearPlane * 2.0F, 45.0F));
-                } else {
-                    cascadeSplits[0] = std::min(shadowFar * 0.25F, std::max(camera.nearPlane * 2.0F, 18.0F));
-                    cascadeSplits[1] = shadowFar;
-                }
+            if (effectiveProfile == Platform::RendererProfile::Mobile) {
+                cascadeSplits[0] = std::min(shadowFar * 0.25F, std::max(camera.nearPlane * 2.0F, 18.0F));
+                cascadeSplits[1] = shadowFar;
             }
             const Math::Matrix4x4 lightView =
                 Math::Matrix4x4::ViewFromPositionAndRotation(shadowCaster->position, shadowCaster->rotation);
@@ -605,6 +596,12 @@ void Renderer3D::RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity
         }
     }
 
+    if (!shadowsReady && effectiveProfile == Platform::RendererProfile::Mobile) {
+        // With only point/spot shadows the lit shader can still run its legacy directional
+        // branch. Clip W = 0 makes that branch return fully lit before sampling any old map.
+        lightSpaceMatrices[0].m[3][3] = 0.0F;
+    }
+
     float shadowDistanceFadeRange = 0.0F;
     float shadowBias = m_impl->shadowBiasDefault * 0.025F;
     float shadowNormalBias = m_impl->shadowNormalBiasDefault;
@@ -626,9 +623,10 @@ void Renderer3D::RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity
             shadowPcfKernelRadius =
                 static_cast<std::int32_t>(std::clamp(std::lround(shadowCaster->shadowBlur), 0L, 2L));
         }
-        if (effectiveProfile != Platform::RendererProfile::ForwardPlus) {
-            shadowPcfKernelRadius = std::min(shadowPcfKernelRadius, m_impl->shadowPcfKernelRadius);
-        }
+    }
+    // The profile owns the low-cost policy, even when a light asks for soft filtering.
+    if (effectiveProfile != Platform::RendererProfile::ForwardPlus) {
+        shadowPcfKernelRadius = 0;
     }
 
     // ---- Atlas shadows (spot + point) ----------------------------------------------------------
@@ -1127,7 +1125,7 @@ void Renderer3D::RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity
                            kShadowCascadeCount + 8U + additionalBloomLevels * 4U);
     std::array<RenderGraphResourceHandle, kShadowCascadeCount> shadowResources{};
     if (shadowsReady) {
-        for (std::size_t cascadeIndex = 0; cascadeIndex < kShadowCascadeCount; ++cascadeIndex) {
+        for (std::size_t cascadeIndex = 0; cascadeIndex < activeCascadeCount; ++cascadeIndex) {
             shadowResources[cascadeIndex] = renderGraph.ImportTexture(
                 m_impl->shadowMapTargets[cascadeIndex], GetRendererUniformNames().shadowPasses[cascadeIndex]);
         }
@@ -1213,9 +1211,9 @@ void Renderer3D::RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity
     mainResources[1] = RenderGraphResourceUse{depthResource, RenderGraphResourceAccess::Write};
     std::size_t mainResourceCount = 2U;
     if (shadowsReady) {
-        for (const RenderGraphResourceHandle shadowResource : shadowResources) {
+        for (std::size_t cascadeIndex = 0; cascadeIndex < activeCascadeCount; ++cascadeIndex) {
             mainResources[mainResourceCount++] =
-                RenderGraphResourceUse{shadowResource, RenderGraphResourceAccess::Read};
+                RenderGraphResourceUse{shadowResources[cascadeIndex], RenderGraphResourceAccess::Read};
         }
     }
     if (shadowAtlasResource.IsValid()) {
@@ -1250,7 +1248,7 @@ void Renderer3D::RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity
     renderGraph.AddPass(
         "MainColor", std::span<const RenderGraphResourceUse>{mainResources.data(), mainResourceCount},
         [this, &entityManager, &frustum, &queue, &frameUniforms, wboitActive, skyActive, shadowsReady,
-             &lightSpaceMatrices, &cascadeSplits, shadowOpacity, shadowBias, floorActive, floorSettings,
+             &lightSpaceMatrices, &cascadeSplits, shadowOpacity, shadowBias, floorActive, floorSettings, activeCascadeCount,
              viewProjection, viewPosition, lights](ICommandBuffer& commandBuffer) {
             RenderPassDesc passDesc;
             passDesc.colorAttachment = m_impl->colorTarget;
@@ -1430,7 +1428,7 @@ void Renderer3D::RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity
                     }
                 }
                 if (shadowsReady) {
-                    for (std::size_t cascadeIndex = 0; cascadeIndex < kShadowCascadeCount; ++cascadeIndex) {
+                    for (std::size_t cascadeIndex = 0; cascadeIndex < activeCascadeCount; ++cascadeIndex) {
                         const std::uint32_t slot =
                             kShadowCascadeFirstTextureSlot + static_cast<std::uint32_t>(cascadeIndex);
                         commandBuffer.BindTexture(m_impl->shadowMapTargets[cascadeIndex], slot);
@@ -1857,6 +1855,9 @@ void Renderer3D::RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity
     const float invProjX = fastDepthReconstruct ? (1.0F / p00) : 1.0F;
     const float invProjY = fastDepthReconstruct ? (1.0F / p11) : 1.0F;
 
+    if (!capturingProbe) {
+        m_impl->EnsurePostProcessTargets();
+    }
     const auto& baseBloomTargets = m_impl->bloomMipTargets[0U];
     const bool bloomTargetsValid = m_impl->bloomMipTargetCount > 0U &&
                                    baseBloomTargets.bright != kInvalidTextureHandle &&
@@ -2109,6 +2110,7 @@ void Renderer3D::RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity
         sunDirectionInViewLengthSquared > 1.0e-8F ? Math::Normalize(sunDirectionInView)
                                                   : Math::Vector3{0.0F, 0.0F, 0.0F}};
     const bool contactShadowActive = !capturingProbe && environmentAllowsPost &&
+                                     effectiveProfile != Platform::RendererProfile::Compatibility &&
                                      contactShadowSettings.enabled &&
                                      m_impl->contactShadowTarget != kInvalidTextureHandle && projectionInvertible &&
                                      sunDirectionInViewLengthSquared > 1.0e-8F &&
@@ -2658,7 +2660,9 @@ void Renderer3D::RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity
         m_impl->toneMappingLeanProgram != nullptr && m_impl->toneMappingLeanProgram->IsValid() &&
         m_impl->toneMappingLeanAllowed && !m_impl->environmentFrame.fogEnabled &&
         m_impl->fogVolumeCount == 0U;
-    const bool toneMappingReadsShadows = shadowsReady && !leanToneMapping;
+    // Volumetric shadow marching is a Forward+ feature and expects all three cascade slots.
+    const bool toneMappingReadsShadows =
+        shadowsReady && !leanToneMapping && effectiveProfile == Platform::RendererProfile::ForwardPlus;
     // The default framebuffer is an external presentation surface, not a TextureHandle; the
     // scene color, depth, shadow cascades, and active post-process targets are declared explicitly
     // as Read dependencies while this unified pass writes that external output.
@@ -2701,7 +2705,7 @@ void Renderer3D::RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity
         "ToneMapping",
         std::span<const RenderGraphResourceUse>{toneMappingResources.data(), toneMappingResourceCount},
         [this, toneMappingColorTexture, inverseProjection, previousMotionBlurViewProjection, motionBlurHistoryReady,
-         shadowsReady, leanToneMapping, toneMappingReadsShadows, isOrthographic, orthoHalfHeight,
+         leanToneMapping, toneMappingReadsShadows, isOrthographic, orthoHalfHeight,
          sunDiscActive, capturingProbe, hasPostOverride,
          ssaoActive, contactShadowActive, ssrActive, bloomActive, froxelFogActive,
          depthNdcScale, depthNdcBias, projA, projB, invProjX, invProjY, fastDepthReconstruct,
@@ -2940,7 +2944,7 @@ void Renderer3D::RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity
                     toneMappingProgram->SetInt(names.shape, static_cast<std::int32_t>(volume.shape));
             }
             }
-            const bool volumetricShadowsActive = shadowsReady && m_impl->sunVolumetricFogEnergy > 0.0F;
+            const bool volumetricShadowsActive = toneMappingReadsShadows && m_impl->sunVolumetricFogEnergy > 0.0F;
             if (!leanToneMapping)
                 toneMappingProgram->SetInt("uVolumetricShadowsEnabled", volumetricShadowsActive ? 1 : 0);
             const auto& uniformNames = GetRendererUniformNames();

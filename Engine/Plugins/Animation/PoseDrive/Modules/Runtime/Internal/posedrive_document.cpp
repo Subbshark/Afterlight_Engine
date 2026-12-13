@@ -15,7 +15,6 @@
 #include <exception>
 #include <limits>
 #include <string_view>
-#include <system_error>
 #include <unordered_set>
 #include <utility>
 
@@ -389,29 +388,23 @@ namespace {
             clip.mirrored = rule->mirrored;
             clip.timeWarps = rule->timeWarps;
         }
-        std::error_code error;
         const std::string file = io.resolve ? io.resolve(entry.clip) : std::string{};
-        const auto status = file.empty() ? std::filesystem::file_status{} : std::filesystem::status(PathFromUtf8(file), error);
-        const bool regularFile = std::filesystem::is_regular_file(status);
-        // A resolved model take is a virtual path; the host validates its model and take.
-        const bool possiblyEmbedded = status.type() == std::filesystem::file_type::not_found && file.find('#') != std::string::npos;
-        clip.missing = !regularFile;
-        if (regularFile || possiblyEmbedded) {
-            ClipFileSummary summary;
-            if (io.inspectClip && io.inspectClip(file, summary)) {
-                clip.metadataValid = summary.valid;
-                clip.missing = !regularFile && !summary.valid;
-                clip.conformed = summary.conformed;
-                clip.hasRest = summary.hasRest;
-                clip.hasBones = summary.hasBones;
-                clip.durationSeconds = summary.durationSeconds;
-                clip.objectSampleCount = summary.objectSampleCount;
-                clip.eventCount = summary.eventCount;
-                clip.boneTrackCount = summary.boneTrackCount;
-                clip.objectTrackCount = summary.objectTrackCount;
-                clip.restBoneCount = summary.restBoneCount;
-                clip.morphTrackCount = summary.morphTrackCount;
-            }
+        ClipFileSummary summary;
+        const auto state = file.empty() ? ClipFileState::Missing
+                                        : (io.inspectClip ? io.inspectClip(file, summary) : ClipFileState::Unreadable);
+        clip.missing = state == ClipFileState::Missing;
+        clip.metadataValid = state == ClipFileState::Ready;
+        if (clip.metadataValid) {
+            clip.conformed = summary.conformed;
+            clip.hasRest = summary.hasRest;
+            clip.hasBones = summary.hasBones;
+            clip.durationSeconds = summary.durationSeconds;
+            clip.objectSampleCount = summary.objectSampleCount;
+            clip.eventCount = summary.eventCount;
+            clip.boneTrackCount = summary.boneTrackCount;
+            clip.objectTrackCount = summary.objectTrackCount;
+            clip.restBoneCount = summary.restBoneCount;
+            clip.morphTrackCount = summary.morphTrackCount;
         }
         out.push_back(std::move(clip));
     }

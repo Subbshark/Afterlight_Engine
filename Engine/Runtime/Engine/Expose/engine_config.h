@@ -207,6 +207,8 @@ struct EngineConfig {
     /// `<projectRootDirectory>/Plugins/plugins.json`. Empty, or a folder that does not exist, holds
     /// no engine plugins.
     std::filesystem::path enginePluginsDirectory;
+    /// Set only by the editor entry point after registering its editor services.
+    bool editorPluginHost = false;
 
     /// Project-local root reserved for derived import metadata only. DerivedArtifactCache
     /// creates this directory lazily on successful cache writes; it never creates source or

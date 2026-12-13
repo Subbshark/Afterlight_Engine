@@ -461,10 +461,10 @@ int AE::App::RunEditor(const int argc, char** argv, const EditorPlatform& platfo
         config.projectChangeWatchPollIntervalSeconds = 86400.0;
     }
 
+    // Register editor services before constructing the host that loads editor-only plugins.
+    config.editorPluginHost = AE::PluginServices::RegisterEditorPluginServices(AE::Plugins::GlobalPluginServices());
     AE::Core::EngineCore engine(config);
     AE::Platform::CrashReporter crashReporter;
-    // What plugins find through the plugin host is registered before they load (Init loads them).
-    static_cast<void>(AE::PluginServices::RegisterEditorPluginServices(AE::Plugins::GlobalPluginServices()));
     try {
         engine.Init();
         if (!options.headless && !options.bridgeStdio) {

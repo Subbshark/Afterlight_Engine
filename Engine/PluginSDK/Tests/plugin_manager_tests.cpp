@@ -59,6 +59,29 @@ TEST_F(PluginManagerTest, ALibraryWithItsManifestIsFoundLoadedAndRemembered) {
     EXPECT_FALSE(manager.RestartNeeded());
 }
 
+TEST_F(PluginManagerTest, EditorOnlyPluginNeverLoadsInTheGameHostEvenWhenEnabled) {
+    std::string manifest = Manifest("ae.test-plugin");
+    manifest.insert(1, R"("editorOnly":true,"enabledByDefault":false,)");
+    MakePlugin("test", manifest, kValidPlugin);
+
+    PluginManager game;
+    game.SetEnabledIds({"ae.test-plugin"});
+    game.Discover(root / "engine", "engine", PluginManager::CurrentPlatform());
+    game.LoadAll();
+    ASSERT_NE(game.Find("ae.test-plugin"), nullptr);
+    EXPECT_TRUE(game.Find("ae.test-plugin")->enabled);
+    EXPECT_EQ(game.Find("ae.test-plugin")->state, PluginState::Unsupported);
+    EXPECT_EQ(game.LoadedCount(), 0U);
+
+    PluginManager editor;
+    editor.SetEnabledIds({"ae.test-plugin"});
+    editor.Discover(root / "engine", "engine", PluginManager::CurrentPlatform());
+    editor.LoadAll({}, /*editorHost=*/true);
+    ASSERT_NE(editor.Find("ae.test-plugin"), nullptr);
+    EXPECT_EQ(editor.Find("ae.test-plugin")->state, PluginState::Loaded);
+    EXPECT_EQ(editor.LoadedCount(), 1U);
+}
+
 TEST_F(PluginManagerTest, APluginSwitchedOffIsListedButNotLoaded) {
     MakePlugin("test", Manifest("ae.test-plugin"), kValidPlugin);
     PluginManager manager;
@@ -328,13 +351,13 @@ TEST_F(PluginManagerTest, APluginThatNeedsAnotherSaysWhyItCannotLoad) {
     EXPECT_NE(manager.Find("ae.d")->reason.find("ae.e, which is switched off"), std::string::npos);
 }
 
-TEST_F(PluginManagerTest, InvalidManifestCannotReserveAnIdAndShadowAValidDependency) {
+TEST_F(PluginManagerTest, InvalidManifestPreventsDuplicateFromSatisfyingDependency) {
     const std::string library = R"(,"libraries":{")" + std::string(PluginManager::CurrentPlatform()) + R"(":"plugin.bin"}})";
     // The first folder declares the ID but fails later manifest validation. A later valid
     // provider must not be accepted under the same ID, because dependency lookup is ID-based.
     MakePlugin("aaa-invalid", R"({"id":"ae.shared-provider","version":"1.0.0","dependencies":[42]})");
     MakePlugin("base-valid", Manifest("ae.shared-provider"), kValidPlugin);
-    MakePlugin("dependent", R"({"id":"ae.dependent","version":"1.0.0","dependencies":["ae.shared-provider"]})" + library,
+    MakePlugin("dependent", R"({"id":"ae.dependent","version":"1.0.0","dependencies":["ae.shared-provider"])" + library,
                kValidPlugin);
 
     PluginManager manager;

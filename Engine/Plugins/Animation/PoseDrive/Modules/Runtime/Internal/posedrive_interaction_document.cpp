@@ -66,7 +66,7 @@ DocumentResult ExportLegacyInteractionCopy(const DocumentIo& io, const std::file
     if (!source.is_absolute() || source.extension() != ".asset" || !io.read) {
         return Fail(DocumentCode::CannotRead, "Choose a saved legacy .asset to export.");
     }
-    if (!interactionIdInUse || !io.write) {
+    if (!interactionIdInUse || !io.createExclusive) {
         return Fail(DocumentCode::CannotWrite, "Interaction asset services are unavailable.");
     }
     const auto legacy = io.read(PathToUtf8(source), kPoseTakedownKind);
@@ -88,44 +88,18 @@ DocumentResult ExportLegacyInteractionCopy(const DocumentIo& io, const std::file
 
     const fs::path parent = source.parent_path();
     const fs::path destination = parent / PathFromUtf8(PathToUtf8(source.stem()) + ".interaction.asset");
-    std::error_code ec;
-    fs::path staging;
-    for (int i = 0; i < 32; ++i) {
-        const fs::path candidate = parent / (".posedrive-export-" + std::to_string(i));
-        if (fs::create_directory(candidate, ec)) {
-            staging = candidate;
-            break;
-        }
-        if (ec && ec != std::errc::file_exists) {
-            break;
-        }
-    }
-    if (staging.empty()) {
-        return Fail(DocumentCode::CannotWrite, "Could not stage the Interaction beside the original.");
-    }
-    const fs::path staged = staging / "staged.asset";
-    struct Cleanup final {
-        const fs::path& path;
-        const fs::path& folder;
-        ~Cleanup() {
-            std::error_code ignored;
-            fs::remove(path, ignored);
-            fs::remove(folder, ignored);
-        }
-    } cleanup{staged, staging};
-
-    if (!io.write(PathToUtf8(staged), kPoseInteractionKind, payload) ||
-        io.read(PathToUtf8(staged), kPoseInteractionKind) != std::optional<std::string>{payload}) {
-        return Fail(DocumentCode::CannotWrite, "Could not write and verify the typed Interaction copy.");
-    }
-    // WriteAssetFile replaces files. Publish only the completed file, using a filesystem operation that never replaces
-    // the destination (including a link or a file created after validation).
-    fs::create_hard_link(staged, destination, ec);
-    if (ec == std::errc::file_exists) {
+    switch (io.createExclusive(PathToUtf8(destination), kPoseInteractionKind, payload)) {
+    case ExclusiveAssetCreateResult::Created:
+        break;
+    case ExclusiveAssetCreateResult::AlreadyExists:
         return Fail(DocumentCode::CannotWrite, "The Interaction copy already exists; it was not replaced.");
-    }
-    if (ec) {
-        return Fail(DocumentCode::CannotWrite, "This folder could not publish the Interaction without replacing files.");
+    case ExclusiveAssetCreateResult::Unavailable:
+        return Fail(DocumentCode::CannotWrite, "This editor host does not support safe Interaction export.");
+    case ExclusiveAssetCreateResult::Failed:
+        return Fail(DocumentCode::CannotWrite, "Could not publish the Interaction copy.");
+    case ExclusiveAssetCreateResult::PublishedIndexFailed:
+        return Fail(DocumentCode::CannotWrite, "Created " + PathToUtf8(destination.filename()) +
+                    ", but the editor could not index it. The original was kept.");
     }
     if (createdPath != nullptr) {
         *createdPath = destination;

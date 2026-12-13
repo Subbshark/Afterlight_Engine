@@ -362,15 +362,10 @@ std::vector<ae::MenuItem> LegacyInteractionEditor::Menus() {
                          return;
                      }
                      static_cast<void>(LoadProjectDatabases());
-                     std::filesystem::path createdPath;
                      const auto result = ExportLegacyInteractionCopy(MakeEditorIo(), PathFromUtf8(self.m_path),
                          [](const std::string& id) {
                              return FindProjectInteractionVariants(id) != nullptr || LoadedInteractions()->Find(id) != nullptr;
-                         }, &createdPath);
-                     if (result.IsOk() && !ae::RegisterWrittenProjectAsset(PathToUtf8(createdPath), kPoseInteractionKind)) {
-                         self.SetStatus(result.message + " Could not register the copy in the project.", true);
-                         return;
-                     }
+                         });
                      self.SetStatus(result.message, !result.IsOk());
                  }), "", "plus")}));
     menus.push_back(ae::MenuItem::Submenu(

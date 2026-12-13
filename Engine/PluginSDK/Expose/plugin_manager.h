@@ -24,7 +24,7 @@ enum class PluginState : std::uint8_t {
     Failed,
     /// Its manifest names no library for this platform.
     NoLibrary,
-    /// Its manifest lists the platforms it is for, and this one is not among them.
+    /// Its manifest does not support this platform or host role.
     Unsupported,
 };
 
@@ -69,6 +69,8 @@ struct PluginInfo {
     PluginState state = PluginState::Found;
     /// Why it is Failed (the exact message), or what a Disabled / NoLibrary state means.
     std::string reason;
+    /// Editor tooling never loads into a shipped game, even if enabled in the same project.
+    bool editorOnly = false;
 };
 
 /// Finds the plugins in the engine's and the project's `Plugins` folders, loads the ones that are
@@ -109,6 +111,7 @@ public:
     /// Loads every plugin that is found, enabled and has a library for this platform. A failure is
     /// recorded on that plugin and does not stop the others.
     void LoadAll(const NativePluginCapabilityPolicy& policy = {});
+    void LoadAll(const NativePluginCapabilityPolicy& policy, bool editorHost);
 
     /// Where what plugins log goes. Set it before LoadAll.
     void SetLogSink(PluginLogSink sink);

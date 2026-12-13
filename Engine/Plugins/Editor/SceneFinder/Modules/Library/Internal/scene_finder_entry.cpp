@@ -2,6 +2,7 @@
 #include "ae_outliner_search.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <string_view>
 
 namespace {
@@ -55,6 +56,11 @@ int32_t Matches(const char* query, const char* label, const char* objectType, co
 }
 
 int32_t Initialize(const AeHost* host) {
+    constexpr auto serviceEnd = offsetof(AeHost, getService) + sizeof(AeHost::getService);
+    if (host == nullptr || host->structSize < serviceEnd || host->abiVersion != AE_PLUGIN_ABI_VERSION ||
+        host->getService == nullptr) {
+        return AE_ERR_UNSUPPORTED;
+    }
     const auto* service = static_cast<const AeOutlinerSearchService*>(host->getService(host, AE_SERVICE_OUTLINER_SEARCH));
     if (!service) {
         return AE_OK; // No Level Outliner in non-editor hosts.

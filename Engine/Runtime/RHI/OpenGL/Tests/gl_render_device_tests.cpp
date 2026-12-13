@@ -678,6 +678,43 @@ TEST_F(GlRenderDeviceTest, CreateTexture_DimensionExceedsGlsizei_ReturnsInvalidB
     EXPECT_EQ(valid.value, 1U);
 }
 
+TEST_F(GlRenderDeviceTest, CreateTexture_DriverRejectionPreservesStateAndDoesNotIssueHandle) {
+    GLint maxTextureSize = 0;
+    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTextureSize);
+    ASSERT_GT(maxTextureSize, 0);
+
+    GLuint previousTexture = 0;
+    glActiveTexture(GL_TEXTURE1);
+    glGenTextures(1, &previousTexture);
+    glBindTexture(GL_TEXTURE_2D, previousTexture);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 8);
+
+    const TextureDesc invalid{static_cast<std::uint32_t>(maxTextureSize) + 1U, 1U};
+    EXPECT_EQ(renderDevice->CreateTexture(invalid), kInvalidTextureHandle);
+    EXPECT_EQ(renderDevice->GetLiveResourceCount(), 0U);
+
+    GLint activeUnit = 0, binding = 0, unpackAlignment = 0;
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &activeUnit);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &binding);
+    glGetIntegerv(GL_UNPACK_ALIGNMENT, &unpackAlignment);
+    EXPECT_EQ(activeUnit, static_cast<GLint>(GL_TEXTURE1));
+    EXPECT_EQ(binding, static_cast<GLint>(previousTexture));
+    EXPECT_EQ(unpackAlignment, 8);
+    EXPECT_EQ(glGetError(), static_cast<GLenum>(GL_NO_ERROR));
+
+    // A stale error from another caller must not reject a valid new texture.
+    glEnable(0U);
+    const TextureHandle valid = renderDevice->CreateTexture(TextureDesc{1U, 1U});
+    EXPECT_EQ(valid.value, 1U);
+    EXPECT_EQ(glGetError(), static_cast<GLenum>(GL_NO_ERROR));
+    if (valid != kInvalidTextureHandle) {
+        renderDevice->DestroyTexture(valid);
+    }
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    glDeleteTextures(1, &previousTexture);
+    glActiveTexture(GL_TEXTURE0);
+}
+
 TEST_F(GlRenderDeviceTest, CreatePipeline_VertexLayoutExceedsGlLimit_ReturnsInvalidBeforeAllocation) {
     GLint maxVertexAttribs = 0;
     glGetIntegerv(GL_MAX_VERTEX_ATTRIBS, &maxVertexAttribs);

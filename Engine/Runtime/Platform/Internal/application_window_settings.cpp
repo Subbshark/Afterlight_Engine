@@ -117,9 +117,9 @@ std::string_view GetRendererProfileDisplayName(const RendererProfile profile) no
 std::string_view GetRendererProfileDescription(const RendererProfile profile) noexcept {
     switch (profile) {
         case RendererProfile::Compatibility:
-            return "Fastest RGBA8 renderer for low-end mobile GPUs (e.g. Snapdragon 665) and older desktops. Low RAM, 1 shadow, up to 4 lights.";
+            return "Fastest RGBA8 renderer for low-end mobile GPUs (e.g. Snapdragon 665) and older desktops. Low RAM, no shadows, up to 4 lights.";
         case RendererProfile::Mobile:
-            return "Balanced mobile PBR renderer with HDR lighting, 2 shadow cascades, FXAA, and up to 8 lights.";
+            return "Balanced mobile PBR renderer with HDR lighting, 2 hard-edged shadow cascades, FXAA, and up to 8 lights.";
         case RendererProfile::ForwardPlus:
             return "Full desktop PBR with clustered SSBO lighting, 3 shadow cascades, SSAO, Bloom, and MSAA. Auto-falls back to Mobile if GPU lacks support.";
     }
