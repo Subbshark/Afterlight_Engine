@@ -21,10 +21,20 @@ if(MOTIONRIG_SANITIZERS)
     add_link_options(-fsanitize=address,undefined)
 endif()
 set(MOTIONRIG_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/..")
-add_library(MotionRigLibrary SHARED
+set(MOTIONRIG_SOLVERS
     "${MOTIONRIG_ROOT}/Runtime/Internal/motionrig.cpp"
+    "${MOTIONRIG_ROOT}/Runtime/Internal/motionrig_arm_solver.cpp"
+    "${MOTIONRIG_ROOT}/Runtime/Internal/motionrig_planted_turn_solver.cpp"
+    "${MOTIONRIG_ROOT}/Runtime/Internal/motionrig_eye_focus_solver.cpp"
+    "${MOTIONRIG_ROOT}/Runtime/Internal/motionrig_grip_solver.cpp")
+add_library(MotionRigLibrary SHARED
+    ${MOTIONRIG_SOLVERS}
     "${MOTIONRIG_ROOT}/Runtime/Internal/quick_setup_solver.cpp"
-    "${MOTIONRIG_ROOT}/Library/Internal/motionrig_plugin.cpp")
+    "${MOTIONRIG_ROOT}/Library/Internal/motionrig_plugin.cpp"
+    "${MOTIONRIG_ROOT}/Library/Internal/motionrig_arm_node.cpp"
+    "${MOTIONRIG_ROOT}/Library/Internal/motionrig_planted_turn_node.cpp"
+    "${MOTIONRIG_ROOT}/Library/Internal/motionrig_eye_focus_node.cpp"
+    "${MOTIONRIG_ROOT}/Library/Internal/motionrig_grip_node.cpp")
 target_include_directories(MotionRigLibrary PRIVATE
     "${AE_ROOT}/Engine/PluginSDK/Expose" "${MOTIONRIG_ROOT}/Runtime/Expose")
 
@@ -34,7 +44,9 @@ add_library(MotionWarpingLibrary SHARED
     "${MOTIONWARPING_ROOT}/Runtime/Internal/motion_warp_solver.cpp"
     "${MOTIONWARPING_ROOT}/Runtime/Internal/character_route_solver.cpp"
     "${MOTIONWARPING_ROOT}/Runtime/Internal/root_route_solver.cpp"
-    "${MOTIONWARPING_ROOT}/Library/Internal/motion_warp_plugin.cpp")
+    "${MOTIONWARPING_ROOT}/Library/Internal/motion_warp_plugin.cpp"
+    "${MOTIONWARPING_ROOT}/Library/Internal/motion_warp_node.cpp"
+    "${MOTIONWARPING_ROOT}/Library/Internal/adaptive_traversal_node.cpp")
 target_include_directories(MotionWarpingLibrary PRIVATE
     "${AE_ROOT}/Engine/PluginSDK/Expose" "${MOTIONWARPING_ROOT}/Runtime/Expose")
 
@@ -74,7 +86,7 @@ set(AE_SOURCES
     Engine/Runtime/PluginRuntime/Tests/motion_warping_plugin_tests.cpp
     Engine/Runtime/Retarget/Runtime/Internal/retarget_pose.cpp)
 list(TRANSFORM AE_SOURCES PREPEND "${AE_ROOT}/")
-add_executable(MotionRigTests ${AE_SOURCES} motionrig_tests.cpp "${MOTIONRIG_ROOT}/Runtime/Internal/motionrig.cpp")
+add_executable(MotionRigTests ${AE_SOURCES} motionrig_tests.cpp ${MOTIONRIG_SOLVERS})
 # Engine modules expose headers from named Expose/Internal directories; no editor sources are linked.
 file(GLOB_RECURSE AE_DIRECTORIES LIST_DIRECTORIES true "${AE_ROOT}/Engine/*")
 foreach(DIRECTORY IN LISTS AE_DIRECTORIES)
@@ -99,6 +111,5 @@ add_dependencies(MotionRigTests MotionRigLibrary MotionWarpingLibrary)
 enable_testing()
 add_test(NAME MotionRigHeadless COMMAND MotionRigTests)
 
-add_executable(MotionRigBenchmark "${MOTIONRIG_ROOT}/Benchmarks/motionrig_benchmark.cpp"
-    "${MOTIONRIG_ROOT}/Runtime/Internal/motionrig.cpp")
+add_executable(MotionRigBenchmark "${MOTIONRIG_ROOT}/Benchmarks/motionrig_benchmark.cpp" ${MOTIONRIG_SOLVERS})
 target_include_directories(MotionRigBenchmark PRIVATE "${AE_ROOT}/Engine/PluginSDK/Expose" "${MOTIONRIG_ROOT}/Runtime/Expose")

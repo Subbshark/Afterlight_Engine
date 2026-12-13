@@ -6,6 +6,14 @@ forward direction at the authored time. It does not pose fingers or choose clips
 Add MotionRig Prop Grip downstream to fit a hand to a separate scene prop once
 alignment has been confirmed.
 
+## Source layout
+
+The ground alignment node lives in `Library/Internal/motion_warp_node.cpp`.
+Adaptive Traversal's route, contact, and overlay callbacks live in
+`Library/Internal/adaptive_traversal_node.cpp`. `motion_warp_plugin.cpp`
+registers both with the host. They share one plugin library; the existing
+node names in saved graphs are unchanged.
+
 ## First setup: one door
 
 1. Enable **Motion Warping** in the project. Place a fixed **Marker3D** where the
