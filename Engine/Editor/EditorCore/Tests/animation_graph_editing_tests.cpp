@@ -8,6 +8,9 @@
 #include "animation_clip_asset.h"
 #include "animation_graph.h"
 #include "animation_graph_editing.h"
+#include "../Internal/shell/anim_graph/editor_animation_target_rotation.h"
+
+#include <limits>
 #include "skeleton_3d.h"
 
 namespace AE::Editor {
@@ -24,6 +27,37 @@ using Kind = Scene::AnimationGraphNodeKind;
 [[nodiscard]] const Scene::AnimationGraphNode& Object(const std::vector<Scene::AnimationGraphNode>& objects,
                                                           const std::uint32_t id) {
     return *std::ranges::find(objects, id, &Scene::AnimationGraphNode::id);
+}
+
+TEST(AnimationGraphEditingTest, RigRotationUsesWorldAxesAndOnlyWritesQuaternionSettings) {
+    Math::Quaternion frame, base, worldDelta;
+    ASSERT_TRUE(Math::TryMakeAxisAngle({0, 0, 1}, 1.2F, frame));
+    ASSERT_TRUE(Math::TryMakeAxisAngle({0, 1, 0}, -0.6F, base));
+    ASSERT_TRUE(Math::TryMakeAxisAngle({1, 0, 0}, 0.75F, worldDelta));
+    const auto value = ApplyWorldRotationToRigTarget(frame, base, 0, 0.75F);
+    ASSERT_TRUE(value);
+    const Math::Vector3 direction{0, 1, 0};
+    const auto expected = Math::RotateVector(Math::Multiply(worldDelta, Math::Multiply(frame, base)), direction);
+    EXPECT_LT(Math::Length(Math::RotateVector(Math::Multiply(frame, *value), direction) - expected), 1.e-5F);
+    EXPECT_EQ(ApplyWorldRotationToRigTarget(frame, base, 0, 0.F), base);
+    EXPECT_FALSE(ApplyWorldRotationToRigTarget(frame, base, 3, 1.F));
+    EXPECT_FALSE(ApplyWorldRotationToRigTarget(frame, base, 1, std::numeric_limits<float>::quiet_NaN()));
+
+    Scene::AnimationGraphNode node;
+    node.externalParameters = {{"target_x", Scene::AnimationExternalValueKind::Float, 0.2F, {}},
+                               {"aim_distance", Scene::AnimationExternalValueKind::Float, 0.4F, {}},
+                               {"rotation_x", Scene::AnimationExternalValueKind::Float, 0.F, {}}};
+    const auto original = node.externalParameters;
+    const std::array<std::string, 4> keys{"rotation_x", "rotation_y", "rotation_z", "rotation_w"};
+    WriteRigRotationSettings(node, keys, *value);
+    ASSERT_EQ(node.externalParameters.size(), 6U);
+    EXPECT_EQ(node.externalParameters[0].value, original[0].value);
+    EXPECT_EQ(node.externalParameters[1].value, original[1].value);
+    EXPECT_EQ(node.externalParameters[2].value, value->x);
+    EXPECT_EQ(node.externalParameters.back().value, value->w);
+    WriteRigRotationSettings(node, keys, base);
+    EXPECT_EQ(node.externalParameters.size(), 6U);
+    EXPECT_EQ(node.externalParameters.back().value, base.w);
 }
 
 TEST(AnimationGraphEditingTest, ExternalSettingsPreservePlaybackButClipAndWireEditsResetIt) {

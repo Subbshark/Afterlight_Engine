@@ -70,8 +70,15 @@ MotionRig **Hand Anchor** or **Two Bone Arm IK** node. The viewport draws a labe
 translation gizmo at its fixed hand target. Drag a colored axis or plane to change the
 target; the whole gesture is a single graph undo step. Press **Esc** while dragging to
 cancel. The target is stored in anchor space for Hand Anchor, and in skeleton space
-for Two Bone Arm IK. A target driven by a graph parameter has no editable handle.
-The handle marks the requested target, which can be beyond the solved hand's reach.
+for Two Bone Arm IK. The position handle marks the requested target, which can be
+beyond the solved hand's reach.
+
+With **Orient hand** on, select **Rotate** in the viewport toolbar to rotate a
+**Hand Anchor** at the posed wrist. The rings turn on world axes but store the
+rotation relative to the anchor; they do not change the target offset or Head Aim
+distance. **Universal** offers both controls at the requested target. A graph
+parameter that drives the target position leaves only the wrist rotation editable.
+The rotation drag uses the same live preview, undo and Esc cancellation as moving.
 
 ## Validation and remaining work
 

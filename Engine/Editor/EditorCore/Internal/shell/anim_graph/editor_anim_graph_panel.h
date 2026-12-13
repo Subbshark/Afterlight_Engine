@@ -80,8 +80,9 @@ public:
     [[nodiscard]] std::vector<EditorLookAtMarker> LookAtMarkers() const;
     bool SelectLookAtMarker(std::uint32_t node);
     [[nodiscard]] std::optional<Math::Vector3> RigTargetWorld(std::optional<EditorAnimationTargetGuide>& guide) const;
-    bool BeginRigTargetDrag();
+    bool BeginRigTargetDrag(bool rotate);
     bool MoveRigTarget(const Math::Vector3& worldDelta);
+    bool RotateRigTarget(int worldAxis, float radians);
     void EndRigTargetDrag(bool commit);
 
 private:
@@ -127,6 +128,12 @@ private:
     void LiveParameter(std::size_t index, float value, int axis = -1);
     void CommitLive();
 
+    struct RigRotation final {
+        std::array<std::string, 4> keys;
+        Math::Quaternion rotation, frame;
+        Math::Vector3 pivot;
+        std::string frameBone, pivotBone;
+    };
     struct RigTarget final {
         std::uint32_t node = 0;
         Math::Trs frame;
@@ -136,6 +143,8 @@ private:
         bool lookAt = false;
         std::array<std::string,3> offsetKeys;
         std::string distanceKey;
+        std::optional<RigRotation> rotation;
+        bool canTranslate = true;
     };
     [[nodiscard]] std::optional<RigTarget> SelectedRigTarget(std::optional<EditorAnimationTargetGuide>* guide = nullptr) const;
     std::optional<RigTarget> m_rigDrag;

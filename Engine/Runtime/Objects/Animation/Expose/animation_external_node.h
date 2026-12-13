@@ -205,12 +205,19 @@ struct AnimationGuideLine final {
     float minimumLength{};
     std::string label;
 };
+struct AnimationTargetRotation final {
+    std::string frameBone, pivotBone;
+    std::array<std::string, 4> keys;
+    Math::Quaternion rotation;
+};
 struct AnimationTargetGuide final {
     std::string label, frameBone, distanceKey;
     std::array<std::string,3> measureBones, offsetKeys;
     Math::Vector3 offset{}, aimAxis{};
     float aimDistance{}, sphereRadius{};
     std::vector<AnimationGuideLine> lines;
+    std::optional<AnimationTargetRotation> rotation;
+    bool canTranslate = true;
 };
 
 struct AnimationOverlayCommand final {

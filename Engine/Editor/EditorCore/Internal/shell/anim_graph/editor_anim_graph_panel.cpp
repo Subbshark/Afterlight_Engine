@@ -2,6 +2,7 @@
 #include "editor_anim_graph_panel.h"
 #include "editor_fit_width.h"
 #include "editor_external_quick_setup.h"
+#include "editor_animation_target_rotation.h"
 
 #include "editor_blend_space_view.h"
 #include "editor_chrome.h"
@@ -889,7 +890,7 @@ std::optional<EditorAnimGraphPanel::RigTarget> EditorAnimGraphPanel::SelectedRig
             !Math::TryInverseTransformDirection(trs, Math::Vector3{1, 0, 0}, inverseCheck)) {
             return std::nullopt;
         }
-        return RigTarget{node->id, trs, node->target, std::nullopt, 0.0F, true, {}, {}};
+        return RigTarget{node->id, trs, node->target, std::nullopt, 0.0F, true, {}, {}, std::nullopt, true};
     }
     const auto posed = [&](std::string_view name) -> std::optional<Scene::ObjectWorldFrame> {
         std::uint32_t index=0;
@@ -911,13 +912,34 @@ std::optional<EditorAnimGraphPanel::RigTarget> EditorAnimGraphPanel::SelectedRig
         for (std::size_t i=0;i<visual.points.size();++i)
             if (const auto bone=posed(spec->measureBones[i])) visual.points[i]=bone->position;
     }
+    std::optional<RigRotation> rotation;
+    if (spec->rotation) {
+        const auto& authored = *spec->rotation;
+        const auto rotationFrame = authored.frameBone.empty()
+            ? std::optional<Scene::ObjectWorldFrame>{frame} : posed(authored.frameBone);
+        const auto pivot = posed(authored.pivotBone);
+        Math::Quaternion unitFrame;
+        if (rotationFrame && pivot && Math::TryNormalize(rotationFrame->rotation, unitFrame)) {
+            rotation = RigRotation{authored.keys, authored.rotation, unitFrame, pivot->position,
+                                   authored.frameBone, authored.pivotBone};
+            if (guide) {
+                (**guide).rotationPivot = rotation->pivot;
+                (**guide).rotationOnly = !spec->canTranslate;
+                if ((**guide).label.empty()) (**guide).label = "Animation Target Rotation";
+            }
+        }
+    }
+    if (!spec->canTranslate) {
+        if (!rotation) return std::nullopt;
+        return RigTarget{node->id, {}, {}, std::nullopt, 0.0F, false, {}, {}, std::move(rotation), false};
+    }
     if (!spec->frameBone.empty()) {
         const auto anchor=posed(spec->frameBone);
         if (!anchor) return std::nullopt;
         frame=*anchor;
     }
     RigTarget target{node->id,{frame.position,frame.rotation,frame.scale},
-        spec->offset,std::nullopt,spec->aimDistance,false,spec->offsetKeys,spec->distanceKey};
+        spec->offset, std::nullopt, spec->aimDistance, false, spec->offsetKeys, spec->distanceKey, std::move(rotation), true};
     if (aiming) {
         const float length=Math::Length(spec->aimAxis);
         if (!std::isfinite(length) || length<=1.e-6F) return std::nullopt;
@@ -936,18 +958,19 @@ std::optional<Math::Vector3> EditorAnimGraphPanel::RigTargetWorld(
         std::optional<EditorAnimationTargetGuide>& guide) const {
     guide.reset();
     if (const auto target = SelectedRigTarget(&guide)) {
-        return Math::TransformPoint(target->frame, target->offset);
+        if (target->canTranslate) return Math::TransformPoint(target->frame, target->offset);
+        if (target->rotation) return target->rotation->pivot;
     }
     return std::nullopt;
 }
 
-bool EditorAnimGraphPanel::BeginRigTargetDrag() {
+bool EditorAnimGraphPanel::BeginRigTargetDrag(const bool rotate) {
     if (m_liveBefore || m_rigDrag) {
         return false;
     }
     const Graph* graph = GraphPtr();
     const auto target = SelectedRigTarget();
-    if (!graph || !target) {
+    if (!graph || !target || (rotate ? !target->rotation : !target->canTranslate)) {
         return false;
     }
     m_rigDrag = target;
@@ -957,7 +980,8 @@ bool EditorAnimGraphPanel::BeginRigTargetDrag() {
 
 bool EditorAnimGraphPanel::MoveRigTarget(const Math::Vector3& worldDelta) {
     const auto current = SelectedRigTarget();
-    if (!m_rigDrag || !current || current->node != m_rigDrag->node || m_view.tree != m_liveTree) {
+    if (!m_rigDrag || !current || !current->canTranslate || !m_rigDrag->canTranslate ||
+        current->node != m_rigDrag->node || m_view.tree != m_liveTree) {
         EndRigTargetDrag(false);
         return false;
     }
@@ -1003,6 +1027,24 @@ bool EditorAnimGraphPanel::MoveRigTarget(const Math::Vector3& worldDelta) {
             set(current->offsetKeys[1], value.y);
             set(current->offsetKeys[2], value.z);
         }
+    });
+    return true;
+}
+
+bool EditorAnimGraphPanel::RotateRigTarget(const int worldAxis, const float radians) {
+    const auto current = SelectedRigTarget();
+    if (!m_rigDrag || !current || m_view.tree != m_liveTree || current->node != m_rigDrag->node ||
+        !m_rigDrag->rotation || !current->rotation) {
+        return false;
+    }
+    const auto& before = *m_rigDrag->rotation;
+    const auto& now = *current->rotation;
+    if (before.keys != now.keys || before.frameBone != now.frameBone || before.pivotBone != now.pivotBone) return false;
+    const auto rotation = ApplyWorldRotationToRigTarget(before.frame, before.rotation, worldAxis, radians);
+    if (!rotation) return false;
+    if (*rotation == now.rotation) return true;
+    LiveNode(current->node, [&](Node& node) {
+        WriteRigRotationSettings(node, before.keys, *rotation);
     });
     return true;
 }
