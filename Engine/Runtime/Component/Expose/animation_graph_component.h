@@ -477,11 +477,13 @@ struct AnimationGraphNodeState final {
     std::uint32_t previousState = kAnyAnimationState;
     /// For a planted External fade, the sample interval captured at handoff.
     float fadeElapsedSeconds = 0.0F;
+    /// External while releasing stop facing: most recent unwrapped yaw correction.
     float fadeSeconds = 0.0F;
     /// StateMachine: the curve of the crossfade under way, whether it may be interrupted, the last
     /// transition taken (an index into `transitions`, kAnyAnimationState for none) and how long
     /// the active state has been active.
     AnimationTransitionCurve fadeCurve = AnimationTransitionCurve::Linear;
+    /// External while releasing stop facing: whether the yaw still needs its first unwrapped sample.
     bool fadeInterruptible = true;
     std::uint32_t lastTransition = kAnyAnimationState;
     float stateSeconds = 0.0F;
@@ -495,12 +497,14 @@ struct AnimationGraphNodeState final {
     std::vector<double> pointTimes;
     std::vector<bool> pointStarted;
     /// Blend Space: the smoothed position and how fast it is moving; `blendAtSet` once it has one.
+    /// External nodes use these channels for stop facing (world XZ, release elapsed/duration, and active).
     Math::Vector2 blendAt{};
     Math::Vector2 blendVelocity{};
     bool blendAtSet = false;
     /// Blend Space: how much each point counted in the last step (what the editor shows).
     std::vector<float> pointWeights;
     /// Blend Space, Nearest: the point playing; kAnyAnimationState before the first step.
+    /// External: the calibrated facing bone while holding a stop heading.
     std::uint32_t nearestPoint = kAnyAnimationState;
     /// Blend Space 2D: its triangles (point indices), and the points they were made from.
     std::vector<std::array<std::uint32_t, 3>> triangles;

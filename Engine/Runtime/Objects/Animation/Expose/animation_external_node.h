@@ -108,6 +108,7 @@ struct AnimationExternalPlayback final {
     bool rateOnly = false;
     bool poseSettle = false;
     bool plantedSettle = false;
+    bool keepSettleFacing = false;
 };
 
 /// One setting a type offers an author, so the editor can show a control for it instead of a bare name. A type that

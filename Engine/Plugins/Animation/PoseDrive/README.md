@@ -234,8 +234,13 @@ amount of the just-sampled rotation and fades only the authored contact
 that was active at release. The outgoing clip cannot fire push-off events
 after this switch. Physical foot locking still needs a terminal **Foot Plant**
 node with matching `FootPlant_L/R` and `FootRelease_L/R` markers and a
-reachable floor contact. The pose settle uses Graph v10; a Graph v9 host
-keeps the original turn/stop blend.
+reachable floor contact. With Graph v11, the displayed heading stays where
+the turn was interrupted through both Stop and Idle. New movement eases
+back to the locomotion graph's facing. This is a visual yaw adjustment for
+the live grounded stock controller with root motion off; no collider, camera
+or root displacement changes. The host prefers a recognized hips bone,
+then a configured root-motion bone, then a unique rig root. Older hosts
+retain their original playback (v10 pose settle or v9 blend).
 
 ### Movement Pivot (opt-in)
 

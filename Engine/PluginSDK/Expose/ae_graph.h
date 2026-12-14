@@ -35,6 +35,7 @@ extern "C" {
 #define AE_GRAPH_LOOK_TARGET_VERSION 8u
 #define AE_GRAPH_CONTROLLER_MOTION_VERSION 9u
 #define AE_GRAPH_POSE_SETTLE_VERSION 10u
+#define AE_GRAPH_SETTLE_FACING_VERSION 11u
 
 /* What a node holds: its settings. Valid for the call it is passed to. */
 typedef struct AeGraphNodeView AeGraphNodeView;
@@ -83,6 +84,12 @@ typedef struct AeGraphStep {
  * combined with RATE_ONLY; fadeSeconds controls the settle, with zero a cut. */
 #define AE_GRAPH_PLAYBACK_POSE_SETTLE 2u
 #define AE_GRAPH_PLAYBACK_PLANTED_SETTLE 4u
+
+/* Version 11: with POSE_SETTLE, hold the evaluated skeletal heading through
+ * braking and idle for the live stock controller. Presentation only: do not
+ * rotate the controller, collider, or root displacement. New input releases
+ * the hold over fadeSeconds. Unsupported bindings fall back to pose settle. */
+#define AE_GRAPH_PLAYBACK_KEEP_SETTLE_FACING 8u
 
 /* What a type asks the node to play. */
 typedef struct AeGraphPlayback {

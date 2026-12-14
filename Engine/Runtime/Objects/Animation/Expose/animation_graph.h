@@ -92,6 +92,10 @@ using AnimationSceneGripTargetResolver = std::function<std::optional<AnimationSc
     float deltaSeconds, Skeleton3DComponent& skeleton, const AnimationDriverComponent& mixer, Entity liveOwner,
     const AnimationSceneGripTargetResolver& resolvePrimitive, const AnimationGroundFrame* ground,
     const CharacterAnimationMotion* motion);
+[[nodiscard]] bool StepControllerAnimationGraph(AnimationGraphComponent& tree, const AnimationClipResolver& clips,
+    float deltaSeconds, Skeleton3DComponent& skeleton, const AnimationDriverComponent& mixer, Entity liveOwner,
+    const AnimationSceneGripTargetResolver& resolvePrimitive, const AnimationGroundFrame* ground,
+    const CharacterAnimationMotion* motion, const Math::Quaternion* rigWorldRotation);
 
 [[nodiscard]] bool StepGroundedAnimationGraph(AnimationGraphComponent& tree, const AnimationClipResolver& clips,
     float deltaSeconds, Skeleton3DComponent& skeleton, const AnimationDriverComponent& mixer, Entity liveOwner,

@@ -178,12 +178,14 @@ public:
         playback.fadeSeconds = out.fadeSeconds;
         if (out.structSize >= offsetof(AeGraphPlayback, flags) + sizeof(out.flags)) {
             constexpr auto known = AE_GRAPH_PLAYBACK_RATE_ONLY | AE_GRAPH_PLAYBACK_POSE_SETTLE |
-                AE_GRAPH_PLAYBACK_PLANTED_SETTLE;
+                AE_GRAPH_PLAYBACK_PLANTED_SETTLE | AE_GRAPH_PLAYBACK_KEEP_SETTLE_FACING;
             if ((out.flags & ~known) != 0U) return std::nullopt;
             playback.rateOnly = (out.flags & AE_GRAPH_PLAYBACK_RATE_ONLY) != 0U;
             playback.poseSettle = (out.flags & AE_GRAPH_PLAYBACK_POSE_SETTLE) != 0U;
             playback.plantedSettle = (out.flags & AE_GRAPH_PLAYBACK_PLANTED_SETTLE) != 0U;
-            if ((playback.rateOnly && playback.poseSettle) || (playback.plantedSettle && !playback.poseSettle))
+            playback.keepSettleFacing = (out.flags & AE_GRAPH_PLAYBACK_KEEP_SETTLE_FACING) != 0U;
+            if ((playback.rateOnly && playback.poseSettle) ||
+                ((playback.plantedSettle || playback.keepSettleFacing) && !playback.poseSettle))
                 return std::nullopt;
         }
         return playback;
@@ -997,7 +999,7 @@ AeResult ParameterVector(const AeGraphStepContext* context, const char* name, fl
 }
 
 const AeGraphService kTable{
-    {static_cast<std::uint32_t>(sizeof(AeGraphService)), AE_GRAPH_POSE_SETTLE_VERSION},
+    {static_cast<std::uint32_t>(sizeof(AeGraphService)), AE_GRAPH_SETTLE_FACING_VERSION},
     &RegisterNodeType,
     &SettingCount,
     &SettingName,

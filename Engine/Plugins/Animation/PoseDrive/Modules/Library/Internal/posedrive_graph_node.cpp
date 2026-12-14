@@ -139,6 +139,8 @@ public:
         if (input.supportsPoseSettle && change->poseSettle) {
             out.flags |= AE_GRAPH_PLAYBACK_POSE_SETTLE;
             if (change->plantedSettle) out.flags |= AE_GRAPH_PLAYBACK_PLANTED_SETTLE;
+            if (ae::Plugin::Graph()->header.version >= AE_GRAPH_SETTLE_FACING_VERSION)
+                out.flags |= AE_GRAPH_PLAYBACK_KEEP_SETTLE_FACING;
         }
         out.clip = change->clip;
         out.timeSeconds = change->timeSeconds;

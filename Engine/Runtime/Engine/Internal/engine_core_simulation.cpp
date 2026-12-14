@@ -1670,8 +1670,12 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep,
                 if (!frame.levelBox && !frame.terrainDown) return std::nullopt;
                 return frame;
             }();
+            // Stop-facing needs the rig orientation, not floor probes. Supply it
+            // even when the graph has no Foot Plant modifier.
+            const auto rigFrame = controllerMotion && !groundFrame ? currentWorld(skeletonEntity) : std::nullopt;
+            const auto* rigRotation = groundFrame ? &groundFrame->rotation : rigFrame ? &rigFrame->worldRotation : nullptr;
             const bool posed = Scene::StepControllerAnimationGraph(tree, clipFor, animDeltaSeconds * mixer.speedScale,
-                skeleton, mixer, liveOwner, resolvePrimitive, groundFrame ? &*groundFrame : nullptr, controllerMotion);
+                skeleton, mixer, liveOwner, resolvePrimitive, groundFrame ? &*groundFrame : nullptr, controllerMotion, rigRotation);
             if (posed && posedSkeletonSet.insert(skeletonEntity).second) {
                 posedSkeletons.push_back(skeletonEntity);
             }

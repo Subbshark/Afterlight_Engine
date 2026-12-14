@@ -13,6 +13,8 @@
 #include "animation_graph.h"
 #include "animation_graph_component.h"
 #include "skeleton_3d.h"
+#include "character_animation_motion.h"
+#include "quaternion.h"
 
 namespace AE::Scene {
 namespace {
@@ -322,6 +324,56 @@ TEST_F(AnimationExternalNodeTest, PlantedSettleCarriesOnlyTheOutgoingSupportUnti
     ASSERT_TRUE(step(.16F));
     EXPECT_EQ(weights.left,-1.F);
     EXPECT_EQ(weights.right,-1.F);
+}
+
+TEST_F(AnimationExternalNodeTest, StopKeepsTheDisplayedHeadingThroughIdleWithoutGroundProbes) {
+    skeleton.bones[1].name = "Hips";
+    for (auto* clip : {&low,&high}) clip->bones[1].bone = "Hips";
+    Math::Quaternion rigBasis, yawed;
+    ASSERT_TRUE(Math::TryMakeAxisAngle({1,0,0},-1.5707963F,rigBasis)); // Z-up import
+    ASSERT_TRUE(Math::TryMakeAxisAngle({0,0,1},2.23F,yawed));
+    for (auto& key : low.bones[1].samples) key.pose.rotation = yawed;
+    Register([](int step, const AnimationExternalContext&) -> std::optional<AnimationExternalPlayback> {
+        if (step == 0) return AnimationExternalPlayback{Asset::AssetGuid{7U}};
+        if (step == 1) {
+            AnimationExternalPlayback stop{Asset::AssetGuid{8U},0,1.F,false,.25F};
+            stop.poseSettle = stop.keepSettleFacing = true;
+            return stop;
+        }
+        // Seek into the same rest-facing asset, as an idle search may do.
+        if (step == 4) return AnimationExternalPlayback{Asset::AssetGuid{8U},.3,1.F,false,.1F};
+        return std::nullopt;
+    });
+    CharacterAnimationMotion motion;
+    motion.grounded = true;
+    motion.forward = {0,0,-1};
+    motion.right = {1,0,0};
+    motion.source = Entity{7,1};
+    AnimationDriverComponent mixer;
+    mixer.processCallback = AnimationProcessCallback::Physics;
+    const auto step = [&](float dt) {
+        motion.seconds = dt;
+        ++motion.sequence;
+        EXPECT_TRUE(StepControllerAnimationGraph(graph,clipFor,dt,skeleton,mixer,motion.source,{},nullptr,&motion,&rigBasis));
+        const auto model = Math::Multiply(skeleton.pose[0].rotation,skeleton.pose[1].rotation);
+        return Math::RotateVector(Math::Multiply(rigBasis,model),{0,1,0});
+    };
+    const auto target = step(.05F);
+    motion.braking = true;
+    for (int i = 0; i < 12; ++i) {
+        const auto actual = step(.05F);
+        EXPECT_NEAR(actual.x,target.x,1e-4F);
+        EXPECT_NEAR(actual.z,target.z,1e-4F);
+        EXPECT_EQ(graph.rootMotionDelta,Math::Vector3{});
+    }
+    EXPECT_NEAR(HandHeight(),3.F,1e-5F); // the stop pose did blend in
+    motion.braking = false;
+    const auto firstMove = step(.025F);
+    EXPECT_GT(Math::Dot(firstMove,target),.99F);
+    for (int i = 0; i < 5; ++i) step(.05F);
+    const auto locomotion = step(.05F);
+    EXPECT_NEAR(locomotion.x,0.F,1e-4F);
+    EXPECT_NEAR(locomotion.z,-1.F,1e-4F);
 }
 
 TEST_F(AnimationExternalNodeTest, RateOnlyHoldsThenAdvancesWithoutSeekingOrRestartingFadeAndEvents) {

@@ -81,9 +81,10 @@ TEST(PluginGraphPoseService, PlaybackRateFlagUsesSizeGateAndRejectsUnknownFlags)
         out->clip = 8;
         out->speed = 0.5F;
         if (mode == 0) out->structSize = offsetof(AeGraphPlayback, flags);
-        const std::uint32_t flags[] = {AE_GRAPH_PLAYBACK_RATE_ONLY, AE_GRAPH_PLAYBACK_RATE_ONLY, 8U,
-            AE_GRAPH_PLAYBACK_POSE_SETTLE | AE_GRAPH_PLAYBACK_PLANTED_SETTLE,
-            AE_GRAPH_PLAYBACK_PLANTED_SETTLE, AE_GRAPH_PLAYBACK_RATE_ONLY | AE_GRAPH_PLAYBACK_POSE_SETTLE};
+        const std::uint32_t flags[] = {AE_GRAPH_PLAYBACK_RATE_ONLY, AE_GRAPH_PLAYBACK_RATE_ONLY, 16U,
+            AE_GRAPH_PLAYBACK_POSE_SETTLE | AE_GRAPH_PLAYBACK_PLANTED_SETTLE | AE_GRAPH_PLAYBACK_KEEP_SETTLE_FACING,
+            AE_GRAPH_PLAYBACK_PLANTED_SETTLE, AE_GRAPH_PLAYBACK_RATE_ONLY | AE_GRAPH_PLAYBACK_POSE_SETTLE,
+            AE_GRAPH_PLAYBACK_KEEP_SETTLE_FACING};
         out->flags = flags[mode];
         return 1;
     };
@@ -105,16 +106,19 @@ TEST(PluginGraphPoseService, PlaybackRateFlagUsesSizeGateAndRejectsUnknownFlags)
     EXPECT_FLOAT_EQ(now->speed, 0.5F);
     mode = 2;
     EXPECT_FALSE(instance->Step(context));
-    ASSERT_GE(service->header.version, AE_GRAPH_POSE_SETTLE_VERSION);
+    ASSERT_GE(service->header.version, AE_GRAPH_SETTLE_FACING_VERSION);
     mode = 3;
     const auto settle = instance->Step(context);
     ASSERT_TRUE(settle);
     EXPECT_TRUE(settle->poseSettle);
     EXPECT_TRUE(settle->plantedSettle);
+    EXPECT_TRUE(settle->keepSettleFacing);
     EXPECT_FALSE(settle->rateOnly);
     mode = 4;
     EXPECT_FALSE(instance->Step(context));
     mode = 5;
+    EXPECT_FALSE(instance->Step(context));
+    mode = 6;
     EXPECT_FALSE(instance->Step(context));
     host.RunUnload();
 }

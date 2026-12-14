@@ -16,6 +16,7 @@
 #include <string_view>
 #include <cmath>
 #include <optional>
+#include <numbers>
 #include <unordered_map>
 
 #include "time_pose_contract.h"
@@ -24,6 +25,7 @@
 #include "i_entity_manager.h"
 #include "abstract_animation_objects_3d.h"
 #include "quaternion.h"
+#include "retarget_names.h"
 #include "animation_sequencer.h"
 #include "object_3d.h"
 #include "skeleton_3d.h"
@@ -181,10 +183,10 @@ public:
     Evaluator(AnimationGraphComponent& tree, const AnimationClipResolver& clips,
                  const Skeleton3DComponent* const skeleton, const AnimationDriverComponent& mixer, const Entity liveOwner,
                  const AnimationSceneGripTargetResolver* resolvePrimitive, const AnimationGroundFrame* ground,
-                 const bool previewRestPose, const CharacterAnimationMotion* motion)
+                 const bool previewRestPose, const CharacterAnimationMotion* motion, const Math::Quaternion* rigRotation)
         : m_tree(tree), m_clips(clips), m_skeleton(skeleton), m_mixer(mixer), m_liveOwner(liveOwner),
           m_resolvePrimitive(resolvePrimitive), m_ground(ground), m_previewRestPose(previewRestPose), m_controllerMotion(motion),
-          m_visiting(tree.nodes.size(), 0U), m_resetVisited(tree.nodes.size(), 0U), m_poseCache(tree.nodes.size()) {
+          m_rigWorldRotation(rigRotation), m_visiting(tree.nodes.size(), 0U), m_resetVisited(tree.nodes.size(), 0U), m_poseCache(tree.nodes.size()) {
         for (std::size_t index = 0U; index < tree.nodes.size(); ++index) {
             m_indexById.emplace(tree.nodes[index].id, index);
         }
@@ -281,6 +283,7 @@ public:
                 state.externalStarted = false;
                 state.externalFromClip = {};
                 state.externalPlantedSettle = false;
+                state.blendAtSet = false;
                 state.externalFadeSeconds = 0.0F;
                 state.externalFadeElapsedSeconds = 0.0F;
                 ClearInertial(state);
@@ -426,6 +429,7 @@ public:
                                       state.externalFadeElapsedSeconds / state.externalFadeSeconds);
                     }
                 }
+                if (next->keepSettleFacing && showing.pose) CaptureSettleFacing(state, *showing.pose, next->fadeSeconds);
                 ClearInertial(state);
                 state.externalPlantedSettle = false;
                 if (showing.pose && next->clip.value != 0U) {
@@ -483,10 +487,119 @@ public:
                 state.externalFromClip = {};
                 state.externalPlantedSettle = false;
             }
+            ApplySettleFacing(state, mixed, deltaSeconds);
             return mixed;
         }
         ApplyInertial(state, current, deltaSeconds);
+        ApplySettleFacing(state, current, deltaSeconds);
         return current;
+    }
+
+    [[nodiscard]] bool HasSettleFrame() const noexcept {
+        return m_skeleton && m_rigWorldRotation && m_controllerMotion && m_controllerMotion->grounded &&
+            !m_controllerMotion->blocked && m_mixer.rootMotion == AnimationRootMotionMode::Off &&
+            !m_skeleton->ragdollWeight;
+    }
+
+    [[nodiscard]] std::optional<std::size_t> FindSettleBone() const {
+        std::optional<std::size_t> hips, root, configured;
+        std::size_t roots = 0;
+        for (std::size_t i = 0; i < m_skeleton->bones.size(); ++i) {
+            const auto& bone = m_skeleton->bones[i];
+            if (bone.parentIndex == -1) {
+                ++roots;
+                root = i;
+            }
+            if (Retarget::MakeBoneKey(bone.name) == "C|hips") {
+                if (hips) return std::nullopt; // don't guess between two hip tracks
+                hips = i;
+            }
+            if (!m_mixer.rootMotionBone.empty() && bone.name == m_mixer.rootMotionBone) configured = i;
+        }
+        if (hips) return hips;
+        if (configured) return configured;
+        return roots == 1U ? root : std::nullopt;
+    }
+
+    // Measure how the authored pose turns the rig's rest forward/right axes,
+    // not a hard-coded axis of the imported pelvis. A rotated or Z-up import
+    // still uses the controller's world-up plane.
+    [[nodiscard]] std::optional<Math::Vector3> SettledHeading(const Channels& channels, std::size_t bone,
+                                                               std::size_t& top) const noexcept {
+        const auto& rig = m_skeleton->bones;
+        if (bone >= rig.size() || channels.size() != rig.size()) return std::nullopt;
+        Math::Quaternion rigRotation;
+        if (!Math::TryNormalize(*m_rigWorldRotation, rigRotation)) return std::nullopt;
+        Math::Quaternion poseRotation = channels[bone].rotation;
+        Math::Quaternion restRotation = rig[bone].localRotation;
+        for (;;) {
+            const auto parent = rig[bone].parentIndex;
+            if (parent == -1) break;
+            if (parent < 0 || static_cast<std::size_t>(parent) >= bone) return std::nullopt;
+            bone = static_cast<std::size_t>(parent);
+            poseRotation = Math::Multiply(channels[bone].rotation, poseRotation);
+            restRotation = Math::Multiply(rig[bone].localRotation, restRotation);
+        }
+        top = bone;
+        Math::Quaternion localDelta;
+        if (!Math::TryNormalize(Math::Multiply(poseRotation, InverseOrIdentity(restRotation)), localDelta))
+            return std::nullopt;
+        const auto worldDelta = Math::Multiply(Math::Multiply(rigRotation,localDelta),InverseOrIdentity(rigRotation));
+        constexpr Math::Vector3 up{0.F,1.F,0.F};
+        const auto forward = m_controllerMotion->forward;
+        auto direction = Math::RotateVector(worldDelta, forward) +
+            Math::Cross(up,Math::RotateVector(worldDelta,Math::Cross(forward,up)));
+        direction.y = 0.F;
+        const auto norm = Math::LengthSquared(direction);
+        if (!std::isfinite(norm) || norm <= 1.e-6F) return std::nullopt;
+        return Math::Normalize(direction);
+    }
+
+    void CaptureSettleFacing(AnimationGraphNodeState& state, const Channels& shown, float duration) const {
+        if (!HasSettleFrame() || !m_controllerMotion->braking || !(duration > 0.F && std::isfinite(duration))) return;
+        const auto bone = FindSettleBone();
+        std::size_t top = 0U;
+        if (const auto direction = bone ? SettledHeading(shown,*bone,top) : std::nullopt) {
+            state.nearestPoint = static_cast<std::uint32_t>(*bone);
+            state.blendAt = {direction->x,direction->z};
+            state.blendVelocity = {0.F,duration};
+            state.blendAtSet = true;
+            state.fadeInterruptible = true;  // External: first release sample has not yet been unwrapped
+        }
+    }
+
+    void ApplySettleFacing(AnimationGraphNodeState& state, Result& result, const float deltaSeconds) const {
+        if (!state.blendAtSet) return;
+        if (!HasSettleFrame() || !result.pose) {
+            state.blendAtSet = false;
+            return;
+        }
+        const float elapsed = state.blendVelocity.x;
+        if (!m_controllerMotion->braking || elapsed > 0.F) state.blendVelocity.x += deltaSeconds;
+        const float weight = AnimationInertialDecay(state.blendVelocity.x / state.blendVelocity.y);
+        if (weight <= 0.F) {
+            state.blendAtSet = false;
+            return;
+        }
+        std::size_t top = 0U;
+        const auto from = SettledHeading(*result.pose,state.nearestPoint,top);
+        if (!from) return;
+        const Math::Vector3 to{state.blendAt.x,0.F,state.blendAt.y};
+        constexpr Math::Vector3 up{0.F,1.F,0.F};
+        float angle = std::atan2(Math::Dot(up,Math::Cross(*from,to)),Math::Dot(*from,to));
+        if (state.blendVelocity.x > 0.F) {
+            // Once releasing, unwrap relative to the previous correction so the
+            // shortest arc doesn't flip direction at the 180 degree seam.
+            if (!state.fadeInterruptible) {
+                angle = state.fadeSeconds + std::remainder(angle - state.fadeSeconds, 2.F * std::numbers::pi_v<float>);
+            }
+            state.fadeSeconds = angle;
+            state.fadeInterruptible = false;
+        }
+        const auto localUp = Math::RotateVector(InverseOrIdentity(*m_rigWorldRotation),up);
+        Math::Quaternion twist;
+        if (Math::TryMakeAxisAngle(localUp,angle * weight,twist))
+            (*result.pose)[top].rotation = Math::Multiply(twist,(*result.pose)[top].rotation);
     }
 
     // For an already planted turn, carry no more than one fixed step of
@@ -1916,6 +2029,7 @@ private:
     const AnimationGroundFrame* const m_ground;
     const bool m_previewRestPose;
     const CharacterAnimationMotion* m_controllerMotion;
+    const Math::Quaternion* m_rigWorldRotation;
     std::unordered_map<std::uint32_t, std::size_t> m_indexById;
     std::unordered_map<const Asset::AnimationClipAsset*,
                        std::unordered_map<std::string_view, const Asset::AnimationAssetBoneTrack*>>
@@ -1954,7 +2068,8 @@ private:
                                                     const AnimationSceneGripTargetResolver* resolvePrimitive = nullptr,
                                                     const AnimationGroundFrame* ground = nullptr,
                                                     const bool previewRestPose = false,
-                                                    const CharacterAnimationMotion* motion = nullptr) {
+                                                    const CharacterAnimationMotion* motion = nullptr,
+                                                    const Math::Quaternion* rigRotation = nullptr) {
     tree.rootMotionDelta = Math::Vector3{};
     tree.rootWarp = {};
     tree.firedEvents.clear();
@@ -1974,7 +2089,7 @@ private:
     for (AnimationGraphNodeState& state : tree.nodeStates) {
         state.weight = 0.0F;
     }
-    Evaluator evaluator(tree, clips, skeleton, mixer, liveOwner, resolvePrimitive, ground, previewRestPose, motion);
+    Evaluator evaluator(tree, clips, skeleton, mixer, liveOwner, resolvePrimitive, ground, previewRestPose, motion, rigRotation);
     const std::optional<std::size_t> output = evaluator.OutputIndex();
     if (!output.has_value()) {
         return std::nullopt;
@@ -2087,13 +2202,17 @@ bool StepSkeletalAnimationGraph(AnimationGraphComponent& tree, const AnimationCl
 static bool StepSkeletalGraph(AnimationGraphComponent& tree, const AnimationClipResolver& clips,
     float deltaSeconds, Skeleton3DComponent& skeleton, const AnimationDriverComponent& mixer, Entity liveOwner,
     const AnimationSceneGripTargetResolver& resolvePrimitive, const AnimationGroundFrame* ground,
-    bool previewRestPose, const CharacterAnimationMotion* motion = nullptr) {
+    bool previewRestPose, const CharacterAnimationMotion* motion = nullptr,
+    const Math::Quaternion* rigRotation = nullptr) {
     if (skeleton.bones.empty()) return false;
     if (liveOwner == kInvalidEntity || mixer.processCallback != AnimationProcessCallback::Physics ||
         !mixer.animateRotation || !mixer.animatePosition || !mixer.animateScale ||
-        tree.hostClip.active || tree.hostClip.playRequested || !tree.slotPoses.empty()) ground = nullptr;
+        tree.hostClip.active || tree.hostClip.playRequested || !tree.slotPoses.empty()) {
+        ground = nullptr;
+        rigRotation = nullptr;
+    }
     const std::optional<Channels> pose = RunTree(tree, clips, deltaSeconds, &skeleton, mixer, liveOwner,
-                                               &resolvePrimitive, ground, previewRestPose, motion);
+                                               &resolvePrimitive, ground, previewRestPose, motion, rigRotation);
     if (!pose.has_value() || pose->size() != skeleton.bones.size()) {
         return false;
     }
@@ -2127,7 +2246,16 @@ bool StepControllerAnimationGraph(AnimationGraphComponent& tree, const Animation
     float deltaSeconds, Skeleton3DComponent& skeleton, const AnimationDriverComponent& mixer, Entity liveOwner,
     const AnimationSceneGripTargetResolver& resolvePrimitive, const AnimationGroundFrame* ground,
     const CharacterAnimationMotion* motion) {
-    return StepSkeletalGraph(tree, clips, deltaSeconds, skeleton, mixer, liveOwner, resolvePrimitive, ground, false, motion);
+    return StepControllerAnimationGraph(tree, clips, deltaSeconds, skeleton, mixer, liveOwner, resolvePrimitive,
+                                        ground, motion, ground ? &ground->rotation : nullptr);
+}
+
+bool StepControllerAnimationGraph(AnimationGraphComponent& tree, const AnimationClipResolver& clips,
+    float deltaSeconds, Skeleton3DComponent& skeleton, const AnimationDriverComponent& mixer, Entity liveOwner,
+    const AnimationSceneGripTargetResolver& resolvePrimitive, const AnimationGroundFrame* ground,
+    const CharacterAnimationMotion* motion, const Math::Quaternion* rigWorldRotation) {
+    return StepSkeletalGraph(tree, clips, deltaSeconds, skeleton, mixer, liveOwner, resolvePrimitive, ground,
+                             false, motion, rigWorldRotation);
 }
 
 bool StepSkeletalAnimationGraphPreview(AnimationGraphComponent& tree, const AnimationClipResolver& clips,
