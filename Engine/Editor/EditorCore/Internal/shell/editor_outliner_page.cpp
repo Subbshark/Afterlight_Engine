@@ -4,6 +4,8 @@
 #include "prefab_instance_component.h"
 
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <string>
 #include <unordered_set>

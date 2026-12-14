@@ -16,7 +16,11 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
+#include <filesystem>
 #include <fstream>
+#include <optional>
+#include <string_view>
 #include <system_error>
 
 namespace AE::Editor {
