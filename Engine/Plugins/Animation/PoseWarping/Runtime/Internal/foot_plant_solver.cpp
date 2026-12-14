@@ -32,7 +32,7 @@ struct Reach final {
 // the last solved sole to the incoming step so a rapidly changing stop
 // clip cannot drag the toe away on the first release frame.
 Vector UpdateLock(FootLock& lock, const FootPlantSettings& s, const AeGraphFootContact& frame,
-                  Vector sole, Vector facing, float signal, float limit, const Reach& reach, bool& limited) noexcept {
+                  Vector sole, Vector facing, float signal, float limit, float weight, const Reach& reach, bool& limited) noexcept {
     const float dt = frame.stepSeconds;
     if (lock.phase == Phase::WaitForSwing && signal <= .35F) lock = {};
     if (lock.phase == Phase::Swing && signal >= .75F) {
@@ -69,7 +69,16 @@ Vector UpdateLock(FootLock& lock, const FootPlantSettings& s, const AeGraphFootC
     if (lock.phase == Phase::Releasing) {
         lock.elapsed += dt;
         if (lock.elapsed < s.release) {
-            const Vector from = s.pivotLock ? Read(lock.lastSolvedSole)-sole : Read(lock.correction);
+            const Vector accepted = Read(lock.correction);
+            Vector from = accepted;
+            if (s.pivotLock) {
+                from = (Read(lock.lastSolvedSole)-sole)*(1.F/weight);
+                // Do not grow a new pull toward the old anchor as the
+                // incoming swing moves away from it.
+                const float reach = Length(from);
+                const float previous = Length(accepted);
+                if (reach > previous && reach > kEpsilon) from = from*(previous/reach);
+            }
             return from * (1.F - Smooth(lock.elapsed / s.release));
         }
         lock = {};
@@ -314,11 +323,14 @@ FootPlantStatus ApplyFootPlant(AeGraphPose& pose, const FootPlantSettings& s,
             (std::abs(a-b)+inset)*frame.scale, (a+b-inset)*frame.scale};
         // Release from the last displayed result, not the previous unreachable request.
         const Vector delta = UpdateLock(lock, s, frame, sole, facing, signals[i],
-                                        (a+b) * s.maxCorrection * frame.scale, envelope, limited);
+                                        (a+b) * s.maxCorrection * frame.scale, weight, envelope, limited);
         applied |= lock.phase == Phase::Locked;
         releasing |= lock.phase == Phase::Releasing;
         if (Length(delta) < kEpsilon) {
-            if (s.pivotLock && lock.phase == Phase::Locked) lock.lastSolvedSole = Save(sole);
+            if (s.pivotLock && lock.phase == Phase::Locked) {
+                lock.lastSolvedSole = Save(sole);
+                lock.correction = {};
+            }
             continue;
         }
         const Vector desired = reach + Rotate(Conjugate(rotation), delta * (weight / frame.scale));
@@ -330,7 +342,9 @@ FootPlantStatus ApplyFootPlant(AeGraphPose& pose, const FootPlantSettings& s,
         if (!SolveReach(pose, leg, frames, solved, {0,0,1}, writes[i], limited))
             return clear(FootPlantStatus::InvalidRig);
         if (s.pivotLock && lock.phase == Phase::Locked) {
-            lock.lastSolvedSole = Save(writes[i].changed ? sole+Rotate(rotation,(solved-reach)*frame.scale) : sole);
+            const auto accepted = writes[i].changed ? Rotate(rotation,(solved-reach)*frame.scale) : Vector{};
+            lock.lastSolvedSole = Save(sole+accepted);
+            lock.correction = Save(accepted*(1.F/weight));
         }
     }
     Commit(pose, legs, writes);

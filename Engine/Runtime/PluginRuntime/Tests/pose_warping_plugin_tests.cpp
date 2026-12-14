@@ -1178,6 +1178,25 @@ TEST_F(FootPlantGraphTest, PivotKeepsReachableSupportAcrossLargeYawAndEasesThrou
     EXPECT_TRUE(SamePose());
 }
 
+TEST_F(FootPlantGraphTest, ReleasingPivotCannotIncreaseTheLastAcceptedFootCorrection) {
+    Set("pivot_lock",1.F);
+    Set("release",.14F);
+    for (int i=0;i<10;++i) {
+        ground.position.x+=.002F;
+        ASSERT_NO_FATAL_FAILURE(Advance());
+    }
+    const float accepted=Math::Length(World(skeleton,4)-World(unwarped,4));
+    ASSERT_GT(accepted,.008F);
+    clip.events.clear();
+    for (int i=0;i<5;++i) {
+        ground.position.x+=.04F; // the incoming pose moves away from the old support
+        ASSERT_NO_FATAL_FAILURE(Advance());
+        EXPECT_LE(Math::Length(World(skeleton,4)-World(unwarped,4)),accepted+.002F);
+    }
+    for (int i=0;i<12;++i) ASSERT_NO_FATAL_FAILURE(Advance());
+    EXPECT_TRUE(SamePose());
+}
+
 TEST_F(FootPlantGraphTest, PivotDoesNotStretchAnUnreachableLegOrReplantMidStance) {
     Set("pivot_lock",1.F);
     ground.position.z += .002F;
