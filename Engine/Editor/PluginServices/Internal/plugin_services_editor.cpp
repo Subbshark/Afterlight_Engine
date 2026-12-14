@@ -5,6 +5,8 @@
 #include "ae_asset_doctor.h"
 #include "ae_level_diff.h"
 #include "ae_outliner_search.h"
+#include "ae_prefab_overrides.h"
+#include "editor_prefab_overrides.h"
 #include "editor_outliner_search.h"
 
 #include <cstddef>
@@ -60,6 +62,36 @@ AeResult RegisterMatcher(const AeHost* host, const char* title, const char* plac
 }
 
 const AeOutlinerSearchService kOutlinerSearch{{sizeof(AeOutlinerSearchService), 1U}, RegisterMatcher};
+
+AeResult RegisterPrefabInspector(const AeHost* host, const uint32_t fields) {
+    auto* context = Plugins::PluginHostContext::From(host);
+    if (!context || !context->HasCapability(AE_CAPABILITY_EDITOR_PREFAB_OVERRIDES)) {
+        return AE_ERR_DENIED;
+    }
+    if (std::this_thread::get_id() != g_registrationThread) {
+        return AE_ERR_WRONG_THREAD;
+    }
+    constexpr uint32_t supported = AE_PREFAB_OVERRIDE_LIGHT_INTENSITY | AE_PREFAB_OVERRIDE_LIGHT_COLOR;
+    if (fields == 0U || (fields & ~supported) != 0U) {
+        return AE_ERR_INVALID_ARGUMENT;
+    }
+    if (Editor::PrefabOverridesInspector().owner) {
+        return AE_ERR_BUSY;
+    }
+    if (!context->OnUnload([context] {
+            if (Editor::PrefabOverridesInspector().owner == context) {
+                Editor::PrefabOverridesInspector() = {};
+            }
+        })) {
+        return AE_ERR_SHUTTING_DOWN;
+    }
+    Editor::PrefabOverridesInspector() = {context, fields};
+    return AE_OK;
+}
+
+const AePrefabOverridesService kPrefabOverrides{
+    {sizeof(AePrefabOverridesService), AE_PREFAB_OVERRIDES_INTERFACE}, RegisterPrefabInspector,
+};
 
 AeResult ReadLevelViewport(const AeHost* host, AeLevelRenderSnapshot* out) {
     const auto* context = Plugins::PluginHostContext::From(host);
@@ -187,6 +219,19 @@ bool RegisterEditorPluginServices(Plugins::PluginServiceRegistry& registry) {
         registry.Unregister(AE_SERVICE_ASSETS);
         return false;
     }
+    if (!registry.Register(AE_SERVICE_PREFAB_OVERRIDES, &kPrefabOverrides,
+                           AE_CAPABILITY_EDITOR_PREFAB_OVERRIDES)) {
+        registry.Unregister(AE_SERVICE_OUTLINER_SEARCH);
+        registry.Unregister(AE_SERVICE_LEVEL_CAMERA);
+        registry.Unregister(AE_SERVICE_LEVEL_DIFF);
+        registry.Unregister(AE_SERVICE_ASSET_DOCTOR);
+        registry.Unregister(AE_SERVICE_RENDER_DIAGNOSTICS);
+        registry.Unregister(AE_SERVICE_VIEWPORT);
+        registry.Unregister(AE_SERVICE_WINDOWS);
+        registry.Unregister(AE_SERVICE_UI);
+        registry.Unregister(AE_SERVICE_ASSETS);
+        return false;
+    }
     g_registrationThread = std::this_thread::get_id();
     RegisterPluginWindowHost();
     return true;
@@ -195,6 +240,8 @@ bool RegisterEditorPluginServices(Plugins::PluginServiceRegistry& registry) {
 void UnregisterEditorPluginServices(Plugins::PluginServiceRegistry& registry) {
     UnregisterPluginWindowHost();
     g_registrationThread = {};
+    Editor::PrefabOverridesInspector() = {};
+    registry.Unregister(AE_SERVICE_PREFAB_OVERRIDES);
     Editor::OutlinerSearch() = {};
     registry.Unregister(AE_SERVICE_OUTLINER_SEARCH);
     BindLevelCamera(nullptr, nullptr);

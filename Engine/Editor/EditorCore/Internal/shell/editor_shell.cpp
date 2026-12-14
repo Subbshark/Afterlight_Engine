@@ -2,6 +2,7 @@
 #include "editor_shell.h"
 #include "editor_outliner_page.h"
 #include "editor_outliner_search.h"
+#include "editor_prefab_overrides.h"
 #include "scene_component_metadata.h"
 #include "editor_asset_type_extension.h"
 #include "prism/Frames.h"
@@ -929,7 +930,16 @@ prism::Ref<prism::Widget> EditorShell::BuildOutliner() {
     createRow->add(m_addButton, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Center});
     createRow->add(prism::make<prism::Spacer>(), prism::Slot{1.0F});
     page->add(createRow);
-    page->add(m_outlinerSearch);
+    auto searchRow = prism::hbox(4.0F);
+    auto prefabToggle = prism::make<prism::Button>("Overrides", prism::Icon::Filter, prism::ButtonStyle::Toolbar);
+    prefabToggle->setVisible(false);
+    prefabToggle->setCheckable(true);
+    prefabToggle->setAccessName("Has Prefab Overrides");
+    prefabToggle->setTooltip("Has Prefab Overrides · Root light intensity and color only. Combines with search.");
+    prefabToggle->onToggle = [this](bool) { RefreshOutliner(); };
+    searchRow->add(m_outlinerSearch, prism::Slot{1.0F});
+    searchRow->add(prefabToggle);
+    page->add(searchRow);
 
     m_outliner = prism::make<prism::TreeView>();
     m_outliner->setShowGuides(true);
@@ -1020,7 +1030,7 @@ prism::Ref<prism::Widget> EditorShell::BuildOutliner() {
     // Content dragged from the Asset Table lands here, under the row it is dropped on.
     auto drop = prism::make<OutlinerDrop>(*this);
     drop->setChild(m_outliner);
-    page->Attach(m_outlinerSearch, drop);
+    page->Attach(m_outlinerSearch, prefabToggle, drop);
     page->results->onActivate = [this](Scene::Entity entity) {
         // Revalidate the original generation, document and match even within the refresh interval.
         m_outlinerCheckedAt = {};
@@ -1511,23 +1521,38 @@ void EditorShell::RefreshSearchResults() {
     std::vector<OutlinerResults::Row> rows;
     std::vector<const char*> components;
     const auto sceneRoot = m_editor.GetDocumentSceneRoot();
+    const bool filtering = m_outlinerPage->FilteringPrefabs();
+    const auto& query = m_outlinerPage->query;
+    auto lower = [](std::string value) {
+        for (auto& ch : value) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        return value;
+    };
+    const auto plainQuery = provider.owner || query.empty() ? std::string{} : lower(query);
+    std::size_t pending = 0;
+    std::size_t unavailable = 0;
     std::unordered_map<std::string, std::size_t> occurrences;
     // Use exactly the same entities as the tree, including its sealed-instance boundary.
     for (const auto entity : m_treeEntities) {
-        components.clear();
-        for (const auto type : em.GetComponentTypes(entity)) {
-            if (const auto* entry = metadata.FindTypeByIndex(type)) {
-                components.push_back(entry->displayName.c_str());
-                components.push_back(entry->cppName.c_str());
-            }
-        }
+        const auto match = filtering ? m_outlinerPage->PrefabMatch(entity) : PrefabLightMatch::Changed;
+        if (match == PrefabLightMatch::Matches || match == PrefabLightMatch::OutOfScope) continue;
         const auto label = m_editor.GetEntityDisplayLabel(entity);
         const std::string type(m_editor.GetObjectTypeName(entity));
-        const auto tag = m_editor.GetOutlinerTypeTag(entity);
-        if (!provider.matches(m_outlinerPage->query.c_str(), label.c_str(), type.c_str(), tag.c_str(),
-                              components.data(), static_cast<std::uint32_t>(components.size()))) {
+        if (!query.empty() && provider.owner && provider.matches) {
+            components.clear();
+            for (const auto component : em.GetComponentTypes(entity)) {
+                if (const auto* entry = metadata.FindTypeByIndex(component)) {
+                    components.push_back(entry->displayName.c_str());
+                    components.push_back(entry->cppName.c_str());
+                }
+            }
+            const auto tag = m_editor.GetOutlinerTypeTag(entity);
+            if (!provider.matches(query.c_str(), label.c_str(), type.c_str(), tag.c_str(), components.data(),
+                                  static_cast<std::uint32_t>(components.size()))) continue;
+        } else if (!plainQuery.empty() && lower(label).find(plainQuery) == std::string::npos) {
             continue;
         }
+        if (match == PrefabLightMatch::Pending) { ++pending; continue; }
+        if (match == PrefabLightMatch::Unavailable) { ++unavailable; continue; }
         std::string path;
         for (const auto ancestor : m_editor.GetDocumentAncestry(entity)) {
             if (ancestor != entity && ancestor != sceneRoot) {
@@ -1553,7 +1578,7 @@ void EditorShell::RefreshSearchResults() {
         }
         row.tooltip += "\n" + row.type;
     }
-    m_outlinerPage->Show(std::move(rows));
+    m_outlinerPage->Show(std::move(rows), unavailable, pending);
 }
 
 void EditorShell::RefreshOutliner() {
@@ -1562,7 +1587,8 @@ void EditorShell::RefreshOutliner() {
     }
     const bool extended = m_outlinerPage->Sync(&m_editor.GetActiveServices(), m_editor.GetActiveScenePath(),
         m_editor.GetPlayModeState() == EditorPlayModeState::Edit && !m_editor.IsGameWorkspaceActive() &&
-        !m_editor.IsEntityDocumentActive() && m_editor.GetPreviewCamera() == Scene::kInvalidEntity);
+        !m_editor.IsEntityDocumentActive() && m_editor.GetPreviewCamera() == Scene::kInvalidEntity,
+        PrefabOverridesInspector().fields);
     if (m_outlinerPage->changed) {
         m_outliner->setFilter(extended ? "" : m_outlinerSearch->text());
     }
@@ -1581,11 +1607,26 @@ void EditorShell::RefreshOutliner() {
         m_outlinerSelection = selection;
         m_outlinerCheckedAt = now;
     }
+    const auto updatePrefabMatches = [this] {
+        if (!m_outlinerPage->FilteringPrefabs()) return false;
+        auto& services = m_editor.GetActiveServices();
+        const auto& em = services.GetEntityManager();
+        std::vector<OutlinerPage::PrefabCandidate> candidates;
+        for (const auto entity : m_treeEntities) {
+            if (m_editor.IsSealedHierarchyRow(entity) && em.HasComponent<Scene::LightComponent>(entity)) {
+                candidates.push_back({entity, &em.GetComponent<Scene::PrefabInstanceComponent>(entity),
+                                      &em.GetComponent<Scene::LightComponent>(entity)});
+            }
+        }
+        return m_outlinerPage->UpdatePrefabMatches(services, candidates);
+    };
     const auto previousTypes = m_outlinerPage->typeSignature;
     const std::uint64_t signature = OutlinerSignature();
     if (signature == m_outlinerSignature) {
+        // A value-only edit, Reset, Undo, Redo or source change does not change the tree signature.
+        const bool prefabMatchesChanged = updatePrefabMatches();
         if (m_outlinerPage->Searching() &&
-            (m_outlinerPage->changed || previousTypes != m_outlinerPage->typeSignature)) {
+            (m_outlinerPage->changed || prefabMatchesChanged || previousTypes != m_outlinerPage->typeSignature)) {
             RefreshSearchResults();
         }
         m_outlinerPage->changed = false;
@@ -1634,6 +1675,7 @@ void EditorShell::RefreshOutliner() {
     m_outliner->setSelection(selected);
     m_outliner->setFilter(extended ? "" : m_outlinerSearch->text());
     m_outliner->refresh();
+    static_cast<void>(updatePrefabMatches());
     if (m_outlinerPage->Searching()) {
         RefreshSearchResults();
     }
