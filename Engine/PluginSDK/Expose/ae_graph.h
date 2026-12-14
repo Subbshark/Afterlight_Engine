@@ -34,6 +34,7 @@ extern "C" {
 #define AE_GRAPH_PLAYBACK_RATE_VERSION 7u
 #define AE_GRAPH_LOOK_TARGET_VERSION 8u
 #define AE_GRAPH_CONTROLLER_MOTION_VERSION 9u
+#define AE_GRAPH_POSE_SETTLE_VERSION 10u
 
 /* What a node holds: its settings. Valid for the call it is passed to. */
 typedef struct AeGraphNodeView AeGraphNodeView;
@@ -75,6 +76,13 @@ typedef struct AeGraphStep {
  * its events, changing loop mode or interrupting its existing fade. A stale
  * clip id is ignored. A finite nonnegative speed is required; 0 holds. */
 #define AE_GRAPH_PLAYBACK_RATE_ONLY 1u
+
+/* Version 10: start a visual-only eased handoff from the currently sampled pose.
+ * PLANTED_SETTLE additionally carries bounded pose follow-through and fades the
+ * outgoing authored foot contacts. It requires POSE_SETTLE. Neither flag can be
+ * combined with RATE_ONLY; fadeSeconds controls the settle, with zero a cut. */
+#define AE_GRAPH_PLAYBACK_POSE_SETTLE 2u
+#define AE_GRAPH_PLAYBACK_PLANTED_SETTLE 4u
 
 /* What a type asks the node to play. */
 typedef struct AeGraphPlayback {

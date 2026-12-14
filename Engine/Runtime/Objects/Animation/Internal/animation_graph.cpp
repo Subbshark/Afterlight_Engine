@@ -280,6 +280,7 @@ public:
                 state.externalTimeSeconds = 0.0;
                 state.externalStarted = false;
                 state.externalFromClip = {};
+                state.externalPlantedSettle = false;
                 state.externalFadeSeconds = 0.0F;
                 state.externalFadeElapsedSeconds = 0.0F;
                 ClearInertial(state);
@@ -396,6 +397,10 @@ public:
             return input;
         }
         if (m_liveOwner != kInvalidEntity) context.controllerMotion = m_controllerMotion;
+        const auto sample = [&](Asset::AssetGuid clip, float speed, bool loop, double at) {
+            bool started = true;
+            return PlayClip(clip, speed, loop, at, started, 0.0F, 0.0F, std::nullopt);
+        };
         if (const std::optional<AnimationExternalPlayback> next = instance->Step(context)) {
             if (next->rateOnly) {
                 if (state.externalClip.value != 0U && next->clip == state.externalClip &&
@@ -406,17 +411,15 @@ public:
                 const bool hadAnimation = state.externalStarted || state.externalClip.value != 0U;
                 Result showing;
                 if (hadAnimation && next->fadeSeconds > 0.0F &&
-                    (state.externalFadeSeconds > 0.0F || state.inertialSeconds > 0.0F)) {
+                    (next->poseSettle || state.externalFadeSeconds > 0.0F || state.inertialSeconds > 0.0F)) {
                     // A second switch must start from the visible composite, not
                     // the raw destination of the interrupted blend. Sample at the
                     // previous clocks without advancing either clip or firing events.
-                    const auto sample = [&](Asset::AssetGuid clip, float speed, bool loop, double at) {
-                        bool started = true;
-                        return PlayClip(clip, speed, loop, at, started, 0.0F, 0.0F, std::nullopt);
-                    };
                     showing = sample(state.externalClip, state.externalSpeed, state.externalLoop, state.externalTimeSeconds);
                     if (state.inertialSeconds > 0.0F) {
                         ApplyInertial(state, showing, 0.0F);
+                        if (state.externalPlantedSettle)
+                            ApplyPlantedSettle(state, showing, state.externalFadeElapsedSeconds, state.fadeElapsedSeconds, sample);
                     } else if (state.externalFadeSeconds > 0.0F && state.externalFromClip.value != 0U) {
                         showing = Mix(sample(state.externalFromClip, state.externalFromSpeed, state.externalFromLoop,
                                              state.externalFromTimeSeconds), showing,
@@ -424,6 +427,7 @@ public:
                     }
                 }
                 ClearInertial(state);
+                state.externalPlantedSettle = false;
                 if (showing.pose && next->clip.value != 0U) {
                     double at = std::max(0.0, next->timeSeconds);
                     bool started = true;
@@ -433,6 +437,9 @@ public:
                 if (hadAnimation && next->fadeSeconds > 0.0F && state.externalClip.value != 0U) {
                     state.externalFromClip = state.externalClip;
                     state.externalFromTimeSeconds = state.externalTimeSeconds;
+                    state.timeSeconds = state.externalTimeSeconds;
+                    state.fadeElapsedSeconds = deltaSeconds; // sample interval for this External handoff
+                    state.externalPlantedSettle = next->plantedSettle && state.inertialSeconds > 0.0F;
                     state.externalFromSpeed = state.externalSpeed;
                     state.externalFromLoop = state.externalLoop;
                     state.externalFromStarted = state.externalStarted;
@@ -460,21 +467,63 @@ public:
             const Result leaving = PlayClip(state.externalFromClip, state.externalFromSpeed, state.externalFromLoop,
                                             state.externalFromTimeSeconds, state.externalFromStarted, deltaSeconds, 0.0F,
                                             std::nullopt);
-            if (progress >= 1.0F) {
-                state.externalFadeSeconds = 0.0F;
-                state.externalFromClip = {};
-            }
             Result mixed = Mix(leaving, current, progress);
             if (state.inertialSeconds > 0.0F) {
                 // Only repair the visual pose. Preserve established root travel,
                 // contact weights and event ownership of the clip transition.
                 ApplyInertial(state, current, deltaSeconds);
+                if (state.externalPlantedSettle) {
+                    ApplyPlantedSettle(state, current, state.externalFadeElapsedSeconds, state.fadeElapsedSeconds, sample);
+                    mixed.contacts = current.contacts;
+                }
                 mixed.pose = std::move(current.pose);
+            }
+            if (progress >= 1.0F) {
+                state.externalFadeSeconds = 0.0F;
+                state.externalFromClip = {};
+                state.externalPlantedSettle = false;
             }
             return mixed;
         }
         ApplyInertial(state, current, deltaSeconds);
         return current;
+    }
+
+    // For an already planted turn, carry no more than one fixed step of
+    // measured angular motion. Extrapolate backwards from past samples, not
+    // forwards through the discarded take (which may contain a push-off).
+    // Hold only explicitly active authored contacts, so the terminal Foot
+    // Plant node can keep its own world-space lock and blend it out.
+    template<class Sample>
+    void ApplyPlantedSettle(const AnimationGraphNodeState& state, Result& pose, const float elapsed,
+                            const float step, const Sample& sample) const {
+        const float u = std::clamp(elapsed / state.externalFadeSeconds, 0.0F, 1.0F);
+        const float tail = 1.F - u;
+        const float travelInSteps = step > 0.F ? elapsed * tail * tail / step : 0.F;
+        const float carry = travelInSteps / (1.F + travelInSteps);
+        const double before = state.timeSeconds - static_cast<double>(state.externalFromSpeed) * step;
+        if (carry > 0.F && before >= 0.0 && pose.pose && state.externalFromSpeed > 0.F) {
+            const auto prior = sample(state.externalFromClip, state.externalFromSpeed, state.externalFromLoop, before);
+            const auto at = sample(state.externalFromClip, state.externalFromSpeed, state.externalFromLoop, state.timeSeconds);
+            if (prior.pose && at.pose && prior.pose->size() == pose.pose->size() && at.pose->size() == pose.pose->size()) {
+                for (std::size_t i = 0; i < pose.pose->size(); ++i) {
+                    const auto angularStep = Math::Multiply((*at.pose)[i].rotation, InverseOrIdentity((*prior.pose)[i].rotation));
+                    auto& rotation = (*pose.pose)[i].rotation;
+                    rotation = Math::Multiply(Slerp(Math::Quaternion{}, angularStep, carry), rotation);
+                }
+            }
+        }
+        if (m_ground && m_clips && u < 1.F) {
+            const auto* clip = m_clips(state.externalFromClip);
+            if (!clip || clip->events.size() > 128U) return;
+            const float support = AnimationInertialDecay(u);
+            const auto preserve = [&](float& weight, std::string_view plant, std::string_view release) {
+                const float outgoing = ContactAt(*clip, state.timeSeconds, state.externalFromLoop, plant, release);
+                if (outgoing >= 0.F) weight = std::max(weight, outgoing * support);
+            };
+            preserve(pose.contacts.left, "FootPlant_L", "FootRelease_L");
+            preserve(pose.contacts.right, "FootPlant_R", "FootRelease_R");
+        }
     }
 
     /// Save Pose: its input passes through, and the result is kept for the rest of the step so every

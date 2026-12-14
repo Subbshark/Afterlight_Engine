@@ -250,6 +250,7 @@ struct StepInput final {
     /// The graph's number parameter of that name (a switch is 0 or 1), or false when it has none.
     std::function<bool(const std::string& name, double& out)> numberParameter;
     bool supportsRateOnly = false;
+    bool supportsPoseSettle = false;
     std::optional<ControllerMotion> controllerMotion{};
 };
 
@@ -261,6 +262,8 @@ struct Playback final {
     bool loop = false;
     float fadeSeconds = 0.0F;
     bool rateOnly = false;
+    bool poseSettle = false;
+    bool plantedSettle = false;
 };
 
 /// One node of the type. It decides, the graph plays.

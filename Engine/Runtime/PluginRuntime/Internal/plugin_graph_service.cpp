@@ -177,8 +177,14 @@ public:
         playback.loop = out.loop != 0;
         playback.fadeSeconds = out.fadeSeconds;
         if (out.structSize >= offsetof(AeGraphPlayback, flags) + sizeof(out.flags)) {
-            if ((out.flags & ~AE_GRAPH_PLAYBACK_RATE_ONLY) != 0U) return std::nullopt;
+            constexpr auto known = AE_GRAPH_PLAYBACK_RATE_ONLY | AE_GRAPH_PLAYBACK_POSE_SETTLE |
+                AE_GRAPH_PLAYBACK_PLANTED_SETTLE;
+            if ((out.flags & ~known) != 0U) return std::nullopt;
             playback.rateOnly = (out.flags & AE_GRAPH_PLAYBACK_RATE_ONLY) != 0U;
+            playback.poseSettle = (out.flags & AE_GRAPH_PLAYBACK_POSE_SETTLE) != 0U;
+            playback.plantedSettle = (out.flags & AE_GRAPH_PLAYBACK_PLANTED_SETTLE) != 0U;
+            if ((playback.rateOnly && playback.poseSettle) || (playback.plantedSettle && !playback.poseSettle))
+                return std::nullopt;
         }
         return playback;
     }
@@ -991,7 +997,7 @@ AeResult ParameterVector(const AeGraphStepContext* context, const char* name, fl
 }
 
 const AeGraphService kTable{
-    {static_cast<std::uint32_t>(sizeof(AeGraphService)), AE_GRAPH_CONTROLLER_MOTION_VERSION},
+    {static_cast<std::uint32_t>(sizeof(AeGraphService)), AE_GRAPH_POSE_SETTLE_VERSION},
     &RegisterNodeType,
     &SettingCount,
     &SettingName,

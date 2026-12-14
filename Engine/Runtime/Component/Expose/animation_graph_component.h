@@ -470,11 +470,12 @@ struct AnimationLookAtSteeringState final {
 /// What a node remembers between steps. Kept beside the graph, index for index, and rebuilt
 /// whenever the graph's shape changes; never saved.
 struct AnimationGraphNodeState final {
-    /// Clip: seconds into the clip.
+    /// Clip: seconds into the clip. External planted settle: outgoing sample time at handoff.
     double timeSeconds = 0.0;
     /// StateMachine: the active state and the one fading out.
     std::uint32_t activeState = 0U;
     std::uint32_t previousState = kAnyAnimationState;
+    /// For a planted External fade, the sample interval captured at handoff.
     float fadeElapsedSeconds = 0.0F;
     float fadeSeconds = 0.0F;
     /// StateMachine: the curve of the crossfade under way, whether it may be interrupted, the last
@@ -506,7 +507,7 @@ struct AnimationGraphNodeState final {
     std::vector<Math::Vector2> triangulatedPoints;
     /// How much this node counted in the last step's output, 0..1: what the editor shows on wires.
     float weight = 0.0F;
-    /// StateMachine, inertialized transition: how far the pose that was showing is from the state
+    /// StateMachine or External inertialized transition: how far the pose that was showing is from the state
     /// just entered, per channel, fading out over `inertialSeconds`.
     std::vector<Math::Vector3> inertialPosition;
     std::vector<Math::Quaternion> inertialRotation;
@@ -535,6 +536,7 @@ struct AnimationGraphNodeState final {
     float externalFromSpeed = 1.0F;
     bool externalFromLoop = true;
     bool externalFromStarted = false;
+    bool externalPlantedSettle = false;
     float externalFadeElapsedSeconds = 0.0F;
     float externalFadeSeconds = 0.0F;
 

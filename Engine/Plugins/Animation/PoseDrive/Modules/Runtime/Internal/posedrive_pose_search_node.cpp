@@ -50,6 +50,7 @@ struct Settings final {
     bool automatic = false;
     std::vector<MovementTurnProfile> turnProfiles;
     double turnRearm = 25, turnSeam = 8, turnRate = 4;
+    float turnSettle = 0.F;  // inherit Blend unless authored
     bool rearRight = false;
     float autoMinSpeed = .8F, autoStopTolerance = .005F;
     std::string requireTags;
@@ -185,6 +186,9 @@ struct Settings final {
                 if (!isText || (parameter.text != "Left" && parameter.text != "Right" && !parameter.text.empty()))
                     return "Rear seam side must be Left or Right";
                 settings.rearRight = parameter.text == "Right";
+            } else if (name == "turn.settle") {
+                if (std::string bad = needFloat(0.F,1.F); !bad.empty()) return bad;
+                settings.turnSettle = parameter.value;
             } else if (name == "turn.rearm" || name == "turn.seam" || name == "turn.rate") {
                 const float lo = name == "turn.rate" ? .01F : 0.F;
                 const float hi = name == "turn.rearm" ? 90.F : name == "turn.seam" ? 30.F : 16.F;
@@ -850,7 +854,7 @@ private:
     enum class AutoAction { None, Start, Stop };
     struct AutoState final {
         ControllerMotion previous{};
-        Math::Vector3 approach{};
+        Math::Vector3 approach{}, brakeApproach{};
         bool turnContinuous = false;
         Math::Vector3 axis{};
         double startDistance = 0, elapsed = 0;
@@ -939,6 +943,18 @@ private:
         if (m_auto.pending == AutoAction::Start || m_auto.active == AutoAction::Start)
             m_auto.startDistance += std::max(0.0,DotXZ(m.travel,m_auto.axis));
         m_auto.approach = beforeSafe ? m_auto.previous.actual : Math::Vector3{};
+        // Keep the measured approach that initiated an uninterrupted brake.
+        // Releasing one key before pressing the opposite key can otherwise
+        // drop below the profile's gait band before the new intent arrives.
+        // Never reuse it after stopping, losing the floor, or starting again.
+        if (!beforeSafe || !safe || Speed(m_auto.approach) <= m_settings.autoMinSpeed) {
+            m_auto.brakeApproach = {};
+        } else if (enteringStop) {
+            m_auto.brakeApproach = m_auto.approach;
+        } else if (intent && !m_auto.hasIntent && DotXZ(m_auto.approach,m_auto.brakeApproach) > 0.0) {
+            m_auto.approach = m_auto.brakeApproach;
+        }
+        if (intent) m_auto.brakeApproach = {};
         m_auto.turnContinuous = beforeSafe && safe;
         m_auto.previous = m;
         m_auto.valid = true;
@@ -953,7 +969,16 @@ private:
             if (!safe || m_auto.elapsed > 4.0 * end || (!stopping && DotXZ(m.desired,m_auto.axis) <= 0.0) || !continuous || stopping == intent || !context.supportsRateOnly ||
                 context.playingClip != m_clock.clip || !std::isfinite(context.playingTimeSeconds) ||
                 context.playingTimeSeconds + 1e-6 < m_clock.lastTime) {
-                if (auto cmd = release()) return cmd;
+                if (auto cmd = release()) {
+                    // Opposite keys do not always switch on the same fixed tick.
+                    // A single neutral tick may have started Stop. Check the new
+                    // intent now while the approach speed still describes the turn.
+                    if (stopping && intent && safe && continuous && !m_settings.turnProfiles.empty()) {
+                        if (const auto replacement = Choose(context); replacement && !replacement->rateOnly)
+                            return replacement;
+                    }
+                    return cmd;
+                }
                 return Choose(context);
             }
             const auto& stop = m_settings.stopEntry;
@@ -1036,7 +1061,9 @@ private:
         const auto signedAngle = TurnSignedAngle(from.x,from.z,to.x,to.z);
         const auto angle = std::abs(signedAngle);
         if (angle <= m_settings.turnRearm) m_turn.armed = true;
-        if (!m_turn.armed || !context.playing) return false;
+        // The host may still be entering a zero-rate brake clip: its ID is
+        // valid even before the playing flag is raised. Do not eat the edge.
+        if (!m_turn.armed || context.playingClip == 0U) return false;
         const auto profile = std::ranges::find_if(m_settings.turnProfiles,[&](const auto& p) {
             return p.Covers(angle,approachSpeed);
         });
@@ -1295,6 +1322,18 @@ private:
             return std::nullopt;
         }
 
+        const bool interrupted = context.supportsPoseSettle && m_auto.turnContinuous && !m_auto.hasIntent &&
+            m_turn.clip != 0U && m_turn.clip == context.playingClip && std::isfinite(context.playingTimeSeconds) &&
+            context.playingTimeSeconds + 1e-6 >= m_turn.lastTime && context.playingTimeSeconds < m_turn.release;
+        const bool planted = interrupted && m_turn.plant > 0.0 && context.playingTimeSeconds + 1e-6 >= m_turn.plant;
+        const auto settle = [&](Playback command) {
+            if (interrupted && !command.rateOnly) {
+                command.fadeSeconds = m_settings.turnSettle > 0.F ? m_settings.turnSettle : m_settings.blend;
+                command.poseSettle = command.fadeSeconds > 0.F;
+                command.plantedSettle = command.poseSettle && planted;
+            }
+            return command;
+        };
         if (m_settings.automatic && !m_settings.turnProfiles.empty()) {
             std::optional<Playback> turning;
             if (ApplyProfiledTurn(context,*entry,turning)) {
@@ -1302,7 +1341,7 @@ private:
                 // Take an eligible brake clip now, rather than advancing the discarded
                 // turn one more step (and possibly crossing its push-off marker).
                 if (turning && turning->rateOnly && m_turn.clip == 0U && m_auto.pending == AutoAction::Stop) {
-                    if (const auto brake = BeginAutoDistance(context,*entry)) return brake;
+                    if (const auto brake = BeginAutoDistance(context,*entry)) return settle(*brake);
                 } else {
                     m_auto.pending = AutoAction::None;
                 }
@@ -1318,7 +1357,7 @@ private:
         }
 
         if (m_settings.automatic) {
-            if (const auto command = BeginAutoDistance(context,*entry)) return command;
+            if (const auto command = BeginAutoDistance(context,*entry)) return settle(*command);
         }
         const PoseDatabase& database = *entry->database;
         // What is playing, as a row of this database (if it is one of its clips).
@@ -1595,7 +1634,7 @@ private:
         m_sinceSwitch = 0.0F;
         m_routeChanged = false;
         m_chosenClip = static_cast<std::int32_t>(sample.clip);
-        return playback;
+        return settle(playback);
     }
 
 private:

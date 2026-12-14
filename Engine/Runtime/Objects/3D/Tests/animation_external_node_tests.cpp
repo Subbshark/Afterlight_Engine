@@ -234,6 +234,96 @@ TEST_F(AnimationExternalNodeTest, InterruptingAClipFadeKeepsTheDisplayedPose) {
     EXPECT_NEAR(HandHeight(),3.F,1e-5F);
 }
 
+TEST_F(AnimationExternalNodeTest, ExplicitSettleDoesNotAdvanceTheDiscardedPose) {
+    low.bones[1].samples.back().pose.position.y = 5.F;
+    low.events = {{.25, "discarded_push"}};
+    Register([](int step, const AnimationExternalContext&) -> std::optional<AnimationExternalPlayback> {
+        if (step == 0) return AnimationExternalPlayback{Asset::AssetGuid{7U}};
+        if (step == 2) {
+            AnimationExternalPlayback stop{Asset::AssetGuid{8U}, 0, 0.F, false, .4F};
+            stop.poseSettle = true;
+            return stop;
+        }
+        return std::nullopt;
+    });
+    ASSERT_TRUE(Step(.1F));
+    ASSERT_TRUE(Step(.1F));
+    const float shown = HandHeight();
+    ASSERT_TRUE(Step(0.F));
+    EXPECT_NEAR(HandHeight(),shown,1e-5F);
+    ASSERT_TRUE(Step(.1F));
+    EXPECT_GT(HandHeight(),shown);
+    EXPECT_LT(HandHeight(),3.F);
+    EXPECT_TRUE(graph.firedEvents.empty());
+    ASSERT_TRUE(Step(.4F));
+    EXPECT_NEAR(HandHeight(),3.F,1e-5F);
+}
+
+TEST_F(AnimationExternalNodeTest, PlantedSettleCarriesOnlyTheOutgoingSupportUntilItsFade) {
+    struct ContactProbe final : IAnimationExternalNodeType {
+        struct Instance final : IAnimationExternalNodeInstance {
+            explicit Instance(AnimationFootWeights& weights) : seen(weights) {}
+            AnimationFootWeights& seen;
+            std::unique_ptr<IAnimationExternalInstance> Clone() const override {
+                return std::make_unique<Instance>(seen);
+            }
+            bool IsPoseModifier() const noexcept override { return true; }
+            std::optional<AnimationExternalPlayback> Step(const AnimationExternalContext&) override { return std::nullopt; }
+            void ModifyPose(const AnimationExternalContext& c, std::span<const SkeletonBone>,
+                            std::span<Core::TransformPose>) override { seen = c.contacts; }
+        };
+        explicit ContactProbe(AnimationFootWeights& weights) : seen(weights) {}
+        AnimationFootWeights& seen;
+        std::string_view TypeName() const noexcept override { return "test.contacts"; }
+        std::string Validate(const AnimationGraphNode&) const override { return {}; }
+        bool WantsFootContact() const noexcept override { return true; }
+        bool IsPoseModifier() const noexcept override { return true; }
+        std::unique_ptr<IAnimationExternalNodeInstance> Create(const AnimationGraphNode&) const override {
+            return std::make_unique<Instance>(seen);
+        }
+    };
+    struct ProbeScope final {
+        ~ProbeScope() { AnimationExternalNodes().Unregister("test.contacts"); }
+    } cleanup;
+    AnimationFootWeights weights;
+    ASSERT_TRUE(AnimationExternalNodes().Register(std::make_shared<ContactProbe>(weights)));
+    graph.nodes[0].inputs = {3U};
+    graph.nodes.push_back(Node(3U,Kind::External,{2U}));
+    graph.nodes.back().externalType = "test.contacts";
+    low.events = {{.02,"FootPlant_L"},{.13,"FootRelease_L"},{.14,"FootPlant_R"},{.90,"FootRelease_R"}};
+    // The incoming stop has no contact track. Known outgoing swing must
+    // still be zero while settling so the terminal solver can keep its lock.
+    Register([](int step, const AnimationExternalContext&) -> std::optional<AnimationExternalPlayback> {
+        if (step == 0) return AnimationExternalPlayback{Asset::AssetGuid{7U},.04,1.F,false};
+        if (step == 1) {
+            AnimationExternalPlayback stop{Asset::AssetGuid{8U},0,1.F,false,.4F};
+            stop.poseSettle = stop.plantedSettle = true;
+            return stop;
+        }
+        return std::nullopt;
+    });
+    const Entity player{1U,1U};
+    const AnimationGroundFrame floor{};
+    AnimationDriverComponent mixer;
+    mixer.processCallback = AnimationProcessCallback::Physics;
+    const auto step = [&](float dt) {
+        return StepGroundedAnimationGraph(graph,clipFor,dt,skeleton,mixer,player,{},&floor);
+    };
+    ASSERT_TRUE(step(.02F));
+    EXPECT_EQ(weights.left,1.F);
+    EXPECT_EQ(weights.right,0.F);
+    ASSERT_TRUE(step(.1F)); // outgoing clip would now have swapped feet
+    EXPECT_GT(weights.left,.5F);
+    EXPECT_EQ(weights.right,0.F);
+    ASSERT_TRUE(step(.15F));
+    EXPECT_GT(weights.left,0.F);
+    EXPECT_LT(weights.left,.5F);
+    EXPECT_EQ(weights.right,0.F);
+    ASSERT_TRUE(step(.16F));
+    EXPECT_EQ(weights.left,-1.F);
+    EXPECT_EQ(weights.right,-1.F);
+}
+
 TEST_F(AnimationExternalNodeTest, RateOnlyHoldsThenAdvancesWithoutSeekingOrRestartingFadeAndEvents) {
     high.events = {{0.1, "first"}, {0.35, "first_plant"}};
     Register([](const int step, const AnimationExternalContext&) -> std::optional<AnimationExternalPlayback> {

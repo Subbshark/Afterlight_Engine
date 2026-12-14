@@ -666,6 +666,52 @@ TEST(PoseDriveTurnProfiles, ReleaseDuringHeldTurnStartsBrakeOnTheSameTick) {
     }
 }
 
+TEST(PoseDriveTurnProfiles, SettleUsesOnlyTheSupportPhaseAlreadyReached) {
+    SKIP_WITHOUT_RUST();
+    for (const bool sdk : {false,true}) {
+        for (const double at : {.06,.20}) {
+            AutoMovementFixture f;
+            ASSERT_TRUE(f.Build());
+            f.input.supportsPoseSettle = sdk;
+            auto settings = f.Settings();
+            settings.push_back(Text("turn.run","120;180;2;5;left;right;.14;.55"));
+            settings.push_back(Number("turn.settle",.32F));
+            auto node = CreatePoseSearchNode(settings,f.library,SearchSettings{});
+            ASSERT_TRUE(node);
+            ASSERT_TRUE(f.Step(*node,{3,0,0},{3,0,0}));
+            ASSERT_TRUE(f.Step(*node,{1.5F,0,0},{-3,0,0}));
+            f.input.playingTimeSeconds = at;
+            if (at >= .14) {
+                const auto resume = f.Step(*node,{-1.5F,0,0},{-3,0,0});
+                ASSERT_TRUE(resume && resume->rateOnly);
+            }
+            const auto stop = f.Step(*node,{1,0,0},{},.75F);
+            ASSERT_TRUE(stop && stop->clip == 12U && !stop->rateOnly);
+            EXPECT_EQ(stop->poseSettle,sdk);
+            EXPECT_EQ(stop->plantedSettle,sdk && at >= .14);
+            EXPECT_FLOAT_EQ(stop->fadeSeconds,sdk ? .32F : .2F);
+            EXPECT_NEAR(stop->timeSeconds,.25,1e-6);
+        }
+    }
+}
+
+TEST(PoseDriveTurnProfiles, NeutralTickBetweenOppositeKeysDoesNotEatTheTurn) {
+    SKIP_WITHOUT_RUST();
+    AutoMovementFixture f;
+    ASSERT_TRUE(f.Build());
+    auto cfg = f.Settings();
+    cfg.push_back(Text("turn.run","120;180;1.8;5;left;right;.14;.55"));
+    auto node = CreatePoseSearchNode(cfg,f.library,SearchSettings{});
+    ASSERT_TRUE(node);
+    ASSERT_TRUE(f.Step(*node,{3,0,0},{3,0,0}));
+    const auto neutral = f.Step(*node,{1.5F,0,0},{},.75F);
+    ASSERT_TRUE(neutral && neutral->clip == 12U);
+    f.input.playing = false; // host hasn't yet raised playing for the newly selected brake
+    const auto reverse = f.Step(*node,{.9F,0,0},{-3,0,0});
+    ASSERT_TRUE(reverse && reverse->clip == 13U && !reverse->rateOnly);
+    EXPECT_EQ(node->LastDecision().reason,PoseSearchReason::MovementTurn);
+}
+
 TEST(PoseDriveTurnProfiles, StraightAndSmallMotionUseNormalSearchAndSideCutNeedsNoClockHold) {
     SKIP_WITHOUT_RUST();
     AutoMovementFixture f;

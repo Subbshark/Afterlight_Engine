@@ -225,6 +225,18 @@ velocity. Place **Foot Plant** after Pose Search and author the matching foot
 contact markers if you want a world-space foot lock. Turn profiles alone do not
 lock feet, synthesize clips, or author the post-turn locomotion coverage.
 
+When releasing movement during a profiled turn, **Turn settle (s)** controls
+the visual handoff from the last sampled pose. Zero inherits the node's
+**Blend** time; a zero Blend cuts. The controller starts braking the same
+step with or without this feature. Before the plant, it leaves the turn's
+pose without completing the reversal. After the plant, it carries a small
+amount of the just-sampled rotation and fades only the authored contact
+that was active at release. The outgoing clip cannot fire push-off events
+after this switch. Physical foot locking still needs a terminal **Foot Plant**
+node with matching `FootPlant_L/R` and `FootRelease_L/R` markers and a
+reachable floor contact. The pose settle uses Graph v10; a Graph v9 host
+keeps the original turn/stop blend.
+
 ### Movement Pivot (opt-in)
 
 A grounded change of direction while already moving. This is not the

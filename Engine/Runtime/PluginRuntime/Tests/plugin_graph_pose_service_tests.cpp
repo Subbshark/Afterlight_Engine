@@ -81,7 +81,10 @@ TEST(PluginGraphPoseService, PlaybackRateFlagUsesSizeGateAndRejectsUnknownFlags)
         out->clip = 8;
         out->speed = 0.5F;
         if (mode == 0) out->structSize = offsetof(AeGraphPlayback, flags);
-        out->flags = mode == 2 ? 8U : AE_GRAPH_PLAYBACK_RATE_ONLY;
+        const std::uint32_t flags[] = {AE_GRAPH_PLAYBACK_RATE_ONLY, AE_GRAPH_PLAYBACK_RATE_ONLY, 8U,
+            AE_GRAPH_PLAYBACK_POSE_SETTLE | AE_GRAPH_PLAYBACK_PLANTED_SETTLE,
+            AE_GRAPH_PLAYBACK_PLANTED_SETTLE, AE_GRAPH_PLAYBACK_RATE_ONLY | AE_GRAPH_PLAYBACK_POSE_SETTLE};
+        out->flags = flags[mode];
         return 1;
     };
     ASSERT_EQ(service->registerNodeType(host.Host(), &descriptor), AE_OK);
@@ -101,6 +104,17 @@ TEST(PluginGraphPoseService, PlaybackRateFlagUsesSizeGateAndRejectsUnknownFlags)
     EXPECT_TRUE(now->rateOnly);
     EXPECT_FLOAT_EQ(now->speed, 0.5F);
     mode = 2;
+    EXPECT_FALSE(instance->Step(context));
+    ASSERT_GE(service->header.version, AE_GRAPH_POSE_SETTLE_VERSION);
+    mode = 3;
+    const auto settle = instance->Step(context);
+    ASSERT_TRUE(settle);
+    EXPECT_TRUE(settle->poseSettle);
+    EXPECT_TRUE(settle->plantedSettle);
+    EXPECT_FALSE(settle->rateOnly);
+    mode = 4;
+    EXPECT_FALSE(instance->Step(context));
+    mode = 5;
     EXPECT_FALSE(instance->Step(context));
     host.RunUnload();
 }

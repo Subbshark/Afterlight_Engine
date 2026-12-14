@@ -80,6 +80,8 @@ public:
         input.playingTimeSeconds = step.playingTimeSeconds;
         input.supportsRateOnly = ae::Plugin::Graph()->header.version >= AE_GRAPH_PLAYBACK_RATE_VERSION &&
             out.structSize >= offsetof(AeGraphPlayback, flags) + sizeof(out.flags);
+        input.supportsPoseSettle = input.supportsRateOnly &&
+            ae::Plugin::Graph()->header.version >= AE_GRAPH_POSE_SETTLE_VERSION;
         if (ae::Plugin::Graph()->header.version >= AE_GRAPH_CONTROLLER_MOTION_VERSION &&
             step.structSize >= offsetof(AeGraphStep, controllerMotion) + sizeof(step.controllerMotion) &&
             step.controllerMotion && step.controllerMotion->structSize >= sizeof(AeGraphControllerMotion)) {
@@ -134,6 +136,10 @@ public:
         }
         if (change->rateOnly && !input.supportsRateOnly) return false;
         if (input.supportsRateOnly) out.flags = change->rateOnly ? AE_GRAPH_PLAYBACK_RATE_ONLY : 0U;
+        if (input.supportsPoseSettle && change->poseSettle) {
+            out.flags |= AE_GRAPH_PLAYBACK_POSE_SETTLE;
+            if (change->plantedSettle) out.flags |= AE_GRAPH_PLAYBACK_PLANTED_SETTLE;
+        }
         out.clip = change->clip;
         out.timeSeconds = change->timeSeconds;
         out.speed = change->speed;
@@ -293,11 +299,12 @@ public:
                     fields.push_back(std::move(rear));
                     fields.push_back(NumberField("turn.seam","Rear seam width","Degrees from 180 where the fixed rear side wins.",0,30,8));
                     fields.push_back(NumberField("turn.rearm","Turn rearm angle","Alignment needed before another profiled turn.",0,90,25));
+                    fields.push_back(NumberField("turn.settle","Turn settle (s)","Pose-only settle after releasing a turn. Zero uses the graph Blend time.",0,1,.24));
                     fields.push_back(NumberField("turn.rate","Turn rate cap","Maximum approach rate when syncing a rear plant to measured braking.",.01,16,4));
                 } else {
                     for (const auto* key : {"auto.start","auto.startCurve","auto.stop","auto.stopCurve","auto.left","auto.right",
                            "auto.release","auto.minSpeed","auto.enter","auto.rearm","auto.maximum","auto.rate","auto.stopTolerance",
-                           "turn.walk","turn.run","turn.sprint","turn.rearSide","turn.seam","turn.rearm","turn.rate"})
+                           "turn.walk","turn.run","turn.sprint","turn.rearSide","turn.seam","turn.rearm","turn.rate","turn.settle"})
                         hide(key);
                 }
             }

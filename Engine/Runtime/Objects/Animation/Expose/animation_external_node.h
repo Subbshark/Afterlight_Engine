@@ -106,6 +106,8 @@ struct AnimationExternalPlayback final {
     /// How long to fade from what was playing (0 cuts).
     float fadeSeconds = 0.2F;
     bool rateOnly = false;
+    bool poseSettle = false;
+    bool plantedSettle = false;
 };
 
 /// One setting a type offers an author, so the editor can show a control for it instead of a bare name. A type that
