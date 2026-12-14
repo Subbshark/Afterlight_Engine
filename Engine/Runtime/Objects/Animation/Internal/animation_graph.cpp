@@ -282,6 +282,7 @@ public:
                 state.externalFromClip = {};
                 state.externalFadeSeconds = 0.0F;
                 state.externalFadeElapsedSeconds = 0.0F;
+                ClearInertial(state);
                 state.externalDefinition = type;
                 state.externalConfiguredType = node.externalType;
                 state.externalConfiguredName = node.name;
@@ -403,6 +404,32 @@ public:
                 }
             } else {
                 const bool hadAnimation = state.externalStarted || state.externalClip.value != 0U;
+                Result showing;
+                if (hadAnimation && next->fadeSeconds > 0.0F &&
+                    (state.externalFadeSeconds > 0.0F || state.inertialSeconds > 0.0F)) {
+                    // A second switch must start from the visible composite, not
+                    // the raw destination of the interrupted blend. Sample at the
+                    // previous clocks without advancing either clip or firing events.
+                    const auto sample = [&](Asset::AssetGuid clip, float speed, bool loop, double at) {
+                        bool started = true;
+                        return PlayClip(clip, speed, loop, at, started, 0.0F, 0.0F, std::nullopt);
+                    };
+                    showing = sample(state.externalClip, state.externalSpeed, state.externalLoop, state.externalTimeSeconds);
+                    if (state.inertialSeconds > 0.0F) {
+                        ApplyInertial(state, showing, 0.0F);
+                    } else if (state.externalFadeSeconds > 0.0F && state.externalFromClip.value != 0U) {
+                        showing = Mix(sample(state.externalFromClip, state.externalFromSpeed, state.externalFromLoop,
+                                             state.externalFromTimeSeconds), showing,
+                                      state.externalFadeElapsedSeconds / state.externalFadeSeconds);
+                    }
+                }
+                ClearInertial(state);
+                if (showing.pose && next->clip.value != 0U) {
+                    double at = std::max(0.0, next->timeSeconds);
+                    bool started = true;
+                    const auto fresh = PlayClip(next->clip, next->speed, next->loop, at, started, 0.0F, 0.0F, std::nullopt);
+                    CaptureInertial(state, showing, fresh, next->fadeSeconds);
+                }
                 if (hadAnimation && next->fadeSeconds > 0.0F && state.externalClip.value != 0U) {
                     state.externalFromClip = state.externalClip;
                     state.externalFromTimeSeconds = state.externalTimeSeconds;
@@ -437,8 +464,16 @@ public:
                 state.externalFadeSeconds = 0.0F;
                 state.externalFromClip = {};
             }
-            return Mix(leaving, current, progress);
+            Result mixed = Mix(leaving, current, progress);
+            if (state.inertialSeconds > 0.0F) {
+                // Only repair the visual pose. Preserve established root travel,
+                // contact weights and event ownership of the clip transition.
+                ApplyInertial(state, current, deltaSeconds);
+                mixed.pose = std::move(current.pose);
+            }
+            return mixed;
         }
+        ApplyInertial(state, current, deltaSeconds);
         return current;
     }
 

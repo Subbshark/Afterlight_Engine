@@ -637,6 +637,35 @@ TEST(PoseDriveTurnProfiles, MatchesAllThreeApproachSpeedsAndPreservesTheSideAtTh
     }
 }
 
+TEST(PoseDriveTurnProfiles, ReleaseDuringHeldTurnStartsBrakeOnTheSameTick) {
+    SKIP_WITHOUT_RUST();
+    for (const bool brakeAvailable : {true,false}) {
+        AutoMovementFixture f;
+        ASSERT_TRUE(f.Build());
+        auto settings = f.Settings();
+        settings.push_back(Text("turn.run","120;180;2;5;left;right;.14;.55"));
+        auto node = CreatePoseSearchNode(settings,f.library,SearchSettings{});
+        ASSERT_TRUE(node);
+        ASSERT_TRUE(f.Step(*node,{3,0,0},{3,0,0}));
+        const auto reverse = f.Step(*node,{1.5F,0,0},{-3,0,0});
+        ASSERT_TRUE(reverse && reverse->clip == 13U && reverse->speed == 0.F);
+        f.input.playingTimeSeconds = .02;
+        const auto stop = f.Step(*node,{1,0,0},{},brakeAvailable ? .75F : 1.5F);
+        ASSERT_TRUE(stop);
+        if (brakeAvailable) {
+            EXPECT_EQ(stop->clip,12U);
+            EXPECT_FALSE(stop->rateOnly);
+            EXPECT_NEAR(stop->timeSeconds,.25,1e-6);
+        } else {
+            EXPECT_EQ(stop->clip,13U);
+            EXPECT_TRUE(stop->rateOnly);
+            EXPECT_FLOAT_EQ(stop->speed,1.F);
+            const auto later = f.Step(*node,{.7F,0,0},{},.75F);
+            ASSERT_TRUE(later && later->clip == 12U && !later->rateOnly);
+        }
+    }
+}
+
 TEST(PoseDriveTurnProfiles, StraightAndSmallMotionUseNormalSearchAndSideCutNeedsNoClockHold) {
     SKIP_WITHOUT_RUST();
     AutoMovementFixture f;

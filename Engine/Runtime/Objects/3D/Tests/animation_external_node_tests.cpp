@@ -214,6 +214,26 @@ TEST_F(AnimationExternalNodeTest, ASwitchFadesFromWhatWasPlaying) {
 }
 
 
+TEST_F(AnimationExternalNodeTest, InterruptingAClipFadeKeepsTheDisplayedPose) {
+    high.events = {{0.15, "discarded_push"}};
+    Register([](int step, const AnimationExternalContext&) -> std::optional<AnimationExternalPlayback> {
+        if (step == 0) return AnimationExternalPlayback{Asset::AssetGuid{7U}};
+        if (step == 1 || step == 3) return AnimationExternalPlayback{Asset::AssetGuid{8U}, 0, 1.F, false, .4F};
+        if (step == 2) return AnimationExternalPlayback{Asset::AssetGuid{7U}, 0, 1.F, false, .4F};
+        return std::nullopt;
+    });
+    ASSERT_TRUE(Step(.1F));
+    ASSERT_TRUE(Step(.1F));
+    EXPECT_NEAR(HandHeight(),1.5F,1e-5F);
+    ASSERT_TRUE(Step(0.F)); // interrupt the fade without giving the new one time to move
+    EXPECT_NEAR(HandHeight(),1.5F,1e-5F);
+    EXPECT_TRUE(graph.firedEvents.empty());
+    ASSERT_TRUE(Step(0.F)); // a second interruption is continuous too
+    EXPECT_NEAR(HandHeight(),1.5F,1e-5F);
+    ASSERT_TRUE(Step(.4F));
+    EXPECT_NEAR(HandHeight(),3.F,1e-5F);
+}
+
 TEST_F(AnimationExternalNodeTest, RateOnlyHoldsThenAdvancesWithoutSeekingOrRestartingFadeAndEvents) {
     high.events = {{0.1, "first"}, {0.35, "first_plant"}};
     Register([](const int step, const AnimationExternalContext&) -> std::optional<AnimationExternalPlayback> {

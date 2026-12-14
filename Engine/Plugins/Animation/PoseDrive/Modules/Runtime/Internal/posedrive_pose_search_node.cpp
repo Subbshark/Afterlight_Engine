@@ -1298,7 +1298,14 @@ private:
         if (m_settings.automatic && !m_settings.turnProfiles.empty()) {
             std::optional<Playback> turning;
             if (ApplyProfiledTurn(context,*entry,turning)) {
-                m_auto.pending = AutoAction::None;
+                // An input release can end the turn while its clock is still held.
+                // Take an eligible brake clip now, rather than advancing the discarded
+                // turn one more step (and possibly crossing its push-off marker).
+                if (turning && turning->rateOnly && m_turn.clip == 0U && m_auto.pending == AutoAction::Stop) {
+                    if (const auto brake = BeginAutoDistance(context,*entry)) return brake;
+                } else {
+                    m_auto.pending = AutoAction::None;
+                }
                 return turning;
             }
         }
