@@ -113,8 +113,8 @@ bool LoadOne(State& state, const std::filesystem::path& pddb, const std::string&
     }
     const std::shared_ptr<PoseDatabaseLibrary> library = LoadedDatabases();
     auto shared = std::make_shared<const PoseDatabase>(std::move(database));
-    const LibraryResult result = library->Find(databaseId) != nullptr ? library->Replace(databaseId, shared, clips, categories)
-                                                                      : library->Add(databaseId, shared, clips, categories);
+    const LibraryResult result = library->Find(databaseId) != nullptr ? library->Replace(databaseId, shared, clips, categories, authored.turnPresets)
+                                                                      : library->Add(databaseId, shared, clips, categories, authored.turnPresets);
     if (!result.IsOk()) {
         if (state.refused[pddb] != stamp) {
             Warn(pddb, result.message);

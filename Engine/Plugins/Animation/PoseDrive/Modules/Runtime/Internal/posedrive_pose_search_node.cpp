@@ -49,6 +49,7 @@ struct Settings final {
     std::optional<MovementPivot> movementPivot;
     bool automatic = false;
     std::vector<MovementTurnProfile> turnProfiles;
+    std::string turnPreset;
     double turnRearm = 25, turnSeam = 8, turnRate = 4;
     float turnSettle = 0.F;  // inherit Blend unless authored
     bool rearRight = false;
@@ -156,6 +157,13 @@ struct Settings final {
             mode->text != "Auto (Player Controller)")) return "Choose Manual or Auto (Player Controller) for Movement Input";
         settings.automatic = mode->text == "Auto (Player Controller)";
     }
+    if (settings.automatic) {
+        if (const auto choice=std::ranges::find(nodeSettings,std::string{"turn.preset"},&NodeSetting::name);choice!=nodeSettings.end()) {
+            if (choice->kind!=SettingKind::Text || choice->text.size()>kMaximumTurnPresetId)
+                return "Choose a named Turn Profile or Legacy node settings";
+            if (choice->text!=kLegacyTurnPreset) settings.turnPreset=choice->text;
+        }
+    }
     std::string autoStart, autoStartCurve, autoStop, autoStopCurve, autoLeft, autoRight;
     double autoRelease = .42, autoEnter = 60, autoRearm = 35, autoMaximum = 120, autoRate = 2;
     settings.cacheCapacity = defaults.cacheCapacity;
@@ -176,8 +184,11 @@ struct Settings final {
         };
         std::string problem;
         if (name == "movement.input") continue;
+        if (!settings.turnPreset.empty() &&
+            (name=="auto.left" || name=="auto.right" || name=="auto.release" ||
+             name=="auto.enter" || name=="auto.rearm" || name=="auto.maximum")) continue;
         if (name.starts_with("turn.")) {
-            if (!settings.automatic) continue;
+            if (!settings.automatic || !settings.turnPreset.empty() || name=="turn.preset") continue;
             if (name == "turn.walk" || name == "turn.run" || name == "turn.sprint") {
                 const auto gait = name == "turn.walk" ? "Walk" : name == "turn.run" ? "Run" : "Sprint";
                 if (!isText || !AppendTurnProfiles(parameter.text,gait,settings.turnProfiles))
@@ -514,7 +525,7 @@ struct Settings final {
                 (settings.stopEntry && profile.HasClip(settings.stopEntry->clip)))
                 return "Turn clips must be separate from the Movement Start and Stop clips";
         }
-        if (settings.turnProfiles.empty() && (!autoLeft.empty() || !autoRight.empty())) {
+        if (settings.turnPreset.empty() && settings.turnProfiles.empty() && (!autoLeft.empty() || !autoRight.empty())) {
             if (autoLeft.empty() || autoRight.empty()) return "Movement Pivot needs both left and right clips";
             if (autoLeft == autoRight || autoRelease < .05 || autoRelease > 5 || autoEnter < 30 ||
                 autoRearm >= autoEnter || autoEnter >= autoMaximum || autoMaximum > 150)
@@ -592,6 +603,23 @@ struct Settings final {
         static_cast<void>(movement.Add(category, ignored));   // a duplicate id: the node's own category wins
     }
     return movement;
+}
+
+[[nodiscard]] std::string ResolveTurnPreset(Settings& settings, const LibraryEntry& entry) {
+    if (settings.turnPreset.empty()) return {};
+    settings.turnProfiles.clear();
+    const auto preset=std::ranges::find(entry.turnPresets,settings.turnPreset,&TurnPreset::id);
+    if (preset==entry.turnPresets.end()) return "Turn Profile \"" + settings.turnPreset + "\" is missing from this database";
+    std::vector<MovementTurnProfile> profiles;
+    if (!DecodeTurnPreset(*preset,profiles)) return "The selected Turn Profile is invalid";
+    for (const auto& p : profiles)
+        if ((settings.startDistance && p.HasClip(settings.startDistance->clip)) ||
+            (settings.stopEntry && p.HasClip(settings.stopEntry->clip)))
+            return "Turn Profile clips must be separate from Movement Start and Stop clips";
+    settings.turnProfiles=std::move(profiles);
+    settings.turnRearm=preset->rearm;settings.turnSeam=preset->seam;settings.turnRate=preset->rate;
+    settings.turnSettle=static_cast<float>(preset->settle);settings.rearRight=preset->rearRight;
+    return {};
 }
 
 /// Settings against what a database offers: tags and bindings must exist.
@@ -727,6 +755,10 @@ public:
                 "Auto: waiting for a supported stock Player physics step";
             if (!m_settings.startDistance && !m_settings.stopEntry && !m_settings.movementPivot && m_settings.turnProfiles.empty())
                 text += " (no movement clips selected)";
+        }
+        if (!m_turnPresetProblem.empty()) {
+            if (!text.empty()) text += " | ";
+            text += m_turnPresetProblem;
         }
         if (m_decision.reason == PoseSearchReason::None) return text;
         if (!text.empty()) text += " | ";
@@ -871,9 +903,9 @@ private:
     static Math::Vector3 Local(const ControllerMotion& m, const Math::Vector3& vector) noexcept {
         return {static_cast<float>(DotXZ(vector,m.right)),0.F,static_cast<float>(DotXZ(vector,m.forward))};
     }
-    bool IsAutoClip(std::string_view id) const noexcept {
+    bool IsAutoClip(const std::string& id) const noexcept {
         return m_settings.automatic && ((m_settings.startDistance && m_settings.startDistance->clip == id) ||
-            (m_settings.stopEntry && m_settings.stopEntry->clip == id) ||
+            (m_settings.stopEntry && m_settings.stopEntry->clip == id) || m_namedTransitionClips.contains(id) ||
             std::ranges::any_of(m_settings.turnProfiles,[&](const auto& p) { return p.HasClip(id); }));
     }
     [[nodiscard]] std::optional<Playback> StepAutomatic(const StepInput& context) {
@@ -1314,6 +1346,7 @@ private:
 
         const std::shared_ptr<const LibraryEntry> entry = m_library->Find(m_databaseName);
         if (entry == nullptr) {
+            if (const auto restored=ReleaseProfiledTurn(context,true)) return restored;
             Decide(PoseSearchReason::NoDatabase, "the database \"" + m_databaseName + "\" is not loaded");
             return std::nullopt;
         }
@@ -1514,7 +1547,8 @@ private:
         // Clips whose requirements do not hold here never reach the search, so they cannot crowd out the ones that do.
         std::uint32_t infeasible = 0U;
         if (entry->hasRequirements || entry->hasMirrored || traversal.active || m_settings.movementPivot ||
-            (m_settings.automatic && (m_settings.startDistance || m_settings.stopEntry || !m_settings.turnProfiles.empty()))) {
+            (m_settings.automatic && (m_settings.startDistance || m_settings.stopEntry || !m_settings.turnProfiles.empty() ||
+                                      !m_namedTransitionClips.empty()))) {
             m_allowedClips.assign(database.Clips().size(), 1U);
             for (std::uint32_t clip = 0U; clip < m_allowedClips.size(); ++clip) {
                 if (database.Clips()[clip].mirrored) {
@@ -1825,6 +1859,30 @@ private:
 
     /// Resolves the tag filter and checks the bindings against a database.
     [[nodiscard]] std::string Prepare(const LibraryEntry& entry) {
+        m_turnPresetProblem.clear();
+        if (!m_settings.turnPreset.empty()) {
+            m_turnPresetProblem=ResolveTurnPreset(m_settings,entry);
+            if (m_turnPresetProblem.empty()) m_turnPresetProblem=CheckAgainst(m_settings,entry);
+            // Named turn clips are transitions, not normal search candidates, even
+            // when they belong to another preset. On hot removal keep the old
+            // transition exclusion while handing the current cut off to locomotion.
+            if (m_turnPresetProblem.empty()) {
+                m_namedTransitionClips.clear();
+            } else {
+                m_settings.turnProfiles.clear();
+                std::erase_if(m_namedTransitionClips,[&](const auto& id) {
+                    return std::ranges::none_of(entry.database->Clips(),[&](const auto& clip) { return clip.id==id; });
+                });
+            }
+            for (const auto& preset : entry.turnPresets) {
+                std::vector<MovementTurnProfile> decoded;
+                if (!DecodeTurnPreset(preset,decoded)) continue;
+                for (const auto& p : decoded) {
+                    m_namedTransitionClips.insert(p.left);
+                    m_namedTransitionClips.insert(p.right);
+                }
+            }
+        }
         if (std::string problem = CheckAgainst(m_settings, entry); !problem.empty()) {
             return problem;
         }
@@ -2195,6 +2253,8 @@ private:
     SearchCache m_cache;
     std::vector<std::uint8_t> m_allowedClips;
     std::shared_ptr<const LibraryEntry> m_entry;
+    std::string m_turnPresetProblem;
+    std::unordered_set<std::string> m_namedTransitionClips;
     /// The database clip (a copy, possibly time-warped) this node last asked the host to play; -1 before any.
     std::int32_t m_chosenClip = -1;
     Native::SearchFilter m_filter;
@@ -2339,7 +2399,9 @@ std::string ValidatePoseSearchSettings(const std::vector<NodeSetting>& nodeSetti
     }
     for (const std::string& name : databases) {
         if (const std::shared_ptr<const LibraryEntry> entry = library.Find(name); entry != nullptr) {
-            if (std::string problem = CheckAgainst(settings, *entry); !problem.empty()) {
+            Settings checked=settings;
+            if (std::string problem=ResolveTurnPreset(checked,*entry);!problem.empty()) return problem;
+            if (std::string problem = CheckAgainst(checked, *entry); !problem.empty()) {
                 return settings.router.empty() ? problem : "database \"" + name + "\": " + problem;
             }
         }

@@ -2,6 +2,7 @@
 #pragma once
 
 #include "posedrive_start_distance.h"
+#include "posedrive_turn_preset.h"
 
 #include <algorithm>
 #include <array>
@@ -77,6 +78,24 @@ inline bool AppendTurnProfiles(std::string_view text, std::string_view gait, std
         if (end == std::string_view::npos) return true;
         text.remove_prefix(end+1);
     }
+}
+
+inline bool DecodeTurnPreset(const TurnPreset& preset, std::vector<MovementTurnProfile>& profiles) {
+    if (preset.id.empty() || preset.id.size()>kMaximumTurnPresetId || preset.id==kLegacyTurnPreset ||
+        StopDistanceProfile::Trim(preset.id)!=preset.id ||
+        std::ranges::any_of(preset.id,[](unsigned char c){ return c<32U || c==127U || c=='|' || c==','; }) ||
+        !std::isfinite(preset.rearm) || preset.rearm<0 || preset.rearm>90 ||
+        !std::isfinite(preset.seam) || preset.seam<0 || preset.seam>30 ||
+        !std::isfinite(preset.rate) || preset.rate<.01 || preset.rate>16 ||
+        !std::isfinite(preset.settle) || preset.settle<0 || preset.settle>1) return false;
+    std::vector<MovementTurnProfile> decoded;
+    for (std::size_t i=0;i<kTurnGaits.size();++i)
+        if (!AppendTurnProfiles(preset.rows[i],kTurnGaits[i],decoded)) return false;
+    if (decoded.empty() || std::ranges::any_of(decoded,[&](const auto& p) {
+        return p.minAngle<=preset.rearm || p.left==p.right;
+    })) return false;
+    profiles=std::move(decoded);
+    return true;
 }
 
 [[nodiscard]] inline double TurnSignedAngle(double x,double z,double toX,double toZ) noexcept {

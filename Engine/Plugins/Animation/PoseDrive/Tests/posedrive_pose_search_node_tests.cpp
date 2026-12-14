@@ -1,5 +1,7 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 
+#include "../Modules/Library/Internal/posedrive_turn_authoring.h"
+#include "posedrive_document.h"
 #include "posedrive_pose_search_node.h"
 
 #include "posedrive_database_builder.h"
@@ -783,6 +785,131 @@ TEST(PoseDriveTurnProfiles, RunningCutTracksAchievedTravelWithoutSeekingOrChangi
         ASSERT_TRUE(blocked && blocked->rateOnly);
         EXPECT_FLOAT_EQ(blocked->speed,1.F);
     }
+}
+
+namespace {
+class AuthoringTravelClip final : public PoseClip {
+public:
+    bool stationary = false;
+    const std::string& Id() const noexcept override { return id; }
+    double Duration() const noexcept override { return 4.; }
+    bool Skeletal() const noexcept override { return true; }
+    bool Conformed() const noexcept override { return false; }
+    const std::vector<ClipBone>& Bones() const noexcept override { return bones; }
+    bool SampleLocal(double t, bool, std::vector<LocalTransform>& out) const override {
+        out.resize(2);
+        // Child has no motion of its own; it inherits the real travelling root.
+        out[0] = bones[0].rest;
+        out[1] = bones[1].rest;
+        out[0].position = {0.F, float(t), stationary ? 0.F : float(t*t)};
+        return true;
+    }
+private:
+    std::string id{"source"};
+    std::vector<ClipBone> bones{{"root",-1,{}},{"hips",0,{}}};
+};
+} // namespace
+
+TEST(PoseDriveTurnAuthoring, SamplesParentWorldMotionAndCompressesTheExactCrop) {
+    const AuthoringTravelClip clip;
+    const auto curve = AuthorTurnTravel(clip,"hips","Y",.5,1.,120.);
+    ASSERT_TRUE(curve.error.empty()) << curve.error;
+    EXPECT_LT(curve.keys,64U);
+    EXPECT_NEAR(curve.metres,2.,1.e-5);
+    const auto parsed=StartDistanceProfile::Parse(curve.text);
+    ASSERT_TRUE(parsed);
+    EXPECT_DOUBLE_EQ(parsed->EndSeconds(),1.);
+    EXPECT_NEAR(parsed->SecondsAt(.75),.5,1./240.);
+}
+
+TEST(PoseDriveTurnAuthoring, RefusesStationaryBadJointOrMismatchedCrop) {
+    AuthoringTravelClip clip;
+    EXPECT_FALSE(AuthorTurnTravel(clip,"absent","Y",0.,1.,60.).error.empty());
+    EXPECT_FALSE(AuthorTurnTravel(clip,"hips","Y",3.5,1.,60.).error.empty());
+    clip.stationary=true;
+    EXPECT_FALSE(AuthorTurnTravel(clip,"root","Y",0.,1.,60.).error.empty());
+    const auto zUp=AuthorTurnTravel(clip,"root","Z",0.,1.,60.);
+    ASSERT_TRUE(zUp.error.empty()) << zUp.error;
+    EXPECT_NEAR(zUp.metres,1.,1.e-5);
+}
+
+TEST(PoseDriveTurnAuthoring, KeepsUnrelatedRowsAndRequiresExplicitExactReplacement) {
+    const std::string old="30;65;1;5;l;r;0;.72";
+    const std::string next90="65;115;1;5;ll;rr;0;.78;-;0:0,.78:1";
+    const std::string new45="30;65;1;5;l;r;0;.72;0:0,.72:1;-";
+    std::string merged;
+    EXPECT_TRUE(CombineAuthoredTurnRow(old,next90,false,merged).empty());
+    EXPECT_EQ(merged,old+"|"+next90);
+    const std::string existing=merged;
+    EXPECT_FALSE(CombineAuthoredTurnRow(existing,new45,false,merged).empty());
+    const std::string original=old+"|"+next90;
+    EXPECT_TRUE(CombineAuthoredTurnRow(original,new45,true,merged).empty());
+    EXPECT_EQ(merged,next90+"|"+new45);
+    EXPECT_FALSE(CombineAuthoredTurnRow(original,"45;65;1;5;l;r;0;.72",true,merged).empty());
+}
+
+TEST(PoseDriveTurnPresets, DatabaseSaveUndoReopenAndLegacyPayload) {
+    PoseDatabaseFile legacy;
+    legacy.databaseId="moves";
+    std::string disk=SerializePoseDatabaseFile(legacy);
+    EXPECT_EQ(disk.find("turnProfiles"),std::string::npos);
+    PoseDatabaseFile old;
+    ASSERT_TRUE(ParsePoseDatabaseFile(disk,old));
+    EXPECT_TRUE(old.turnPresets.empty());
+
+    DocumentIo io;
+    io.read=[&](const std::string&,std::uint32_t) -> std::optional<std::string> { return disk; };
+    io.write=[&](const std::string&,std::uint32_t,const std::string& payload) { disk=payload;return true; };
+    PoseDatabaseDocument editor(io);
+    ASSERT_TRUE(editor.Open("moves.asset").IsOk());
+    TurnPreset p;
+    p.id="Responsive Run";
+    p.rows[1]="40;120;1;8;left;right;0;.42;-;0:0,.42:1";
+    p.rate=1.8;
+    ASSERT_TRUE(editor.SetTurnPreset(p));
+    ASSERT_TRUE(editor.Undo());
+    EXPECT_TRUE(editor.TurnPresets().empty());
+    ASSERT_TRUE(editor.Redo());
+    ASSERT_TRUE(editor.Save().IsOk()) << editor.SchemaProblem();
+    PoseDatabaseDocument reopened(io);
+    ASSERT_TRUE(reopened.Open("moves.asset").IsOk());
+    ASSERT_EQ(reopened.TurnPresets(),std::vector<TurnPreset>{p});
+    p.rows[0]="40;120;1;8;left;right;0;.42";
+    EXPECT_FALSE(reopened.SetTurnPreset(p)) << "overlapping gait ranges leave the named profile untouched";
+    EXPECT_FALSE(reopened.IsDirty());
+}
+
+TEST(PoseDriveTurnPresets, NamedProfileDrivesCutAndHotRemovalDoesNotFreezeLocomotion) {
+    SKIP_WITHOUT_RUST();
+    AutoMovementFixture f;
+    ASSERT_TRUE(f.Build());
+    const auto db=f.library->Find("moves")->database;
+    const std::vector<LibraryClip> clips{{"locomotion",10},{"start",11},{"stop",12},{"left",13},{"right",14}};
+    TurnPreset p;
+    p.id="Responsive Run";
+    p.rows[1]="40;120;1;8;left;right;0;.42;-;0:0,.42:.84";
+    p.rate=1.4;
+    ASSERT_TRUE(f.library->Replace("moves",db,clips,{},std::span(&p,1)).IsOk());
+    auto settings=f.Settings();
+    settings.push_back(Text("turn.run","stale legacy text is ignored while a named profile is selected"));
+    settings.push_back(Text("turn.preset",p.id));
+    ASSERT_EQ(ValidatePoseSearchSettings(settings,*f.library,SearchSettings{}),"");
+    auto node=CreatePoseSearchNode(settings,f.library,SearchSettings{});
+    ASSERT_TRUE(node);
+    ASSERT_TRUE(f.Step(*node,{3,0,0},{3,0,0}));
+    const auto cut=f.Step(*node,{2,0,1},{0,0,3});
+    ASSERT_TRUE(cut && cut->clip==14 && !cut->rateOnly);
+    const auto sync=f.Step(*node,{0,0,4},{0,0,4});
+    ASSERT_TRUE(sync && sync->rateOnly);
+    EXPECT_NEAR(sync->speed,1.4,1.e-5);
+    ASSERT_TRUE(f.library->Replace("moves",db,clips).IsOk());
+    const auto restore=f.Step(*node,{0,0,4},{0,0,4});
+    ASSERT_TRUE(restore && restore->rateOnly);
+    EXPECT_FLOAT_EQ(restore->speed,1.F);
+    const auto resume=f.Step(*node,{0,0,4},{0,0,4});
+    ASSERT_TRUE(resume && resume->clip==10);
+    EXPECT_NE(node->Explain().find("missing"),std::string::npos);
+    EXPECT_NE(ValidatePoseSearchSettings(settings,*f.library,SearchSettings{}).find("missing"),std::string::npos);
 }
 
 // The library ---------------------------------------------------------------------------------------------------

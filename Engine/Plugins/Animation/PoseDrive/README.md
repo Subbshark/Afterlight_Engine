@@ -218,6 +218,24 @@ controller trajectory or guarantee foot contact if the authored and actual
 turn paths diverge. Older hosts without rate-only playback keep the ordinary
 clock. Existing eight-column profiles and braking pivots are unchanged.
 
+**Reusable Turn Profiles.** In the Pose Database editor, open **Clips →
+Auto Setup Turn…** after building the database. Name a profile, choose
+Walk/Run/Sprint and its angle/speed window, then pick the in-place playback
+cuts and corresponding original travelling takes. The originals supply
+measurement only. Enter their crop starts, a shared release time measured
+from each crop start, moving joint and source up axis. The release must
+fit both playback clips; the tool never changes contact markers. A blank
+source leaves ordinary timing on that side.
+
+Use **Preview profile** then **Add to Pose Database**. Reuse that name to add
+another angle/speed window or gait. Exact replacement is opt-in; overlaps
+are refused. Undo reverses the unsaved edit, and **Save** publishes it to
+Pose Search without rebuilding the unchanged search index. On a Pose Search
+node using that database and **Auto (Player Controller)**, select it in
+**Turn Profile**. This hides the long turn fields without altering their saved
+values. Choose **Legacy node settings** to use the original per-node setup;
+Movement Start and Stop are independent of the picker.
+
 Separate profiles in a field with `|`. For example, in **Run Turn Profiles**:
 
 `35; 115; 1.8; 4.8; Cut_L@123; Cut_R@124; 0; 0.42 | 115; 180; 1.8; 4.8; Reverse_L@125; Reverse_R@126; 0.18; 0.64`

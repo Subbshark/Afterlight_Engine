@@ -1842,7 +1842,12 @@ void EditorEntityEditor::ShowWorkspace(const int index) {
     const int target = index >= 0 && index < count ? index : -1;
     m_activeWorkspace = target;
     if (m_workspaceHost) {
-        m_workspaceHost->setChild(target >= 0 ? m_workspaces[static_cast<std::size_t>(target)]->Root() : nullptr);
+        if (auto body = target >= 0 ? m_workspaces[static_cast<std::size_t>(target)]->Root() : nullptr) {
+            m_workspaceHost->setChild(std::move(body));
+        } else {
+            // Border::setChild expects a widget, not a null placeholder.
+            m_workspaceHost->clearChildren();
+        }
     }
     if (m_bodyStack) {
         m_bodyStack->setActiveIndex(target >= 0 ? 1 : 0);

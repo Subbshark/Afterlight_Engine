@@ -13,7 +13,7 @@ namespace AE::PoseDrive {
 
 /// Puts the built databases of the project into `LoadedDatabases()`, where Pose Search nodes find them. A database is
 /// an `.aeposedb` with the `.pddb` the editor built beside it; it is loaded under the id the `.aeposedb` names. A
-/// database already loaded is replaced only when its `.pddb` changed on disk, so a call with nothing new costs a scan
+/// database already loaded is replaced only when its built file or authored descriptor changed on disk, so a call with nothing new costs a scan
 /// of the project's file list. Databases of files that went away are dropped. Returns how many are loaded now.
 std::size_t LoadProjectDatabases();
 

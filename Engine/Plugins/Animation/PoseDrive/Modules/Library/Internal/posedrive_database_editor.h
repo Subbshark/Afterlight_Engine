@@ -94,6 +94,7 @@ private:
     void CancelBuild();
     void FollowBuild();
     void ShowLibraryMenu();
+    void ShowTurnSetup();
     void ShowClipMenu(float x, float y, bool anchored = false);
     void RefreshSelection();
     void RecreateClipTable();
