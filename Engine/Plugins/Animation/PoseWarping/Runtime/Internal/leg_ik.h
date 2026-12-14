@@ -73,7 +73,8 @@ using Frames = std::array<Frame, kMaxBones>;
 using Leg = std::array<int, 3>;
 struct LegWrite { std::array<Quaternion, 3> rotations{}; bool changed = false; };
 
-inline bool ResolveFrame(const AeGraphPose& pose, Frames& frames, int bone) noexcept {
+inline bool ResolveFrame(const AeGraphPose& pose, Frames& frames, int bone,
+                         const AeBoneTransform* transforms = nullptr) noexcept {
     std::array<int, kMaxBones> pending{};
     std::size_t count = 0;
     for (int i = bone; i >= 0 && !frames[i].ready;) {
@@ -84,7 +85,7 @@ inline bool ResolveFrame(const AeGraphPose& pose, Frames& frames, int bone) noex
     }
     while (count > 0) {
         const int i = pending[--count];
-        const auto& local = pose.local[i];
+        const auto& local = (transforms ? transforms : pose.local)[i];
         const auto& s = local.scale;
         const auto& r = local.rotation;
         Quaternion rotation{r[0], r[1], r[2], r[3]};
