@@ -292,7 +292,7 @@ public:
                     }
                     fields.push_back(NumberField("auto.rate","Distance rate cap","Maximum Movement Start and Stop clip rate.",.01,16,2));
                     fields.push_back(NumberField("auto.stopTolerance","Stop tolerance","Remaining metres treated as zero.",.001,.05,.005));
-                    constexpr const char* rows = "min angle; max angle; min m/s; max m/s; left clip ID; right clip ID; plant seconds (0 for side cut); release seconds. Separate profiles with |.";
+                    constexpr const char* rows = "min angle; max angle; min m/s; max m/s; left clip ID; right clip ID; plant seconds (0 for side cut); release seconds. For side-cut distance sync, optionally append left and right seconds:metres curves. Separate profiles with |.";
                     fields.push_back(TextField("turn.walk","Walk Turn Profiles",rows,{}));
                     fields.push_back(TextField("turn.run","Run Turn Profiles",rows,{}));
                     fields.push_back(TextField("turn.sprint","Sprint Turn Profiles",rows,{}));
@@ -302,7 +302,7 @@ public:
                     fields.push_back(NumberField("turn.seam","Rear seam width","Degrees from 180 where the fixed rear side wins.",0,30,8));
                     fields.push_back(NumberField("turn.rearm","Turn rearm angle","Alignment needed before another profiled turn.",0,90,25));
                     fields.push_back(NumberField("turn.settle","Turn settle (s)","Pose-only settle after releasing a turn. Zero uses the graph Blend time.",0,1,.24));
-                    fields.push_back(NumberField("turn.rate","Turn rate cap","Maximum approach rate when syncing a rear plant to measured braking.",.01,16,4));
+                    fields.push_back(NumberField("turn.rate","Turn rate cap","Maximum clip rate for turns synced to measured travel or braking.",.01,16,4));
                 } else {
                     for (const auto* key : {"auto.start","auto.startCurve","auto.stop","auto.stopCurve","auto.left","auto.right",
                            "auto.release","auto.minSpeed","auto.enter","auto.rearm","auto.maximum","auto.rate","auto.stopTolerance",

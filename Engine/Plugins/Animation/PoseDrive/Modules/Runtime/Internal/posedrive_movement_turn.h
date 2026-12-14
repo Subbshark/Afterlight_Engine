@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #pragma once
 
-#include "posedrive_stop_distance.h"
+#include "posedrive_start_distance.h"
 
 #include <algorithm>
 #include <array>
@@ -17,6 +17,7 @@ struct MovementTurnProfile final {
     double minAngle{}, maxAngle{}, minSpeed{}, maxSpeed{}, plant{}, release{};
     std::string left, right;
     std::string gait;
+    std::optional<StartDistanceProfile> leftTravel, rightTravel;
     [[nodiscard]] bool Covers(double angle, double speed) const noexcept {
         return angle >= minAngle && (angle < maxAngle || (maxAngle == 180.0 && angle <= maxAngle)) &&
             speed >= minSpeed && speed < maxSpeed;
@@ -35,14 +36,17 @@ inline bool AppendTurnProfiles(std::string_view text, std::string_view gait, std
         if (out.size() >= 24) return false;
         const auto end = text.find('|');
         auto row = StopDistanceProfile::Trim(text.substr(0,end));
-        std::array<std::string_view,8> column;
-        for (std::size_t i=0;i<column.size();++i) {
+        std::array<std::string_view,10> column;
+        std::size_t count=0;
+        for (;;) {
+            if (count == column.size()) return false;
             const auto split = row.find(';');
-            if ((split == std::string_view::npos) != (i == column.size()-1)) return false;
-            column[i] = StopDistanceProfile::Trim(row.substr(0,split));
-            if (column[i].empty()) return false;
-            if (split != std::string_view::npos) row.remove_prefix(split+1);
+            column[count] = StopDistanceProfile::Trim(row.substr(0,split));
+            if (column[count++].empty()) return false;
+            if (split == std::string_view::npos) break;
+            row.remove_prefix(split+1);
         }
+        if (count != 8 && count != 10) return false;
         MovementTurnProfile profile;
         if (!StopDistanceProfile::Read(column[0],profile.minAngle) ||
             !StopDistanceProfile::Read(column[1],profile.maxAngle) ||
@@ -54,6 +58,17 @@ inline bool AppendTurnProfiles(std::string_view text, std::string_view gait, std
             profile.minSpeed <= 0 || profile.minSpeed >= profile.maxSpeed || profile.maxSpeed > 100 ||
             profile.release < .05 || profile.release > 5 ||
             profile.plant >= profile.release || (profile.plant > 0 && profile.minAngle < 90)) return false;
+        if (count == 10) {
+            // Continuous cuts follow achieved travel, not the rear-turn brake clock.
+            if (profile.plant > 0 || (column[8] == "-" && column[9] == "-")) return false;
+            const auto readTravel = [&](std::string_view text, std::optional<StartDistanceProfile>& travel) {
+                if (text == "-") return true;
+                travel = StartDistanceProfile::Parse(text);
+                return travel && std::abs(travel->EndSeconds()-profile.release) <= 1.e-6;
+            };
+            if (!readTravel(column[8],profile.leftTravel) || !readTravel(column[9],profile.rightTravel))
+                return false;
+        }
         profile.left = column[4];
         profile.right = column[5];
         profile.gait = gait;

@@ -208,6 +208,16 @@ if all are empty, the saved Auto Pivot still works. Manual graphs are unchanged.
 
 `min angle; max angle; min m/s; max m/s; left clip ID; right clip ID; plant seconds; release seconds`
 
+For a running cut with no brake-plant timing, you can append two optional
+columns: `leftTravel;rightTravel`. Each is a comma-separated `seconds:metres`
+curve of cumulative planar distance from the original take, starting at
+`0:0` and ending at that row's release time. Use `-` to keep the ordinary
+clock on one side. Pose Search uses the distance the controller actually
+covered to set playback rate, capped by **Turn rate cap**. This does not change the
+controller trajectory or guarantee foot contact if the authored and actual
+turn paths diverge. Older hosts without rate-only playback keep the ordinary
+clock. Existing eight-column profiles and braking pivots are unchanged.
+
 Separate profiles in a field with `|`. For example, in **Run Turn Profiles**:
 
 `35; 115; 1.8; 4.8; Cut_L@123; Cut_R@124; 0; 0.42 | 115; 180; 1.8; 4.8; Reverse_L@125; Reverse_R@126; 0.18; 0.64`

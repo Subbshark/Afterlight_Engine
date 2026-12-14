@@ -181,7 +181,7 @@ struct Settings final {
             if (name == "turn.walk" || name == "turn.run" || name == "turn.sprint") {
                 const auto gait = name == "turn.walk" ? "Walk" : name == "turn.run" ? "Run" : "Sprint";
                 if (!isText || !AppendTurnProfiles(parameter.text,gait,settings.turnProfiles))
-                    return std::string(gait) + " turn profile: check angle/speed bounds, overlap, clip IDs and plant/release times";
+                    return std::string(gait) + " turn profile: check angle/speed bounds, overlap, clip IDs, plant/release times and optional distance curves";
             } else if (name == "turn.rearSide") {
                 if (!isText || (parameter.text != "Left" && parameter.text != "Right" && !parameter.text.empty()))
                     return "Rear seam side must be Left or Right";
@@ -846,6 +846,7 @@ private:
         ClipGuid clip = 0;
         double plant = 0, release = 0, elapsed = 0, lastTime = 0, limit = 0, progress = 0, speed = 0;
         Math::Vector3 approach{}, exit{};
+        std::optional<StartDistanceProfile> travel;
         bool armed = true;
         bool limitedRate = false;
     };
@@ -1030,6 +1031,16 @@ private:
                 return command.has_value();
             }
             m_turn.lastTime = context.playingTimeSeconds;
+            if (m_turn.travel && context.supportsRateOnly) {
+                // Sample real planar displacement once per continuous controller tick.
+                // A rate command preserves the clip event clock and active foot markers.
+                m_turn.progress += Speed(m.travel);
+                const double target = m_turn.travel->SecondsAt(m_turn.progress);
+                command = Playback{m_turn.clip,0.0,static_cast<float>(std::clamp(
+                    (target-context.playingTimeSeconds)/context.deltaSeconds,
+                    0.0,m_settings.turnRate)),false,0.F,true};
+                return true;
+            }
             if (m_turn.plant > 0 && context.supportsRateOnly) {
                 const auto rate = [&](double speed) {
                     return Playback{m_turn.clip,0.0,static_cast<float>(speed),false,0.F,true};
@@ -1091,7 +1102,9 @@ private:
             m_turn.speed = approachSpeed;
             m_turn.approach = {static_cast<float>(source.x/approachSpeed),0.F,static_cast<float>(source.z/approachSpeed)};
             m_turn.exit = {static_cast<float>(m.desired.x/wantedSpeed),0.F,static_cast<float>(m.desired.z/wantedSpeed)};
-            m_turn.limitedRate = m_turn.plant > 0;
+            const auto& travel = right ? profile->rightTravel : profile->leftTravel;
+            m_turn.travel = context.supportsRateOnly ? travel : std::nullopt;
+            m_turn.limitedRate = m_turn.plant > 0 || m_turn.travel.has_value();
             m_chosenClip = static_cast<std::int32_t>(i);
             m_sinceSwitch = 0;
             PoseSearchDecision decision;

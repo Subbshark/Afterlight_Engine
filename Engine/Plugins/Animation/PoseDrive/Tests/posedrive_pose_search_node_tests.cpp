@@ -734,6 +734,57 @@ TEST(PoseDriveTurnProfiles, StraightAndSmallMotionUseNormalSearchAndSideCutNeeds
     ASSERT_TRUE(blocked && blocked->clip==10);
 }
 
+TEST(PoseDriveTurnProfiles, TravelCurvesAreOptionalPerSideAndMustEndAtRelease) {
+    std::vector<MovementTurnProfile> p;
+    ASSERT_TRUE(AppendTurnProfiles("40;120;1;8;l;r;0;.42;-;0:0,.21:.5,.42:1","Run",p));
+    ASSERT_FALSE(p.front().leftTravel);
+    ASSERT_TRUE(p.front().rightTravel);
+    EXPECT_NEAR(p.front().rightTravel->SecondsAt(.75),.315,1.e-7);
+    for (const char* bad : {"40;120;1;8;l;r;0;.42;-;0:0,.43:1",
+                            "40;120;1;8;l;r;0;.42;-;0:0,.1:.5,.42:.4",
+                            "90;180;1;8;l;r;.1;.42;-;0:0,.42:1",
+                            "40;120;1;8;l;r;0;.42;-",
+                            "40;120;1;8;l;r;0;.42;-;-"}) {
+        p.clear();
+        EXPECT_FALSE(AppendTurnProfiles(bad,"Run",p)) << bad;
+    }
+}
+
+TEST(PoseDriveTurnProfiles, RunningCutTracksAchievedTravelWithoutSeekingOrChangingOldHosts) {
+    SKIP_WITHOUT_RUST();
+    for (const bool rateOnly : {false,true}) {
+        AutoMovementFixture f;
+        ASSERT_TRUE(f.Build());
+        f.input.supportsRateOnly = rateOnly;
+        auto settings = f.Settings();
+        settings.push_back(Text("turn.run","40;120;1;8;left;right;0;.42;-;0:0,.2:.4,.42:1"));
+        auto node = CreatePoseSearchNode(settings,f.library,SearchSettings{});
+        ASSERT_TRUE(node);
+        ASSERT_TRUE(f.Step(*node,{3,0,0},{3,0,0}));
+        const auto cut = f.Step(*node,{2,0,1},{0,0,3});
+        ASSERT_TRUE(cut && cut->clip == 14 && !cut->rateOnly);
+        EXPECT_FLOAT_EQ(cut->speed,rateOnly ? 0.F : 1.F);
+        // A runtime clone retains the active turn even after its source is destroyed.
+        node = node->Clone();
+        const auto next = f.Step(*node,{0,0,1},{0,0,3});
+        if (!rateOnly) {
+            EXPECT_FALSE(next);
+            continue;
+        }
+        ASSERT_TRUE(next && next->clip == 14 && next->rateOnly);
+        EXPECT_NEAR(next->speed,.5F,1.e-5F);
+        EXPECT_FALSE(node->Step(f.input)); // repeated sequence is not new distance
+        f.input.playingTimeSeconds = .01;
+        const auto noTravel = f.Step(*node,{0,0,0},{0,0,3});
+        ASSERT_TRUE(noTravel && noTravel->rateOnly);
+        EXPECT_FLOAT_EQ(noTravel->speed,0.F);
+        f.sample.blocked = true;
+        const auto blocked = f.Step(*node,{0,0,0},{0,0,3});
+        ASSERT_TRUE(blocked && blocked->rateOnly);
+        EXPECT_FLOAT_EQ(blocked->speed,1.F);
+    }
+}
+
 // The library ---------------------------------------------------------------------------------------------------
 
 TEST(PoseDriveLibraryTest, AddsFindsAndRemoves) {
