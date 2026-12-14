@@ -48,6 +48,7 @@ struct Settings final {
     std::optional<StartDistanceSettings> startDistance;
     std::optional<MovementPivot> movementPivot;
     bool automatic = false;
+    bool databaseMotion = false;
     std::vector<MovementTurnProfile> turnProfiles;
     std::string turnPreset;
     double turnRearm = 25, turnSeam = 8, turnRate = 4;
@@ -91,6 +92,7 @@ struct Settings final {
     ProbeSettings probe;
     /// Where the character was: with `historyPosition` (a Vector3 parameter, world) the node records its path and reads
     /// the past offsets of unbound trajectory and root-velocity channels from it. `historyHeading` is a number parameter.
+    bool controllerHistory = false;
     std::string historyPosition;
     std::string historyHeading;
     float historySeconds = kDefaultHistorySeconds;
@@ -184,6 +186,16 @@ struct Settings final {
         };
         std::string problem;
         if (name == "movement.input") continue;
+        if (name == "motion.context") {
+            if (!isBool) return "Database movement matching must be a switch";
+            settings.databaseMotion=settings.automatic && parameter.value!=0.F;
+            continue;
+        }
+        if (name == "history.controller") {
+            if (!isBool) return "Controller trajectory history must be a switch";
+            settings.controllerHistory=settings.automatic && parameter.value!=0.F;
+            continue;
+        }
         if (!settings.turnPreset.empty() &&
             (name=="auto.left" || name=="auto.right" || name=="auto.release" ||
              name=="auto.enter" || name=="auto.rearm" || name=="auto.maximum")) continue;
@@ -497,6 +509,8 @@ struct Settings final {
     if (std::string problem = ValidateShapeSettings(settings.shape); !problem.empty()) {
         return problem;
     }
+    if (settings.controllerHistory && !settings.historyPosition.empty())
+        return "Choose either controller path history or a history.position parameter";
     if (settings.historyPosition.empty() && !settings.historyHeading.empty()) {
         return "\"history.heading\" needs \"history.position\"";
     }
@@ -754,7 +768,8 @@ public:
             text = m_auto.valid ? "Auto: Player Controller detected" :
                 "Auto: waiting for a supported stock Player physics step";
             if (!m_settings.startDistance && !m_settings.stopEntry && !m_settings.movementPivot && m_settings.turnProfiles.empty())
-                text += " (no movement clips selected)";
+                text += m_settings.controllerHistory ? " (generating the controller trajectory)" :
+                    " (no movement clips selected)";
         }
         if (!m_turnPresetProblem.empty()) {
             if (!text.empty()) text += " | ";
@@ -894,8 +909,449 @@ private:
         AutoAction pending = AutoAction::None, active = AutoAction::None;
         bool valid = false;
         bool hasIntent = false;
+        bool enteringStart = false, enteringStop = false;
     };
     AutoState m_auto{};
+    struct DirectionIntent final {
+        Math::Vector3 reference{};
+        Math::Vector3 candidate{};
+        float held = 0.F;
+        bool ready = false;
+        Math::Vector3 cutApproach{};
+    } m_direction{};
+    // A committed turn wakes one search, not one per frame. Compare world
+    // directions (not a changing facing basis), with a small time gate so a
+    // single noisy input sample does not break the normal switch hysteresis.
+    static bool SameHeading(const Math::Vector3& a,const Math::Vector3& b,double cosine) noexcept {
+        return DotXZ(a,b) >= cosine*Speed(a)*Speed(b);
+    }
+
+    static constexpr double kCommitHeadingCos = .866025403784; // 30 degrees
+    void TrackDirection(const ControllerMotion& m,bool safe) noexcept {
+        constexpr double kConfirmCos = .965925826289; // confirmation within 15 degrees
+        constexpr float kConfirmSeconds = .025F;
+        if (!m_settings.databaseMotion || !safe || m.braking || Speed(m.desired)<=m_settings.autoMinSpeed) {
+            m_direction={};
+            return;
+        }
+        if (Speed(m_direction.reference)==0. || SameHeading(m_direction.reference,m.desired,kCommitHeadingCos)) {
+            if (Speed(m_direction.reference)==0.) m_direction.reference=m.desired;
+            m_direction.candidate={};
+            m_direction.held=0.F;
+            m_direction.ready=false;
+            m_direction.cutApproach={};
+            return;
+        }
+        if (Speed(m_direction.candidate)==0. || !SameHeading(m_direction.candidate,m.desired,kConfirmCos)) {
+            m_direction.candidate=m.desired;
+            m_direction.held=0.F;
+            m_direction.ready=false;
+            // A fast change needs the approach before the controller starts
+            // steering. Gradual steering still uses the ordinary path.
+            m_direction.cutApproach =
+                Speed(m_auto.previous.desired)>m_settings.autoMinSpeed &&
+                !SameHeading(m_auto.previous.desired,m.desired,kCommitHeadingCos) ?
+                m_auto.previous.actual : Math::Vector3{};
+        }
+        m_direction.held+=std::min(m.seconds,kConfirmSeconds * .75F);
+        m_direction.ready=m_direction.held>=kConfirmSeconds;
+    }
+
+    void ConsumeDirection() noexcept {
+        m_direction={m_auto.previous.desired,{},0.F,false};
+    }
+    // Conditions live on the database's clip rules. Transition candidates are never
+    // available to the normal locomotion search; use the same frame scorer only
+    // after Player Controller supplies a trustworthy motion phase or motion edge.
+    enum class ContextPhase { Start = 4, Stop = 5, Pivot = 6 };
+    struct GroundContextClock final {
+        ClipGuid clip = 0U;
+        ContextPhase phase = ContextPhase::Start;
+        double end = 0.;
+        Math::Vector3 exit{};
+        Math::Vector3 approach{};
+        float wait = 0.F;
+        bool played = false;
+    } m_groundContext;
+    bool m_contextPivotArmed = true;
+    double m_contextPivotRearm = 0.;
+    bool m_contextSettle = false;
+    void ClearGroundContext() {
+        if (m_groundContext.clip) m_sinceSearch=m_settings.searchInterval;
+        m_groundContext={};
+    }
+    static bool IsContextClip(const LibraryEntry& entry,std::size_t clip) {
+        return clip<entry.clipRequirements.size() && std::ranges::any_of(entry.clipRequirements[clip],
+            [](const MovementCondition& condition){return condition.parameter=="motion.phase";});
+    }
+
+    // A signed pivot angle cannot distinguish a forward-to-back take
+    // from a backward-to-forward or lateral-to-lateral take. If the index
+    // provides a moving entry, require it to approach from the same broad
+    // direction. Do not guess from clip names or near-stationary entries.
+    bool PivotApproachMatches(const LibraryEntry& entry, std::size_t clip,
+                              std::span<float> scratch, const Math::Vector3& worldApproach) const {
+        const auto& db = *entry.database;
+        const auto approach = Local(m_auto.previous, worldApproach);
+        const auto approachSpeed = Speed(approach);
+        if (approachSpeed < m_settings.autoMinSpeed ||
+            !db.ReadRow(entry.clipFirstRow[clip], scratch)) return true;
+        for (const auto& span : entry.spans) {
+            if (span.kind != ChannelKind::RootVelocity || span.dimensions != 3U) continue;
+            const auto& channels = db.Schema().channels;
+            const auto channel = std::ranges::find(channels, span.channelId, &FeatureChannel::id);
+            if (channel == channels.end() || span.offsetIndex >= channel->offsetsSeconds.size() ||
+                std::abs(channel->offsetsSeconds[span.offsetIndex]) > 1.e-6F) continue;
+            const auto decode = [&](std::uint32_t i) {
+                const auto d = db.Dimension(i);
+                return d.weight > 0.F ? scratch[i] * d.std / d.weight + d.mean : 0.F;
+            };
+            const Math::Vector3 authored{decode(span.firstDimension),0.F,decode(span.firstDimension+2U)};
+            const double speed = Speed(authored);
+            if (std::isfinite(speed) && speed >= m_settings.autoMinSpeed &&
+                DotXZ(authored, approach) < .5 * speed * approachSpeed) return false;
+        }
+        return true;
+    }
+
+    struct StopContactSignal {
+        std::int32_t index = -1;
+        float scale = 0.F, bias = 0.F, horizon = 0.F;
+    };
+    using StopContactSignals = std::array<StopContactSignal,4>;
+
+    static StopContactSignals ReadStopSignals(const LibraryEntry& entry) {
+        StopContactSignals out{};
+        const auto& db=*entry.database;
+        constexpr std::array<std::string_view,4> names{
+            "FootPlant_L","FootRelease_L","FootPlant_R","FootRelease_R"};
+        for (const auto& span : entry.spans) {
+            if (span.kind!=ChannelKind::TimeToMarker || span.dimensions!=1U) continue;
+            const auto& channels=db.Schema().channels;
+            const auto c=std::ranges::find(channels, span.channelId, &FeatureChannel::id);
+            if (c==channels.end() || span.offsetIndex>=c->offsetsSeconds.size() ||
+                std::abs(c->offsetsSeconds[span.offsetIndex])>1.e-6F || !(c->horizon>0.F)) continue;
+            const auto signal=std::ranges::find(names,c->signal);
+            if (signal==names.end()) continue;
+            const auto dim=db.Dimension(span.firstDimension);
+            if (dim.weight<=0.F) continue;
+            // Undo standardization and the channel weight. Compare seconds,
+            // not normalized values, even if plant/release horizons differ.
+            auto& dst=out[static_cast<std::size_t>(signal-names.begin())];
+            if (dst.index>=0) continue;
+            dst={static_cast<std::int32_t>(span.firstDimension),
+                 dim.std/dim.weight*c->horizon,dim.mean*c->horizon,c->horizon};
+        }
+        return out;
+    }
+
+    static std::array<int,2> StopContactPhase(const StopContactSignals& channels,std::span<const float> row,float releaseGrace=0.F) {
+        std::array<int,2> result{-1,-1};
+        const auto at=[&](const StopContactSignal& c) {
+            const auto seconds=row[static_cast<std::size_t>(c.index)]*c.scale+c.bias;
+            return seconds>=c.horizon-1.e-4F ? std::numeric_limits<float>::infinity() : std::max(seconds,0.F);
+        };
+        for (std::size_t side=0;side<result.size();++side) {
+            const auto& plant=channels[side*2U];
+            const auto& release=channels[side*2U+1U];
+            if (plant.index<0 || release.index<0) continue;
+            const auto p=at(plant), r=at(release);
+            if (p==r || std::isnan(p) || std::isnan(r)) continue;
+            // Through the next release the foot is down; through the next
+            // plant it is in swing. Exactly on an event use its new state.
+            result[side]=p<=1.e-4F ? 1 : r<=1.e-4F ? 0 : r<p ? 1 : 0;
+            // If the outgoing support is about to lift, do not require the
+            // new clip to keep that foot down through the handoff.
+            if (result[side]==1 && r<releaseGrace) result[side]=-1;
+        }
+        return result;
+    }
+
+    struct PivotReselection {
+        Math::Vector3 approach{};
+        ClipGuid exclude = 0U;
+    };
+
+    std::optional<Playback> MatchContext(const StepInput& context,const LibraryEntry& entry,ContextPhase phase,
+                                         double angle=0.,
+                                         std::optional<PivotReselection> pivotReselection={}) {
+        const auto& db=*entry.database;
+        const auto& motion=m_auto.previous;
+        const auto phaseValue=static_cast<double>(phase);
+        const auto approach=pivotReselection ? pivotReselection->approach : m_auto.approach;
+        const double desiredSpeed=!motion.braking ? Speed(motion.desired) : 0.;
+        const double speed=phase==ContextPhase::Start ? desiredSpeed : Speed(approach);
+        std::vector<std::uint8_t> allowed(db.Clips().size(),0U);
+        bool haveCandidates=false;
+        bool haveWindow=false;
+        std::vector<std::optional<std::pair<double,double>>> entryWindows(allowed.size());
+        std::vector<float> entryMotion(phase==ContextPhase::Pivot ? db.Dimensions() : 0U);
+        for (std::size_t i=0;i<allowed.size();++i) {
+            const auto& clip=db.Clips()[i];
+            if (!IsContextClip(entry,i) || !entry.clipGuids[i] || clip.mirrored ||
+                (pivotReselection && entry.clipGuids[i]==pivotReselection->exclude) ||
+                clip.looping ||
+                entry.clipEndRow[i]<=entry.clipFirstRow[i]+1U) continue;
+            if (phase==ContextPhase::Pivot && !std::ranges::any_of(entry.clipRequirements[i],
+                [](const MovementCondition& c){return c.parameter=="motion.angle";})) continue;
+            const bool accepts=std::ranges::all_of(entry.clipRequirements[i],[&](const MovementCondition& c){
+                double value=0;
+                if (c.parameter=="motion.phase") value=phaseValue;
+                else if (c.parameter=="motion.intent") {
+                    value=desiredSpeed>=m_settings.autoMinSpeed ? 1. : 0.;
+                } else if (c.parameter=="motion.actualSpeed") {
+                    value=Speed(motion.actual);
+                } else if (c.parameter=="motion.entry") {
+                    if (c.min<0.F || c.max<c.min) return false;
+                    auto& window=entryWindows[i];
+                    if (window) {
+                        window->first=std::max(window->first,c.min);
+                        window->second=std::min(window->second,c.max);
+                    } else window=std::pair{c.min,c.max};
+                    return window->first<=window->second;
+                } else if (c.parameter=="motion.angle") {
+                    if (phase!=ContextPhase::Pivot) return false;
+                    value=angle;
+                } else if (c.parameter=="motion.fromYaw" || c.parameter=="motion.toYaw") {
+                    const bool from=c.parameter=="motion.fromYaw";
+                    if (phase!=ContextPhase::Pivot && !(from && phase==ContextPhase::Stop)) return false;
+                    const auto axis=Local(motion,from ? approach : motion.desired);
+                    if (Speed(axis)<m_settings.autoMinSpeed) return false;
+                    // Compare in character space. Let bands cross the rear
+                    // seam (e.g. 155..205) without duplicating a database clip.
+                    const double centre=(static_cast<double>(c.min)+c.max)*.5;
+                    const double yaw=std::atan2(axis.x,axis.z)*180.0/std::numbers::pi;
+                    value=centre+std::remainder(yaw-centre,360.0);
+                } else if (c.parameter=="motion.speed") value=speed;
+                else if (!context.numberParameter || !context.numberParameter(c.parameter,value)) return false;
+                // Half-open speed bands avoid two matches at the
+                // authored speed boundary. A single value stays exact.
+                const bool band=(c.parameter=="motion.speed" || c.parameter=="motion.actualSpeed") && c.min<c.max;
+                return std::isfinite(value) && value>=c.min && (band ? value<c.max : value<=c.max);
+            });
+            if (accepts && (phase!=ContextPhase::Pivot || PivotApproachMatches(entry,i,entryMotion,approach))) {
+                allowed[i]=1U; haveCandidates=true; haveWindow|=entryWindows[i].has_value();
+            }
+        }
+        if (!haveCandidates) return std::nullopt;
+
+        std::vector<float> query(db.Dimensions());
+        auto previous=m_chosenClip;
+        if (previous<0 || static_cast<std::size_t>(previous)>=entry.clipGuids.size() ||
+            entry.clipGuids[previous]!=context.playingClip) previous=entry.ClipOf(context.playingClip);
+        std::int64_t continuing=-1;
+        if (previous>=0 && std::isfinite(context.playingTimeSeconds)) {
+            continuing=entry.NearestRow(static_cast<std::uint32_t>(previous),
+                context.playingTimeSeconds/db.Clips()[previous].speed);
+            if (continuing>=0 && !db.ReadRow(static_cast<std::uint32_t>(continuing),query)) return std::nullopt;
+        }
+        const auto stopSignals=phase==ContextPhase::Stop ? ReadStopSignals(entry) : StopContactSignals{};
+        const auto outgoingContact=StopContactPhase(stopSignals,query,
+            std::clamp(2.F*context.deltaSeconds,.02F,.05F));
+        const bool matchStopContact=continuing>=0 && (outgoingContact[0]>=0 || outgoingContact[1]>=0);
+        std::string notes;
+        FillBound(entry,context,query,notes);
+        if (phase==ContextPhase::Pivot) for (const auto& span : entry.spans) {
+            if (span.kind!=ChannelKind::FacingAngle || span.dimensions!=1U) continue;
+            const auto& channels=db.Schema().channels;
+            const auto channel=std::ranges::find(channels,span.channelId,&FeatureChannel::id);
+            if (channel==channels.end() || span.offsetIndex>=channel->offsetsSeconds.size() ||
+                channel->offsetsSeconds[span.offsetIndex]<=0.F ||
+                std::ranges::any_of(m_settings.bindings,[&](const auto& b){ return b.first==span.channelId; })) continue;
+            const auto dim=db.Dimension(span.firstDimension);
+            query[span.firstDimension]=(static_cast<float>(angle*std::numbers::pi/180.)-dim.mean)/dim.std*dim.weight;
+        }
+        SearchQuery request;
+        request.features=query;
+        request.k=m_settings.candidates;
+        request.normalized=true;
+        request.filter=m_filter;
+        request.filter.allowedClips=allowed;
+        std::array<SearchHit,Native::kMaximumNeighbours> hits{};
+        ++m_searches;
+        SearchOutcome outcome;
+        if (!haveWindow && !matchStopContact) {
+            outcome=m_cache.Search(db,request,hits,m_frame);
+        } else {
+            // Contact entry windows are temporal, not clip-level filters. Only
+            // scan the candidate interval; use the very same normalized score.
+            // Keeping this out of the steady-state query also avoids extra work
+            // on every ordinary locomotion tick.
+            outcome.code=SearchCode::Ok;
+            std::vector<float> row(query.size());
+            int bestContactRank=std::numeric_limits<int>::max();
+            for (std::size_t i=0;i<allowed.size();++i) {
+                if (!allowed[i]) continue;
+                const auto& clip=db.Clips()[i];
+                auto first=entry.clipFirstRow[i];
+                auto end=entry.clipEndRow[i]-(clip.looping?0U:1U);
+                if (const auto window=entryWindows[i]) {
+                    const auto near=entry.NearestRow(static_cast<std::uint32_t>(i),window->first/clip.speed);
+                    if (near>=0) first=std::max(first,static_cast<std::uint32_t>(near));
+                }
+                for (auto at=first;at<end;++at) {
+                    const auto sample=db.Sample(at);
+                    if (const auto window=entryWindows[i]) {
+                        const float time=sample.time*clip.speed;
+                        if (time>window->second+1.e-6F) break;
+                        if (time+1.e-6F<window->first) continue;
+                    }
+                    const auto& f=request.filter;
+                    if ((sample.tags&f.requireAll)!=f.requireAll ||
+                        (f.requireAny && !(sample.tags&f.requireAny)) || (sample.tags&f.forbid) ||
+                        !db.ReadRow(at,row)) continue;
+                    float distance=0.F;
+                    for (std::size_t k=0;k<row.size();++k) {
+                        const float delta=query[k]-row[k];
+                        distance+=delta*delta;
+                    }
+                    int contactRank=0;
+                    if (matchStopContact) {
+                        const auto candidateContact=StopContactPhase(stopSignals,row);
+                        for (std::size_t side=0;side<outgoingContact.size();++side) {
+                            if (outgoingContact[side]<0) continue;
+                            // Prefer a measured match, then unknown, then a
+                            // known mismatch. Do not exclude any candidate:
+                            // sparse packs still get a visual Stop.
+                            if (candidateContact[side]<0) ++contactRank;
+                            else if (outgoingContact[side]!=candidateContact[side]) contactRank+=2;
+                        }
+                    }
+                    ++outcome.stats.rowsEvaluated;
+                    if (!outcome.found || contactRank<bestContactRank ||
+                        (contactRank==bestContactRank && distance<hits[0].distance)) {
+                        hits[0]={at,distance};
+                        bestContactRank=contactRank;
+                        outcome.found=1U;
+                    }
+                }
+            }
+        }
+        if (!outcome.IsOk()) return std::nullopt;
+        for (std::uint32_t i=0;i<outcome.found;++i) {
+            const auto hit=hits[i];
+            const auto sample=db.Sample(hit.row);
+            const auto& clip=db.Clips()[sample.clip];
+            if (!clip.looping && hit.row+1U>=entry.clipEndRow[sample.clip]) continue;
+            const double end=db.Sample(entry.clipEndRow[sample.clip]-1U).time*clip.speed;
+            if (!(end>0.0)) continue;
+            const auto guid=entry.clipGuids[sample.clip];
+            m_groundContext={guid,phase,end,motion.desired,approach};
+            if (phase==ContextPhase::Pivot) {
+                m_contextPivotArmed=false;
+                m_contextPivotRearm=std::min(m_settings.turnRearm,std::abs(angle)*.5);
+            }
+            m_auto.active=m_auto.pending=AutoAction::None;
+            m_clock={};
+            m_turn={};
+            m_pivot={};
+            m_chosenClip=static_cast<std::int32_t>(sample.clip);
+            m_sinceSwitch=0;
+            PoseSearchDecision decision;
+            decision.reason=phase==ContextPhase::Pivot ? PoseSearchReason::MovementTurn : PoseSearchReason::BetterMatch;
+            decision.row=hit.row;
+            decision.timeSeconds=sample.time;
+            decision.candidateCost=hit.distance;
+            decision.candidatesConsidered=i+1;
+            decision.rowsEvaluated=outcome.stats.rowsEvaluated;
+            decision.fromCache=outcome.fromCache;
+            decision.switched=true;
+            decision.clipId=clip.id;
+            decision.message=phase==ContextPhase::Start ? "database movement start" :
+                phase==ContextPhase::Stop ? "database movement stop" : "database movement pivot";
+            PublishDecision(std::move(decision),continuing,hit.row,true,query);
+            Playback result{guid,sample.time*clip.speed,m_settings.playbackSpeed*clip.speed,clip.looping,
+                            context.playingClip!=0U ? m_settings.blend : 0.F};
+            if (context.supportsPoseSettle && result.fadeSeconds>0.F)
+                result.poseSettle=true;
+            return result;
+        }
+        return std::nullopt;
+    }
+
+    double ContextPivotAngle(const Math::Vector3& approach,const ControllerMotion& motion) const noexcept {
+        const auto from=Local(motion,approach), to=Local(motion,motion.desired);
+        const double angle=TurnSignedAngle(from.x,from.z,to.x,to.z);
+        // Keep a stable side at the rear seam despite input noise.
+        return std::abs(angle)>=180.-m_settings.turnSeam ?
+            std::copysign(std::abs(angle),m_settings.rearRight ? 1. : -1.) : angle;
+    }
+
+    bool ApplyGroundContext(const StepInput& context,const LibraryEntry& entry,std::optional<Playback>& command) {
+        m_contextSettle=false;
+        if (!m_settings.databaseMotion) return false;
+        const auto& motion=m_auto.previous;
+        if (!m_auto.valid || !m_auto.turnContinuous || !motion.grounded || motion.blocked) {
+            m_contextPivotArmed=true;
+            ClearGroundContext();
+            return false;
+        }
+        const bool intent=m_auto.hasIntent && Speed(motion.desired)>m_settings.autoMinSpeed;
+        if (!intent) m_contextPivotArmed=true;
+
+        if (m_groundContext.clip) {
+            const auto phase=m_groundContext.phase;
+            const bool current=context.playingClip==m_groundContext.clip && std::isfinite(context.playingTimeSeconds);
+            const bool stillWanted=phase==ContextPhase::Stop ? !intent :
+                intent && DotXZ(motion.desired,m_groundContext.exit)>0. &&
+                !(phase==ContextPhase::Start && m_direction.ready);
+            // A one-tick precursor may have started a different cut (for
+            // example D before S+D). Confirm the intent before replanning.
+            // The host keeps the visible blend until the new take is ready.
+            // Keep the current take when no replacement matches; never rewind it.
+            if (current && phase==ContextPhase::Pivot && intent && m_direction.ready &&
+                context.playing && context.playingTimeSeconds<m_groundContext.end) {
+                const auto exclude=m_groundContext.clip;
+                const auto tryCut=[&](const Math::Vector3& approach) {
+                    if (Speed(approach)<m_settings.autoMinSpeed) return false;
+                    const double angle=ContextPivotAngle(approach,motion);
+                    if (std::abs(angle)<=1.e-3) return false;
+                    command=MatchContext(context,entry,ContextPhase::Pivot,angle,PivotReselection{approach,exclude});
+                    return command.has_value();
+                };
+                // Once travel has reached the preceding exit, a second cut
+                // approaches from there (not from the original forward run).
+                // If travel hasn't caught up, retain the original-approach
+                // retry used to recover from a one-tick precursor.
+                const auto cut=m_direction.cutApproach;
+                if (SameHeading(cut,m_groundContext.exit,kCommitHeadingCos) && tryCut(cut)) return true;
+                if (tryCut(m_groundContext.approach)) return true;
+                ConsumeDirection();
+            }
+            if (current && phase==ContextPhase::Pivot && context.playing && intent &&
+                !m_direction.ready && Speed(m_direction.cutApproach)>=m_settings.autoMinSpeed &&
+                context.playingTimeSeconds<m_groundContext.end) return true;
+            if (current && stillWanted) {
+                m_groundContext.played|=context.playing;
+                if (context.playing && context.playingTimeSeconds<m_groundContext.end) return true;
+                if (!m_groundContext.played) {
+                    m_groundContext.wait+=motion.seconds;
+                    if (m_groundContext.wait<.35F) return true;
+                }
+            }
+            m_contextSettle=current && context.playing && context.supportsPoseSettle &&
+                phase==ContextPhase::Pivot && !stillWanted && context.playingTimeSeconds<m_groundContext.end;
+            ClearGroundContext();
+        }
+        if (m_auto.enteringStop) command=MatchContext(context,entry,ContextPhase::Stop);
+        else if (intent && Speed(m_auto.approach)>=m_settings.autoMinSpeed) {
+            const double angle=ContextPivotAngle(m_auto.approach,motion);
+            if (!m_contextPivotArmed && std::abs(angle)<=m_contextPivotRearm) m_contextPivotArmed=true;
+            if (m_direction.ready && Speed(m_direction.cutApproach)>=m_settings.autoMinSpeed) {
+                const auto approach=m_direction.cutApproach;
+                const double cut=ContextPivotAngle(approach,motion);
+                if (std::abs(cut)>1.e-3)
+                    command=MatchContext(context,entry,ContextPhase::Pivot,cut,
+                        PivotReselection{approach,context.playingClip});
+            }
+            if (!command && m_contextPivotArmed && std::abs(angle)>1.e-3)
+                command=MatchContext(context,entry,ContextPhase::Pivot,angle);
+        }
+        if (!command && m_auto.enteringStart)
+            command=MatchContext(context,entry,ContextPhase::Start);
+        return command.has_value();
+    }
+
     static double DotXZ(const Math::Vector3& a,const Math::Vector3& b) noexcept {
         return static_cast<double>(a.x)*b.x + static_cast<double>(a.z)*b.z;
     }
@@ -933,6 +1389,10 @@ private:
             return cmd;
         };
         if (!valid) {
+            m_direction={};
+            ClearGroundContext();
+            m_contextPivotArmed=true;
+            if (m_settings.controllerHistory && m_history) m_history->Clear();
             if (auto cmd = ReleaseProfiledTurn(context,true)) {
                 m_auto = {};
                 m_pivot = {};
@@ -953,6 +1413,7 @@ private:
                                      m.position.z-m_auto.previous.position.z-m.travel.z};
         const bool continuous = m_auto.valid && m.source == m_auto.previous.source &&
             m.sequence == m_auto.previous.sequence + 1U && Speed(residual) < .01;
+        if (!continuous && m_settings.controllerHistory && m_history) m_history->Clear();
         const bool safe = m.grounded && !m.blocked;
         const bool beforeSafe = continuous && m_auto.previous.grounded && !m_auto.previous.blocked;
         const bool enteringStart = safe && intent && beforeSafe && !m_auto.hasIntent &&
@@ -988,7 +1449,11 @@ private:
             m_auto.approach = m_auto.brakeApproach;
         }
         if (intent) m_auto.brakeApproach = {};
+        m_auto.enteringStart=enteringStart;
+        m_auto.enteringStop=enteringStop;
         m_auto.turnContinuous = beforeSafe && safe;
+        if (!m_auto.turnContinuous) m_direction={};
+        TrackDirection(m,m_auto.turnContinuous);
         m_auto.previous = m;
         m_auto.valid = true;
         m_auto.hasIntent = intent;
@@ -1353,8 +1818,10 @@ private:
         if (entry != m_entry) {
             if (const auto restored = ReleaseProfiledTurn(context,true)) return restored;
             m_pivot.active = 0;
+            if (m_settings.databaseMotion) { ClearGroundContext(); m_contextPivotArmed=true; }
             m_entry = entry;
             m_chosenClip = -1;
+            m_pendingStart = {};
             m_cache.Clear();
             m_sinceSearch = m_settings.searchInterval;   // search at once against the new database
             if (std::string problem = Prepare(*entry); !problem.empty()) {
@@ -1373,13 +1840,20 @@ private:
             context.playingTimeSeconds + 1e-6 >= m_turn.lastTime && context.playingTimeSeconds < m_turn.release;
         const bool planted = interrupted && m_turn.plant > 0.0 && context.playingTimeSeconds + 1e-6 >= m_turn.plant;
         const auto settle = [&](Playback command) {
-            if (interrupted && !command.rateOnly) {
+            if ((interrupted || m_contextSettle) && !command.rateOnly) {
                 command.fadeSeconds = m_settings.turnSettle > 0.F ? m_settings.turnSettle : m_settings.blend;
                 command.poseSettle = command.fadeSeconds > 0.F;
                 command.plantedSettle = command.poseSettle && planted;
             }
             return command;
         };
+        if (m_settings.databaseMotion) {
+            std::optional<Playback> movement;
+            if (ApplyGroundContext(context,*entry,movement)) {
+                if (movement && m_auto.hasIntent) ConsumeDirection();
+                return movement ? std::optional<Playback>{settle(*movement)} : std::nullopt;
+            }
+        }
         if (m_settings.automatic && !m_settings.turnProfiles.empty()) {
             std::optional<Playback> turning;
             if (ApplyProfiledTurn(context,*entry,turning)) {
@@ -1406,6 +1880,16 @@ private:
             if (const auto command = BeginAutoDistance(context,*entry)) return settle(*command);
         }
         const PoseDatabase& database = *entry->database;
+        // A requested GUID appears before the async clip loader produces a
+        // pose. Keep the original entry frame and fade through that window.
+        // Explicit movement edges above may still supersede this selection.
+        if (!context.playing && m_pendingStart.clip && context.playingClip==m_pendingStart.clip &&
+            std::isfinite(context.deltaSeconds) && context.deltaSeconds>=0.F) {
+            m_pendingStart.wait+=context.deltaSeconds;
+            constexpr float kClipLoadGraceSeconds=.35F;
+            if (m_pendingStart.wait<kClipLoadGraceSeconds) return std::nullopt;
+        }
+        m_pendingStart={};
         // What is playing, as a row of this database (if it is one of its clips).
         std::int32_t playingClip = -1;
         std::int64_t playingRow = -1;
@@ -1428,7 +1912,9 @@ private:
                 }
             }
         }
-        const bool mustSearch = !context.playing || playingRow < 0 || clipEnded;
+        const bool urgentDirection = m_direction.ready && context.playing && playingRow>=0;
+        const bool mustSearch = !context.playing || playingRow < 0 || clipEnded || urgentDirection;
+        if (urgentDirection) ConsumeDirection();
         if (!mustSearch && m_sinceSearch < m_settings.searchInterval) {
             return std::nullopt;
         }
@@ -1444,7 +1930,7 @@ private:
             }
         }
         std::string notes;
-        FillBound(*entry, context, query, notes);
+        FillBound(*entry, context, query, notes, {}, urgentDirection);
         Native::SearchFilter filter = m_filter;
         // The numbers conditions read: what the rays found, then the graph's own.
         std::function<bool(const std::string&, double&)> numbers = context.numberParameter;
@@ -1513,7 +1999,7 @@ private:
         // A pose the filter now refuses (the category changed) is left at once, whatever it would cost to switch.
         // A clip can only be played where its requirements hold.
         const auto feasible = [&](const std::uint32_t clip) {
-            if (IsAutoClip(database.Clips()[clip].id) ||
+            if ((m_settings.databaseMotion && IsContextClip(*entry,clip)) || IsAutoClip(database.Clips()[clip].id) ||
                 (m_settings.movementPivot && m_settings.movementPivot->IsPivot(database.Clips()[clip].id))) return false;
             if (clip >= entry->clipRequirements.size()) {
                 return true;
@@ -1624,7 +2110,8 @@ private:
         } else if (!playingAllowed) {
             decision.reason = PoseSearchReason::FilterExcludesPlaying;
             take = true;
-        } else if (m_sinceSwitch >= m_settings.minimumSwitch &&
+        } else if ((m_sinceSwitch >= m_settings.minimumSwitch ||
+                    (urgentDirection && database.Sample(best->row).clip != static_cast<std::uint32_t>(playingClip))) &&
                    best->distance < currentCost * (1.0F - m_settings.minimumImprovement)) {
             decision.reason = PoseSearchReason::BetterMatch;
             take = true;
@@ -1646,7 +2133,17 @@ private:
         playback.timeSeconds = static_cast<double>(sample.time) * static_cast<double>(clipSpeed);
         playback.speed = m_settings.playbackSpeed * clipSpeed;
         playback.loop = clip.looping;
-        playback.fadeSeconds = context.playing ? m_settings.blend : 0.0F;
+        playback.fadeSeconds = (context.playing || (m_settings.databaseMotion && context.playingClip!=0U))
+            ? m_settings.blend : 0.0F;
+        if (m_settings.databaseMotion && m_auto.valid && m_auto.previous.grounded &&
+            playback.clip!=context.playingClip && context.supportsPoseSettle && playback.fadeSeconds>0.F)
+            playback.poseSettle=true;
+        if (urgentDirection && playback.clip!=context.playingClip) {
+            // Start from the displayed pose instead of dragging a second
+            // advancing forward gait along for the whole directional fade.
+            playback.fadeSeconds=std::min(playback.fadeSeconds,.10F);
+            playback.poseSettle=context.supportsPoseSettle && playback.fadeSeconds>0.F;
+        }
         if (m_clock.clip != 0U && playback.clip == m_clock.clip) {
             decision.row = playingRow;
             decision.reason = PoseSearchReason::KeepCurrent;
@@ -1681,6 +2178,7 @@ private:
         m_sinceSwitch = 0.0F;
         m_routeChanged = false;
         m_chosenClip = static_cast<std::int32_t>(sample.clip);
+        m_pendingStart={playback.clip,0.F};
         return settle(playback);
     }
 
@@ -1911,17 +2409,18 @@ private:
 
     /// Overwrites the query's dimensions for every bound block whose parameter the graph has.
     void FillBound(const LibraryEntry& entry, const StepInput& context, std::vector<float>& query,
-                   std::string& notes) const {
+                   std::string& notes, const std::optional<Math::Vector3>& requestedExit = {},
+                   bool urgentDirection = false) const {
         const PoseDatabase& database = *entry.database;
-        FillPredicted(entry, context, query, notes);
+        FillPredicted(entry, context, query, notes, requestedExit, urgentDirection);
         if (m_settings.automatic && m_auto.valid) {
-            const auto velocity = Local(m_auto.previous,m_auto.previous.actual);
+            const auto velocity = Local(m_auto.previous,requestedExit.value_or(m_auto.previous.actual));
             const std::array<float,3> raw{velocity.x,0.F,velocity.z};
             const auto& channels = database.Schema().channels;
             for (const auto& span : entry.spans) {
                 if (span.kind != ChannelKind::RootVelocity) continue;
                 const auto channel = std::ranges::find(channels,span.channelId,&FeatureChannel::id);
-                // Instantaneous velocity is measured; do not overwrite historical
+                // Instantaneous velocity uses the landing exit when requested. Do not overwrite historical
                 // or future samples, or an explicitly bound feature.
                 if (channel == channels.end() || span.offsetIndex >= channel->offsetsSeconds.size() ||
                     std::abs(channel->offsetsSeconds[span.offsetIndex]) > 1.e-6F ||
@@ -2104,11 +2603,23 @@ private:
 
     /// Adds this frame to the recorded path (when the node has `history.position`).
     void RecordHistory(const StepInput& context) {
-        if (m_settings.historyPosition.empty()) {
+        if (m_settings.historyPosition.empty() && !m_settings.controllerHistory) {
             return;
         }
         if (!m_history || m_history->WindowSeconds() != m_settings.historySeconds) {
             m_history.emplace(m_settings.historySeconds);
+        }
+        if (m_settings.controllerHistory) {
+            m_historyMissing.clear();
+            if (!m_auto.valid) {
+                m_historyMissing = "waiting for a Player Controller trajectory sample";
+                return;
+            }
+            const auto& sample=m_auto.previous;
+            m_historyClock += sample.seconds;
+            m_history->Record(m_historyClock, {sample.position.x,sample.position.z},
+                              std::atan2(sample.forward.x,sample.forward.z));
+            return;
         }
         m_historyClock += context.deltaSeconds;
         Math::Vector3 position;
@@ -2130,7 +2641,7 @@ private:
     /// The past offsets (before now) of the trajectory and root-velocity channels nobody bound, from where the character
     /// really was. An offset the recorded path does not reach back to keeps what the prediction (if any) gave it.
     void FillFromHistory(const LibraryEntry& entry, std::vector<float>& query, std::string& notes) const {
-        if (m_settings.historyPosition.empty()) {
+        if (m_settings.historyPosition.empty() && !m_settings.controllerHistory) {
             return;
         }
         if (!m_historyMissing.empty()) {
@@ -2182,7 +2693,8 @@ private:
     }
 
     /// The trajectory channels nobody bound, from what the player asks for.
-    void FillPredicted(const LibraryEntry& entry, const StepInput& context, std::vector<float>& query, std::string& notes) const {
+    void FillPredicted(const LibraryEntry& entry, const StepInput& context, std::vector<float>& query, std::string& notes,
+                       const std::optional<Math::Vector3>& requestedExit = {}, bool urgentDirection = false) const {
         if (m_settings.predictVelocity.empty() && m_settings.pathTarget.empty() &&
             !(m_settings.automatic && m_auto.valid)) {
             return;
@@ -2196,8 +2708,13 @@ private:
             return true;
         };
         TrajectoryInput input;
-        input.halflifeSeconds = m_settings.predictHalflife;
-        if (!WantedVelocity(context, input.desiredVelocity, notes)) {
+        // Bias the future path toward the newly committed input. The actual
+        // root velocity and historical pose features are still untouched.
+        input.halflifeSeconds = urgentDirection ? std::min(m_settings.predictHalflife,.06F) : m_settings.predictHalflife;
+        if (requestedExit) {
+            const auto local=Local(m_auto.previous,*requestedExit);
+            input.desiredVelocity={local.x,local.z};
+        } else if (!WantedVelocity(context, input.desiredVelocity, notes)) {
             return;
         }
         // Without a current velocity the character is taken to be moving as asked already.
@@ -2257,6 +2774,7 @@ private:
     std::unordered_set<std::string> m_namedTransitionClips;
     /// The database clip (a copy, possibly time-warped) this node last asked the host to play; -1 before any.
     std::int32_t m_chosenClip = -1;
+    struct PendingStart { ClipGuid clip=0U; float wait=0.F; } m_pendingStart;
     Native::SearchFilter m_filter;
     std::vector<std::uint32_t> m_categoryMasks;
     /// The categories in force for the database being searched.

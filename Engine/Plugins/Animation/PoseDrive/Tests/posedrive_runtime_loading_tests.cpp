@@ -433,6 +433,20 @@ TEST(PoseDriveRuntimeLoading, TheLibraryLoadsTheProjectsBuiltDatabaseForPoseSear
             EXPECT_NE(searchType->Create(fresh), nullptr);
         }
     }
+    const auto matching=Scene::AnimationExternalNodes().Find(std::string(kMotionMatchingNodeType));
+    ASSERT_NE(matching,nullptr);
+    Scene::AnimationGraphNode simple;
+    ASSERT_TRUE(Scene::InitializeAnimationExternalNode(simple,std::string(kMotionMatchingNodeType)));
+    EXPECT_EQ(Scene::AnimationExternalDisplayName(kMotionMatchingNodeType),"Motion Matching");
+    EXPECT_EQ(choicesOf(matching->Fields(simple),"database"),(std::vector<std::string>{"Moves"}));
+    EXPECT_EQ(choicesOf(matching->Fields(simple),"trajectory"),
+              (std::vector<std::string>{"Player Controller","Graph Velocity"}));
+    EXPECT_TRUE(std::ranges::none_of(matching->Fields(simple),[](const auto& field) {
+        return field.name.starts_with("landing.") || field.name.starts_with("turn.");
+    }));
+    for (auto& setting : simple.externalParameters) if (setting.name=="database") setting.text="Moves";
+    EXPECT_EQ(matching->Validate(simple),"");
+    EXPECT_NE(matching->Create(simple),nullptr);
     Scene::AnimationGraphNode made;
     ASSERT_TRUE(Scene::InitializeAnimationExternalNode(made, std::string(kTakedownRoleNodeType)));
     EXPECT_EQ(made.externalParameters.size(), 1U) << "every described setting is there";

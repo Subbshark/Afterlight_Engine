@@ -62,6 +62,7 @@ bool MirrorCompiled(const CompiledSchema& compiled, const PoseSchema& schema, co
 
 void MirrorSampled(SampledClip& sampled, const MirrorAxis axis) noexcept {
     const std::size_t at = axis == MirrorAxis::X ? 0U : 2U;
+    sampled.cycleTranslation[at]=-sampled.cycleTranslation[at];
     for (std::size_t i = at; i < sampled.rootPosition.size(); i += 3U) {
         sampled.rootPosition[i] = -sampled.rootPosition[i];
     }

@@ -3,6 +3,7 @@
 #include "../Modules/Library/Internal/posedrive_turn_authoring.h"
 #include "posedrive_document.h"
 #include "posedrive_pose_search_node.h"
+#include "posedrive_api.h"
 
 #include "posedrive_database_builder.h"
 #include "posedrive_fake_world.h"
@@ -498,6 +499,425 @@ struct AutoMovementFixture final {
         return change;
     }
 };
+
+TEST(PoseDriveAutoMovement, CommittedDirectionWakesOneSearchWithoutReplayingContactFrames) {
+    SKIP_WITHOUT_RUST();
+    AutoMovementFixture f;
+    const auto forwardClip=MakeClip("forward gait",2.F), leftClip=MakeClip("left gait",0.F),
+        rightClip=MakeClip("right gait",0.F);
+    leftClip->bones.front().samples.back().pose.position.x=-6.F;
+    rightClip->bones.front().samples.back().pose.position.x=6.F;
+    auto schema=TrajectorySchema();
+    schema.channels.front().weight=.25F; // keep continuity, favor the predicted path
+    const auto db=std::make_shared<PoseDatabase>();
+    const auto built=BuildPoseDatabase(schema,std::vector<BuildClip>{{forwardClip.get(),true,0,{}},
+        {leftClip.get(),true,0,{}},{rightClip.get(),true,0,{}}},BuildOptions{},*db);
+    ASSERT_TRUE(built.IsOk()) << built.message;
+    ASSERT_TRUE(f.library->Add("moves",db,std::vector<LibraryClip>{{"forward gait",10U},
+        {"left gait",11U},{"right gait",12U}}).IsOk());
+    f.input.deltaSeconds=f.sample.seconds=1.F/60.F;
+    f.sample.source=42;
+    f.sample.grounded=true;
+    f.sample.forward={0,0,1};
+    f.sample.right={1,0,0};
+    f.input.supportsPoseSettle=true;
+
+    const auto node=CreatePoseSearchNode({Text("database","moves"),Text("movement.input","Auto (Player Controller)"),
+        NodeSetting{"motion.context",SettingKind::Bool,1.F,{}},Number("searchInterval",1.F),
+        Number("minimumSwitch",1.F),Number("blend",.2F)},f.library,SearchSettings{});
+    ASSERT_TRUE(node);
+    const Math::Vector3 fwd{0,0,2}, left{-2,0,0}, right{2,0,0};
+    auto play=f.Step(*node,fwd,fwd); ASSERT_TRUE(play); EXPECT_EQ(play->clip,10U);
+    EXPECT_FALSE(f.Step(*node,fwd,fwd));
+    const auto initial=node->Searches();
+    EXPECT_FALSE(f.Step(*node,fwd,left)); // one-frame input spike
+    EXPECT_FALSE(f.Step(*node,fwd,fwd));
+    EXPECT_EQ(node->Searches(),initial);
+
+    EXPECT_FALSE(f.Step(*node,fwd,left));
+    play=f.Step(*node,fwd,left); // actual momentum still forward
+    ASSERT_TRUE(play);
+    EXPECT_EQ(play->clip,11U);
+    EXPECT_EQ(node->Searches(),initial+1U);
+    EXPECT_FLOAT_EQ(play->fadeSeconds,.10F);
+    EXPECT_TRUE(play->poseSettle);
+    EXPECT_FALSE(play->plantedSettle); // not a fabricated stance; downstream Foot Plant owns contact
+    for (int i=0;i<4;++i) EXPECT_FALSE(f.Step(*node,left,left));
+    EXPECT_EQ(node->Searches(),initial+1U);
+
+    EXPECT_FALSE(f.Step(*node,left,right));
+    play=f.Step(*node,left,right);
+    ASSERT_TRUE(play); EXPECT_EQ(play->clip,12U);
+    EXPECT_EQ(node->Searches(),initial+2U);
+    for (int i=0;i<4;++i) EXPECT_FALSE(f.Step(*node,right,right));
+    EXPECT_EQ(node->Searches(),initial+2U);
+    // Neither a suspended sample nor an in-air steering change is a new
+    // grounded edge. No burst of searches across a teleport/landing.
+    f.sample.grounded=false;
+    for (int i=0;i<4;++i) EXPECT_FALSE(f.Step(*node,right,left));
+    f.sample.grounded=true;
+    f.sample.position.x+=2.F;
+    for (int i=0;i<4;++i) EXPECT_FALSE(f.Step(*node,right,left));
+    EXPECT_EQ(node->Searches(),initial+2U);
+}
+
+TEST(PoseDriveAutoMovement, ColdLocomotionSelectionKeepsItsEntryFrameUntilTheClipLoads) {
+    SKIP_WITHOUT_RUST();
+    AutoMovementFixture f;
+    ASSERT_TRUE(f.Build());
+    auto node=CreatePoseSearchNode({Text("database","moves"),Text("movement.input","Auto (Player Controller)"),
+        Number("searchInterval",0.F)},f.library,SearchSettings{});
+    ASSERT_TRUE(node);
+    const Math::Vector3 forward{2,0,0};
+    const auto first=f.Step(*node,forward,forward);
+    ASSERT_TRUE(first);
+    f.input.playing=false; // the host knows the GUID but has no evaluated pose yet
+    const auto searches=node->Searches();
+    for (unsigned i=0;i<8;++i) {
+        EXPECT_FALSE(f.Step(*node,forward,forward));
+        EXPECT_EQ(node->Searches(),searches);
+    }
+    f.input.playing=true;
+    f.input.playingTimeSeconds=first->timeSeconds+.02;
+    EXPECT_FALSE(f.Step(*node,forward,forward));
+    EXPECT_GT(node->Searches(),searches);
+
+    // Broken loads must not keep the graph waiting indefinitely.
+    f.input.playing=false;
+    auto retry=f.Step(*node,forward,forward);
+    ASSERT_TRUE(retry);
+    f.input.playing=false;
+    for (unsigned i=0;i<17;++i) EXPECT_FALSE(f.Step(*node,forward,forward));
+    EXPECT_TRUE(f.Step(*node,forward,forward));
+}
+
+TEST(PoseDriveAutoMovement, ControllerTrajectoryKeepsActualPastAndResetsOnTeleport) {
+    SKIP_WITHOUT_RUST();
+    AutoMovementFixture f;
+    auto schema=TrajectorySchema();
+    schema.channels.back().offsetsSeconds={-.2F,.5F};
+    const auto clip=MakeClip("locomotion",2.F);
+    const auto db=std::make_shared<PoseDatabase>();
+    ASSERT_TRUE(BuildPoseDatabase(schema,std::vector<BuildClip>{{clip.get(),true,0,{}}},BuildOptions{},*db).IsOk());
+    ASSERT_TRUE(f.library->Add("moves", db,std::vector<LibraryClip>{{"locomotion",10U}}).IsOk());
+    f.input.deltaSeconds=f.sample.seconds=.05F;
+    f.sample.source=42;
+    f.sample.grounded=true;
+    f.sample.forward={1,0,0};
+    f.sample.right={0,0,-1};
+    auto node=CreatePoseSearchNode({Text("database","moves"),Text("movement.input","Auto (Player Controller)"),
+        NodeSetting{"history.controller",SettingKind::Bool,1.F,{}},Number("searchInterval",0.F)},
+        f.library,SearchSettings{});
+    ASSERT_TRUE(node);
+    node->SetTraceCapture(true);
+    for (int i=0;i<8;++i) f.Step(*node,{2,0,0},{2,0,0});
+    const auto* frame=node->LastTraceFrame();
+    ASSERT_NE(frame,nullptr);
+    ASSERT_EQ(frame->queryPath.size(),2U);
+    EXPECT_NEAR(frame->queryPath[0].position[0],0.F,.001F);
+    EXPECT_NEAR(frame->queryPath[0].position[1],-.4F,.001F);
+    EXPECT_NEAR(frame->queryPath[1].position[1],1.F,.001F);
+    f.sample.position.x+=20.F;
+    f.Step(*node,{2,0,0},{2,0,0});
+    frame=node->LastTraceFrame();
+    ASSERT_NE(frame,nullptr);
+    EXPECT_NE(frame->message.find("recorded path does not reach"),std::string::npos);
+}
+
+TEST(PoseDriveAutoMovement, OneDatabaseUsesControllerStartStopAndPivotWithoutNodeSlots) {
+    SKIP_WITHOUT_RUST();
+    AutoMovementFixture f;
+    const auto gait=MakeClip("cycle",2.F), start=MakeClip("push off",1.F), stop=MakeClip("brake",1.F),
+        right=MakeClip("cut right",2.F), rear=MakeClip("reverse left",2.F), small=MakeClip("soft steer",2.F);
+    const std::vector<BuildClip> clips{{gait.get(),true,0,{}},{start.get(),false,0,{}},{stop.get(),false,0,{}},
+        {right.get(),false,0,{}},{rear.get(),false,0,{}},{small.get(),false,0,{}}};
+    const auto db=std::make_shared<PoseDatabase>();
+    ASSERT_TRUE(BuildPoseDatabase(MoveSchema(),clips,BuildOptions{},*db).IsOk());
+    ASSERT_TRUE(f.library->Add("moves",db,std::vector<LibraryClip>{
+        {"cycle",10},{"push off",11,{"motion.phase=4","motion.speed=1..6","motion.entry=0..0.1"}},
+        {"brake",12,{"motion.phase=5","motion.speed=1..6","motion.entry=.2..0.4"}},
+        {"cut right",13,{"motion.phase=6","motion.angle=60..120","motion.entry=.1..0.2"}},
+        {"reverse left",14,{"motion.phase=6","motion.angle=-180..-150","motion.entry=.3..0.5"}},
+        {"soft steer",15,{"motion.phase=6","motion.angle=10..20","motion.entry=0..0.1"}}}).IsOk());
+    f.input.deltaSeconds=f.sample.seconds=.02F;
+    f.sample.source=42;
+    f.sample.grounded=true;
+    f.sample.forward={1,0,0};
+    f.sample.right={0,0,-1};
+    f.input.supportsPoseSettle=true;
+    const auto node=CreatePoseSearchNode({Text("database","moves"),Text("movement.input","Auto (Player Controller)"),
+        NodeSetting{"motion.context",SettingKind::Bool,1.F,{}},Number("searchInterval",1.F)},f.library,SearchSettings{});
+    ASSERT_TRUE(node);
+    const Math::Vector3 forward{2,0,0}, rightward{0,0,-2}, back{-2,0,0};
+    auto play=f.Step(*node,{},{}); ASSERT_TRUE(play); EXPECT_EQ(play->clip,10U);
+    play=f.Step(*node,{},forward); ASSERT_TRUE(play); EXPECT_EQ(play->clip,11U);
+    EXPECT_FALSE(f.Step(*node,forward,forward));
+    f.input.playingTimeSeconds=3.1;
+    play=f.Step(*node,forward,forward); ASSERT_TRUE(play); EXPECT_EQ(play->clip,10U);
+
+    play=f.Step(*node,forward,rightward); ASSERT_TRUE(play); EXPECT_EQ(play->clip,13U);
+    EXPECT_GE(play->timeSeconds,.099); EXPECT_LE(play->timeSeconds,.201);
+    f.input.playingTimeSeconds+=.05;
+    play=f.Step(*node,forward,{}); ASSERT_TRUE(play); EXPECT_EQ(play->clip,12U);
+    EXPECT_TRUE(play->poseSettle);
+    EXPECT_GE(play->timeSeconds,.199); EXPECT_LE(play->timeSeconds,.401);
+    f.input.playingTimeSeconds=3.1;
+    play=f.Step(*node,{},{}); ASSERT_TRUE(play); EXPECT_EQ(play->clip,10U);
+
+    play=f.Step(*node,forward,forward); ASSERT_TRUE(play); EXPECT_EQ(play->clip,11U);
+    f.input.playingTimeSeconds=3.1;
+    play=f.Step(*node,forward,forward); ASSERT_TRUE(play); EXPECT_EQ(play->clip,10U);
+    play=f.Step(*node,forward,{1.93F,0,-.52F}); ASSERT_TRUE(play); EXPECT_EQ(play->clip,15U);
+    f.input.playingTimeSeconds=3.1;
+    play=f.Step(*node,forward,forward); ASSERT_TRUE(play); EXPECT_EQ(play->clip,10U);
+    play=f.Step(*node,forward,back); ASSERT_TRUE(play); EXPECT_EQ(play->clip,14U);
+    EXPECT_GE(play->timeSeconds,.299); EXPECT_LE(play->timeSeconds,.501);
+}
+
+TEST(PoseDriveAutoMovement, ReplansAPivotOnceForConfirmedHeadingUsingItsOriginalApproach) {
+    SKIP_WITHOUT_RUST();
+    AutoMovementFixture f;
+    const auto gait=MakeClip("gait",2.F), right=MakeClip("90 right",0.F), diagonal=MakeClip("135 right",0.F);
+    const std::vector<BuildClip> clips{{gait.get(),true,0,{}},{right.get(),false,0,{}},{diagonal.get(),false,0,{}}};
+    const auto db=std::make_shared<PoseDatabase>();
+    ASSERT_TRUE(BuildPoseDatabase(MoveSchema(),clips,BuildOptions{},*db).IsOk());
+    ASSERT_TRUE(f.library->Add("moves",db,std::vector<LibraryClip>{
+        {"gait",10},
+        {"90 right",11,{"motion.phase=6","motion.angle=70..110","motion.entry=.5..0.8"}},
+        {"135 right",12,{"motion.phase=6","motion.angle=115..150","motion.entry=.1..0.3"}}}).IsOk());
+    f.input.deltaSeconds=f.sample.seconds=.02F;
+    f.sample.source=42;
+    f.sample.grounded=true;
+    f.sample.forward={0,0,1};
+    f.sample.right={1,0,0};
+    f.input.supportsPoseSettle=true;
+    const auto node=CreatePoseSearchNode({Text("database","moves"),Text("movement.input","Auto (Player Controller)"),
+        NodeSetting{"motion.context",SettingKind::Bool,1.F,{}},Number("searchInterval",1.F)},f.library,SearchSettings{});
+    ASSERT_TRUE(node);
+    const Math::Vector3 forward{0,0,2}, lateral{2,0,0}, backDiagonal{1.41F,0,-1.41F};
+    auto play=f.Step(*node,forward,forward); ASSERT_TRUE(play); EXPECT_EQ(play->clip,10U);
+    play=f.Step(*node,forward,lateral); ASSERT_TRUE(play) << node->Explain(); EXPECT_EQ(play->clip,11U);
+    EXPECT_GE(play->timeSeconds,.499);
+    EXPECT_LE(play->timeSeconds,.801);
+    EXPECT_FALSE(f.Step(*node,lateral,backDiagonal));   // unconfirmed
+    EXPECT_FALSE(f.Step(*node,lateral,lateral));        // ignore one-tick spike
+    EXPECT_FALSE(f.Step(*node,lateral,backDiagonal));   // start confirmation again
+    play=f.Step(*node,lateral,backDiagonal);
+    ASSERT_TRUE(play) << node->Explain(); EXPECT_EQ(play->clip,12U);
+    EXPECT_TRUE(play->poseSettle);
+    EXPECT_GE(play->timeSeconds,.099);
+    EXPECT_LE(play->timeSeconds,.301);
+    EXPECT_FALSE(f.Step(*node,backDiagonal,backDiagonal));
+    // New request has no valid cut relative to original forward approach.
+    EXPECT_FALSE(f.Step(*node,backDiagonal,Math::Vector3{0,0,-2}));
+    EXPECT_FALSE(f.Step(*node,backDiagonal,Math::Vector3{0,0,-2}));
+    EXPECT_FALSE(f.Step(*node,backDiagonal,Math::Vector3{0,0,-2}));
+}
+
+TEST(PoseDriveAutoMovement, PivotRulesDistinguishTravelOnBothSidesOfTheBackwardSeam) {
+    SKIP_WITHOUT_RUST();
+    for (const float side : {-1.F,1.F}) {
+        AutoMovementFixture f;
+        const auto gait=MakeClip("gait",0.F), wrong=MakeClip("wrong exit",0.F), turn=MakeClip("back cut",0.F);
+        const auto db=std::make_shared<PoseDatabase>();
+        ASSERT_TRUE(BuildPoseDatabase(MoveSchema(),std::vector<BuildClip>{
+            {gait.get(),true,0,{}},{wrong.get(),false,0,{}},{turn.get(),false,0,{}}},BuildOptions{},*db).IsOk());
+        ASSERT_TRUE(f.library->Add("moves",db,std::vector<LibraryClip>{
+            {"gait",10},
+            {"wrong exit",11,{"motion.phase=6","motion.angle=-100..100","motion.fromYaw=155..205",
+                              side>0.F ? "motion.toYaw=-150..-120" : "motion.toYaw=120..150"}},
+            {"back cut",12,{"motion.phase=6","motion.angle=-100..100","motion.fromYaw=155..205",
+                            side>0.F ? "motion.toYaw=120..150" : "motion.toYaw=-150..-120"}}}).IsOk());
+        f.input.deltaSeconds=f.sample.seconds=.02F;
+        f.sample.forward={0,0,1};
+        f.sample.right={1,0,0};
+        f.sample.source=42;
+        f.sample.grounded=true;
+        const auto node=CreatePoseSearchNode({Text("database","moves"),Text("movement.input","Auto (Player Controller)"),
+            NodeSetting{"motion.context",SettingKind::Bool,1.F,{}}},f.library,SearchSettings{});
+        ASSERT_TRUE(node);
+        const Math::Vector3 back{.02F*side,0,-2}, diagonal{1.41F*side,0,-1.41F};
+        ASSERT_TRUE(f.Step(*node,back,back));
+        const auto play=f.Step(*node,back,diagonal);
+        ASSERT_TRUE(play) << node->Explain();
+        EXPECT_EQ(play->clip,12U);
+    }
+}
+
+TEST(PoseDriveAutoMovement, ConfirmedSecondCutUsesWhereThePlayerIsActuallyTraveling) {
+    SKIP_WITHOUT_RUST();
+    AutoMovementFixture f;
+    const auto gait=MakeClip("gait",0.F), left=MakeClip("forward left",0.F),
+        wrong=MakeClip("forward right",0.F), recut=MakeClip("left to right",0.F);
+    const auto db=std::make_shared<PoseDatabase>();
+    ASSERT_TRUE(BuildPoseDatabase(MoveSchema(),std::vector<BuildClip>{
+        {gait.get(),true,0,{}},{left.get(),false,0,{}},{wrong.get(),false,0,{}},{recut.get(),false,0,{}}},BuildOptions{},*db).IsOk());
+    ASSERT_TRUE(f.library->Add("moves",db,std::vector<LibraryClip>{
+        {"gait",10},{"forward left",11,{"motion.phase=6","motion.angle=-60..-30","motion.fromYaw=-15..15"}},
+        {"forward right",12,{"motion.phase=6","motion.angle=30..60","motion.fromYaw=-15..15"}},
+        {"left to right",13,{"motion.phase=6","motion.angle=70..110","motion.fromYaw=-60..-30","motion.toYaw=30..60"}}}).IsOk());
+    f.input.deltaSeconds=f.sample.seconds=.02F;
+    f.sample.forward={0,0,1};
+    f.sample.right={1,0,0};
+    f.sample.source=42;
+    f.sample.grounded=true;
+    f.input.supportsPoseSettle=true;
+    const auto node=CreatePoseSearchNode({Text("database","moves"),Text("movement.input","Auto (Player Controller)"),
+        NodeSetting{"motion.context",SettingKind::Bool,1.F,{}}},f.library,SearchSettings{});
+    ASSERT_TRUE(node);
+    const Math::Vector3 forward{0,0,2}, leftward{-1.41F,0,1.41F}, rightward{1.41F,0,1.41F};
+    ASSERT_TRUE(f.Step(*node,forward,forward));
+    auto play=f.Step(*node,forward,leftward);
+    ASSERT_TRUE(play); EXPECT_EQ(play->clip,11U);
+    EXPECT_FALSE(f.Step(*node,leftward,leftward));
+    EXPECT_FALSE(f.Step(*node,leftward,rightward));  // await confirmation without falling back to gait
+    play=f.Step(*node,leftward,rightward);
+    ASSERT_TRUE(play) << node->Explain();
+    EXPECT_EQ(play->clip,13U);
+    EXPECT_TRUE(play->poseSettle);
+    EXPECT_FALSE(f.Step(*node,rightward,rightward));
+}
+
+TEST(PoseDriveAutoMovement, StarterDatabasesDefaultToOptionalAuthoredSupportMarkers) {
+    auto schema=Api::MakeStarterSchema();
+    ASSERT_TRUE(ValidatePoseSchema(schema).IsValid());
+    for (const auto* marker : {"FootPlant_L","FootRelease_L","FootPlant_R","FootRelease_R"}) {
+        const auto c=std::ranges::find(schema.channels,marker,&FeatureChannel::signal);
+        ASSERT_NE(c,schema.channels.end());
+        EXPECT_EQ(c->kind,ChannelKind::TimeToMarker);
+        EXPECT_EQ(c->offsetsSeconds,std::vector<float>{0.F});
+        EXPECT_GT(c->weight,0.F);
+    }
+    // Time to Marker does not require a marker to exist. An unmarked clip
+    // is still indexable and its missing support remains unspecified.
+    SKIP_WITHOUT_RUST();
+    auto clip=MakeClip("legacy clip",2.F);
+    schema.rootJoint=MoveSchema().rootJoint;
+    std::erase_if(schema.channels,[](const FeatureChannel& c){return c.kind!=ChannelKind::TimeToMarker;});
+    PoseDatabase index;
+    ASSERT_TRUE(BuildPoseDatabase(schema,std::vector<BuildClip>{{clip.get(),true,0,{}}},
+        BuildOptions{},index).IsOk());
+    EXPECT_GT(index.SampleCount(),0U);
+}
+
+TEST(PoseDriveAutoMovement, StopEntryPrefersTheCurrentSupportFootFromIndexedMarkers) {
+    SKIP_WITHOUT_RUST();
+    for (const bool rightPlanted : {false,true}) {
+        AutoMovementFixture f;
+        const auto run=MakeClip("gait",2.F), wrong=MakeClip("wrong stop",2.F), match=MakeClip("matching stop",1.8F);
+        const auto markers=[](bool right) {
+            return std::vector<ClipMarker>{{right?"FootPlant_R":"FootPlant_L",.05},
+                {right?"FootRelease_R":"FootRelease_L",.40},{right?"FootPlant_L":"FootPlant_R",.45},
+                {right?"FootRelease_L":"FootRelease_R",.6}};
+        };
+        run->markers=markers(rightPlanted);
+        match->markers=markers(rightPlanted);
+        wrong->markers=markers(!rightPlanted);
+        auto schema=MoveSchema();
+        for (const auto* name : {"FootPlant_L","FootRelease_L","FootPlant_R","FootRelease_R"}) {
+            FeatureChannel c;
+            c.id="phase_"+std::to_string(schema.channels.size());c.signal=name;c.kind=ChannelKind::TimeToMarker;c.weight=.015F;
+            c.horizon=std::string_view{name}.starts_with("FootPlant") ? 1.F : 1.3F;
+            c.offsetsSeconds={0.F};schema.channels.push_back(c);
+        }
+        const auto db=std::make_shared<PoseDatabase>();
+        ASSERT_TRUE(BuildPoseDatabase(schema,std::vector<BuildClip>{{run.get(),true,0,{}},
+            {wrong.get(),false,0,{}},{match.get(),false,0,{}}},BuildOptions{},*db).IsOk());
+        ASSERT_TRUE(f.library->Add("moves",db,std::vector<LibraryClip>{{"gait",10},
+            {"wrong stop",11,{"motion.phase=5","motion.entry=.12..0.22"}},
+            {"matching stop",12,{"motion.phase=5","motion.entry=.12..0.22"}}}).IsOk());
+        f.input.deltaSeconds=f.sample.seconds=.02F;
+        f.sample.forward={0,0,1};
+        f.sample.right={1,0,0};
+        f.sample.source=42;
+        f.sample.grounded=true;
+        f.input.supportsPoseSettle=true;
+        const auto node=CreatePoseSearchNode({Text("database","moves"),
+            Text("movement.input","Auto (Player Controller)"),NodeSetting{"motion.context",SettingKind::Bool,1.F,{}}},
+            f.library,SearchSettings{});
+        ASSERT_TRUE(node);
+        const Math::Vector3 forward{0,0,2};
+        const auto gait=f.Step(*node,forward,forward);
+        ASSERT_TRUE(gait);EXPECT_EQ(gait->clip,10U);
+        f.input.playingTimeSeconds=.18;
+        const auto stop=f.Step(*node,forward,{});
+        ASSERT_TRUE(stop) << node->Explain();
+        EXPECT_EQ(stop->clip,12U);
+        EXPECT_TRUE(stop->poseSettle);
+        EXPECT_FALSE(stop->plantedSettle);
+        EXPECT_GE(stop->timeSeconds,.119);
+        EXPECT_LE(stop->timeSeconds,.221);
+    }
+}
+
+TEST(PoseDriveAutoMovement, SameAngleReverseRejectsATakeApproachingFromTheOppositeDirection) {
+    SKIP_WITHOUT_RUST();
+    AutoMovementFixture f;
+    const auto gait = MakeClip("gait",2.F);
+    const auto right = MakeClip("forward to back",2.F);
+    const auto wrong = MakeClip("back to forward",-2.F);
+    for (const auto& clip : {right,wrong}) {
+        auto middle = clip->bones.front().samples.front();
+        middle.time=1.0;
+        middle.pose.position.z=clip==right ? 2.F : -2.F;
+        clip->bones.front().samples.insert(clip->bones.front().samples.begin()+1,middle);
+        clip->bones.front().samples.back().pose.position.z=clip==right ? -2.F : 2.F;
+    }
+    const std::vector<BuildClip> clips{{gait.get(),true,0,{}},{wrong.get(),false,0,{}},
+                                     {right.get(),false,0,{}}};
+    const auto db=std::make_shared<PoseDatabase>();
+    auto schema=MoveSchema();
+    const auto path=TrajectorySchema().channels.front();
+    schema.channels.push_back(path);
+    ASSERT_TRUE(BuildPoseDatabase(schema,clips,BuildOptions{},*db).IsOk());
+    ASSERT_TRUE(f.library->Add("moves",db,std::vector<LibraryClip>{
+        {"gait",10},{"back to forward",11,{"motion.phase=6","motion.angle=-180..-150"}},
+        {"forward to back",12,{"motion.phase=6","motion.angle=-180..-150"}}}).IsOk());
+    f.input.deltaSeconds=f.sample.seconds=.02F;
+    f.sample.source=42; f.sample.grounded=true;
+    f.sample.forward={1,0,0}; f.sample.right={0,0,-1};
+    auto node=CreatePoseSearchNode({Text("database","moves"),Text("movement.input","Auto (Player Controller)"),
+        NodeSetting{"motion.context",SettingKind::Bool,1.F,{}},Number("searchInterval",1.F)},f.library,SearchSettings{});
+    ASSERT_TRUE(node);
+    const Math::Vector3 forward{2,0,0}, back{-2,0,0};
+    auto play = f.Step(*node,forward,forward);
+    ASSERT_TRUE(play);
+    EXPECT_EQ(play->clip,10U);
+    for (int i=0;i<4;++i) static_cast<void>(f.Step(*node,forward,forward));
+    play=f.Step(*node,back,back);
+    ASSERT_TRUE(play);
+    EXPECT_EQ(play->clip,12U);
+}
+
+TEST(PoseDriveAutoMovement, ForwardReversalRejectsSidewaysApproachAtSameAngle) {
+    SKIP_WITHOUT_RUST();
+    AutoMovementFixture f;
+    auto gait=MakeClip("forward gait",2.F), lateral=MakeClip("lateral reversal",0.F);
+    auto middle=lateral->bones.front().samples.front();
+    middle.time=1.0;
+    middle.pose.position.x=2.F;
+    lateral->bones.front().samples.insert(lateral->bones.front().samples.begin()+1,middle);
+    lateral->bones.front().samples.back().pose.position.x=-2.F;
+    const auto db=std::make_shared<PoseDatabase>();
+    ASSERT_TRUE(BuildPoseDatabase(MoveSchema(),std::vector<BuildClip>{{gait.get(),true,0,{}},
+        {lateral.get(),false,0,{}}},BuildOptions{},*db).IsOk());
+    ASSERT_TRUE(f.library->Add("moves",db,std::vector<LibraryClip>{{"forward gait",10U},
+        {"lateral reversal",11U,{"motion.phase=6","motion.angle=-180..-158"}}}).IsOk());
+    f.input.deltaSeconds=f.sample.seconds=.02F;
+    f.sample.source=42; f.sample.grounded=true;
+    f.sample.forward={1,0,0};f.sample.right={0,0,1};
+    auto n=CreatePoseSearchNode({Text("database","moves"),Text("movement.input","Auto (Player Controller)"),
+        NodeSetting{"motion.context",SettingKind::Bool,1.F,{}},Number("searchInterval",1.F)},
+        f.library,SearchSettings{});
+    ASSERT_TRUE(n);
+    const Math::Vector3 forward{2,0,0}, back{-2,0,0};
+    auto play=f.Step(*n,forward,forward);
+    ASSERT_TRUE(play); EXPECT_EQ(play->clip,10U);
+    for(int i=0;i<4;++i) EXPECT_FALSE(f.Step(*n,forward,forward));
+    play=f.Step(*n,forward,back);
+    EXPECT_TRUE(!play || play->clip!=11U);
+    EXPECT_NE(n->LastDecision().reason,PoseSearchReason::MovementTurn);
+}
 
 TEST(PoseDriveAutoMovement, SelectsStartAndStopWithoutGraphParametersAndFollowsDistance) {
     SKIP_WITHOUT_RUST();

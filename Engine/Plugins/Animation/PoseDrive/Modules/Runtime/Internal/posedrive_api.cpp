@@ -184,6 +184,22 @@ PoseSchema MakeStarterSchema() {
                        rootVelocity,
                        trajectory("future-position", ChannelKind::TrajectoryPosition, 2.0F),
                        trajectory("future-facing", ChannelKind::TrajectoryFacing, 1.0F)};
+    // If a take has no authored event, Time to Marker supplies its
+    // horizon value. Older/untagged assets still index and match normally.
+    const auto support = [&](const char* id, const char* signal) {
+        FeatureChannel channel;
+        channel.id = id;
+        channel.kind = ChannelKind::TimeToMarker;
+        channel.signal = signal;
+        channel.offsetsSeconds = {0.0F};
+        channel.horizon = 1.2F;
+        channel.weight = 0.015F; // Stop entry ranks support separately
+        schema.channels.push_back(std::move(channel));
+    };
+    support("left-foot-plant", "FootPlant_L");
+    support("left-foot-release", "FootRelease_L");
+    support("right-foot-plant", "FootPlant_R");
+    support("right-foot-release", "FootRelease_R");
     return schema;
 }
 

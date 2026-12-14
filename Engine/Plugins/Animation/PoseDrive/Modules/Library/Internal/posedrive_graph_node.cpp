@@ -277,8 +277,10 @@ public:
                     std::vector<std::string> presets{std::string(kLegacyTurnPreset)};
                     if (const auto entry = LoadedDatabases()->Find(db)) {
                         for (const auto& preset : entry->turnPresets) presets.push_back(preset.id);
-                        for (const auto& clip : entry->database->Clips())
-                            if (!clip.looping && !clip.mirrored && clip.speed == 1.F) clips.push_back(clip.id);
+                        for (const auto& clip : entry->database->Clips()) {
+                            if (clip.mirrored || clip.speed != 1.F) continue;
+                            if (!clip.looping) clips.push_back(clip.id);
+                        }
                     }
                     fields.push_back(ChoiceField("auto.start","Movement Start","Non-looping in-place start clip.",clips));
                     fields.push_back(TextField("auto.startCurve","Start distance curve","Source seconds:travelled metres from 0:0.",{}));
@@ -386,6 +388,83 @@ public:
         return std::make_unique<Instance>(std::move(made));
     }
 
+};
+
+// The focused locomotion authoring entry point, backed by the same solver as
+// the advanced Pose Search node. Existing graphs keep their saved type/settings.
+class MotionMatchingNodeType final : public ae::GraphNodeType {
+public:
+    [[nodiscard]] std::string Name() const override { return std::string(kMotionMatchingNodeType); }
+
+    [[nodiscard]] std::vector<ae::GraphField> BasicFields() const {
+        if (LoadedDatabases()->Count() == 0U) static_cast<void>(LoadProjectDatabases());
+        auto trajectory = ChoiceField("trajectory", "Trajectory", "Predict from the Player Controller or read a graph velocity.",
+                                      {"Player Controller", "Graph Velocity"});
+        trajectory.defaultText = "Player Controller";
+        return {
+            ChoiceField("database", "Pose Database", "Built database of searchable locomotion frames.", LoadedDatabases()->Ids()),
+            std::move(trajectory),
+            NumberField("predict.halflife", "Trajectory Response (s)", "Time for the velocity error to halve.", .01, 5., .30),
+            NumberField("blend", "Blend Time (s)", "Blend from the continuing pose when a new frame wins.", 0., 2., .20),
+            NumberField("searchInterval", "Search Interval (s)", "Delay between regular searches.", 0., 2., .10)
+        };
+    }
+
+    [[nodiscard]] std::vector<ae::GraphField> Fields(const ae::GraphNode& node) const override {
+        auto fields = BasicFields();
+        std::string source;
+        if (node.Text("trajectory", source) && source == "Graph Velocity")
+            fields.insert(fields.begin()+2, TextField("predict.velocity", "Velocity Parameter",
+                "Local-space Vector3 velocity, in metres per second.", {}));
+        else {
+            ae::GraphField hidden;
+            hidden.kind=ae::GraphField::Kind::Hidden;
+            hidden.name="predict.velocity";
+            fields.push_back(std::move(hidden));
+        }
+        return fields;
+    }
+
+    [[nodiscard]] std::string Validate(const ae::GraphNode& node) const override {
+        EnsureDatabase(node);
+        std::vector<NodeSetting> settings;
+        if (auto problem=Resolve(node,settings); !problem.empty()) return problem;
+        return ValidatePoseSearchSettings(settings,*LoadedDatabases(),SearchSettings{});
+    }
+
+    [[nodiscard]] std::unique_ptr<ae::GraphNodeInstance> Create(const ae::GraphNode& node) const override {
+        EnsureDatabase(node);
+        std::vector<NodeSetting> settings;
+        if (!Resolve(node,settings).empty()) return nullptr;
+        auto made=CreatePoseSearchNode(settings,LoadedDatabases(),SearchSettings{});
+        return made ? std::make_unique<Instance>(std::move(made)) : nullptr;
+    }
+
+private:
+    static std::string Resolve(const ae::GraphNode& node, std::vector<NodeSetting>& out) {
+        std::string db, mode, parameter;
+        if (!node.Text("database", db) || db.empty()) return "Choose a built Pose Database";
+        static_cast<void>(node.Text("trajectory", mode));
+        out.push_back(NodeSetting{"database", SettingKind::Text, 0.F, std::move(db)});
+        if (mode.empty() || mode=="Player Controller") {
+            const auto* graph=ae::Plugin::Graph();
+            if (!graph || graph->header.version<AE_GRAPH_CONTROLLER_MOTION_VERSION)
+                return "Player Controller trajectory needs the controller motion host; choose Graph Velocity instead";
+            out.push_back(NodeSetting{"movement.input",SettingKind::Text,0.F,"Auto (Player Controller)"});
+            out.push_back(NodeSetting{"history.controller",SettingKind::Bool,1.F,{}});
+            out.push_back(NodeSetting{"motion.context",SettingKind::Bool,1.F,{}});
+        } else if (mode=="Graph Velocity") {
+            if (!node.Text("predict.velocity", parameter) || parameter.empty())
+                return "Choose a Vector3 Velocity Parameter for Graph Velocity";
+            out.push_back(NodeSetting{"predict.velocity",SettingKind::Text,0.F,std::move(parameter)});
+        } else return "Choose Player Controller or Graph Velocity for Trajectory";
+        out.push_back(NodeSetting{"predict.halflife",SettingKind::Float,
+                                  static_cast<float>(node.NumberOr("predict.halflife",.30)),{}});
+        out.push_back(NodeSetting{"blend",SettingKind::Float,static_cast<float>(node.NumberOr("blend",.20)),{}});
+        out.push_back(NodeSetting{"searchInterval",SettingKind::Float,
+                                  static_cast<float>(node.NumberOr("searchInterval",.10)),{}});
+        return {};
+    }
 };
 
 RoleSettings ReadRoleSettings(const ae::GraphNode& node) {
@@ -671,6 +750,7 @@ std::shared_ptr<TakedownLibrary> LoadedLegacyInteractions() {
 
 bool RegisterPoseSearchGraphNode() {
     return ae::RegisterGraphNodeType(std::make_shared<NodeType>()) &&
+           ae::RegisterGraphNodeType(std::make_shared<MotionMatchingNodeType>()) &&
            ae::RegisterGraphNodeType(std::make_shared<RoleNodeType>()) &&
            ae::RegisterGraphNodeType(std::make_shared<LegacyInteractionRoleNodeType>());
 }
