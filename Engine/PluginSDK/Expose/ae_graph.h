@@ -32,6 +32,7 @@ extern "C" {
 #define AE_GRAPH_TERRAIN_CONTACT_VERSION 5u
 #define AE_GRAPH_JOINT_GUIDES_VERSION 6u
 #define AE_GRAPH_PLAYBACK_RATE_VERSION 7u
+#define AE_GRAPH_LOOK_TARGET_VERSION 8u
 
 /* What a node holds: its settings. Valid for the call it is passed to. */
 typedef struct AeGraphNodeView AeGraphNodeView;
@@ -146,6 +147,19 @@ typedef struct AeGraphFootContact {
     int32_t (*terrainDown)(const void*, const float from[3], float distance, AeGraphTerrainHit* hit);
 } AeGraphFootContact;
 
+/* Optional sample from a directly connected built-in Look At node.
+ * Coordinates are in skeleton space, exactly as sampled by Look At before solving.
+ * The record is only valid during modifyPose; valid=0 means a connected but
+ * inactive/unresolved input. Indices refer to AeGraphPose::bones; -1 for a non-bone target. */
+typedef struct AeGraphLookTarget {
+    uint32_t structSize;
+    uint32_t valid;
+    float position[3];
+    int32_t aimedBone;
+    int32_t targetBone;
+    float alpha;
+} AeGraphLookTarget;
+
 typedef struct AeGraphPose {
     uint32_t structSize;
     uint32_t boneCount;
@@ -164,6 +178,8 @@ typedef struct AeGraphPose {
     const AeGraphTargetMotion* targetMotion;
     /* Optional v4 suffix. Check structSize on both records and the table version. */
     const AeGraphFootContact* footContact;
+    /* v8 suffix. NULL means the pose input is not directly connected to Look At. */
+    const AeGraphLookTarget* lookTarget;
 } AeGraphPose;
 
 /* A saved node of this type still loads, edits and steps, but cannot be added from the new-node palette. */

@@ -47,6 +47,7 @@ struct Result final {
     std::optional<float> phase;
     AnimationGraphRootWarp warp;
     AnimationFootWeights contacts{};
+    std::optional<AnimationLookTarget> lookTarget{};
 };
 
 // Markers describe intervals, not impulses. Sampling the interval at the actual
@@ -357,6 +358,13 @@ public:
         if (instance->IsPoseModifier()) {
             Result input = EvaluatePoseInput(node, deltaSeconds, weight, phase,
                                              state.externalDefinition->AcceptsRestPose());
+            // Read only a direct Look At pose wire. Do not inherit a hidden target from
+            // another branch of a blend, a cached pose, or a different rig/node instance.
+            if (!node.inputs.empty()) {
+                const auto child = IndexOf(node.inputs[0]);
+                if (child && m_tree.nodes[*child].kind == Kind::LookAt)
+                    context.lookTarget = input.lookTarget.value_or(AnimationLookTarget{});
+            }
             if (m_ground && m_skeleton && deltaSeconds > 0.F && weight >= .999F && !m_skeleton->ragdollWeight &&
                 input.warp.nodeIndex >= m_tree.nodeStates.size() && state.externalDefinition->WantsFootContact() &&
                 std::ranges::any_of(m_tree.nodes, [&](const AnimationGraphNode& output) {
@@ -1732,6 +1740,7 @@ private:
     [[nodiscard]] Result EvaluateLookAt(const AnimationGraphNode& node, AnimationGraphNodeState& state,
                                         const float deltaSeconds, const float weight, const std::optional<float> phase) {
         Result result = EvaluatePoseInput(node, deltaSeconds, weight, phase);
+        result.lookTarget.reset();
         const float alpha = Alpha(node);
         if (!result.pose.has_value() || m_skeleton == nullptr || node.bones.empty() || !(alpha > 0.0F) ||
             result.pose->size() != m_skeleton->bones.size()) {
@@ -1751,6 +1760,10 @@ private:
             return result;
         }
         const Math::Vector3 axis = Math::LengthSquared(node.pole) > 1.0e-8F ? Math::Normalize(node.pole) : Math::Vector3{0.0F, 0.0F, 1.0F};
+        const auto targetBone = node.targetSource == AnimationGraphTargetSource::Bone
+            ? BoneIndex(node.targetBone) : std::nullopt;
+        result.lookTarget = AnimationLookTarget{*target, static_cast<std::int32_t>(*bone),
+            targetBone ? static_cast<std::int32_t>(*targetBone) : -1, alpha};
         if (ApplyLookAtSpine(node, state.lookAtSteering, *bone, alpha, deltaSeconds, *target, axis, globals, pose)) {
             globals = Globals(pose);
         }

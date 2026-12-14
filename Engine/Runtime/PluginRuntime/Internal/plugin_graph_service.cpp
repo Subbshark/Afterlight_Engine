@@ -314,10 +314,17 @@ public:
                 };
             }
         }
+        AeGraphLookTarget look{};
+        if (const auto& source = context.lookTarget) {
+            look = {sizeof(look), source->alpha > 0.F ? 1U : 0U,
+                {source->position.x, source->position.y, source->position.z},
+                source->aimedBone, source->targetBone, source->alpha};
+        }
         AeGraphPose view{sizeof(AeGraphPose), static_cast<uint32_t>(pose.size()), names.data(), local.data(), rest.data(),
                          context.targetPrimitive && !hasMesh && primitive.shape == AE_GRAPH_TARGET_SPHERE ? &sphere : nullptr,
                          context.targetPrimitive && !hasMesh ? &primitive : nullptr, hasMesh ? &mesh : nullptr,
-                         hasMotion ? &motion : nullptr, contact.structSize ? &contact : nullptr};
+                         hasMotion ? &motion : nullptr, contact.structSize ? &contact : nullptr,
+                         look.structSize ? &look : nullptr};
         const AeGraphStepContext step{&context.parameters};
         if (m_binding->type.modifyPose(m_binding->type.user, m_handle, &step, context.deltaSeconds, &view) != AE_OK)
             return;
@@ -974,7 +981,7 @@ AeResult ParameterVector(const AeGraphStepContext* context, const char* name, fl
 }
 
 const AeGraphService kTable{
-    {static_cast<std::uint32_t>(sizeof(AeGraphService)), AE_GRAPH_PLAYBACK_RATE_VERSION},
+    {static_cast<std::uint32_t>(sizeof(AeGraphService)), AE_GRAPH_LOOK_TARGET_VERSION},
     &RegisterNodeType,
     &SettingCount,
     &SettingName,

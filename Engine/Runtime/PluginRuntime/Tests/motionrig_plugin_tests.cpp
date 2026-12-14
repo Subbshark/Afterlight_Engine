@@ -120,6 +120,122 @@ TEST(MotionRigPlugin, BothArmNodesUseRestPoseInRuntimeAndHeldEditorWithoutAClip)
     }
 }
 
+TEST(MotionRigPlugin, PlantedTurnUsesTheDirectLookAtTargetWithoutHelperBones) {
+    Plugins::PluginServiceRegistry services;
+    ASSERT_GE(GraphServiceTable()->header.version, AE_GRAPH_LOOK_TARGET_VERSION);
+    ASSERT_TRUE(services.Register(AE_SERVICE_GRAPH, GraphServiceTable(), AE_CAPABILITY_RUNTIME_GRAPH));
+    Plugins::NativePluginRegistry registry;
+    Plugins::NativePluginHost host(registry, &services);
+    ASSERT_TRUE(host.Load(AE_MOTIONRIG_LIBRARY_PATH).IsLoaded());
+    Scene::Skeleton3DComponent rig;
+    rig.bones.resize(9);
+    const char* names[]{"root","hips","upperleg_l","lowerleg_l","foot_l",
+                        "upperleg_r","lowerleg_r","foot_r","head"};
+    const int parents[]{-1,0,1,2,3,1,5,6,1};
+    const Math::Vector3 positions[]{{0,0,0},{0,.9F,0},{.19F,0,0},{0,-.42F,.15F},{0,-.39F,-.1F},
+                                    {-.19F,0,0},{0,-.42F,.15F},{0,-.39F,-.1F},{0,.75F,0}};
+    for (int i = 0; i < 9; ++i) {
+        rig.bones[i].name = names[i];
+        rig.bones[i].parentIndex = parents[i];
+        rig.bones[i].localPosition = positions[i];
+    }
+    Scene::AnimationGraphNode output, turn, look;
+    output.id = 1;
+    output.kind = Scene::AnimationGraphNodeKind::Output;
+    output.inputs = {2};
+    ASSERT_TRUE(Scene::InitializeAnimationExternalNode(turn, "motionrig.planted_turn"));
+    turn.id = 2;
+    turn.inputs = {3};
+    for (const auto& field : Scene::DescribeAnimationExternalNode(turn)) {
+        EXPECT_NE(field.name, "target_bone");
+        EXPECT_NE(field.name, "stabilize");
+    }
+    look.id = 3;
+    look.kind = Scene::AnimationGraphNodeKind::LookAt;
+    look.inputs = {0};
+    look.bones = {"head"};
+    look.value = 1.F;
+    look.pole = {0,0,1};
+    look.clampDegrees = 75.F;
+    look.target = {2.F,1.65F,0.F};
+    Scene::AnimationGraphComponent graph;
+    graph.nodes = {output,turn,look};
+    const auto step = [&](float dt = 1.F/60.F) {
+        return Scene::StepGroundedAnimationGraph(graph, {}, dt, rig, {}, Scene::Entity{7U,1U}, {}, nullptr);
+    };
+    auto lookOnly = graph;
+    lookOnly.nodes[0].inputs = {3};
+    lookOnly.nodes[1].inputs = {0};
+    auto world = [&](const auto& self, int i) -> Core::TransformPose {
+        const auto& p = rig.pose[i];
+        if (parents[i] < 0) return {p.position,p.rotation,p.scale};
+        const auto parent = self(self, parents[i]);
+        return {parent.position + Math::RotateVector(parent.rotation, p.position),
+                Math::Multiply(parent.rotation, p.rotation), p.scale};
+    };
+    const auto forward = [&] (int bone) {
+        return Math::RotateVector(world(world,bone).rotation, {0,0,1});
+    };
+    ASSERT_TRUE(Scene::StepSkeletalAnimationGraphPreview(lookOnly, {}, 0.F, rig));
+    const auto desiredLook = forward(8);
+    ASSERT_TRUE(Scene::StepSkeletalAnimationGraphPreview(graph, {}, 0.F, rig));
+    EXPECT_GT(forward(1).x, .30F); // paused gizmo edits show the turn
+    ASSERT_TRUE(step());
+    EXPECT_GT(forward(1).x, .01F);
+    EXPECT_LT(forward(1).x, .04F); // preview did not advance live speed limits
+    for (int i=0; i < 30; ++i) ASSERT_TRUE(step());
+    EXPECT_GT(forward(1).x, .30F);
+    EXPECT_NEAR(Math::Length(forward(8)-desiredLook), 0.F, 1e-4F);
+    for (const int foot : {4,7}) {
+        const auto point = world(world,foot).position;
+        EXPECT_NEAR(Math::Length(point-(positions[1]+positions[foot-2]+positions[foot-1]+positions[foot])),0.F,1e-4F);
+        EXPECT_NEAR(Math::Length(forward(foot)-Math::Vector3{0,0,1}),0.F,1e-4F);
+    }
+    EXPECT_EQ(graph.rootMotionDelta, Math::Vector3{});
+    graph.nodes[2].targetSource = Scene::AnimationGraphTargetSource::Parameter;
+    graph.nodes[2].parameter = "LookDirectionPoint";
+    ASSERT_TRUE(step()); // missing param does not reuse the previous fixed point
+    EXPECT_NEAR(forward(1).x,0.F,1e-5F);
+    EXPECT_NE(Scene::ExplainAnimationExternalNode(graph,2).find("active target"),std::string::npos);
+    Scene::AnimationParameter parameter;
+    parameter.name = graph.nodes[2].parameter;
+    parameter.type = Scene::AnimationParameterType::Vector3;
+    parameter.vector = {-2.F,1.65F,0.F};
+    graph.parameters.push_back(parameter);
+    for (int i=0; i < 30; ++i) ASSERT_TRUE(step());
+    EXPECT_LT(forward(1).x,-.30F);
+    graph.nodes[2].value = 0.F;
+    ASSERT_TRUE(step());
+    EXPECT_NEAR(forward(1).x,0.F,1e-5F);
+    graph.nodes[2].value = 1.F;
+    graph.nodes[1].inputs = {0};
+    ASSERT_TRUE(step()); // unconnected Look At must not affect the pose
+    EXPECT_NEAR(forward(1).x,0.F,1e-5F);
+
+    // Existing explicit target is retained when there is no Look At pose wire.
+    rig.bones.resize(10);
+    rig.bones[9].name = "OldCustomTarget";
+    rig.bones[9].parentIndex = 0;
+    rig.bones[9].localPosition = {2.F,1.65F,0.F};
+    Scene::AnimationExternalField legacy;
+    legacy.name = "target_bone";
+    legacy.kind = Scene::AnimationExternalField::Kind::Bone;
+    ASSERT_TRUE(Scene::SetAnimationExternalSetting(graph.nodes[1], legacy, 0.F, "OldCustomTarget"));
+    for (int i=0; i < 30; ++i) ASSERT_TRUE(step());
+    EXPECT_GT(forward(1).x,.30F);
+    graph.nodes[1].inputs = {3};
+    graph.nodes[2].targetSource = Scene::AnimationGraphTargetSource::Bone;
+    graph.nodes[2].targetBone = "OldCustomTarget";
+    for (int i=0; i < 30; ++i) ASSERT_TRUE(step());
+    EXPECT_GT(forward(1).x,.25F);
+    graph.nodes[2].targetBone = "foot_l"; // descendant of the pelvis; not independent
+    ASSERT_TRUE(step());
+    EXPECT_NEAR(forward(1).x,0.F,1e-5F);
+    graph.nodes[2].targetBone = "Missing";
+    ASSERT_TRUE(step()); // must not fall back to the existing legacy target
+    EXPECT_NEAR(forward(1).x,0.F,1e-5F);
+}
+
 TEST(MotionRigPlugin, JointHelpersMatchTheConfiguredArmAndMappedFingerChain) {
     Plugins::PluginServiceRegistry services;
     ASSERT_TRUE(services.Register(AE_SERVICE_GRAPH, GraphServiceTable(), AE_CAPABILITY_RUNTIME_GRAPH));

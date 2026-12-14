@@ -69,6 +69,12 @@ struct AnimationFootWeights final {
     float left = -1.F, right = -1.F;
 };
 
+struct AnimationLookTarget final {
+    Math::Vector3 position{};
+    std::int32_t aimedBone = -1, targetBone = -1;
+    float alpha = 0.F;
+};
+
 /// What a type is told each step.
 struct AnimationExternalContext final {
     const AnimationGraphNode& node;
@@ -84,6 +90,7 @@ struct AnimationExternalContext final {
     std::optional<AnimationSceneGripTarget> targetPrimitive;
     const AnimationGroundFrame* ground = nullptr;
     AnimationFootWeights contacts{};
+    std::optional<AnimationLookTarget> lookTarget{};
 };
 
 /// What a type asks the node to play. Returned only when it wants a change; no answer means "keep going".

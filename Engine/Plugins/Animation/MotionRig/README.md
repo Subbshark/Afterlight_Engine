@@ -205,13 +205,22 @@ the arm. Use different proxy settings for different character proportions.
 
 ### Planted Turn
 
-Add **Planted Turn** after **Look At** and before **Hand Anchor** for a
-stationary character. Share one Look At target bone between Planted Turn and
-Look At; it must not move with the pelvis. Set **Preserve look bone** to the
-head to keep the incoming gaze orientation. Pick the pelvis and two direct
-thigh → shin → ankle chains. Use the skeleton's vertical axis and the
-pelvis-local forward axis. With these axes set, the pelvis contributes to
-large turns and eases back toward neutral when the target crosses behind.
+Wire `Idle → Look At → Planted Turn → Output` for a stationary character
+(or leave the Look At pose input empty to author on the rest pose). Connect
+Look At **directly** to Planted Turn: move the single **Fixed point** gizmo on
+Look At, use a Vector3 parameter, or choose an existing bone there. Planted
+Turn uses that same target and retains the orientation of the bone aimed by
+Look At. No helper bone or duplicate target picker is needed. An inactive or
+unresolved directly connected Look At passes the input pose through rather
+than using an unrelated or stale target.
+
+Use **Map Stance** or pick the pelvis and two direct thigh → shin → ankle
+chains, skeleton up and pelvis-local forward. The pelvis shares turns
+beyond **Start yaw** and eases back toward neutral near the rear seam.
+A **Bone** target, if used, must be outside the pelvis subtree. Saved
+`target_bone` and `stabilize` settings still work as a legacy fallback on
+graphs without a direct Look At input. The shared target needs a Graph v8
+host and matching MotionRig plugin; old hosts still load the legacy mode.
 
 The input pose supplies the two ankle frames. With **Step to Turn** off, the
 node preserves both input ankle positions and orientations, changing only
