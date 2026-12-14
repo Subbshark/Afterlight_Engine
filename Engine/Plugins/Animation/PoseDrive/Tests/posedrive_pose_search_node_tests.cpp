@@ -8,6 +8,7 @@
 #include "posedrive_pose_search_fields.h"
 #include "../Modules/Runtime/Internal/posedrive_stop_distance.h"
 #include "../Modules/Runtime/Internal/posedrive_start_distance.h"
+#include "../Modules/Runtime/Internal/posedrive_movement_pivot.h"
 #include "posedrive_test_clip.h"
 #include "../Modules/Library/Internal/posedrive_live_trace.h"
 
@@ -360,6 +361,92 @@ TEST(PoseDriveStartDistanceTest, LateStartKeepsInitialFramesAndCatchesUpAtBounde
     EXPECT_FLOAT_EQ(result->speed, 3.F);
 }
 
+
+TEST(PoseDriveMovementPivotTest, UsesSignedAngleInOneFrameAndRejectsIdleAndAboutFace) {
+    const auto config = MovementPivot::Parse("current; intent; grounded; left; right; .42; .8; 60; 35; 120");
+    ASSERT_TRUE(config);
+    EXPECT_NEAR(*config->Angle({0, 2}, {2, 0}), 90, 1e-8);
+    EXPECT_NEAR(*config->Angle({0, 2}, {-2, 0}), -90, 1e-8);
+    EXPECT_NEAR(*config->Angle({2, 0}, {0, -2}), 90, 1e-8);
+    EXPECT_FALSE(config->Angle({0, 0}, {2, 0}));
+    EXPECT_FALSE(config->Angle({0, 2}, {0, .1F}));
+    EXPECT_NEAR(std::abs(*config->Angle({0, 2}, {0, -2})), 180, 1e-8);
+    EXPECT_FALSE(MovementPivot::Parse("current; intent; grounded; left; right; .42; .8; 60; 80; 120"));
+}
+
+TEST(PoseDriveMovementPivotTest, ChoosesCutOnceHoldsThroughBrakingAndRearmsOnAlignment) {
+    SKIP_WITHOUT_RUST();
+    auto run = MakeClip("run", 2.F);
+    auto left = MakeClip("left", 1.F);
+    auto right = MakeClip("right", 1.F);
+    const auto db = std::make_shared<PoseDatabase>();
+    const std::vector<BuildClip> assets{{run.get(), true, 0, {}}, {left.get(), false, 0, {}}, {right.get(), false, 0, {}}};
+    ASSERT_TRUE(BuildPoseDatabase(MoveSchema(), assets, BuildOptions{}, *db).IsOk());
+    auto library = std::make_shared<PoseDatabaseLibrary>();
+    ASSERT_TRUE(library->Add("moves", db, std::vector<LibraryClip>{{"run", 10U}, {"left", 11U}, {"right", 12U}}).IsOk());
+    auto settings = Standard();
+    settings.push_back(Text("pivot.motion", "actual; wanted; on_ground; left; right; .42; .8; 60; 35; 120"));
+    auto node = CreatePoseSearchNode(settings, library, SearchSettings{});
+    ASSERT_TRUE(node);
+    StepInput in;
+    in.deltaSeconds = .1F;
+    Math::Vector3 current{0,0,2.F}, wanted{0,0,2.F};
+    double grounded = 1;
+    in.vectorParameter = [&](const std::string& name, Math::Vector3& out) {
+        out = name == "actual" ? current : name == "wanted" ? wanted : Math::Vector3{0,0,2.F};
+        return true;
+    };
+    in.numberParameter = [&](const std::string& name, double& out) {
+        out = grounded;
+        return name == "on_ground";
+    };
+    auto result = node->Step(in);
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->clip, 10U);
+    in.playing = true;
+    in.playingClip = 10U;
+    in.playingTimeSeconds = .1;
+    wanted = {0,0,-2};
+    EXPECT_FALSE(node->Step(in));
+    wanted = {2,0,0};
+    grounded = 0;
+    EXPECT_FALSE(node->Step(in));
+    grounded = 1;
+    result = node->Step(in);
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->clip, 12U);
+    EXPECT_EQ(result->timeSeconds, 0.0);
+    EXPECT_FALSE(result->loop || result->rateOnly);
+    EXPECT_EQ(node->LastDecision().reason, PoseSearchReason::MovementPivot);
+    in.playingClip = 12U;
+    in.playingTimeSeconds = .20;
+    current = {0,0,0};
+    wanted = {-2,0,0};
+    EXPECT_FALSE(node->Step(in));  // no new pick mid-plant despite braking/reversal
+    in.playingTimeSeconds = .419;
+    EXPECT_FALSE(node->Step(in));
+    in.playingTimeSeconds = .42;
+    result = node->Step(in);
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->clip, 10U);
+    in.playingClip = 10U;
+    in.playingTimeSeconds = .1;
+    current = {0,0,2};
+    EXPECT_FALSE(node->Step(in));  // not rearmed yet
+    wanted = {0,0,2};
+    EXPECT_FALSE(node->Step(in));  // aligned, ready for a new cut
+    wanted = {-2,0,0};
+    result = node->Step(in);
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->clip, 11U);
+    in.playingClip = 11U;
+    in.playingTimeSeconds = .1;
+    grounded = 0;
+    result = node->Step(in);
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->clip, 10U);  // leave an airborne pivot immediately
+}
+
 // The library ---------------------------------------------------------------------------------------------------
 
 TEST(PoseDriveLibraryTest, AddsFindsAndRemoves) {
@@ -535,7 +622,7 @@ NodeSetting FieldSetting(const SearchField& field, const double number) {
 TEST_F(PoseSearchNodeTest, EveryFieldTheEditorOffersIsASettingTheNodeAcceptsAtItsWholeRange) {
     Load();
     const std::vector<SearchField>& fields = PoseSearchFields();
-    EXPECT_LE(fields.size(), 41U) << "leaves room under the node's 64 settings for bind.* and category.*";
+    EXPECT_LE(fields.size(), 42U) << "leaves room under the node's 64 settings for bind.* and category.*";
     std::set<std::string_view> names;
     const auto problem = [&](NodeSetting extra) {
         std::vector<NodeSetting> settings = Standard();

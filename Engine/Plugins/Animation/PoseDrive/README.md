@@ -111,10 +111,10 @@ PoseDrive is disabled by default. A project must explicitly enable it in the Plu
 
 Pose Search opens a separate desktop window. On Android it uses an editor page on the existing app surface, not a second Activity. **File > Close Pose Search** returns to the previous view and prompts before discarding unsaved changes. Opening a database asset itself still opens the Database editor.
 
-### Run Stop distance entry (opt-in)
+### Movement Stop (opt-in)
 
 Pose Search still chooses the clip. For a grounded, non-looping **in-place**
-stop, the optional **Run Stop entry** field picks a better **entry frame**
+stop, the optional **Movement Stop** field picks a better **entry frame**
 from the controller's predicted metres remaining. It does not move the controller.
 
 Use `clip ID; distance parameter; seconds:metres pairs`, for example
@@ -141,10 +141,10 @@ events; clip events earlier than the chosen entry are not replayed. Put
 mandatory gameplay triggers outside any portion that the stop can skip.
 Use Foot Plant after pose modifiers where contact correction is needed.
 
-### Run Start distance (opt-in)
+### Movement Start (opt-in)
 
 Use a non-looping **in-place forward start** in the pose database. Pose Search
-chooses the clip as usual. The optional **Run Start distance** field then
+chooses the clip as usual. The optional **Movement Start** field then
 drives that clip's playback rate without resetting its clock, fade, or events:
 
 `clip ID; forward distance parameter; max play rate; source seconds:metres pairs`
@@ -170,3 +170,42 @@ so earlier events are not skipped by a seek.
   backward seek is issued. The setting is inactive for a different or looping
   clip. Older Graph hosts retain ordinary playback. Graph service v7 adds a
   size-gated rate-only request; it does not change existing requests.
+
+
+### Movement Pivot (opt-in)
+
+A grounded change of direction while already moving. This is not the
+stationary **Planted Turn** node. Assign left and right non-looping,
+in-place cut clips in the PoseDrive database, authored with a braking
+step, a planted change of direction and a push-off. This version
+supports a 90°-style cut window, not a 180° reversal.
+
+In the **Movement Pivot** field, enter:
+
+`current; desired; grounded; left clip; right clip; release seconds; min speed; enter angle; rearm angle; max angle`
+
+Example: `ActualVelocity; DesiredVelocity; Grounded; CutLeft@123; CutRight@456; 0.42; 0.8; 60; 35; 120`.
+
+- Supply real post-movement velocity and requested velocity as Vector3s in
+  a shared controller frame (+X right, +Z forward) and metres/second. Y is
+  ignored. Bind Grounded to the engine's graph number or supply a 0/1 Float.
+  A stationary camera/facing turn alone is not a movement pivot.
+- Use the exact built clip IDs (name plus decimal GUID for normal builds).
+  Mark the authored push-off/release in both clips at the configured seconds;
+  it must be within the sampled database. A missing clip, unmet clip
+  requirement or incompatible asset falls back to ordinary Pose Search.
+- PoseDrive plays the designated side from its first frame and holds the
+  selection through release, even if current speed dips during braking. It
+  cancels on loss of ground, invalid input or no movement request. Real and
+  desired headings have to align within the rearm angle before another cut.
+  Movement Start/Stop do not take over during the held pivot.
+- Keep the controller in charge of travel. Foot Plant, when used, stays
+  directly before **Output**, with authored plant and release events. The
+  pivot selector does not solve contact, animate feet on its own, query ground
+  geometry, or modify the collider. Use a flat-ground fixture first.
+
+Design references: Epic's [Game Animation Sample](https://dev.epicgames.com/documentation/unreal-engine/game-animation-sample-project-in-unreal-engine)
+uses current/future direction divergence for pivot selection and prevents a
+start from interrupting the pivot. Observed [90° cutting biomechanics](https://pmc.ncbi.nlm.nih.gov/articles/PMC10895398/)
+support separate approach braking and final contact; the example graph
+thresholds are tuning values, not biomechanics constants.

@@ -38,8 +38,9 @@ std::vector<SearchField> Build() {
         Number("blend", "Blend", "How long the change to a new pose takes (seconds).", 0.0, 5.0, 0.01, 0.2),
         Number("playbackSpeed", "Playback speed", "How fast the chosen clip plays.", 0.01, 16.0, 0.01, 1.0),
         // Optional Run Stop start-time adjustment; selection and movement stay unchanged.
-        Parameter("stop.entry", "Run Stop entry", "Clip ID; Float parameter for remaining metres; optional max follow rate; seconds:metres pairs ending at zero. Leave empty to disable."),
-        Parameter("start.distance", "Run Start distance", "Clip ID; actual forward metres graph parameter; maximum rate; increasing seconds:metres pairs from 0:0. Leave empty to disable."),
+        Parameter("stop.entry", "Movement Stop", "Clip ID; Float parameter for remaining metres; optional max follow rate; seconds:metres pairs ending at zero. Leave empty to disable."),
+        Parameter("start.distance", "Movement Start", "Clip ID; actual forward metres graph parameter; maximum rate; increasing seconds:metres pairs from 0:0. Leave empty to disable."),
+        Parameter("pivot.motion", "Movement Pivot", "Current velocity; desired velocity; grounded; left clip ID; right clip ID; release seconds; minimum speed; enter angle; rearm angle; max angle. Empty disables."),
         // Which poses may be used.
         Parameter("requireTags", "Need all tags", "Tags (comma separated) every pose must have."),
         Parameter("requireAnyTags", "Need any tag", "Tags (comma separated) of which a pose must have at least one."),
