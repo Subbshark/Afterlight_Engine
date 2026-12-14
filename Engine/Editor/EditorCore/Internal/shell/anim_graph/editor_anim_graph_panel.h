@@ -97,12 +97,15 @@ private:
     void RebuildGraph(const Graph& graph);
     [[nodiscard]] prism::BlueprintNode MakeNode(const Node& node) const;
     [[nodiscard]] std::vector<prism::BlueprintNodeSpec> NodeLibrary() const;
+    [[nodiscard]] std::string FoldGraphKey() const;
+    [[nodiscard]] static std::string FoldNodeKey(std::string_view graphKey, const Node& node);
+    bool FoldSettings(const std::string& action, const std::vector<int>& ids);
     /// The graph's own edit (move, wire, unwire, delete) written to the component as one step.
     void ApplyGraphEdit();
     int Spawn(const prism::BlueprintNodeSpec& spec, prism::Vec2 world);
 
     // ---- settings inside the nodes (editor_anim_graph_bodies.cpp) --------------------------
-    [[nodiscard]] static float BodyHeight(const Node& node);
+    [[nodiscard]] static float BodyHeight(const Node& node, bool* hasSettings = nullptr);
     [[nodiscard]] static std::string Summary(const Node& node);
     [[nodiscard]] prism::Ref<prism::Widget> BuildBody(const Node& node);
     [[nodiscard]] prism::Ref<prism::Widget> BuildExternalSceneTarget(
