@@ -9,6 +9,7 @@
 #include "../Modules/Runtime/Internal/posedrive_stop_distance.h"
 #include "../Modules/Runtime/Internal/posedrive_start_distance.h"
 #include "../Modules/Runtime/Internal/posedrive_movement_pivot.h"
+#include "../Modules/Runtime/Internal/posedrive_movement_turn.h"
 #include "posedrive_test_clip.h"
 #include "../Modules/Library/Internal/posedrive_live_trace.h"
 
@@ -17,6 +18,7 @@
 #include <limits>
 #include <set>
 #include <string_view>
+#include <tuple>
 #include <memory>
 #include <string>
 #include <vector>
@@ -565,6 +567,96 @@ TEST(PoseDriveAutoMovement, RejectsMissingCurveAndOverlongTimingButPreservesManu
     EXPECT_NE(ValidatePoseSearchSettings(settings,*f.library,SearchSettings{}).find("Movement Start"),std::string::npos);
     settings[1].text = "Manual";
     EXPECT_TRUE(CreatePoseSearchNode(settings,f.library,SearchSettings{}));
+}
+
+TEST(PoseDriveTurnProfiles, NonOverlappingAngleAndSpeedWindowsCoverBoundaries) {
+    std::vector<MovementTurnProfile> profiles;
+    ASSERT_TRUE(AppendTurnProfiles("15;60;.4;2;l;r;0;.45 | 60;120;.4;2;a;b;0;.43 | 120;180;.4;2;c;d;.19;.60","Walk",profiles));
+    ASSERT_TRUE(AppendTurnProfiles("15;180;2;5;e;f;0;.60","Run",profiles));
+    ASSERT_TRUE(AppendTurnProfiles("15;180;5;12;g;h;0;.62","Sprint",profiles));
+    const auto get = [&](double angle,double speed) -> const MovementTurnProfile* {
+        const auto match = std::ranges::find_if(profiles,[&](const auto& p) { return p.Covers(angle,speed); });
+        return match == profiles.end() ? nullptr : &*match;
+    };
+    EXPECT_EQ(get(0,1),nullptr);
+    ASSERT_TRUE(get(15,1)); EXPECT_EQ(get(15,1)->left,"l");
+    ASSERT_TRUE(get(60,1)); EXPECT_EQ(get(60,1)->left,"a");
+    ASSERT_TRUE(get(180,1)); EXPECT_EQ(get(180,1)->left,"c");
+    ASSERT_TRUE(get(180,2)); EXPECT_EQ(get(180,2)->gait,"Run");
+    ASSERT_TRUE(get(180,5)); EXPECT_EQ(get(180,5)->gait,"Sprint");
+    EXPECT_FALSE(AppendTurnProfiles("45;100;1;3;l;r;0;.3","Overlap",profiles));
+    EXPECT_FALSE(AppendTurnProfiles("91;181;1;3;l;r;0;.3","Outside",profiles));
+    EXPECT_FALSE(AppendTurnProfiles("35;50;50;60;l;r;.2;.3","SidePlant",profiles));
+    EXPECT_TRUE(TurnUsesRight(45,8,false));
+    EXPECT_FALSE(TurnUsesRight(-45,8,true));
+    EXPECT_FALSE(TurnUsesRight(179.99,8,false));
+    EXPECT_FALSE(TurnUsesRight(-179.99,8,false));
+    EXPECT_TRUE(TurnUsesRight(-180,8,true));
+}
+
+TEST(PoseDriveTurnProfiles, MatchesAllThreeApproachSpeedsAndPreservesTheSideAtTheRearSeam) {
+    SKIP_WITHOUT_RUST();
+    for (const auto& [speed,gait,expected] : std::vector<std::tuple<float,const char*,std::uint64_t>>{
+            {1,"Walk",13},{3,"Run",14},{6,"Sprint",11}}) {
+        for (const float sideNoise : {-0.001F,0.001F}) {
+            AutoMovementFixture f;
+            ASSERT_TRUE(f.Build());
+            const std::vector<NodeSetting> cfg{Text("database","moves"),Text("movement.input","Auto (Player Controller)"),
+                Text("turn.walk","120;180;.5;2;left;right;.14;.55"),
+                Text("turn.run","120;180;2;5;right;left;.14;.55"),
+                Text("turn.sprint","120;180;5;10;start;stop;.14;.6"),
+                Text("turn.rearSide","Left")};
+            auto node = CreatePoseSearchNode(cfg,f.library,SearchSettings{});
+            ASSERT_TRUE(node);
+            const auto ordinary = f.Step(*node,{speed,0,0},{speed,0,0});
+            ASSERT_TRUE(ordinary && ordinary->clip == 10);
+            const auto reverse = f.Step(*node,{speed*.55F,0,0},{-speed,0,sideNoise});
+            ASSERT_TRUE(reverse);
+            EXPECT_EQ(reverse->clip,expected);
+            EXPECT_EQ(reverse->timeSeconds,0);
+            EXPECT_EQ(reverse->speed,0);
+            EXPECT_NE(node->LastDecision().message.find(gait),std::string::npos);
+            EXPECT_EQ(node->LastDecision().reason,PoseSearchReason::MovementTurn);
+
+            f.input.playingTimeSeconds = .02;
+            const auto brake = f.Step(*node,{speed*.3F,0,0},{-speed,0,-sideNoise});
+            ASSERT_TRUE(brake && brake->rateOnly);
+            EXPECT_EQ(brake->clip,expected);
+            EXPECT_GT(brake->speed,0);
+            const auto reached = f.Step(*node,{-speed,0,0},{-speed,0,0});
+            ASSERT_TRUE(reached && reached->rateOnly);
+            EXPECT_EQ(reached->clip,expected);
+            f.input.playingTimeSeconds = .14;
+            const auto push = f.Step(*node,{-speed,0,0},{-speed,0,0});
+            ASSERT_TRUE(push && push->rateOnly);
+            EXPECT_FLOAT_EQ(push->speed,1.F);
+            f.input.playingTimeSeconds = .61;
+            const auto resumed = f.Step(*node,{-speed,0,0},{-speed,0,0});
+            ASSERT_TRUE(resumed && !resumed->rateOnly && resumed->clip == 10);
+        }
+    }
+}
+
+TEST(PoseDriveTurnProfiles, StraightAndSmallMotionUseNormalSearchAndSideCutNeedsNoClockHold) {
+    SKIP_WITHOUT_RUST();
+    AutoMovementFixture f;
+    ASSERT_TRUE(f.Build());
+    auto settings = f.Settings();
+    settings.push_back(Text("turn.run","40;120;1;8;left;right;0;.42"));
+    auto node = CreatePoseSearchNode(settings,f.library,SearchSettings{});
+    ASSERT_TRUE(node);
+    ASSERT_TRUE(f.Step(*node,{3,0,0},{3,0,0}));
+    const auto straight = f.Step(*node,{3,0,0},{3,0,.01F});
+    EXPECT_FALSE(straight && straight->clip != 10);
+    const auto slight = f.Step(*node,{3,0,0},{3,0,.9F});
+    EXPECT_FALSE(slight && slight->clip != 10);
+    const auto cut = f.Step(*node,{2,0,1},{0,0,3});
+    ASSERT_TRUE(cut);
+    EXPECT_EQ(cut->clip,14U);
+    EXPECT_FLOAT_EQ(cut->speed,1.F);
+    f.sample.blocked = true;
+    const auto blocked = f.Step(*node,{0,0,0},{0,0,3});
+    ASSERT_TRUE(blocked && blocked->clip==10);
 }
 
 // The library ---------------------------------------------------------------------------------------------------

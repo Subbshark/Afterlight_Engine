@@ -6,6 +6,7 @@
 #include "posedrive_stop_distance.h"
 #include "posedrive_start_distance.h"
 #include "posedrive_movement_pivot.h"
+#include "posedrive_movement_turn.h"
 
 #include "posedrive_environment.h"
 #include "posedrive_pose_history.h"
@@ -47,6 +48,9 @@ struct Settings final {
     std::optional<StartDistanceSettings> startDistance;
     std::optional<MovementPivot> movementPivot;
     bool automatic = false;
+    std::vector<MovementTurnProfile> turnProfiles;
+    double turnRearm = 25, turnSeam = 8, turnRate = 4;
+    bool rearRight = false;
     float autoMinSpeed = .8F, autoStopTolerance = .005F;
     std::string requireTags;
     std::string requireAnyTags;
@@ -171,6 +175,26 @@ struct Settings final {
         };
         std::string problem;
         if (name == "movement.input") continue;
+        if (name.starts_with("turn.")) {
+            if (!settings.automatic) continue;
+            if (name == "turn.walk" || name == "turn.run" || name == "turn.sprint") {
+                const auto gait = name == "turn.walk" ? "Walk" : name == "turn.run" ? "Run" : "Sprint";
+                if (!isText || !AppendTurnProfiles(parameter.text,gait,settings.turnProfiles))
+                    return std::string(gait) + " turn profile: check angle/speed bounds, overlap, clip IDs and plant/release times";
+            } else if (name == "turn.rearSide") {
+                if (!isText || (parameter.text != "Left" && parameter.text != "Right" && !parameter.text.empty()))
+                    return "Rear seam side must be Left or Right";
+                settings.rearRight = parameter.text == "Right";
+            } else if (name == "turn.rearm" || name == "turn.seam" || name == "turn.rate") {
+                const float lo = name == "turn.rate" ? .01F : 0.F;
+                const float hi = name == "turn.rearm" ? 90.F : name == "turn.seam" ? 30.F : 16.F;
+                if (std::string bad = needFloat(lo,hi); !bad.empty()) return bad;
+                if (name == "turn.rearm") settings.turnRearm=parameter.value;
+                else if (name == "turn.seam") settings.turnSeam=parameter.value;
+                else settings.turnRate=parameter.value;
+            } else return "Unknown movement turn setting";
+            continue;
+        }
         if (name.starts_with("auto.")) {
             if (!settings.automatic) continue; // switching to Manual leaves authored Auto values intact
             if (name == "auto.start" || name == "auto.startCurve" || name == "auto.stop" || name == "auto.stopCurve" ||
@@ -479,7 +503,14 @@ struct Settings final {
             if (!curve) return "Movement Stop curve must decrease to zero";
             settings.stopEntry = StopDistanceEntry{autoStop,{},*curve,autoRate};
         }
-        if (!autoLeft.empty() || !autoRight.empty()) {
+        for (const auto& profile : settings.turnProfiles) {
+            if (settings.turnRearm >= profile.minAngle)
+                return "Turn rearm angle must be lower than every assigned turn angle";
+            if ((settings.startDistance && profile.HasClip(settings.startDistance->clip)) ||
+                (settings.stopEntry && profile.HasClip(settings.stopEntry->clip)))
+                return "Turn clips must be separate from the Movement Start and Stop clips";
+        }
+        if (settings.turnProfiles.empty() && (!autoLeft.empty() || !autoRight.empty())) {
             if (autoLeft.empty() || autoRight.empty()) return "Movement Pivot needs both left and right clips";
             if (autoLeft == autoRight || autoRelease < .05 || autoRelease > 5 || autoEnter < 30 ||
                 autoRearm >= autoEnter || autoEnter >= autoMaximum || autoMaximum > 150)
@@ -591,6 +622,9 @@ struct Settings final {
             for (const auto& clip : {settings.movementPivot->left,settings.movementPivot->right})
                 if (auto why = checkClip(clip, settings.movementPivot->releaseSeconds,"Movement Pivot"); !why.empty())
                     return why;
+        for (const auto& profile : settings.turnProfiles)
+            for (const auto& id : {profile.left,profile.right})
+                if (auto why = checkClip(id,profile.release,profile.gait+" turn"); !why.empty()) return why;
     }
     const MovementSelector movement = EffectiveMovement(settings, entry);
     if (std::string problem = CheckMovement(settings, movement, true); !problem.empty()) {
@@ -687,7 +721,7 @@ public:
         if (m_settings.automatic) {
             text = m_auto.valid ? "Auto: Player Controller detected" :
                 "Auto: waiting for a supported stock Player physics step";
-            if (!m_settings.startDistance && !m_settings.stopEntry && !m_settings.movementPivot)
+            if (!m_settings.startDistance && !m_settings.stopEntry && !m_settings.movementPivot && m_settings.turnProfiles.empty())
                 text += " (no movement clips selected)";
         }
         if (m_decision.reason == PoseSearchReason::None) return text;
@@ -804,10 +838,20 @@ private:
         double limit = 0.0;
     };
     PivotClock m_pivot{};
+    struct TurnClock final {
+        ClipGuid clip = 0;
+        double plant = 0, release = 0, elapsed = 0, lastTime = 0, limit = 0, progress = 0, speed = 0;
+        Math::Vector3 approach{}, exit{};
+        bool armed = true;
+        bool limitedRate = false;
+    };
+    TurnClock m_turn{};
 
     enum class AutoAction { None, Start, Stop };
     struct AutoState final {
         ControllerMotion previous{};
+        Math::Vector3 approach{};
+        bool turnContinuous = false;
         Math::Vector3 axis{};
         double startDistance = 0, elapsed = 0;
         AutoAction pending = AutoAction::None, active = AutoAction::None;
@@ -824,7 +868,8 @@ private:
     }
     bool IsAutoClip(std::string_view id) const noexcept {
         return m_settings.automatic && ((m_settings.startDistance && m_settings.startDistance->clip == id) ||
-            (m_settings.stopEntry && m_settings.stopEntry->clip == id));
+            (m_settings.stopEntry && m_settings.stopEntry->clip == id) ||
+            std::ranges::any_of(m_settings.turnProfiles,[&](const auto& p) { return p.HasClip(id); }));
     }
     [[nodiscard]] std::optional<Playback> StepAutomatic(const StepInput& context) {
         if (!std::isfinite(context.deltaSeconds) || context.deltaSeconds <= 0.F) return std::nullopt;
@@ -851,6 +896,11 @@ private:
             return cmd;
         };
         if (!valid) {
+            if (auto cmd = ReleaseProfiledTurn(context,true)) {
+                m_auto = {};
+                m_pivot = {};
+                return cmd;
+            }
             if (auto cmd = release()) {
                 m_auto = {};
                 m_pivot = {};
@@ -888,9 +938,13 @@ private:
             (m_auto.pending == AutoAction::Stop && intent)) m_auto.pending = AutoAction::None;
         if (m_auto.pending == AutoAction::Start || m_auto.active == AutoAction::Start)
             m_auto.startDistance += std::max(0.0,DotXZ(m.travel,m_auto.axis));
+        m_auto.approach = beforeSafe ? m_auto.previous.actual : Math::Vector3{};
+        m_auto.turnContinuous = beforeSafe && safe;
         m_auto.previous = m;
         m_auto.valid = true;
         m_auto.hasIntent = intent;
+        if (!m_auto.turnContinuous)
+            if (auto cmd = ReleaseProfiledTurn(context,true)) return cmd;
         if (m_auto.active != AutoAction::None) {
             const bool stopping = m_auto.active == AutoAction::Stop;
             m_auto.elapsed += m.seconds;
@@ -921,6 +975,110 @@ private:
                 (*target-context.playingTimeSeconds)/context.deltaSeconds,0.0,cap)),false,0.F,true};
         }
         return Choose(context);
+    }
+
+    // Returning a rate-only release lets the host resume an interrupted animation
+    // without leaving it frozen if ordinary search has no eligible fallback row.
+    [[nodiscard]] std::optional<Playback> ReleaseProfiledTurn(const StepInput& context,bool reset) {
+        std::optional<Playback> result;
+        if (m_turn.limitedRate && m_turn.clip == context.playingClip && context.supportsRateOnly)
+            result = Playback{m_turn.clip,0.0,m_settings.playbackSpeed,false,0.0F,true};
+        if (m_turn.clip != 0U) m_sinceSearch = m_settings.searchInterval;
+        const bool armed = reset || m_turn.armed;
+        m_turn = {};
+        m_turn.armed = armed;
+        return result;
+    }
+
+    bool ApplyProfiledTurn(const StepInput& context,const LibraryEntry& entry,std::optional<Playback>& command) {
+        if (m_settings.turnProfiles.empty()) return false;
+        const auto& m = m_auto.previous;
+        const double wantedSpeed = Speed(m.desired);
+        const bool usable = m_auto.valid && m_auto.turnContinuous && m_auto.hasIntent &&
+            wantedSpeed >= m_settings.autoMinSpeed && context.deltaSeconds > 0.F;
+        if (m_turn.clip != 0U) {
+            m_turn.elapsed += m.seconds;
+            if (!usable || DotXZ(m.desired,m_turn.exit) <= 0 || context.playingClip != m_turn.clip ||
+                !std::isfinite(context.playingTimeSeconds) || context.playingTimeSeconds + 1.e-6 < m_turn.lastTime ||
+                context.playingTimeSeconds + 1.e-6 >= m_turn.release || m_turn.elapsed >= m_turn.limit) {
+                command = ReleaseProfiledTurn(context,!m_auto.turnContinuous || !m_auto.hasIntent);
+                return command.has_value();
+            }
+            m_turn.lastTime = context.playingTimeSeconds;
+            if (m_turn.plant > 0 && context.supportsRateOnly) {
+                const auto rate = [&](double speed) {
+                    return Playback{m_turn.clip,0.0,static_cast<float>(speed),false,0.F,true};
+                };
+                // Run the authored approach against achieved braking, not the requested
+                // speed. Only advance. Once at the plant, resume the authored push-off.
+                const double brake = std::clamp(1.0-DotXZ(m.actual,m_turn.approach)/m_turn.speed,0.0,1.0);
+                m_turn.progress=std::max(m_turn.progress,brake);
+                if (context.playingTimeSeconds + 1.e-6 < m_turn.plant) {
+                    command = rate(std::clamp((m_turn.plant*m_turn.progress-context.playingTimeSeconds)/
+                        context.deltaSeconds,0.0,m_settings.turnRate));
+                    return true;
+                }
+                if (m_turn.limitedRate) {
+                    command = rate(m_settings.playbackSpeed);
+                    m_turn.limitedRate = false;
+                }
+            }
+            return true;
+        }
+        if (!usable) {
+            if (!m_auto.hasIntent) m_turn.armed = true;
+            return false;
+        }
+        const auto& source = m_auto.approach;
+        const double approachSpeed = Speed(source);
+        if (approachSpeed < m_settings.autoMinSpeed) return false;
+        const auto from = Local(m,source), to = Local(m,m.desired);
+        const auto signedAngle = TurnSignedAngle(from.x,from.z,to.x,to.z);
+        const auto angle = std::abs(signedAngle);
+        if (angle <= m_settings.turnRearm) m_turn.armed = true;
+        if (!m_turn.armed || !context.playing) return false;
+        const auto profile = std::ranges::find_if(m_settings.turnProfiles,[&](const auto& p) {
+            return p.Covers(angle,approachSpeed);
+        });
+        if (profile == m_settings.turnProfiles.end()) return false;
+        const bool right = TurnUsesRight(signedAngle,m_settings.turnSeam,m_settings.rearRight);
+        const std::string& requested = right ? profile->right : profile->left;
+        const auto& database = *entry.database;
+        for (std::size_t i=0;i<database.Clips().size();++i) {
+            if (database.Clips()[i].id != requested) continue;
+            const auto first = entry.clipFirstRow[i], end = entry.clipEndRow[i];
+            if (end <= first || entry.clipGuids[i] == 0U || entry.clipGuids[i] == context.playingClip) return false;
+            const auto row = database.Sample(first);
+            if ((row.tags & m_filter.requireAll) != m_filter.requireAll ||
+                (m_filter.requireAny && !(row.tags & m_filter.requireAny)) || (row.tags & m_filter.forbid)) return false;
+            if (i < entry.clipRequirements.size() && !std::ranges::all_of(entry.clipRequirements[i],[&](const auto& req) {
+                double value = 0;
+                return context.numberParameter && context.numberParameter(req.parameter,value) &&
+                    std::isfinite(value) && value >= req.min && value <= req.max;
+            })) return false;
+            m_turn.clip = entry.clipGuids[i];
+            m_turn.armed = false;
+            m_turn.plant = context.supportsRateOnly ? profile->plant : 0.0;
+            m_turn.release = profile->release;
+            m_turn.limit = std::max(.25, 3.0*profile->release/m_settings.playbackSpeed);
+            m_turn.speed = approachSpeed;
+            m_turn.approach = {static_cast<float>(source.x/approachSpeed),0.F,static_cast<float>(source.z/approachSpeed)};
+            m_turn.exit = {static_cast<float>(m.desired.x/wantedSpeed),0.F,static_cast<float>(m.desired.z/wantedSpeed)};
+            m_turn.limitedRate = m_turn.plant > 0;
+            m_chosenClip = static_cast<std::int32_t>(i);
+            m_sinceSwitch = 0;
+            PoseSearchDecision decision;
+            decision.reason = PoseSearchReason::MovementTurn;
+            decision.row = first;
+            decision.clipId = requested;
+            decision.switched = true;
+            decision.message = profile->gait + (right ? " right " : " left ") +
+                std::to_string(static_cast<int>(std::lround(angle))) + " degree turn";
+            PublishDecision(std::move(decision),-1,first,false);
+            command = Playback{m_turn.clip,0.0,m_turn.limitedRate ? 0.F : m_settings.playbackSpeed,false,m_settings.blend};
+            return true;
+        }
+        return false;
     }
 
     [[nodiscard]] std::optional<Playback> BeginAutoDistance(const StepInput& context, const LibraryEntry& entry) {
@@ -1120,6 +1278,7 @@ private:
             return std::nullopt;
         }
         if (entry != m_entry) {
+            if (const auto restored = ReleaseProfiledTurn(context,true)) return restored;
             m_pivot.active = 0;
             m_entry = entry;
             m_chosenClip = -1;
@@ -1136,6 +1295,13 @@ private:
             return std::nullopt;
         }
 
+        if (m_settings.automatic && !m_settings.turnProfiles.empty()) {
+            std::optional<Playback> turning;
+            if (ApplyProfiledTurn(context,*entry,turning)) {
+                m_auto.pending = AutoAction::None;
+                return turning;
+            }
+        }
         if (m_settings.movementPivot) {
             std::optional<Playback> pivotCommand;
             if (ApplyPivot(context, *entry, pivotCommand)) {
@@ -1288,7 +1454,8 @@ private:
         request.filter = filter;
         // Clips whose requirements do not hold here never reach the search, so they cannot crowd out the ones that do.
         std::uint32_t infeasible = 0U;
-        if (entry->hasRequirements || entry->hasMirrored || traversal.active || m_settings.movementPivot) {
+        if (entry->hasRequirements || entry->hasMirrored || traversal.active || m_settings.movementPivot ||
+            (m_settings.automatic && (m_settings.startDistance || m_settings.stopEntry || !m_settings.turnProfiles.empty()))) {
             m_allowedClips.assign(database.Clips().size(), 1U);
             for (std::uint32_t clip = 0U; clip < m_allowedClips.size(); ++clip) {
                 if (database.Clips()[clip].mirrored) {
@@ -2018,6 +2185,8 @@ std::string_view PoseSearchReasonName(const PoseSearchReason reason) noexcept {
         return "the router chose another database";
     case PoseSearchReason::MovementPivot:
         return "movement pivot";
+    case PoseSearchReason::MovementTurn:
+        return "movement turn";
     case PoseSearchReason::InvalidSettings:
         return "invalid settings";
     }

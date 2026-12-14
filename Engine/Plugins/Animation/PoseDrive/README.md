@@ -187,7 +187,7 @@ or graph parameters to drive the three movement actions.
   Supply a decreasing source-time-to-remaining-metres curve ending at zero.
 - **Movement Pivot** uses the measured and requested direction from the same
   physics step. Set both left/right clips and the authored release time.
-  180-degree reversals are not covered.
+  This simple preset is for side cuts. For a full angle range use **Movement Turn Profiles** below.
 
 Use a **Physics** Animation Driver on the stock Player's rig with gameplay
 movement active and root motion not applied to the controller. Auto targets
@@ -197,6 +197,33 @@ using **Manual**. Existing graphs stay in Manual until explicitly switched;
 switching back restores their saved manual settings. The node shows invalid
 clip/curve settings and reports the controller status while playing.
 The Auto input needs a Graph v9 engine and matching PoseDrive plugin.
+
+### Movement Turn Profiles (0° to 180°)
+
+Use the same Pose Search Auto setup. Under **Walk Turn Profiles**,
+**Run Turn Profiles**, or **Sprint Turn Profiles**, enter one or more
+non-overlapping angle/speed windows for the clips in this database.
+When any profile is supplied, it takes over from the simple Auto Pivot fields;
+if all are empty, the saved Auto Pivot still works. Manual graphs are unchanged.
+
+`min angle; max angle; min m/s; max m/s; left clip ID; right clip ID; plant seconds; release seconds`
+
+Separate profiles in a field with `|`. For example, in **Run Turn Profiles**:
+
+`35; 115; 1.8; 4.8; Cut_L@123; Cut_R@124; 0; 0.42 | 115; 180; 1.8; 4.8; Reverse_L@125; Reverse_R@126; 0.18; 0.64`
+
+Use your own clip IDs and calibrate speeds/times to the character. Lowest
+boundaries are inclusive, highest are exclusive, except 180° itself is included.
+At 0° or any unassigned range, ordinary Pose Search continues; author small-angle
+turn clips only if you want a discrete transition there. **Turn rearm angle** must
+be lower than the smallest assigned angle. The fixed **Rear seam side** chooses
+one side near 180° so tiny changes in input do not switch the clip. Set **plant**
+to 0 for an ordinary cut. For a rear clip (window starting at 90° or higher),
+a positive plant time uses measured braking to advance the clip toward that time,
+then plays the authored push-off. It does not rewind or change the Player's
+velocity. Place **Foot Plant** after Pose Search and author the matching foot
+contact markers if you want a world-space foot lock. Turn profiles alone do not
+lock feet, synthesize clips, or author the post-turn locomotion coverage.
 
 ### Movement Pivot (opt-in)
 

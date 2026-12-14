@@ -12,6 +12,7 @@
 #include "posedrive_runtime_databases.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <filesystem>
 #include <iterator>
@@ -244,6 +245,11 @@ public:
         const bool hasControllerHost = ae::Plugin::Graph() &&
             ae::Plugin::Graph()->header.version >= AE_GRAPH_CONTROLLER_MOTION_VERSION;
         const bool automatic = node.Text(mode, selected) && selected == stock;
+        const bool hasProfiles = std::ranges::any_of(
+            std::array{"turn.walk","turn.run","turn.sprint"},[&](const char* key) {
+                std::string value;
+                return node.Text(key,value) && value.find_first_not_of(" \t\r\n") != std::string::npos;
+            });
         const auto hide = [&](std::string_view name) {
             ae::GraphField hidden;
             hidden.name = name;
@@ -265,18 +271,33 @@ public:
                     fields.push_back(TextField("auto.startCurve","Start distance curve","Source seconds:travelled metres from 0:0.",{}));
                     fields.push_back(ChoiceField("auto.stop","Movement Stop","Non-looping in-place braking clip.",clips));
                     fields.push_back(TextField("auto.stopCurve","Stop distance curve","Source seconds:remaining metres, ending at zero.",{}));
-                    fields.push_back(ChoiceField("auto.left","Pivot Left","Non-looping in-place left cut.",clips));
-                    fields.push_back(ChoiceField("auto.right","Pivot Right","Non-looping in-place right cut.",clips));
-                    fields.push_back(NumberField("auto.release","Pivot release","Authored push-off time in seconds.",.05,5,.42));
                     fields.push_back(NumberField("auto.minSpeed","Movement threshold","Minimum grounded move speed (metres per second).",.05,30,.8));
-                    fields.push_back(NumberField("auto.enter","Pivot angle","Minimum cut angle in degrees.",30,149,60));
-                    fields.push_back(NumberField("auto.rearm","Pivot rearm","Return inside this angle before another cut.",0,148,35));
-                    fields.push_back(NumberField("auto.maximum","Pivot maximum","Largest supported cut angle. Reversals are separate.",31,150,120));
+                    if (!hasProfiles) {
+                        fields.push_back(ChoiceField("auto.left","Pivot Left","Non-looping in-place left cut.",clips));
+                        fields.push_back(ChoiceField("auto.right","Pivot Right","Non-looping in-place right cut.",clips));
+                        fields.push_back(NumberField("auto.release","Pivot release","Authored push-off time in seconds.",.05,5,.42));
+                        fields.push_back(NumberField("auto.enter","Pivot angle","Minimum cut angle in degrees.",30,149,60));
+                        fields.push_back(NumberField("auto.rearm","Pivot rearm","Return inside this angle before another cut.",0,148,35));
+                        fields.push_back(NumberField("auto.maximum","Pivot maximum","Largest cut angle for the simple unprofiled preset.",31,150,120));
+                    } else {
+                        for (const auto* key : {"auto.left","auto.right","auto.release","auto.enter","auto.rearm","auto.maximum"}) hide(key);
+                    }
                     fields.push_back(NumberField("auto.rate","Distance rate cap","Maximum Movement Start and Stop clip rate.",.01,16,2));
                     fields.push_back(NumberField("auto.stopTolerance","Stop tolerance","Remaining metres treated as zero.",.001,.05,.005));
+                    constexpr const char* rows = "min angle; max angle; min m/s; max m/s; left clip ID; right clip ID; plant seconds (0 for side cut); release seconds. Separate profiles with |.";
+                    fields.push_back(TextField("turn.walk","Walk Turn Profiles",rows,{}));
+                    fields.push_back(TextField("turn.run","Run Turn Profiles",rows,{}));
+                    fields.push_back(TextField("turn.sprint","Sprint Turn Profiles",rows,{}));
+                    auto rear = ChoiceField("turn.rearSide","Rear seam side","Stable left or right clip choice for near-exact 180 degree intent.",{"Left","Right"});
+                    rear.defaultText = "Left";
+                    fields.push_back(std::move(rear));
+                    fields.push_back(NumberField("turn.seam","Rear seam width","Degrees from 180 where the fixed rear side wins.",0,30,8));
+                    fields.push_back(NumberField("turn.rearm","Turn rearm angle","Alignment needed before another profiled turn.",0,90,25));
+                    fields.push_back(NumberField("turn.rate","Turn rate cap","Maximum approach rate when syncing a rear plant to measured braking.",.01,16,4));
                 } else {
                     for (const auto* key : {"auto.start","auto.startCurve","auto.stop","auto.stopCurve","auto.left","auto.right",
-                           "auto.release","auto.minSpeed","auto.enter","auto.rearm","auto.maximum","auto.rate","auto.stopTolerance"})
+                           "auto.release","auto.minSpeed","auto.enter","auto.rearm","auto.maximum","auto.rate","auto.stopTolerance",
+                           "turn.walk","turn.run","turn.sprint","turn.rearSide","turn.seam","turn.rearm","turn.rate"})
                         hide(key);
                 }
             }
