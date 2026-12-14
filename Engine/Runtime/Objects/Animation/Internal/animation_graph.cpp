@@ -181,9 +181,9 @@ public:
     Evaluator(AnimationGraphComponent& tree, const AnimationClipResolver& clips,
                  const Skeleton3DComponent* const skeleton, const AnimationDriverComponent& mixer, const Entity liveOwner,
                  const AnimationSceneGripTargetResolver* resolvePrimitive, const AnimationGroundFrame* ground,
-                 const bool previewRestPose)
+                 const bool previewRestPose, const CharacterAnimationMotion* motion)
         : m_tree(tree), m_clips(clips), m_skeleton(skeleton), m_mixer(mixer), m_liveOwner(liveOwner),
-          m_resolvePrimitive(resolvePrimitive), m_ground(ground), m_previewRestPose(previewRestPose),
+          m_resolvePrimitive(resolvePrimitive), m_ground(ground), m_previewRestPose(previewRestPose), m_controllerMotion(motion),
           m_visiting(tree.nodes.size(), 0U), m_resetVisited(tree.nodes.size(), 0U), m_poseCache(tree.nodes.size()) {
         for (std::size_t index = 0U; index < tree.nodes.size(); ++index) {
             m_indexById.emplace(tree.nodes[index].id, index);
@@ -394,6 +394,7 @@ public:
             }
             return input;
         }
+        if (m_liveOwner != kInvalidEntity) context.controllerMotion = m_controllerMotion;
         if (const std::optional<AnimationExternalPlayback> next = instance->Step(context)) {
             if (next->rateOnly) {
                 if (state.externalClip.value != 0U && next->clip == state.externalClip &&
@@ -1830,6 +1831,7 @@ private:
     const AnimationSceneGripTargetResolver* const m_resolvePrimitive;
     const AnimationGroundFrame* const m_ground;
     const bool m_previewRestPose;
+    const CharacterAnimationMotion* m_controllerMotion;
     std::unordered_map<std::uint32_t, std::size_t> m_indexById;
     std::unordered_map<const Asset::AnimationClipAsset*,
                        std::unordered_map<std::string_view, const Asset::AnimationAssetBoneTrack*>>
@@ -1867,7 +1869,8 @@ private:
                                                     const AnimationDriverComponent& mixer, const Entity liveOwner,
                                                     const AnimationSceneGripTargetResolver* resolvePrimitive = nullptr,
                                                     const AnimationGroundFrame* ground = nullptr,
-                                                    const bool previewRestPose = false) {
+                                                    const bool previewRestPose = false,
+                                                    const CharacterAnimationMotion* motion = nullptr) {
     tree.rootMotionDelta = Math::Vector3{};
     tree.rootWarp = {};
     tree.firedEvents.clear();
@@ -1887,7 +1890,7 @@ private:
     for (AnimationGraphNodeState& state : tree.nodeStates) {
         state.weight = 0.0F;
     }
-    Evaluator evaluator(tree, clips, skeleton, mixer, liveOwner, resolvePrimitive, ground, previewRestPose);
+    Evaluator evaluator(tree, clips, skeleton, mixer, liveOwner, resolvePrimitive, ground, previewRestPose, motion);
     const std::optional<std::size_t> output = evaluator.OutputIndex();
     if (!output.has_value()) {
         return std::nullopt;
@@ -2000,13 +2003,13 @@ bool StepSkeletalAnimationGraph(AnimationGraphComponent& tree, const AnimationCl
 static bool StepSkeletalGraph(AnimationGraphComponent& tree, const AnimationClipResolver& clips,
     float deltaSeconds, Skeleton3DComponent& skeleton, const AnimationDriverComponent& mixer, Entity liveOwner,
     const AnimationSceneGripTargetResolver& resolvePrimitive, const AnimationGroundFrame* ground,
-    bool previewRestPose) {
+    bool previewRestPose, const CharacterAnimationMotion* motion = nullptr) {
     if (skeleton.bones.empty()) return false;
     if (liveOwner == kInvalidEntity || mixer.processCallback != AnimationProcessCallback::Physics ||
         !mixer.animateRotation || !mixer.animatePosition || !mixer.animateScale ||
         tree.hostClip.active || tree.hostClip.playRequested || !tree.slotPoses.empty()) ground = nullptr;
     const std::optional<Channels> pose = RunTree(tree, clips, deltaSeconds, &skeleton, mixer, liveOwner,
-                                               &resolvePrimitive, ground, previewRestPose);
+                                               &resolvePrimitive, ground, previewRestPose, motion);
     if (!pose.has_value() || pose->size() != skeleton.bones.size()) {
         return false;
     }
@@ -2034,6 +2037,13 @@ bool StepGroundedAnimationGraph(AnimationGraphComponent& tree, const AnimationCl
     float deltaSeconds, Skeleton3DComponent& skeleton, const AnimationDriverComponent& mixer, Entity liveOwner,
     const AnimationSceneGripTargetResolver& resolvePrimitive, const AnimationGroundFrame* ground) {
     return StepSkeletalGraph(tree, clips, deltaSeconds, skeleton, mixer, liveOwner, resolvePrimitive, ground, false);
+}
+
+bool StepControllerAnimationGraph(AnimationGraphComponent& tree, const AnimationClipResolver& clips,
+    float deltaSeconds, Skeleton3DComponent& skeleton, const AnimationDriverComponent& mixer, Entity liveOwner,
+    const AnimationSceneGripTargetResolver& resolvePrimitive, const AnimationGroundFrame* ground,
+    const CharacterAnimationMotion* motion) {
+    return StepSkeletalGraph(tree, clips, deltaSeconds, skeleton, mixer, liveOwner, resolvePrimitive, ground, false, motion);
 }
 
 bool StepSkeletalAnimationGraphPreview(AnimationGraphComponent& tree, const AnimationClipResolver& clips,

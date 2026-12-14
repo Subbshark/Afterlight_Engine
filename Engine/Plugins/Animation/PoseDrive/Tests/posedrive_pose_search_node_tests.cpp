@@ -447,6 +447,126 @@ TEST(PoseDriveMovementPivotTest, ChoosesCutOnceHoldsThroughBrakingAndRearmsOnAli
     EXPECT_EQ(result->clip, 10U);  // leave an airborne pivot immediately
 }
 
+struct AutoMovementFixture final {
+    std::shared_ptr<PoseDatabaseLibrary> library = std::make_shared<PoseDatabaseLibrary>();
+    StepInput input;
+    ControllerMotion sample;
+    bool Build() {
+        auto base = MakeClip("locomotion", 2.F), start = MakeClip("start", 0.F), stop = MakeClip("stop", 0.F);
+        auto left = MakeClip("left", 0.F), right = MakeClip("right", 0.F);
+        const auto db = std::make_shared<PoseDatabase>();
+        const std::vector<BuildClip> clips{{base.get(),true,0,{}},{start.get(),false,0,{}},{stop.get(),false,0,{}},
+            {left.get(),false,0,{}},{right.get(),false,0,{}}};
+        input.deltaSeconds = .02F;
+        input.supportsRateOnly = true;
+        sample.source = 42;
+        sample.seconds = input.deltaSeconds;
+        sample.grounded = true;
+        // Actor rotated 90° in world space: forward is +X and right is +Z.
+        sample.right = {0,0,1};
+        sample.forward = {1,0,0};
+        return BuildPoseDatabase(MoveSchema(), clips, BuildOptions{}, *db).IsOk() &&
+            library->Add("moves",db,std::vector<LibraryClip>{{"locomotion",10},{"start",11},{"stop",12},
+                {"left",13},{"right",14}}).IsOk();
+    }
+    std::vector<NodeSetting> Settings() const {
+        return {Text("database","moves"),Text("movement.input","Auto (Player Controller)"),
+                Text("auto.start","start"),Text("auto.startCurve","0:0, .5:.5, 1:1"),
+                Text("auto.stop","stop"),Text("auto.stopCurve","0:1, .5:.5, 1:0"),
+                Text("auto.left","left"),Text("auto.right","right"),Number("minimumSwitch",0)};
+    }
+    std::optional<Playback> Step(PoseSearchNode& node,Math::Vector3 actual,Math::Vector3 desired,float remaining=0.F) {
+        ++sample.sequence;
+        sample.actual = actual;
+        sample.desired = desired;
+        sample.braking = desired == Math::Vector3{};
+        sample.remaining = remaining;
+        sample.travel = {actual.x*sample.seconds,0,actual.z*sample.seconds};
+        sample.position.x += sample.travel.x;
+        sample.position.z += sample.travel.z;
+        input.controllerMotion = sample;
+        auto change = node.Step(input);
+        if (change && !change->rateOnly) {
+            input.playing = true;
+            input.playingClip = change->clip;
+            input.playingTimeSeconds = change->timeSeconds;
+        }
+        return change;
+    }
+};
+
+TEST(PoseDriveAutoMovement, SelectsStartAndStopWithoutGraphParametersAndFollowsDistance) {
+    SKIP_WITHOUT_RUST();
+    AutoMovementFixture f;
+    ASSERT_TRUE(f.Build());
+    auto node = CreatePoseSearchNode(f.Settings(),f.library,SearchSettings{});
+    ASSERT_TRUE(node);
+    const auto rest = f.Step(*node,{},{});
+    ASSERT_TRUE(rest && rest->clip == 10);
+    const auto start = f.Step(*node,{1,0,0},{5,0,0});
+    ASSERT_TRUE(start && start->clip == 11 && !start->rateOnly);
+    EXPECT_DOUBLE_EQ(start->timeSeconds,0);
+    const auto rate = f.Step(*node,{2,0,0},{5,0,0});
+    ASSERT_TRUE(rate && rate->rateOnly && rate->clip == 11);
+    EXPECT_FLOAT_EQ(rate->speed,2.F);
+    EXPECT_FALSE(node->Step(f.input)); // duplicate sample must not consume the same displacement again
+    f.input.playingTimeSeconds = 1.0;
+    const auto startRelease = f.Step(*node,{3,0,0},{5,0,0});
+    ASSERT_TRUE(startRelease && startRelease->rateOnly && startRelease->speed == 1.F);
+    const auto run = f.Step(*node,{4,0,0},{5,0,0});
+    ASSERT_TRUE(run && run->clip == 10);
+    const auto stop = f.Step(*node,{3,0,0},{},.6F);
+    ASSERT_TRUE(stop && stop->clip == 12 && !stop->rateOnly);
+    EXPECT_NEAR(stop->timeSeconds,.4,1.e-6);
+    const auto slower = f.Step(*node,{1,0,0},{},.4F);
+    ASSERT_TRUE(slower && slower->rateOnly && slower->speed > 0);
+    const auto renewed = f.Step(*node,{1,0,0},{5,0,0});
+    ASSERT_TRUE(renewed && renewed->rateOnly && renewed->speed == 1.F);
+    const auto done = f.Step(*node,{2,0,0},{5,0,0});
+    ASSERT_TRUE(done && done->clip == 10);
+}
+
+TEST(PoseDriveAutoMovement, UsesWorldSampleBasisForMirroredCutsAndRejectsBlockedOrStaleInput) {
+    SKIP_WITHOUT_RUST();
+    for (float sign : {-1.F,1.F}) {
+        AutoMovementFixture f;
+        ASSERT_TRUE(f.Build());
+        auto node = CreatePoseSearchNode(f.Settings(),f.library,SearchSettings{});
+        ASSERT_TRUE(node);
+        ASSERT_TRUE(f.Step(*node,{3,0,0},{4,0,0}));
+        f.sample.blocked = true;
+        const auto blocked = f.Step(*node,{3,0,0},{0,0,sign*4});
+        EXPECT_FALSE(blocked && (blocked->clip==13 || blocked->clip==14));
+        f.sample.blocked = false;
+        static_cast<void>(f.Step(*node,{3,0,0},{4,0,0}));
+        const auto pivot = f.Step(*node,{3,0,0},{0,0,sign*4});
+        ASSERT_TRUE(pivot);
+        EXPECT_EQ(pivot->clip,sign>0?14U:13U);
+        EXPECT_FALSE(pivot->rateOnly);
+        f.input.playingTimeSeconds = .20;
+        EXPECT_FALSE(f.Step(*node,{0,0,0},{0,0,sign*4}));
+        f.input.controllerMotion.reset();
+        const auto fallback = node->Step(f.input);
+        ASSERT_TRUE(fallback && fallback->clip == 10);
+        EXPECT_NE(node->Explain().find("waiting"),std::string::npos);
+    }
+}
+
+TEST(PoseDriveAutoMovement, RejectsMissingCurveAndOverlongTimingButPreservesManualSettings) {
+    SKIP_WITHOUT_RUST();
+    AutoMovementFixture f;
+    ASSERT_TRUE(f.Build());
+    auto settings = f.Settings();
+    auto curve = std::ranges::find(settings,std::string{"auto.startCurve"},&NodeSetting::name);
+    ASSERT_NE(curve,settings.end());
+    curve->text.clear();
+    EXPECT_FALSE(CreatePoseSearchNode(settings,f.library,SearchSettings{}));
+    curve->text = "0:0, 10:1";
+    EXPECT_NE(ValidatePoseSearchSettings(settings,*f.library,SearchSettings{}).find("Movement Start"),std::string::npos);
+    settings[1].text = "Manual";
+    EXPECT_TRUE(CreatePoseSearchNode(settings,f.library,SearchSettings{}));
+}
+
 // The library ---------------------------------------------------------------------------------------------------
 
 TEST(PoseDriveLibraryTest, AddsFindsAndRemoves) {

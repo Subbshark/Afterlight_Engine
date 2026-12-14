@@ -1431,6 +1431,7 @@ void EngineCore::Update() {
     if (fixedStep.stepsToRun > 0) {
         ScopedDiagnosticSpan physicsSpan(capture, DiagnosticCategory::Cpu,
                                          "Physics::FixedStep", 0U, m_frameStats.frameNumber);
+        ControllerAnimationSamples motionSamples;
         for (int step = 0; step < fixedStep.stepsToRun; ++step) {
             static_cast<void>(Scene::UpdateJoint3DObjects(
                 *m_entityManager, *m_sceneGraph, fixedDeltaTimeSeconds));
@@ -1442,11 +1443,11 @@ void EngineCore::Update() {
                 *m_entityManager, m_config.gravity, fixedDeltaTimeSeconds));
             m_physicsSystem->Step(*m_entityManager, *m_sceneGraph, fixedDeltaTimeSeconds);
             SyncKinematic3DObjects(fixedDeltaTimeSeconds);
-            SyncCharacterControllers(fixedDeltaTimeSeconds);
+            SyncCharacterControllers(fixedDeltaTimeSeconds, motionSamples);
             {
                 ScopedDiagnosticSpan animSpan(capture, DiagnosticCategory::Animation,
                                               "Animation::Sync", 0U, m_frameStats.frameNumber);
-                SyncAnimation(fixedDeltaTimeSeconds, /*physicsStep=*/true);
+                SyncAnimation(fixedDeltaTimeSeconds, /*physicsStep=*/true, &motionSamples);
             }
             SyncProjectile3DObjects(fixedDeltaTimeSeconds);
             SyncSpringArm3DObjects(fixedDeltaTimeSeconds);

@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "ae_graph.h"
 #include "animation_external_node.h"
+#include "animation_clip_asset.h"
+#include "animation_graph.h"
 #include "plugin_host_context.h"
 #include "skeleton_3d.h"
 #include "time_pose_contract.h"
@@ -100,6 +102,67 @@ TEST(PluginGraphPoseService, PlaybackRateFlagUsesSizeGateAndRejectsUnknownFlags)
     EXPECT_FLOAT_EQ(now->speed, 0.5F);
     mode = 2;
     EXPECT_FALSE(instance->Step(context));
+    host.RunUnload();
+}
+
+TEST(PluginGraphPoseService, OnlyLiveControllerEvaluationProvidesAStepSnapshot) {
+    Plugins::PluginHostContext host("test.controller_motion",{AE_CAPABILITY_RUNTIME_GRAPH},nullptr,nullptr);
+    const auto* service = GraphServiceTable();
+    ASSERT_GE(service->header.version,AE_GRAPH_CONTROLLER_MOTION_VERSION);
+    auto descriptor = Descriptor();
+    descriptor.typeName = "test.controller_motion";
+    descriptor.modifyPose = nullptr;
+    struct Seen { int live = 0, without = 0; } seen;
+    descriptor.user = &seen;
+    descriptor.step = [](void* user,void*,const AeGraphStepContext*,const AeGraphStep* step,AeGraphPlayback* out)->int32_t {
+        auto& seen = *static_cast<Seen*>(user);
+        EXPECT_GE(step->structSize,offsetof(AeGraphStep,controllerMotion)+sizeof(step->controllerMotion));
+        if (const auto* motion = step->controllerMotion) {
+            ++seen.live;
+            EXPECT_EQ(step->isLive,1);
+            EXPECT_EQ(motion->sequence,18U);
+            EXPECT_EQ(motion->grounded,1U);
+            EXPECT_EQ(motion->braking,1U);
+            EXPECT_FLOAT_EQ(motion->actual[2],-3.F);
+            EXPECT_FLOAT_EQ(motion->forward[2],-1.F);
+            EXPECT_FLOAT_EQ(motion->remainingStopMetres,.15F);
+        } else ++seen.without;
+        out->clip = 99;
+        out->loop = 1;
+        out->speed = 1.F;
+        return 1;
+    };
+    ASSERT_EQ(service->registerNodeType(host.Host(),&descriptor),AE_OK);
+    Scene::AnimationGraphNode node, output;
+    ASSERT_TRUE(Scene::InitializeAnimationExternalNode(node,descriptor.typeName));
+    node.id = 2;
+    output.id = 1;
+    output.kind = Scene::AnimationGraphNodeKind::Output;
+    output.inputs = {2};
+    Scene::AnimationGraphComponent graph;
+    graph.nodes = {output,node};
+    Scene::Skeleton3DComponent rig;
+    rig.bones.resize(1);
+    rig.bones[0].name = "root";
+    Asset::AnimationClipAsset clip;
+    clip.durationSeconds = 1.0;
+    clip.bones = {{"root",{{},{.5,{}}}}};
+    const auto clips = [&](Asset::AssetGuid id) -> const Asset::AnimationClipAsset* {
+        return id.value == 99 ? &clip : nullptr;
+    };
+    Scene::CharacterAnimationMotion sample;
+    sample.source = {9,2};
+    sample.sequence = 18;
+    sample.seconds = 1.F/60.F;
+    sample.grounded = true;
+    sample.braking = true;
+    sample.actual = {0,0,-3.F};
+    sample.forward = {0,0,-1.F};
+    sample.remainingStopMetres = .15F;
+    ASSERT_TRUE(Scene::StepControllerAnimationGraph(graph,clips,sample.seconds,rig,{},Scene::Entity{7,1},{},nullptr,&sample));
+    ASSERT_TRUE(Scene::StepSkeletalAnimationGraphPreview(graph,clips,0.F,rig));
+    EXPECT_EQ(seen.live,1);
+    EXPECT_EQ(seen.without,1);
     host.RunUnload();
 }
 

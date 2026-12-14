@@ -172,6 +172,32 @@ so earlier events are not skipped by a seek.
   size-gated rate-only request; it does not change existing requests.
 
 
+### Movement Auto Setup
+
+On a Pose Search node, select one locomotion **Pose database** and set
+**Movement Input → Auto (Player Controller)**. Pick one or more non-looping,
+in-place movement clips in that database. This does not require a Blueprint
+or graph parameters to drive the three movement actions.
+
+- **Movement Start** matches its clip to distance actually travelled in the
+  initial requested direction. Supply an increasing source-time-to-metres
+  curve starting at `0:0`.
+- **Movement Stop** uses the same grounded braking policy as the controller,
+  then follows the estimated remaining distance without rewinding the clip.
+  Supply a decreasing source-time-to-remaining-metres curve ending at zero.
+- **Movement Pivot** uses the measured and requested direction from the same
+  physics step. Set both left/right clips and the authored release time.
+  180-degree reversals are not covered.
+
+Use a **Physics** Animation Driver on the stock Player's rig with gameplay
+movement active and root motion not applied to the controller. Auto targets
+flat static ground. A missing controller sample, airborne/blocked movement,
+or a discontinuity won't start an Auto clip. Custom controllers may continue
+using **Manual**. Existing graphs stay in Manual until explicitly switched;
+switching back restores their saved manual settings. The node shows invalid
+clip/curve settings and reports the controller status while playing.
+The Auto input needs a Graph v9 engine and matching PoseDrive plugin.
+
 ### Movement Pivot (opt-in)
 
 A grounded change of direction while already moving. This is not the

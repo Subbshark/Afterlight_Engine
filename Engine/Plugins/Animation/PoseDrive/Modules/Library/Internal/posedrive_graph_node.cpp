@@ -79,6 +79,15 @@ public:
         input.playingTimeSeconds = step.playingTimeSeconds;
         input.supportsRateOnly = ae::Plugin::Graph()->header.version >= AE_GRAPH_PLAYBACK_RATE_VERSION &&
             out.structSize >= offsetof(AeGraphPlayback, flags) + sizeof(out.flags);
+        if (ae::Plugin::Graph()->header.version >= AE_GRAPH_CONTROLLER_MOTION_VERSION &&
+            step.structSize >= offsetof(AeGraphStep, controllerMotion) + sizeof(step.controllerMotion) &&
+            step.controllerMotion && step.controllerMotion->structSize >= sizeof(AeGraphControllerMotion)) {
+            const auto& m = *step.controllerMotion;
+            const auto v = [](const float* xyz) { return Math::Vector3{xyz[0],xyz[1],xyz[2]}; };
+            input.controllerMotion = ControllerMotion{m.source,m.sequence,m.seconds,m.remainingStopMetres,
+                m.grounded != 0,m.braking != 0,m.blocked != 0,v(m.actual),v(m.desired),v(m.travel),
+                v(m.position),v(m.right),v(m.forward)};
+        }
         input.vectorParameter = [&context](const std::string& name, Math::Vector3& value) {
             float xyz[3]{};
             if (!context.Vector(name.c_str(), xyz)) {
@@ -222,12 +231,61 @@ public:
     }
     /// Every setting an author usually sets (see `PoseSearchFields`); a setting the file holds that is not here, such as
     /// `bind.<channel>` or `category.<id>`, is shown by the editor as it is.
-    [[nodiscard]] std::vector<ae::GraphField> Fields(const ae::GraphNode&) const override {
+    [[nodiscard]] std::vector<ae::GraphField> Fields(const ae::GraphNode& node) const override {
         if (LoadedDatabases()->Count() == 0U) {
             static_cast<void>(LoadProjectDatabases());
         }
         std::vector<ae::GraphField> fields;
+        constexpr auto mode = "movement.input";
+        constexpr auto stock = "Auto (Player Controller)";
+        auto input = ChoiceField(mode,"Movement Input","Use the stock Player Controller or existing graph parameters.",{"Manual",stock});
+        input.defaultText = "Manual";
+        std::string selected;
+        const bool hasControllerHost = ae::Plugin::Graph() &&
+            ae::Plugin::Graph()->header.version >= AE_GRAPH_CONTROLLER_MOTION_VERSION;
+        const bool automatic = node.Text(mode, selected) && selected == stock;
+        const auto hide = [&](std::string_view name) {
+            ae::GraphField hidden;
+            hidden.name = name;
+            hidden.kind = ae::GraphField::Kind::Hidden;
+            fields.push_back(std::move(hidden));
+        };
         for (const SearchField& source : PoseSearchFields()) {
+            if (source.name == "stop.entry") {
+                if (hasControllerHost || automatic) fields.push_back(std::move(input));
+                if (automatic) {
+                    std::string db;
+                    static_cast<void>(node.Text("database",db));
+                    std::vector<std::string> clips;
+                    if (const auto entry = LoadedDatabases()->Find(db)) {
+                        for (const auto& clip : entry->database->Clips())
+                            if (!clip.looping && !clip.mirrored && clip.speed == 1.F) clips.push_back(clip.id);
+                    }
+                    fields.push_back(ChoiceField("auto.start","Movement Start","Non-looping in-place start clip.",clips));
+                    fields.push_back(TextField("auto.startCurve","Start distance curve","Source seconds:travelled metres from 0:0.",{}));
+                    fields.push_back(ChoiceField("auto.stop","Movement Stop","Non-looping in-place braking clip.",clips));
+                    fields.push_back(TextField("auto.stopCurve","Stop distance curve","Source seconds:remaining metres, ending at zero.",{}));
+                    fields.push_back(ChoiceField("auto.left","Pivot Left","Non-looping in-place left cut.",clips));
+                    fields.push_back(ChoiceField("auto.right","Pivot Right","Non-looping in-place right cut.",clips));
+                    fields.push_back(NumberField("auto.release","Pivot release","Authored push-off time in seconds.",.05,5,.42));
+                    fields.push_back(NumberField("auto.minSpeed","Movement threshold","Minimum grounded move speed (metres per second).",.05,30,.8));
+                    fields.push_back(NumberField("auto.enter","Pivot angle","Minimum cut angle in degrees.",30,149,60));
+                    fields.push_back(NumberField("auto.rearm","Pivot rearm","Return inside this angle before another cut.",0,148,35));
+                    fields.push_back(NumberField("auto.maximum","Pivot maximum","Largest supported cut angle. Reversals are separate.",31,150,120));
+                    fields.push_back(NumberField("auto.rate","Distance rate cap","Maximum Movement Start and Stop clip rate.",.01,16,2));
+                    fields.push_back(NumberField("auto.stopTolerance","Stop tolerance","Remaining metres treated as zero.",.001,.05,.005));
+                } else {
+                    for (const auto* key : {"auto.start","auto.startCurve","auto.stop","auto.stopCurve","auto.left","auto.right",
+                           "auto.release","auto.minSpeed","auto.enter","auto.rearm","auto.maximum","auto.rate","auto.stopTolerance"})
+                        hide(key);
+                }
+            }
+            if (automatic && (source.name == "stop.entry" || source.name == "start.distance" ||
+                source.name == "pivot.motion" || (source.name.starts_with("predict.") && source.name != "predict.halflife") ||
+                source.name.starts_with("path.") || source.name == "movement.velocity")) {
+                hide(source.name);
+                continue;
+            }
             const std::string name(source.name);
             const std::string label(source.label);
             const std::string tooltip(source.tooltip);

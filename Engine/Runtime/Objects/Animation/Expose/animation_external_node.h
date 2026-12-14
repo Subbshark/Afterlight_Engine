@@ -2,6 +2,8 @@
 
 #pragma once
 
+#include "character_animation_motion.h"
+
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -91,6 +93,7 @@ struct AnimationExternalContext final {
     const AnimationGroundFrame* ground = nullptr;
     AnimationFootWeights contacts{};
     std::optional<AnimationLookTarget> lookTarget{};
+    const CharacterAnimationMotion* controllerMotion = nullptr;
 };
 
 /// What a type asks the node to play. Returned only when it wants a change; no answer means "keep going".
@@ -119,6 +122,8 @@ struct AnimationExternalField final {
         Choice,
         /// A bone name chosen from the preview skeleton. Stored as text.
         Bone,
+        /// A saved setting which must not appear as a raw editor row in this mode.
+        Hidden,
     };
     /// The name the setting has in the node (`AnimationExternalParameter::name`).
     std::string name;

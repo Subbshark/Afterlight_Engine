@@ -2,6 +2,8 @@
 
 #pragma once
 
+#include "character_animation_motion.h"
+
 #include <array>
 #include <functional>
 #include <optional>
@@ -86,6 +88,11 @@ using AnimationSceneGripTargetResolver = std::function<std::optional<AnimationSc
     const AnimationSceneGripTargetResolver& resolvePrimitive = {});
 
 /// Same evaluator with a caller-scoped, immutable live physics snapshot.
+[[nodiscard]] bool StepControllerAnimationGraph(AnimationGraphComponent& tree, const AnimationClipResolver& clips,
+    float deltaSeconds, Skeleton3DComponent& skeleton, const AnimationDriverComponent& mixer, Entity liveOwner,
+    const AnimationSceneGripTargetResolver& resolvePrimitive, const AnimationGroundFrame* ground,
+    const CharacterAnimationMotion* motion);
+
 [[nodiscard]] bool StepGroundedAnimationGraph(AnimationGraphComponent& tree, const AnimationClipResolver& clips,
     float deltaSeconds, Skeleton3DComponent& skeleton, const AnimationDriverComponent& mixer, Entity liveOwner,
     const AnimationSceneGripTargetResolver& resolvePrimitive, const AnimationGroundFrame* ground);

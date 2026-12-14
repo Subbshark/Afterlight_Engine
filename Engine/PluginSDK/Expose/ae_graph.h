@@ -33,6 +33,7 @@ extern "C" {
 #define AE_GRAPH_JOINT_GUIDES_VERSION 6u
 #define AE_GRAPH_PLAYBACK_RATE_VERSION 7u
 #define AE_GRAPH_LOOK_TARGET_VERSION 8u
+#define AE_GRAPH_CONTROLLER_MOTION_VERSION 9u
 
 /* What a node holds: its settings. Valid for the call it is passed to. */
 typedef struct AeGraphNodeView AeGraphNodeView;
@@ -42,6 +43,17 @@ typedef struct AeGraphStepContext AeGraphStepContext;
 #define AE_GRAPH_SETTING_FLOAT 0
 #define AE_GRAPH_SETTING_BOOL 1
 #define AE_GRAPH_SETTING_TEXT 2
+
+/* Stock controller snapshot. World-space planar metres/seconds and metres.
+ * right/forward form the controller's basis in that same world space.
+ * Only supplied for live fixed-step graphs; pointer is borrowed during step. */
+typedef struct AeGraphControllerMotion {
+    uint32_t structSize;
+    uint32_t grounded, braking, blocked;
+    uint64_t source, sequence;
+    float seconds, remainingStopMetres;
+    float actual[3], desired[3], travel[3], position[3], right[3], forward[3];
+} AeGraphControllerMotion;
 
 typedef struct AeGraphStep {
     uint32_t structSize;
@@ -56,6 +68,7 @@ typedef struct AeGraphStep {
     uint32_t ownerIndex;
     uint32_t ownerGeneration;
     int32_t isLive;
+    const AeGraphControllerMotion* controllerMotion; /* v9 suffix */
 } AeGraphStep;
 
 /* Version 7: set the rate of the same active clip without a seek, restarting

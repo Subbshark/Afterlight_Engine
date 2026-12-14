@@ -155,6 +155,16 @@ public:
             step.ownerGeneration = context.liveOwner.generation;
             step.isLive = 1;
         }
+        AeGraphControllerMotion motion{};
+        if (const auto* m = context.controllerMotion) {
+            motion = {sizeof(motion), m->grounded ? 1U : 0U, m->braking ? 1U : 0U, m->blocked ? 1U : 0U,
+                (static_cast<uint64_t>(m->source.generation) << 32U) | m->source.index, m->sequence,
+                m->seconds,m->remainingStopMetres,
+                {m->actual.x,m->actual.y,m->actual.z}, {m->desired.x,m->desired.y,m->desired.z},
+                {m->travel.x,m->travel.y,m->travel.z}, {m->position.x,m->position.y,m->position.z},
+                {m->right.x,m->right.y,m->right.z}, {m->forward.x,m->forward.y,m->forward.z}};
+            step.controllerMotion = &motion;
+        }
         AeGraphPlayback out{};
         out.structSize = sizeof(out);
         if (m_binding->type.step(m_binding->type.user, m_handle, &view, &step, &out) == 0) {
@@ -981,7 +991,7 @@ AeResult ParameterVector(const AeGraphStepContext* context, const char* name, fl
 }
 
 const AeGraphService kTable{
-    {static_cast<std::uint32_t>(sizeof(AeGraphService)), AE_GRAPH_LOOK_TARGET_VERSION},
+    {static_cast<std::uint32_t>(sizeof(AeGraphService)), AE_GRAPH_CONTROLLER_MOTION_VERSION},
     &RegisterNodeType,
     &SettingCount,
     &SettingName,

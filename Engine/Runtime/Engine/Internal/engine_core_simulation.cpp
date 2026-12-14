@@ -28,6 +28,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cctype>
 #include <cmath>
@@ -572,7 +573,7 @@ void EngineCore::SyncVfxRuntime() {
     }
 }
 
-void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep) {
+void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep, const ControllerAnimationSamples* samples) {
     if (!(deltaSeconds >= 0.0F)) {
         return;
     }
@@ -1253,9 +1254,11 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
                                             ? entity : Scene::kInvalidEntity;
         // Parameters fed from the character: the Character Controller on the tree's target or an
         // object above the tree (the character it sits in), searched up.
-        if (std::any_of(tree.parameters.begin(), tree.parameters.end(), [](const Scene::AnimationParameter& p) {
-                return p.source != Scene::AnimationParameterSource::Script;
-            })) {
+        const Scene::CharacterAnimationMotion* controllerMotion = nullptr;
+        const bool feedControllerMotion = samples && physicsStep && liveOwner != Scene::kInvalidEntity &&
+            mixer.rootMotion != Scene::AnimationRootMotionMode::ApplyToTarget;
+        if (feedControllerMotion || std::any_of(tree.parameters.begin(), tree.parameters.end(),
+                [](const Scene::AnimationParameter& p) { return p.source != Scene::AnimationParameterSource::Script; })) {
             const auto findCharacter = [this](Scene::Entity from) {
                 for (int depth = 0; depth < 32 && from != Scene::kInvalidEntity && m_entityManager->IsAlive(from); ++depth) {
                     if (m_entityManager->HasComponent<Scene::CharacterControllerComponent>(from)) {
@@ -1276,6 +1279,8 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
                 const Math::Quaternion facing = m_entityManager->HasComponent<Scene::TransformComponent>(character)
                                                        ? m_entityManager->GetComponent<Scene::TransformComponent>(character).localRotation
                                                        : Math::Quaternion{};
+                if (feedControllerMotion)
+                    if (const auto it = samples->find(character); it != samples->end()) controllerMotion = &it->second;
                 static_cast<void>(Scene::WriteCharacterAnimationParameters(tree, controller.realVelocity, controller.upDirection, facing,
                                                                              controller.grounded));
             }
@@ -1665,8 +1670,8 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
                 if (!frame.levelBox && !frame.terrainDown) return std::nullopt;
                 return frame;
             }();
-            const bool posed = Scene::StepGroundedAnimationGraph(tree, clipFor, animDeltaSeconds * mixer.speedScale,
-                skeleton, mixer, liveOwner, resolvePrimitive, groundFrame ? &*groundFrame : nullptr);
+            const bool posed = Scene::StepControllerAnimationGraph(tree, clipFor, animDeltaSeconds * mixer.speedScale,
+                skeleton, mixer, liveOwner, resolvePrimitive, groundFrame ? &*groundFrame : nullptr, controllerMotion);
             if (posed && posedSkeletonSet.insert(skeletonEntity).second) {
                 posedSkeletons.push_back(skeletonEntity);
             }
@@ -1979,7 +1984,10 @@ void EngineCore::SyncKinematic3DObjects(const float fixedDeltaTimeSeconds) {
     }
 }
 
-void EngineCore::SyncCharacterControllers(const float fixedDeltaTimeSeconds) {
+void EngineCore::SyncCharacterControllers(const float fixedDeltaTimeSeconds, ControllerAnimationSamples& samples) {
+    samples.clear();
+    static std::atomic_uint64_t nextSequence{1};
+    const auto motionSequence = nextSequence.fetch_add(1, std::memory_order_relaxed);
     // Possession is timeless: fill before resolving so a single editor step drives the player
     // even when no variable frame ran Maintain first.
     Scene::MaintainPlayerPossession(*m_entityManager);
@@ -2137,6 +2145,36 @@ void EngineCore::SyncCharacterControllers(const float fixedDeltaTimeSeconds) {
             auto& moved = m_entityManager->GetComponent<Scene::CharacterControllerComponent>(entity);
             moved.scriptJump = false;
             if (warpStep) moved.velocity.x = moved.velocity.z = 0;
+            if (!warpStep && report.motion.IsAccepted() && moved.builtInMovement &&
+                moved.motionMode == Scene::CharacterMotionMode::Grounded && moved.upDirection.y >= .99999F &&
+                !report.motion.carriedByPlatform && !report.motion.depenetrated && !report.motion.stepUpUsed &&
+                (!moved.grounded || (report.motion.floorNormal.y >= .99999F &&
+                    IsStaticSurface(*m_entityManager, moved.platform))) &&
+                m_entityManager->HasComponent<Scene::PlayerComponent>(entity) &&
+                m_entityManager->HasComponent<Scene::WorldTransformComponent>(entity)) {
+                const auto& t = m_entityManager->GetComponent<Scene::WorldTransformComponent>(entity);
+                auto forward = Math::RotateVector(t.worldRotation, {0,0,-1});
+                forward.y = 0.F;
+                if (Math::LengthSquared(forward) > 1.e-6F) {
+                    forward = Math::Normalize(forward);
+                    auto& sample = samples[entity];
+                    sample.source = entity;
+                    sample.sequence = motionSequence;
+                    sample.seconds = fixedDeltaTimeSeconds;
+                    sample.position = t.worldPosition;
+                    sample.forward = forward;
+                    sample.right = {-forward.z,0.F,forward.x};
+                    sample.travel = report.motion.appliedMotion;
+                    sample.travel.y = 0.F;
+                    sample.actual = sample.travel * (1.F / fixedDeltaTimeSeconds);
+                    sample.desired = {motion.move.x * moved.moveSpeed,0.F,motion.move.z * moved.moveSpeed};
+                    sample.grounded = moved.grounded;
+                    sample.braking = !Physics::StockGroundHasMove(sample.desired);
+                    sample.blocked = report.motion.onWall || report.motion.blocked;
+                    sample.remainingStopMetres = Physics::PredictStockGroundStopDistance(
+                        Math::Length(sample.actual), fixedDeltaTimeSeconds);
+                }
+            }
         }
         if (!report.stepped) {
             continue;

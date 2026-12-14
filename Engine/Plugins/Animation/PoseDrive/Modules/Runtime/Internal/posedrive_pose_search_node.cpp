@@ -46,6 +46,8 @@ struct Settings final {
     std::optional<StopDistanceEntry> stopEntry;
     std::optional<StartDistanceSettings> startDistance;
     std::optional<MovementPivot> movementPivot;
+    bool automatic = false;
+    float autoMinSpeed = .8F, autoStopTolerance = .005F;
     std::string requireTags;
     std::string requireAnyTags;
     std::string forbidTags;
@@ -143,6 +145,14 @@ struct Settings final {
 /// Reads `node`'s parameters. Returns a problem, or empty on success.
 [[nodiscard]] std::string ReadSettings(const std::vector<NodeSetting>& nodeSettings, const SearchSettings& defaults, Settings& out) {
     Settings settings;
+    const auto mode = std::ranges::find(nodeSettings, std::string{"movement.input"}, &NodeSetting::name);
+    if (mode != nodeSettings.end()) {
+        if (mode->kind != SettingKind::Text || (!mode->text.empty() && mode->text != "Manual" &&
+            mode->text != "Auto (Player Controller)")) return "Choose Manual or Auto (Player Controller) for Movement Input";
+        settings.automatic = mode->text == "Auto (Player Controller)";
+    }
+    std::string autoStart, autoStartCurve, autoStop, autoStopCurve, autoLeft, autoRight;
+    double autoRelease = .42, autoEnter = 60, autoRearm = 35, autoMaximum = 120, autoRate = 2;
     settings.cacheCapacity = defaults.cacheCapacity;
     settings.cacheMaxAgeFrames = defaults.cacheMaxAgeFrames;
     for (const NodeSetting& parameter : nodeSettings) {
@@ -160,6 +170,32 @@ struct Settings final {
             return InRange(parameter.value, low, high) ? std::string{} : "\"" + name + "\" is outside " + std::to_string(low) + " to " + std::to_string(high);
         };
         std::string problem;
+        if (name == "movement.input") continue;
+        if (name.starts_with("auto.")) {
+            if (!settings.automatic) continue; // switching to Manual leaves authored Auto values intact
+            if (name == "auto.start" || name == "auto.startCurve" || name == "auto.stop" || name == "auto.stopCurve" ||
+                name == "auto.left" || name == "auto.right") {
+                if (!isText) return needText();
+                auto& out = name == "auto.start" ? autoStart : name == "auto.startCurve" ? autoStartCurve :
+                    name == "auto.stop" ? autoStop : name == "auto.stopCurve" ? autoStopCurve :
+                    name == "auto.left" ? autoLeft : autoRight;
+                out = parameter.text;
+            } else {
+                if (std::string bad = needFloat(0.0F,150.0F); !bad.empty()) return bad;
+                if (name == "auto.release") autoRelease = parameter.value;
+                else if (name == "auto.enter") autoEnter = parameter.value;
+                else if (name == "auto.rearm") autoRearm = parameter.value;
+                else if (name == "auto.maximum") autoMaximum = parameter.value;
+                else if (name == "auto.rate") autoRate = parameter.value;
+                else if (name == "auto.minSpeed") settings.autoMinSpeed = parameter.value;
+                else if (name == "auto.stopTolerance") settings.autoStopTolerance = parameter.value;
+                else return "Unknown auto movement setting";
+            }
+            continue;
+        }
+        if (settings.automatic && (name == "stop.entry" || name == "start.distance" || name == "pivot.motion" ||
+            (name.starts_with("predict.") && name != "predict.halflife") || name.starts_with("path.") ||
+            name == "movement.velocity")) continue;
         if (name == "database") {
             problem = needText();
             settings.database = parameter.text;
@@ -425,6 +461,33 @@ struct Settings final {
     if (settings.historyPosition.empty() && !settings.historyHeading.empty()) {
         return "\"history.heading\" needs \"history.position\"";
     }
+    if (settings.automatic) {
+        if (!settings.router.empty() || settings.traversalOnly || !settings.traversalRules.empty())
+            return "Movement Auto needs one locomotion pose database, not a router or traversal search";
+        if (settings.autoMinSpeed < .05F || settings.autoMinSpeed > 30.F ||
+            settings.autoStopTolerance < .001F || settings.autoStopTolerance > .05F ||
+            autoRate < .01 || autoRate > 16) return "Check the Auto movement threshold, stop tolerance and rate cap";
+        if (!autoStart.empty()) {
+            if (autoStartCurve.empty()) return "Movement Start needs its authored distance curve";
+            const auto curve = StartDistanceProfile::Parse(autoStartCurve);
+            if (!curve) return "Movement Start curve must increase from 0:0";
+            settings.startDistance = StartDistanceSettings{autoStart,{},autoRate,*curve};
+        }
+        if (!autoStop.empty()) {
+            if (autoStopCurve.empty()) return "Movement Stop needs its authored distance curve";
+            const auto curve = StopDistanceProfile::Parse(autoStopCurve);
+            if (!curve) return "Movement Stop curve must decrease to zero";
+            settings.stopEntry = StopDistanceEntry{autoStop,{},*curve,autoRate};
+        }
+        if (!autoLeft.empty() || !autoRight.empty()) {
+            if (autoLeft.empty() || autoRight.empty()) return "Movement Pivot needs both left and right clips";
+            if (autoLeft == autoRight || autoRelease < .05 || autoRelease > 5 || autoEnter < 30 ||
+                autoRearm >= autoEnter || autoEnter >= autoMaximum || autoMaximum > 150)
+                return "Check the distinct Pivot clips, release time and angle thresholds";
+            settings.movementPivot = MovementPivot{{},{},{},autoLeft,autoRight,autoRelease,settings.autoMinSpeed,
+                autoEnter,autoRearm,autoMaximum};
+        }
+    }
     if (settings.movementPivot) {
         if (settings.traversalOnly || !settings.traversalRules.empty()) {
             return "Movement Pivot belongs on a locomotion Pose Search node, not a traversal search";
@@ -504,6 +567,30 @@ struct Settings final {
         if (std::string problem = TagMask(*tags, schema, mask); !problem.empty()) {
             return problem;
         }
+    }
+    if (settings.automatic) {
+        const auto checkClip = [&](std::string_view name, double seconds, std::string_view label) -> std::string {
+            for (std::size_t i = 0; i < entry.database->Clips().size(); ++i) {
+                const auto& clip = entry.database->Clips()[i];
+                if (clip.id != name) continue;
+                const auto first = entry.clipFirstRow[i], end = entry.clipEndRow[i];
+                if (clip.looping || clip.mirrored || clip.speed != 1.F || end <= first ||
+                    seconds > entry.database->Sample(end-1).time + 1e-6 || entry.clipGuids[i] == 0U)
+                    return std::string(label) + ": choose a non-looping in-place clip that covers its authored timing";
+                return {};
+            }
+            return std::string(label) + ": clip not found in this pose database";
+        };
+        if (settings.startDistance)
+            if (auto why = checkClip(settings.startDistance->clip, settings.startDistance->profile.EndSeconds(),"Movement Start"); !why.empty())
+                return why;
+        if (settings.stopEntry)
+            if (auto why = checkClip(settings.stopEntry->clip, settings.stopEntry->profile.EndSeconds(),"Movement Stop"); !why.empty())
+                return why;
+        if (settings.movementPivot)
+            for (const auto& clip : {settings.movementPivot->left,settings.movementPivot->right})
+                if (auto why = checkClip(clip, settings.movementPivot->releaseSeconds,"Movement Pivot"); !why.empty())
+                    return why;
     }
     const MovementSelector movement = EffectiveMovement(settings, entry);
     if (std::string problem = CheckMovement(settings, movement, true); !problem.empty()) {
@@ -596,10 +683,16 @@ public:
     }
 
     [[nodiscard]] std::string Explain() const override {
-        if (m_decision.reason == PoseSearchReason::None) {
-            return {};
+        std::string text;
+        if (m_settings.automatic) {
+            text = m_auto.valid ? "Auto: Player Controller detected" :
+                "Auto: waiting for a supported stock Player physics step";
+            if (!m_settings.startDistance && !m_settings.stopEntry && !m_settings.movementPivot)
+                text += " (no movement clips selected)";
         }
-        std::string text{PoseSearchReasonName(m_decision.reason)};
+        if (m_decision.reason == PoseSearchReason::None) return text;
+        if (!text.empty()) text += " | ";
+        text += PoseSearchReasonName(m_decision.reason);
         if (m_decision.row >= 0) {
             char buffer[160];
             std::snprintf(buffer, sizeof(buffer), ": %s at %.3f s", m_decision.clipId.c_str(), static_cast<double>(m_decision.timeSeconds));
@@ -622,6 +715,7 @@ public:
     }
 
     [[nodiscard]] std::optional<Playback> Step(const StepInput& context) override {
+        if (m_settings.automatic) return StepAutomatic(context);
         const auto& start = m_settings.startDistance;
         const auto& stop = m_settings.stopEntry;
         const bool followStop = stop && stop->maxFollowRate > 0.0;
@@ -711,17 +805,190 @@ private:
     };
     PivotClock m_pivot{};
 
+    enum class AutoAction { None, Start, Stop };
+    struct AutoState final {
+        ControllerMotion previous{};
+        Math::Vector3 axis{};
+        double startDistance = 0, elapsed = 0;
+        AutoAction pending = AutoAction::None, active = AutoAction::None;
+        bool valid = false;
+        bool hasIntent = false;
+    };
+    AutoState m_auto{};
+    static double DotXZ(const Math::Vector3& a,const Math::Vector3& b) noexcept {
+        return static_cast<double>(a.x)*b.x + static_cast<double>(a.z)*b.z;
+    }
+    static double Speed(const Math::Vector3& v) noexcept { return std::hypot(v.x,v.z); }
+    static Math::Vector3 Local(const ControllerMotion& m, const Math::Vector3& vector) noexcept {
+        return {static_cast<float>(DotXZ(vector,m.right)),0.F,static_cast<float>(DotXZ(vector,m.forward))};
+    }
+    bool IsAutoClip(std::string_view id) const noexcept {
+        return m_settings.automatic && ((m_settings.startDistance && m_settings.startDistance->clip == id) ||
+            (m_settings.stopEntry && m_settings.stopEntry->clip == id));
+    }
+    [[nodiscard]] std::optional<Playback> StepAutomatic(const StepInput& context) {
+        if (!std::isfinite(context.deltaSeconds) || context.deltaSeconds <= 0.F) return std::nullopt;
+        const auto& sample = context.controllerMotion;
+        const auto finite = [](const Math::Vector3& v) {
+            return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+        };
+        const bool valid = sample && sample->sequence != 0 && sample->seconds > 0.F &&
+            sample->seconds <= .25F && context.deltaSeconds <= .25F && finite(sample->actual) &&
+            finite(sample->desired) && finite(sample->travel) && finite(sample->position) &&
+            finite(sample->right) && finite(sample->forward) &&
+            std::abs(Speed(sample->right)-1) < 1.e-3 && std::abs(Speed(sample->forward)-1) < 1.e-3 &&
+            std::abs(DotXZ(sample->right,sample->forward)) < 1.e-3 &&
+            std::isfinite(sample->remaining) && sample->remaining >= 0.F;
+        if (valid && m_auto.valid && sample->source == m_auto.previous.source &&
+            sample->sequence == m_auto.previous.sequence) return std::nullopt;
+        const auto release = [&]() -> std::optional<Playback> {
+            std::optional<Playback> cmd;
+            if (m_clock.clip != 0U && m_clock.clip == context.playingClip && context.supportsRateOnly)
+                cmd = Playback{m_clock.clip,0.0,m_clock.nominalRate,false,0.0F,true};
+            m_clock = {};
+            m_auto.active = AutoAction::None;
+            m_sinceSearch = m_settings.searchInterval;
+            return cmd;
+        };
+        if (!valid) {
+            if (auto cmd = release()) {
+                m_auto = {};
+                m_pivot = {};
+                return cmd;
+            }
+            m_auto = {};
+            m_pivot = {};
+            return Choose(context);
+        }
+        const auto& m = *sample;
+        const bool intent = !m.braking;
+        const Math::Vector3 residual{m.position.x-m_auto.previous.position.x-m.travel.x,0.F,
+                                     m.position.z-m_auto.previous.position.z-m.travel.z};
+        const bool continuous = m_auto.valid && m.source == m_auto.previous.source &&
+            m.sequence == m_auto.previous.sequence + 1U && Speed(residual) < .01;
+        const bool safe = m.grounded && !m.blocked;
+        const bool beforeSafe = continuous && m_auto.previous.grounded && !m_auto.previous.blocked;
+        const bool enteringStart = safe && intent && beforeSafe && !m_auto.hasIntent &&
+            Speed(m_auto.previous.actual) <= m_settings.autoMinSpeed && Speed(m.desired) > m_settings.autoMinSpeed;
+        const bool enteringStop = safe && !intent && beforeSafe && m_auto.hasIntent &&
+            Speed(m_auto.previous.actual) >= m_settings.autoMinSpeed;
+        if (!continuous || !safe) {
+            m_pivot = {};
+            m_auto.pending = AutoAction::None;
+        } else if (enteringStart || enteringStop) {
+            m_auto.pending = enteringStart && m_settings.startDistance ? AutoAction::Start :
+                enteringStop && m_settings.stopEntry ? AutoAction::Stop : AutoAction::None;
+            if (enteringStart) {
+                const auto inv = static_cast<float>(1.0/Speed(m.desired));
+                m_auto.axis = {m.desired.x*inv,0.F,m.desired.z*inv};
+                m_auto.startDistance = 0;
+            }
+        }
+        if ((m_auto.pending == AutoAction::Start && !intent) ||
+            (m_auto.pending == AutoAction::Stop && intent)) m_auto.pending = AutoAction::None;
+        if (m_auto.pending == AutoAction::Start || m_auto.active == AutoAction::Start)
+            m_auto.startDistance += std::max(0.0,DotXZ(m.travel,m_auto.axis));
+        m_auto.previous = m;
+        m_auto.valid = true;
+        m_auto.hasIntent = intent;
+        if (m_auto.active != AutoAction::None) {
+            const bool stopping = m_auto.active == AutoAction::Stop;
+            m_auto.elapsed += m.seconds;
+            const double end = stopping ? m_settings.stopEntry->profile.EndSeconds()
+                                        : m_settings.startDistance->profile.EndSeconds();
+            if (!safe || m_auto.elapsed > 4.0 * end || (!stopping && DotXZ(m.desired,m_auto.axis) <= 0.0) || !continuous || stopping == intent || !context.supportsRateOnly ||
+                context.playingClip != m_clock.clip || !std::isfinite(context.playingTimeSeconds) ||
+                context.playingTimeSeconds + 1e-6 < m_clock.lastTime) {
+                if (auto cmd = release()) return cmd;
+                return Choose(context);
+            }
+            const auto& stop = m_settings.stopEntry;
+            const auto& start = m_settings.startDistance;
+            if (context.playingTimeSeconds + 1e-6 >= end) {
+                if (auto cmd = release()) return cmd;
+                return Choose(context);
+            }
+            const double distance = m.remaining <= m_settings.autoStopTolerance ? 0.0 : m.remaining;
+            const auto target = stopping ? stop->profile.EntrySeconds(distance)
+                : std::optional<double>{start->profile.SecondsAt(m_auto.startDistance)};
+            if (!target) {
+                if (auto cmd = release()) return cmd;
+                return Choose(context);
+            }
+            m_clock.lastTime = context.playingTimeSeconds;
+            const double cap = stopping ? stop->maxFollowRate : start->maxRate;
+            return Playback{m_clock.clip,0.0,static_cast<float>(std::clamp(
+                (*target-context.playingTimeSeconds)/context.deltaSeconds,0.0,cap)),false,0.F,true};
+        }
+        return Choose(context);
+    }
+
+    [[nodiscard]] std::optional<Playback> BeginAutoDistance(const StepInput& context, const LibraryEntry& entry) {
+        if (!context.supportsRateOnly || m_auto.pending == AutoAction::None) return std::nullopt;
+        const bool stop = m_auto.pending == AutoAction::Stop;
+        const auto& named = stop ? m_settings.stopEntry->clip : m_settings.startDistance->clip;
+        const auto sample = m_auto.previous;
+        const double distance = sample.remaining <= m_settings.autoStopTolerance ? 0.0 : sample.remaining;
+        const auto& db = *entry.database;
+        const double handoff = stop ? m_settings.stopEntry->profile.EndSeconds() : m_settings.startDistance->profile.EndSeconds();
+        const auto target = stop ? m_settings.stopEntry->profile.EntrySeconds(distance) :
+            std::optional<double>{m_settings.startDistance->profile.SecondsAt(m_auto.startDistance)};
+        if (!target) return std::nullopt; // a long braking approach may enter this clip's authored range later
+        if (*target >= handoff) {
+            m_auto.pending = AutoAction::None;
+            return std::nullopt;
+        }
+        for (std::size_t i=0; i<db.Clips().size(); ++i) {
+            if (db.Clips()[i].id != named) continue;
+            const auto first = entry.clipFirstRow[i];
+            if (entry.clipGuids[i] == 0U || first >= entry.clipEndRow[i] ||
+                (context.playing && context.playingClip == entry.clipGuids[i])) break;
+            const auto row = db.Sample(first);
+            if ((row.tags & m_filter.requireAll) != m_filter.requireAll ||
+                (m_filter.requireAny && !(row.tags & m_filter.requireAny)) || (row.tags & m_filter.forbid)) break;
+            if (i < entry.clipRequirements.size() && !std::ranges::all_of(entry.clipRequirements[i],
+                [&](const MovementCondition& cond) {
+                    double value = 0;
+                    return context.numberParameter && context.numberParameter(cond.parameter,value) &&
+                        std::isfinite(value) && value >= cond.min && value <= cond.max;
+                })) break;
+            const double at = stop ? *target : 0.0;
+            m_auto.active = m_auto.pending;
+            m_auto.elapsed = 0.0;
+            m_auto.pending = AutoAction::None;
+            m_clock = {entry.clipGuids[i],m_settings.playbackSpeed,distance,at,stop};
+            m_chosenClip = static_cast<std::int32_t>(i);
+            m_sinceSwitch = 0;
+            PoseSearchDecision decision;
+            decision.reason = PoseSearchReason::BetterMatch;
+            decision.row = first;
+            decision.clipId = named;
+            decision.timeSeconds = static_cast<float>(at);
+            decision.switched = true;
+            decision.message = stop ? "automatic brake distance" : "automatic start distance";
+            PublishDecision(std::move(decision),-1,first,false);
+            return Playback{m_clock.clip,at,0.F,false,context.playing ? m_settings.blend : 0.F};
+        }
+        m_auto.pending = AutoAction::None;
+        return std::nullopt;
+    }
+
     bool ApplyPivot(const StepInput& context, const LibraryEntry& entry, std::optional<Playback>& command) {
         if (!m_settings.movementPivot) return false;
         if (context.deltaSeconds == 0.0F && m_pivot.active != 0U && context.playingClip == m_pivot.active) return true;
         const auto& setup = *m_settings.movementPivot;
         double grounded = 0.0;
         Math::Vector3 current{}, intent{};
-        const bool valid = context.numberParameter && context.vectorParameter &&
+        const bool autoValid = m_auto.valid && m_auto.previous.grounded && !m_auto.previous.blocked;
+        if (m_settings.automatic && autoValid) {
+            current = Local(m_auto.previous,m_auto.previous.actual);
+            intent = Local(m_auto.previous,m_auto.previous.desired);
+        }
+        const bool valid = m_settings.automatic ? autoValid : (context.numberParameter && context.vectorParameter &&
             context.numberParameter(setup.grounded, grounded) && std::isfinite(grounded) && grounded > .5 &&
             context.vectorParameter(setup.current, current) && context.vectorParameter(setup.intent, intent) &&
             std::isfinite(current.x) && std::isfinite(current.z) && std::isfinite(intent.x) && std::isfinite(intent.z) &&
-            std::isfinite(context.deltaSeconds) && context.deltaSeconds > 0.0F && context.deltaSeconds <= .25F;
+            std::isfinite(context.deltaSeconds) && context.deltaSeconds > 0.0F && context.deltaSeconds <= .25F);
         const auto angle = valid ? setup.Angle({current.x, current.z}, {intent.x, intent.z}) : std::nullopt;
         if (m_pivot.active != 0U) {
             m_pivot.seconds += valid ? context.deltaSeconds : 0.0;
@@ -755,7 +1022,7 @@ private:
             if (i < entry.clipRequirements.size() &&
                 !std::ranges::all_of(entry.clipRequirements[i], [&](const MovementCondition& condition) {
                     double value = 0.0;
-                    return context.numberParameter(condition.parameter, value) && std::isfinite(value) &&
+                    return context.numberParameter && context.numberParameter(condition.parameter, value) && std::isfinite(value) &&
                            value >= condition.min && value <= condition.max;
                 })) continue;
 
@@ -871,9 +1138,15 @@ private:
 
         if (m_settings.movementPivot) {
             std::optional<Playback> pivotCommand;
-            if (ApplyPivot(context, *entry, pivotCommand)) return pivotCommand;
+            if (ApplyPivot(context, *entry, pivotCommand)) {
+                m_auto.pending = AutoAction::None;
+                return pivotCommand;
+            }
         }
 
+        if (m_settings.automatic) {
+            if (const auto command = BeginAutoDistance(context,*entry)) return command;
+        }
         const PoseDatabase& database = *entry->database;
         // What is playing, as a row of this database (if it is one of its clips).
         std::int32_t playingClip = -1;
@@ -982,7 +1255,8 @@ private:
         // A pose the filter now refuses (the category changed) is left at once, whatever it would cost to switch.
         // A clip can only be played where its requirements hold.
         const auto feasible = [&](const std::uint32_t clip) {
-            if (m_settings.movementPivot && m_settings.movementPivot->IsPivot(database.Clips()[clip].id)) return false;
+            if (IsAutoClip(database.Clips()[clip].id) ||
+                (m_settings.movementPivot && m_settings.movementPivot->IsPivot(database.Clips()[clip].id))) return false;
             if (clip >= entry->clipRequirements.size()) {
                 return true;
             }
@@ -1356,6 +1630,26 @@ private:
                    std::string& notes) const {
         const PoseDatabase& database = *entry.database;
         FillPredicted(entry, context, query, notes);
+        if (m_settings.automatic && m_auto.valid) {
+            const auto velocity = Local(m_auto.previous,m_auto.previous.actual);
+            const std::array<float,3> raw{velocity.x,0.F,velocity.z};
+            const auto& channels = database.Schema().channels;
+            for (const auto& span : entry.spans) {
+                if (span.kind != ChannelKind::RootVelocity) continue;
+                const auto channel = std::ranges::find(channels,span.channelId,&FeatureChannel::id);
+                // Instantaneous velocity is measured; do not overwrite historical
+                // or future samples, or an explicitly bound feature.
+                if (channel == channels.end() || span.offsetIndex >= channel->offsetsSeconds.size() ||
+                    std::abs(channel->offsetsSeconds[span.offsetIndex]) > 1.e-6F ||
+                    std::ranges::any_of(m_settings.bindings,[&](const auto& b) { return b.first == span.channelId; }))
+                    continue;
+                for (std::uint32_t d=0; d<span.dimensions && d<raw.size(); ++d) {
+                    const auto i = span.firstDimension+d;
+                    const auto dim = database.Dimension(i);
+                    query[i] = ((raw[d]-dim.mean)/dim.std)*dim.weight;
+                }
+            }
+        }
         FillFromHistory(entry, query, notes);
         for (const auto& [channel, binding] : m_settings.bindings) {
             for (const ChannelSpan& span : entry.spans) {
@@ -1497,6 +1791,11 @@ private:
     /// it from where it is to the path's target.
     bool WantedVelocity(const StepInput& context, PlanarVector& out, std::string& notes) const {
         if (m_settings.pathTarget.empty()) {
+            if (m_settings.automatic && m_auto.valid && m_settings.predictVelocity.empty()) {
+                const auto v = Local(m_auto.previous,m_auto.previous.blocked ? m_auto.previous.actual : m_auto.previous.desired);
+                out = {v.x,v.z};
+                return true;
+            }
             return ReadPlanar(context, m_settings.predictVelocity, out, notes);
         }
         PathInput path;
@@ -1600,7 +1899,8 @@ private:
 
     /// The trajectory channels nobody bound, from what the player asks for.
     void FillPredicted(const LibraryEntry& entry, const StepInput& context, std::vector<float>& query, std::string& notes) const {
-        if (m_settings.predictVelocity.empty() && m_settings.pathTarget.empty()) {
+        if (m_settings.predictVelocity.empty() && m_settings.pathTarget.empty() &&
+            !(m_settings.automatic && m_auto.valid)) {
             return;
         }
         const auto read = [&](const std::string& name, PlanarVector& out) {
@@ -1618,7 +1918,10 @@ private:
         }
         // Without a current velocity the character is taken to be moving as asked already.
         if (!read(m_settings.predictCurrent, input.currentVelocity)) {
-            input.currentVelocity = input.desiredVelocity;
+            if (m_settings.automatic && m_auto.valid) {
+                const auto v = Local(m_auto.previous,m_auto.previous.actual);
+                input.currentVelocity = {v.x,v.z};
+            } else input.currentVelocity = input.desiredVelocity;
         }
         static_cast<void>(read(m_settings.predictFacing, input.desiredFacing));
         const PoseDatabase& database = *entry.database;
