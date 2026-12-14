@@ -20,13 +20,14 @@ struct FootPlantSettings {
     std::array<std::array<std::string_view, 3>, 2> legs{};
     std::array<std::array<float, 3>, 2> sole{}; // foot-local metres
     TerrainFootSettings terrain{};
+    bool pivotLock = false; // flat ground, authored pivot contacts
     float blendIn = .045F, release = .09F, maxCorrection = .12F, tolerance = .025F;
 };
 
 struct FootLock {
     enum class Phase { Swing, Locked, Releasing, WaitForSwing };
     Phase phase = Phase::Swing;
-    std::array<float, 3> anchor{}, facing{}, correction{};
+    std::array<float, 3> anchor{}, facing{}, correction{}, lastSolvedSole{};
     float elapsed{};
 };
 struct TerrainFootLock {

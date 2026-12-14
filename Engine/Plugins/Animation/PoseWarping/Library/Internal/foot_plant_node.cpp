@@ -43,6 +43,7 @@ Settings Read(const AeGraphNodeView* node) {
     s.solver.maxCorrection = Number(node, "max_correction", s.solver.maxCorrection);
     s.solver.tolerance = Number(node, "tolerance", s.solver.tolerance);
     s.solver.terrain.enabled = Number(node, "terrain", 0.F) > .5F;
+    s.solver.pivotLock = Number(node, "pivot_lock", 0.F) > .5F;
     auto& terrain = s.solver.terrain;
     terrain.halfLength = Number(node, "foot_half_length", terrain.halfLength);
     terrain.halfWidth = Number(node, "foot_half_width", terrain.halfWidth);
@@ -149,8 +150,9 @@ std::uint32_t Describe(void*, const AeGraphNodeView*, char* out, std::uint32_t s
         "text\tweight_parameter\tWeight parameter\tOptional float override for live blending without restarting playback\t\t\t\t\t\n"
         "number\tblend_in\tPlant (s)\tBlend in at FootPlant_L or FootPlant_R\t0.005\t0.25\t0.005\t0.045\t\n"
         "number\trelease\tRelease (s)\tFade out at FootRelease_L or FootRelease_R\t0.02\t0.25\t0.005\t0.09\t\n"
-        "number\tmax_correction\tReach fraction\tMaximum correction relative to leg length\t0.01\t0.3\t0.01\t0.12\t\n"
+        "number\tmax_correction\tReach fraction\tStandard drift limit. In Pivot mode, allowable error beyond anatomical reach.\t0.01\t0.3\t0.01\t0.12\t\n"
         "number\ttolerance\tFloor tolerance (m)\tWorld height allowance when taking a contact\t0.001\t0.1\t0.001\t0.025\t\n"
+        "bool\tpivot_lock\tPivot Foot Lock\tFlat-ground turn contacts hold through yaw and use actual leg reach. Terrain mode uses its own solver.\t\t\t\t0\t\n"
         "bool\tterrain\tTerrain Foot IK\tProbe independent static supports. Turn off for legacy flat-ground locking\t\t\t\t0\t\n"
         "number\tfoot_half_length\tHalf sole length (m)\tFrom calibrated sole centre to heel/toe probe along foot local Z\t0.02\t0.3\t0.005\t0.09\t\n"
         "number\tfoot_half_width\tHalf sole width (m)\tFrom sole centre to outer probe along foot local X\t0.015\t0.15\t0.005\t0.035\t\n"

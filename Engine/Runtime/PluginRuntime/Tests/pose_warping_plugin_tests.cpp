@@ -1154,6 +1154,45 @@ TEST_F(FootPlantGraphTest, FastTurnReleasesOnceAndWaitsForSwing) {
     EXPECT_TRUE(SamePose());
 }
 
+TEST_F(FootPlantGraphTest, PivotKeepsReachableSupportAcrossLargeYawAndEasesThroughUnmarkedIdle) {
+    Set("pivot_lock",1.F);
+    for (int i=0; i<9; ++i) ASSERT_NO_FATAL_FAILURE(Advance());
+    const auto left = World(skeleton,4);
+    const auto base = ground.position;
+    for (int i=1; i<=12; ++i) {
+        ASSERT_TRUE(Math::TryMakeAxisAngle({0,1,0},.1F*static_cast<float>(i),ground.rotation));
+        // Turn around the marked point rather than teleporting the controller.
+        ground.position = left + Math::RotateVector(ground.rotation,base-left);
+        ground.position.z += .005F * i;
+        ASSERT_NO_FATAL_FAILURE(Advance());
+        EXPECT_LT(Math::Length(World(skeleton,4)-left),.0002F);
+        EXPECT_NE(Status().find("holding"),std::string::npos);
+    }
+    const auto correction = World(skeleton,4)-World(unwarped,4);
+    ASSERT_GT(Math::Length(correction),.055F);
+    clip.events.clear();
+    ASSERT_NO_FATAL_FAILURE(Advance());
+    EXPECT_NE(Status().find("releasing"),std::string::npos);
+    EXPECT_LT(Math::Length(World(skeleton,4)-left),.02F);
+    for (int i=0; i<12; ++i) ASSERT_NO_FATAL_FAILURE(Advance());
+    EXPECT_TRUE(SamePose());
+}
+
+TEST_F(FootPlantGraphTest, PivotDoesNotStretchAnUnreachableLegOrReplantMidStance) {
+    Set("pivot_lock",1.F);
+    ground.position.z += .002F;
+    for (int i=0; i<10; ++i) ASSERT_NO_FATAL_FAILURE(Advance());
+    bool limited = false;
+    for (int i=0;i<4;++i) {
+        ground.position.x += .16F; // continuous, but eventually outside the physical envelope
+        ASSERT_NO_FATAL_FAILURE(Advance()); // also checks bone lengths and root travel
+        limited |= Status().find("limited") != std::string::npos;
+    }
+    EXPECT_TRUE(limited);
+    for (int i=0; i<13; ++i) ASSERT_NO_FATAL_FAILURE(Advance());
+    EXPECT_TRUE(SamePose());
+}
+
 TEST_F(FootPlantGraphTest, PausedReversedAndBrokenMarkerPairsBypass) {
     graph.nodes[1].speed = control.nodes[1].speed = 0.F;
     ASSERT_NO_FATAL_FAILURE(Advance());

@@ -187,6 +187,21 @@ unmarked idle, jump or traversal transitions, fade Weight out in advance.
 Keep lower-body blends upstream of the node. Use the animated leg bend
 plane when possible. A straight leg falls back to skeleton +Z.
 
+### Pivot Foot Lock (static, flat ground)
+
+Enable **Pivot Foot Lock** on the terminal Foot Plant for authored turns.
+It uses the same foot contact events and sole calibration. For a
+forefoot pivot, place the sole guide under the ball of the foot rather than
+at the ankle. Unlike standard Foot Plant, yaw alone does not release the
+anchor. The solver checks the planted point against the actual hip-to-ankle
+reach. **Reach fraction** is the acceptable overreach before releasing
+instead of the maximum difference from the authored ankle. The target is
+always constrained to the original leg lengths. Where a clipped transition
+provides no new markers, the last correction fades out without grabbing a
+new support point. The node does not move the pelvis, controller, or collider.
+Do not use this mode to keep an impossible contact through a full stride.
+Terrain IK has its own per-foot support policy and ignores this setting.
+
 ### Terrain Foot IK (static walking, Host Graph v5)
 
 Enable **Terrain Foot IK** on the same final Foot Plant node. Do not add

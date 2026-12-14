@@ -3,6 +3,8 @@
 #include "leg_ik.h"
 #include "terrain_foot_ik.h"
 
+#include <algorithm>
+
 namespace AE::PoseWarping {
 namespace {
 using namespace LegIK;
@@ -21,10 +23,16 @@ bool OnFloor(const AeGraphFootContact& frame, Vector p) noexcept {
            p.z >= frame.minXZ[1] && p.z <= frame.maxXZ[1];
 }
 
-// A release fades the last correction, never pulling the outgoing swing
-// back toward an increasingly remote world target.
+struct Reach final {
+    Vector ankleFromHipWorld;
+    float minimum, maximum;
+};
+
+// Normal walking fades the last correction. Pivot release blends from
+// the last solved sole to the incoming step so a rapidly changing stop
+// clip cannot drag the toe away on the first release frame.
 Vector UpdateLock(FootLock& lock, const FootPlantSettings& s, const AeGraphFootContact& frame,
-                  Vector sole, Vector facing, float signal, float limit, bool& limited) noexcept {
+                  Vector sole, Vector facing, float signal, float limit, const Reach& reach, bool& limited) noexcept {
     const float dt = frame.stepSeconds;
     if (lock.phase == Phase::WaitForSwing && signal <= .35F) lock = {};
     if (lock.phase == Phase::Swing && signal >= .75F) {
@@ -34,12 +42,19 @@ Vector UpdateLock(FootLock& lock, const FootPlantSettings& s, const AeGraphFootC
         }
         lock.anchor = {sole.x, frame.groundY, sole.z};
         lock.facing = Save(facing);
+        lock.lastSolvedSole = Save(sole);
         lock.phase = Phase::Locked;
     }
     if (lock.phase == Phase::Locked) {
         const Vector delta = Read(lock.anchor) - sole;
-        const bool exceeds = Length(delta) > limit || Dot(facing, Read(lock.facing)) < .819152F ||
-                             !OnFloor(frame, Read(lock.anchor)); // 35 degree turn
+        // A turn clip can move the authored ankle far from its mark even
+        // though the planted point is still within the actual bend envelope.
+        // Pivot mode measures *unreachable error* rather than raw drift.
+        const float distance = Length(reach.ankleFromHipWorld + delta);
+        const float excess = std::max({reach.minimum-distance, distance-reach.maximum, 0.F});
+        const bool exceeds = !OnFloor(frame, Read(lock.anchor)) ||
+            (s.pivotLock ? (!std::isfinite(distance) || excess > limit) :
+                           (Length(delta) > limit || Dot(facing, Read(lock.facing)) < .819152F)); // 35° on walk mode
         if (signal <= .35F || exceeds) {
             // After lift-off the swing may legitimately exceed the stance limit.
             limited |= signal > .35F && exceeds;
@@ -53,8 +68,10 @@ Vector UpdateLock(FootLock& lock, const FootPlantSettings& s, const AeGraphFootC
     }
     if (lock.phase == Phase::Releasing) {
         lock.elapsed += dt;
-        if (lock.elapsed < s.release)
-            return Read(lock.correction) * (1.F - Smooth(lock.elapsed / s.release));
+        if (lock.elapsed < s.release) {
+            const Vector from = s.pivotLock ? Read(lock.lastSolvedSole)-sole : Read(lock.correction);
+            return from * (1.F - Smooth(lock.elapsed / s.release));
+        }
         lock = {};
         if (signal > .35F) lock.phase = Phase::WaitForSwing;
     }
@@ -238,9 +255,21 @@ FootPlantStatus ApplyFootPlant(AeGraphPose& pose, const FootPlantSettings& s,
     if (!Finite(origin) || !Normalize(rotation) || !std::isfinite(frame.scale) || frame.scale < kEpsilon ||
         !(frame.stepSeconds > 0 && frame.stepSeconds <= .1F))
         return clear(FootPlantStatus::Unavailable);
-    for (float signal : frame.contact)
-        if (!(signal >= 0.F && signal <= 1.F)) return clear(FootPlantStatus::MissingTiming);
+    std::array<float,2> signals{frame.contact[0],frame.contact[1]};
+    for (auto& signal : signals) {
+        if (signal >= 0.F && signal <= 1.F) continue;
+        if (!s.pivotLock || s.terrain.enabled || signal != -1.F)
+            return clear(FootPlantStatus::MissingTiming);
+        // An unmarked following pose must not grab a new anchor, but it
+        // can finish fading a planted pivot correction on a valid floor.
+        signal = 0.F;
+    }
+    const bool missing = frame.contact[0] < 0.F || frame.contact[1] < 0.F;
+    if (missing && std::none_of(state.feet.begin(),state.feet.end(),[](const FootLock& foot) {
+            return foot.phase == Phase::Locked || foot.phase == Phase::Releasing;
+        })) return clear(FootPlantStatus::MissingTiming);
 
+    if (missing) signals = {};
     Frames frames{};
     std::array<Leg, 2> legs{};
     if (!ValidFootPlantSettings(s) || !ResolveLegs(pose, s.legs, legs, frames))
@@ -279,20 +308,30 @@ FootPlantStatus ApplyFootPlant(AeGraphPose& pose, const FootPlantSettings& s,
         const auto sole = origin + Rotate(rotation, local * frame.scale);
         if (!Finite(sole)) return clear(FootPlantStatus::InvalidRig);
         auto& lock = state.feet[i];
-        const Vector delta = UpdateLock(lock, s, frame, sole, facing, frame.contact[i],
-                                        (a+b) * s.maxCorrection * frame.scale, limited);
+        const Vector reach = foot.position - hip;
+        const float inset = std::min(a, b) * kPoleTolerance;
+        const Reach envelope{Rotate(rotation,reach*frame.scale),
+            (std::abs(a-b)+inset)*frame.scale, (a+b-inset)*frame.scale};
+        // Release from the last displayed result, not the previous unreachable request.
+        const Vector delta = UpdateLock(lock, s, frame, sole, facing, signals[i],
+                                        (a+b) * s.maxCorrection * frame.scale, envelope, limited);
         applied |= lock.phase == Phase::Locked;
         releasing |= lock.phase == Phase::Releasing;
-        if (Length(delta) < kEpsilon) continue;
-        const Vector reach = foot.position - hip;
+        if (Length(delta) < kEpsilon) {
+            if (s.pivotLock && lock.phase == Phase::Locked) lock.lastSolvedSole = Save(sole);
+            continue;
+        }
         const Vector desired = reach + Rotate(Conjugate(rotation), delta * (weight / frame.scale));
         const float distance = Length(desired);
-        const float inset = std::min(a, b) * kPoleTolerance;
         if (!std::isfinite(distance) || distance <= kEpsilon) return clear(FootPlantStatus::InvalidRig);
         const float safe = std::clamp(distance, std::abs(a-b) + inset, a+b - inset);
         if (std::abs(safe - distance) > kEpsilon) limited = true;
-        if (!SolveReach(pose, leg, frames, desired * (safe / distance), {0,0,1}, writes[i], limited))
+        const Vector solved = desired * (safe / distance);
+        if (!SolveReach(pose, leg, frames, solved, {0,0,1}, writes[i], limited))
             return clear(FootPlantStatus::InvalidRig);
+        if (s.pivotLock && lock.phase == Phase::Locked) {
+            lock.lastSolvedSole = Save(writes[i].changed ? sole+Rotate(rotation,(solved-reach)*frame.scale) : sole);
+        }
     }
     Commit(pose, legs, writes);
     if (limited) return FootPlantStatus::Limited;
