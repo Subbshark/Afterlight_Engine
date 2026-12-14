@@ -54,6 +54,9 @@ Settings Read(const AeGraphNodeView* node) {
     t.brakeLimit = Number(node, "brake_limit", t.brakeLimit);
     t.deadZone = Number(node, "dead_zone", t.deadZone);
     t.strength = Number(node, "strength", t.strength);
+    t.turnGain = Number(node, "turn_gain", t.turnGain);
+    t.accelerationGain = Number(node, "accel_gain", t.accelerationGain);
+    t.brakeGain = Number(node, "brake_gain", t.brakeGain);
     t.response = Number(node, "response", t.response);
     t.recovery = Number(node, "recovery", t.recovery);
     t.spineShare = Number(node, "spine_share", t.spineShare);
@@ -153,7 +156,10 @@ std::uint32_t Describe(void*, const AeGraphNodeView*, char* out, std::uint32_t c
         "bone\tspine\tSpine\tLower torso joint below the hips in the hierarchy\t\t\t\t\tAE_Spine1_CE\n"
         "bone\tchest\tChest\tUpper torso joint below Spine in the hierarchy\t\t\t\t\tAE_Spine5_CE\n"
         "number\tspine_share\tSpine share\tFraction on the spine. The chest receives the remainder.\t0\t1\t0.01\t0.4\t\n"
-        "number\tstrength\tStrength\tGain before angular limits\t0\t2\t0.01\t0.6\t\n"
+        "number\tstrength\tStrength\tOverall gain before angular limits\t0\t2\t0.01\t0.6\t\n"
+        "number\tturn_gain\tTurn gain\tScale sideways lean without changing pitch\t0\t2\t0.01\t1\t\n"
+        "number\taccel_gain\tAcceleration gain\tScale forward pitch without changing braking\t0\t2\t0.01\t1\t\n"
+        "number\tbrake_gain\tBrake gain\tScale braking pitch without changing turn or forward pitch\t0\t2\t0.01\t1\t\n"
         "number\tside_limit\tTurn limit\tMaximum lateral tilt in degrees\t0\t35\t0.5\t14\t\n"
         "number\tforward_limit\tForward limit\tMaximum positive pitch in degrees\t0\t35\t0.5\t10\t\n"
         "number\tbrake_limit\tBrake limit\tMaximum negative pitch in degrees\t0\t35\t0.5\t8\t\n"

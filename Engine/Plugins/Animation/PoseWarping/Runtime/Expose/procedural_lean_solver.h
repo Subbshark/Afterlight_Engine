@@ -11,6 +11,7 @@ struct LeanSettings {
     float strength = .6F, deadZone = .15F; // gain, m/s²
     float response = .10F, recovery = .16F; // time constants in seconds
     float spineShare = .4F;
+    float turnGain = 1.F, accelerationGain = 1.F, brakeGain = 1.F;
 };
 struct LeanInput {
     float lateral{}, forward{}; // measured rig-space X and Z, m/s²

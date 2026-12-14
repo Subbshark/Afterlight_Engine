@@ -129,9 +129,14 @@ Use `clip ID; distance parameter; seconds:metres pairs`, for example
   sampled database frame. The example is not a per-rig default.
 
 While unconfigured, when the chosen clip doesn't match, or for out-of-range
-and missing inputs, PoseDrive uses its ordinary chosen entry. It does not
-force distance zero, select another clip, seek on every tick, or adjust
-playback after entry. The host retains its existing rules for blends and
+and missing inputs, PoseDrive uses its ordinary chosen entry. The three-part
+form is entry only. For optional continuous matching on Graph v7, insert a
+maximum follow rate (0.01–16) before the curve, for example:
+`jog_stop@12345; StopDistance; 2; 0:1.8, 0.5:0.6, 1:0`.
+Update the prediction each physics step. The stop can slow or catch up without
+seeking; if the revised distance would rewind the pose, it holds instead.
+Invalid inputs or the end of the authored window return to ordinary playback.
+Older hosts retain entry-only behavior. The host retains its existing rules for blends and
 events; clip events earlier than the chosen entry are not replayed. Put
 mandatory gameplay triggers outside any portion that the stop can skip.
 Use Foot Plant after pose modifiers where contact correction is needed.
@@ -149,7 +154,9 @@ Use the exact built clip ID and your own measured profile. Both seconds and
 distance must increase starting at zero. End the profile at the authored
 handoff, no later than the last sampled clip frame. The max rate is explicit
 (0.01–16), and zero movement can hold the animation. A shorter path goes
-through the same frames more slowly, rather than replaying the start event.
+through the same frames more slowly. A start accepted late but still inside the
+authored window samples the beginning before catching up at the configured cap
+so earlier events are not skipped by a seek.
 
 - Bind a script-sourced Float to cumulative actual forward **metres** since
   the start request. Sample the grounded controller's post-movement world

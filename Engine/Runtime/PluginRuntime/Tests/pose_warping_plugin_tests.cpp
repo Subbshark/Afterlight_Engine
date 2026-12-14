@@ -346,6 +346,31 @@ TEST_F(LeanGraphTest, LiveTuningDoesNotRestartClipAndDiagonalLeanHasATotalLimit)
     EXPECT_NEAR(graph.nodeStates[1].timeSeconds,.3,1.e-5);
 }
 
+
+TEST_F(LeanGraphTest, TurnAccelerationAndBrakeGainsCanBeTunedIndependently) {
+    Set("response", 0.F);
+    Set("recovery", 0.F);
+    graph.parameters[0].vector = {2.F, 0.F, 2.F};
+    Step(.1F);
+    const auto original = Tilt(chest);
+    EXPECT_GT(original.x, .05F);
+    EXPECT_GT(original.z, .05F);
+    Set("turn_gain", 0.F);
+    Step(.1F);
+    EXPECT_NEAR(Tilt(chest).x, 0.F, 1.e-5F);
+    EXPECT_NEAR(Tilt(chest).z, std::sin(.6F * std::atan2(1.85F, 9.81F)), 1.e-5F);
+    Set("accel_gain", 0.F);
+    Step(.1F);
+    EXPECT_TRUE(SamePose());
+    graph.parameters[0].vector = {0.F, 0.F, -2.F};
+    Step(.1F);
+    EXPECT_LT(Tilt(chest).z, -.05F);
+    Set("brake_gain", 0.F);
+    Step(.1F);
+    EXPECT_TRUE(SamePose());
+    CheckUnchangedChannels();
+}
+
 TEST_F(LeanGraphTest, ManualPreviewRebuildsTheAuthoredRestPoseWithoutAnInputClip) {
     graph.nodes[2].inputs = {0};
     graph.parameters.clear();

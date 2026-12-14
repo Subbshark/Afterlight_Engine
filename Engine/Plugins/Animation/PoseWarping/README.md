@@ -118,6 +118,8 @@ straight run both settle to neutral. There is no automatic controller sampling.
 
 **Dead zone** removes small per-axis noise. **Strength** scales the tilt from
 `atan2(acceleration, 9.81)` before per-axis limits and a 35° combined cap.
+**Turn gain**, **Acceleration gain** and **Brake gain** tune each response
+independently. All default to 1 so existing Lean nodes keep their look.
 **Response** and **Recovery** are time constants in Graph seconds. One time
 constant closes about 63% of the gap. Zero is immediate on a running tick.
 A paused parameter evaluation holds its filtered angle.

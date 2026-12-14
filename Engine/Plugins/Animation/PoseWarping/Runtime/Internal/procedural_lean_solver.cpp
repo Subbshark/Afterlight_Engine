@@ -50,7 +50,8 @@ bool ValidLeanSettings(const LeanSettings& s) noexcept {
     return !s.hips.empty() && !s.spine.empty() && !s.chest.empty() &&
            s.hips != s.spine && s.hips != s.chest && s.spine != s.chest &&
            Within(s.sideLimit, 35.F) && Within(s.forwardLimit, 35.F) && Within(s.brakeLimit, 35.F) &&
-           Within(s.strength, 2.F) && Within(s.deadZone, 5.F) && Within(s.spineShare, 1.F) &&
+           Within(s.strength, 2.F) && Within(s.turnGain, 2.F) && Within(s.accelerationGain, 2.F) &&
+           Within(s.brakeGain, 2.F) && Within(s.deadZone, 5.F) && Within(s.spineShare, 1.F) &&
            Within(s.response, 2.F) && Within(s.recovery, 2.F);
 }
 
@@ -82,8 +83,10 @@ LeanStatus ApplyProceduralLean(AeGraphPose& pose, const LeanSettings& s, const L
     }
 
     if (state.spine != spine || state.chest != chest) state = {0.F, 0.F, spine, chest};
-    const float pitch = Target(in.forward, s.deadZone, s.strength, in.forward < 0.F ? s.brakeLimit : s.forwardLimit);
-    const float roll = -Target(in.lateral, s.deadZone, s.strength, s.sideLimit);
+    const bool braking = in.forward < 0.F;
+    const float pitch = Target(in.forward, s.deadZone, s.strength * (braking ? s.brakeGain : s.accelerationGain),
+                               braking ? s.brakeLimit : s.forwardLimit);
+    const float roll = -Target(in.lateral, s.deadZone, s.strength * s.turnGain, s.sideLimit);
     const bool neutral = pitch == 0.F && roll == 0.F;
     const float tau = neutral ? s.recovery : s.response;
     const float blend = in.manual ? 1.F : dt == 0.F ? 0.F : tau == 0.F ? 1.F : -std::expm1(-dt / tau);

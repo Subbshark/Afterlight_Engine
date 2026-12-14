@@ -282,6 +282,84 @@ TEST(PoseDriveStartDistanceTest, ValidatesDistanceCurveAndRate) {
     }
 }
 
+
+TEST(PoseDriveStopDistanceTest, FollowRateAdjustsWithoutRewindingWhenNewPredictionGrows) {
+    SKIP_WITHOUT_RUST();
+    Fixture fixture;
+    ASSERT_TRUE(fixture.Build(Native::Quantization::Float32, false));
+    auto library = std::make_shared<PoseDatabaseLibrary>();
+    ASSERT_TRUE(library->Add("moves", fixture.database, fixture.bindings).IsOk());
+    auto settings = Standard();
+    settings.push_back(Text("stop.entry", "fast; metres; 2; 0:1.8, 0.5:0.6, 1:0"));
+    for (const bool modern : {false, true}) {
+        auto node = CreatePoseSearchNode(settings, library, SearchSettings{});
+        ASSERT_TRUE(node);
+        StepInput in;
+        in.deltaSeconds = 0.1F;
+        in.playing = true;
+        in.playingClip = kSlowGuid;
+        in.supportsRateOnly = modern;
+        in.vectorParameter = [](const std::string&, Math::Vector3& out) { out = {0, 0, 2}; return true; };
+        double remaining = 1.2;
+        in.numberParameter = [&](const std::string&, double& out) { out = remaining; return true; };
+        auto result = node->Step(in);
+        ASSERT_TRUE(result);
+        EXPECT_FALSE(result->rateOnly);
+        EXPECT_EQ(result->clip, kFastGuid);
+        EXPECT_NEAR(result->timeSeconds, 0.25, 1e-6);
+        EXPECT_FLOAT_EQ(result->speed, modern ? 0.F : 1.F);
+        if (!modern) continue;
+        in.playingClip = kFastGuid;
+        in.playingTimeSeconds = .25;
+        remaining = .6;
+        result = node->Step(in);
+        ASSERT_TRUE(result && result->rateOnly);
+        EXPECT_FLOAT_EQ(result->speed, 2.F);
+        in.playingTimeSeconds = .45;
+        remaining = 1.2;
+        result = node->Step(in);
+        ASSERT_TRUE(result && result->rateOnly);
+        EXPECT_FLOAT_EQ(result->speed, 0.F);
+        remaining = 0;
+        result = node->Step(in);
+        ASSERT_TRUE(result && result->rateOnly);
+        EXPECT_FLOAT_EQ(result->speed, 2.F);
+        in.playingTimeSeconds = .65;
+        remaining = -1;
+        result = node->Step(in);
+        ASSERT_TRUE(result && result->rateOnly);
+        EXPECT_FLOAT_EQ(result->speed, 1.F);
+    }
+}
+
+TEST(PoseDriveStartDistanceTest, LateStartKeepsInitialFramesAndCatchesUpAtBoundedRate) {
+    SKIP_WITHOUT_RUST();
+    Fixture fixture;
+    ASSERT_TRUE(fixture.Build(Native::Quantization::Float32, false));
+    auto library = std::make_shared<PoseDatabaseLibrary>();
+    ASSERT_TRUE(library->Add("moves", fixture.database, fixture.bindings).IsOk());
+    auto settings = Standard();
+    settings.push_back(Text("start.distance", "fast; metres; 3; 0:0, 0.25:0.3, 0.75:1.2"));
+    auto node = CreatePoseSearchNode(settings, library, SearchSettings{});
+    ASSERT_TRUE(node);
+    StepInput in;
+    in.deltaSeconds = .1F;
+    in.playing = true;
+    in.playingClip = kSlowGuid;
+    in.supportsRateOnly = true;
+    in.numberParameter = [](const std::string&, double& out) { out = .75; return true; };
+    in.vectorParameter = [](const std::string&, Math::Vector3& out) { out = {0, 0, 2}; return true; };
+    auto result = node->Step(in);
+    ASSERT_TRUE(result);
+    EXPECT_FALSE(result->rateOnly);
+    EXPECT_EQ(result->timeSeconds, 0.0);
+    EXPECT_EQ(result->clip, kFastGuid);
+    in.playingClip = kFastGuid;
+    result = node->Step(in);
+    ASSERT_TRUE(result && result->rateOnly);
+    EXPECT_FLOAT_EQ(result->speed, 3.F);
+}
+
 // The library ---------------------------------------------------------------------------------------------------
 
 TEST(PoseDriveLibraryTest, AddsFindsAndRemoves) {

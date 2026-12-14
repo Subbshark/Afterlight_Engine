@@ -603,65 +603,85 @@ public:
     }
 
     [[nodiscard]] std::optional<Playback> Step(const StepInput& context) override {
-        if (!m_settings.startDistance || !context.supportsRateOnly) {
-            m_start = {};
+        const auto& start = m_settings.startDistance;
+        const auto& stop = m_settings.stopEntry;
+        const bool followStop = stop && stop->maxFollowRate > 0.0;
+        if ((!start && !followStop) || !context.supportsRateOnly) {
+            m_clock = {};
             return Choose(context);
         }
         if (!std::isfinite(context.deltaSeconds) || context.deltaSeconds <= 0.0F) return std::nullopt;
 
-        const auto& setup = *m_settings.startDistance;
-        double distance = -1.0;
-        const bool validDistance = context.numberParameter && context.numberParameter(setup.distance, distance) &&
-                                   std::isfinite(distance) && distance >= 0.0;
-        // A graph may be reset or replaced while the modifier owns a rate.
-        if (m_start.clip != 0U && context.playingClip != m_start.clip) m_start = {};
+        const auto read = [&](const std::string& parameter) -> std::optional<double> {
+            double distance = -1.0;
+            if (!context.numberParameter || !context.numberParameter(parameter, distance) ||
+                !std::isfinite(distance) || distance < 0.0) return std::nullopt;
+            return distance;
+        };
+        if (m_clock.clip != 0U && context.playingClip != m_clock.clip) m_clock = {};
         auto selected = Choose(context);
-        if (selected && selected->clip != m_start.clip) {
-            m_start = {};
-            if (!validDistance || selected->loop || (context.playing && context.playingClip == selected->clip) ||
-                m_decision.clipId != setup.clip || !m_entry || m_chosenClip < 0) return selected;
+
+        if (selected && selected->clip != m_clock.clip) {
+            m_clock = {};
+            if (selected->loop || (context.playing && context.playingClip == selected->clip) ||
+                !m_entry || m_chosenClip < 0) return selected;
+            const bool stopping = followStop && m_decision.clipId == stop->clip;
+            const bool starting = start && m_decision.clipId == start->clip;
+            if (!stopping && !starting) return selected;
             const auto index = static_cast<std::size_t>(m_chosenClip);
             const auto first = m_entry->clipFirstRow[index];
             const auto end = m_entry->clipEndRow[index];
             const auto& database = *m_entry->database;
             const auto& clip = database.Clips()[index];
             const double lastSample = end > first ? static_cast<double>(database.Sample(end - 1U).time) * clip.speed : 0.0;
-            if (setup.profile.EndSeconds() > lastSample + 1e-6) return selected;
-            const double target = setup.profile.SecondsAt(distance);
-            if (target >= setup.profile.EndSeconds()) return selected;
-            m_start = {selected->clip, selected->speed, distance, target};
-            selected->timeSeconds = target;
-            // The initial command samples the selected point exactly. Only the
-            // rate moves on following ticks; notifications are never re-seeked.
+            const double endSeconds = stopping ? stop->profile.EndSeconds() : start->profile.EndSeconds();
+            const auto distance = read(stopping ? stop->parameter : start->distance);
+            if (!distance || clip.mirrored || endSeconds > lastSample + 1e-6) return selected;
+            const auto target = stopping ? stop->profile.EntrySeconds(*distance)
+                                         : std::optional<double>{start->profile.SecondsAt(*distance)};
+            if (!target || *target >= endSeconds) return selected;
+            // A start always samples zero first, even when animation or database
+            // loading was late. Bounded catch-up crosses notifications in order.
+            // A stop intentionally enters at the appropriate authored phase.
+            selected->timeSeconds = stopping ? *target : 0.0;
+            m_clock = {selected->clip, selected->speed, *distance, selected->timeSeconds, stopping};
             selected->speed = 0.0F;
             return selected;
         }
-        if (m_start.clip == 0U) return selected;
+        if (m_clock.clip == 0U) return selected;
 
-        const auto rate = [&](float speed) { return Playback{m_start.clip, 0.0, speed, false, 0.0F, true}; };
+        const auto rate = [&](float speed) { return Playback{m_clock.clip, 0.0, speed, false, 0.0F, true}; };
+        const bool stopping = m_clock.stopping;
+        const auto value = read(stopping ? stop->parameter : start->distance);
+        const double endSeconds = stopping ? stop->profile.EndSeconds() : start->profile.EndSeconds();
         const bool discontinuity = context.deltaSeconds > 0.25F || !std::isfinite(context.playingTimeSeconds) ||
-                                   context.playingTimeSeconds + 1e-6 < m_start.lastTime;
-        if (!validDistance || discontinuity || distance + 1e-6 < m_start.lastDistance ||
-            context.playingTimeSeconds + 1e-6 >= setup.profile.EndSeconds()) {
-            auto release = rate(m_start.nominalRate);
-            m_start = {};
+                                   context.playingTimeSeconds + 1e-6 < m_clock.lastTime;
+        const auto target = !value ? std::nullopt :
+            stopping ? stop->profile.EntrySeconds(*value) : std::optional<double>{start->profile.SecondsAt(*value)};
+        if (!target || discontinuity || (!stopping && *value + 1e-6 < m_clock.lastDistance) ||
+            context.playingTimeSeconds + 1e-6 >= endSeconds) {
+            auto release = rate(m_clock.nominalRate);
+            m_clock = {};
             return release;
         }
-        m_start.lastTime = context.playingTimeSeconds;
-        m_start.lastDistance = std::max(m_start.lastDistance, distance);
-        const auto target = setup.profile.SecondsAt(m_start.lastDistance);
-        const auto speed = std::clamp((target - context.playingTimeSeconds) / context.deltaSeconds, 0.0, setup.maxRate);
+        m_clock.lastTime = context.playingTimeSeconds;
+        m_clock.lastDistance = *value;
+        // When a fresh brake prediction grows, hold rather than rewinding
+        // the stop pose or crossing foot-contact notifies a second time.
+        const auto speed = std::clamp((*target - context.playingTimeSeconds) / context.deltaSeconds,
+                                      0.0, stopping ? stop->maxFollowRate : start->maxRate);
         return rate(static_cast<float>(speed));
     }
 
 private:
-    struct StartClock final {
+    struct DistanceClock final {
         ClipGuid clip = 0;
         float nominalRate = 1.0F;
         double lastDistance = 0.0;
         double lastTime = 0.0;
+        bool stopping = false;
     };
-    StartClock m_start{};
+    DistanceClock m_clock{};
 
     [[nodiscard]] std::optional<Playback> Choose(const StepInput& context) {
         ++m_frame;
@@ -991,7 +1011,7 @@ private:
         playback.speed = m_settings.playbackSpeed * clipSpeed;
         playback.loop = clip.looping;
         playback.fadeSeconds = context.playing ? m_settings.blend : 0.0F;
-        if (m_start.clip != 0U && playback.clip == m_start.clip) {
+        if (m_clock.clip != 0U && playback.clip == m_clock.clip) {
             decision.row = playingRow;
             decision.reason = PoseSearchReason::KeepCurrent;
             PublishDecision(std::move(decision), playingRow, best->row, true, query);

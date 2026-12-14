@@ -16,7 +16,7 @@ public:
             const auto split = item.find(':');
             if (split == std::string_view::npos) return std::nullopt;
             Key key;
-            if (!Read(item.substr(0, split), key.seconds) || !Read(item.substr(split + 1), key.metres)) return std::nullopt;
+            if (!StopDistanceProfile::Read(item.substr(0, split), key.seconds) || !StopDistanceProfile::Read(item.substr(split + 1), key.metres)) return std::nullopt;
             if (profile.m_count == 0) {
                 if (key.seconds != 0.0 || key.metres != 0.0) return std::nullopt;
             } else {
@@ -46,14 +46,6 @@ public:
         return std::lerp(left.seconds, right->seconds, (metres - left.metres) / (right->metres - left.metres));
     }
 
-    [[nodiscard]] static bool Read(std::string_view text, double& value) {
-        text = StopDistanceProfile::Trim(text);
-        if (text.empty()) return false;
-        std::istringstream input{std::string(text)};
-        input.imbue(std::locale::classic());
-        return static_cast<bool>(input >> value) && input.eof() && std::isfinite(value) && value >= 0.0;
-    }
-
 private:
     struct Key { double seconds = 0.0; double metres = 0.0; };
     StartDistanceProfile() = default;
@@ -78,7 +70,7 @@ struct StartDistanceSettings final {
             text.remove_prefix(split + 1);
         }
         double maxRate = 0.0;
-        if (!StartDistanceProfile::Read(tokens[2], maxRate) || maxRate < 0.01 || maxRate > 16.0) return std::nullopt;
+        if (!StopDistanceProfile::Read(tokens[2], maxRate) || maxRate < 0.01 || maxRate > 16.0) return std::nullopt;
         const auto profile = StartDistanceProfile::Parse(text);
         if (!profile) return std::nullopt;
         return StartDistanceSettings{std::string(tokens[0]), std::string(tokens[1]), maxRate, *profile};
