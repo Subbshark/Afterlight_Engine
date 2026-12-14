@@ -6,11 +6,13 @@
 #include "posedrive_fake_world.h"
 #include "posedrive_mirror_table.h"
 #include "posedrive_pose_search_fields.h"
+#include "../Modules/Runtime/Internal/posedrive_stop_distance.h"
 #include "posedrive_test_clip.h"
 #include "../Modules/Library/Internal/posedrive_live_trace.h"
 
 #include <algorithm>
 #include <map>
+#include <limits>
 #include <set>
 #include <string_view>
 #include <memory>
@@ -77,8 +79,8 @@ struct Fixture final {
     std::vector<LibraryClip> bindings{{"slow", kSlowGuid}, {"fast", kFastGuid}};
     PoseSchema schema = MoveSchema();
 
-    bool Build(const Native::Quantization quantization = Native::Quantization::Float32) {
-        const std::vector<BuildClip> clips{BuildClip{slow.get(), true, 1U, {}}, BuildClip{fast.get(), true, 2U, {}}};
+    bool Build(const Native::Quantization quantization = Native::Quantization::Float32, const bool fastLoops = true) {
+        const std::vector<BuildClip> clips{BuildClip{slow.get(), true, 1U, {}}, BuildClip{fast.get(), fastLoops, 2U, {}}};
         BuildOptions options;
         options.quantization = quantization;
         options.index = IndexChoice::VpTree;
@@ -106,6 +108,100 @@ NodeSetting Number(std::string name, const float value) {
 std::vector<NodeSetting> Standard() {
     return {Text("database", "moves"), Text("bind.velocity", "move"), Number("searchInterval", 0.1F),
             Number("minimumSwitch", 0.0F), Number("blend", 0.0F)};
+}
+
+
+TEST(PoseDriveStopDistanceTest, ProfileChecksUnitsOrderAndRange) {
+    const auto profile = StopDistanceProfile::Parse("0:1.8, 0.5:0.6, 1:0");
+    ASSERT_TRUE(profile);
+    EXPECT_EQ(profile->EntrySeconds(1.8), 0.0);
+    EXPECT_EQ(profile->EntrySeconds(0.6), 0.5);
+    EXPECT_EQ(profile->EntrySeconds(0.3), 0.75);
+    EXPECT_EQ(profile->EntrySeconds(0.0), 1.0);
+    EXPECT_FALSE(profile->EntrySeconds(2.0));
+    EXPECT_FALSE(profile->EntrySeconds(-1.0));
+    EXPECT_FALSE(profile->EntrySeconds(std::numeric_limits<double>::quiet_NaN()));
+    EXPECT_FALSE(StopDistanceEntry::Parse("stop; ; 0:1,1:0"));
+    EXPECT_FALSE(StopDistanceEntry::Parse("stop; metres; 0:1,1:1"));
+    ASSERT_TRUE(StopDistanceEntry::Parse(" stop ; metres ; 0:1, 1:0 "));
+    for (const char* bad : {"0:1", "0:1,0:0", "0:1,1:1", "0:1,1:0.5", "0:inf,1:0", "0:1,1:0,", "0:1,1:0z"}) {
+        EXPECT_FALSE(StopDistanceProfile::Parse(bad)) << bad;
+    }
+}
+
+TEST(PoseDriveStopDistanceTest, ChangesOnlyEntryToSelectedNonLoopingStop) {
+    SKIP_WITHOUT_RUST();
+    for (const bool loops : {false, true}) {
+        Fixture fixture;
+        ASSERT_TRUE(fixture.Build(Native::Quantization::Float32, loops));
+        auto library = std::make_shared<PoseDatabaseLibrary>();
+        ASSERT_TRUE(library->Add("moves", fixture.database, fixture.bindings).IsOk());
+        const auto baselineSettings = Standard();
+        auto matchedSettings = baselineSettings;
+        matchedSettings.push_back(Text("stop.entry", "fast; metres; 0:1.8, 0.5:0.6, 1:0"));
+        for (const auto distance : {1.2, 0.3, 2.0, -1.0, std::numeric_limits<double>::quiet_NaN()}) {
+            auto baseline = CreatePoseSearchNode(baselineSettings, library, SearchSettings{});
+            auto matched = CreatePoseSearchNode(matchedSettings, library, SearchSettings{});
+            ASSERT_TRUE(baseline);
+            ASSERT_TRUE(matched);
+            StepInput in;
+            in.deltaSeconds = 0.1F;
+            in.playing = true;
+            in.playingClip = kSlowGuid;
+            in.vectorParameter = [](const std::string&, Math::Vector3& out) { out = {0.0F, 0.0F, 2.0F}; return true; };
+            in.numberParameter = [distance](const std::string& name, double& out) {
+                out = distance;
+                return name == "metres";
+            };
+            const auto expected = baseline->Step(in);
+            const auto actual = matched->Step(in);
+            ASSERT_TRUE(expected);
+            ASSERT_TRUE(actual);
+            EXPECT_EQ(actual->clip, kFastGuid);
+            EXPECT_EQ(actual->clip, expected->clip);
+            EXPECT_EQ(actual->speed, expected->speed);
+            EXPECT_EQ(actual->loop, expected->loop);
+            EXPECT_EQ(actual->fadeSeconds, expected->fadeSeconds);
+            if (!loops && (distance == 1.2 || distance == 0.3)) {
+                EXPECT_NEAR(actual->timeSeconds, distance == 1.2 ? 0.25 : 0.75, 1e-8);
+            } else {
+                EXPECT_EQ(actual->timeSeconds, expected->timeSeconds);
+            }
+        }
+    }
+}
+
+TEST(PoseDriveStopDistanceTest, MissingInputAndAnAlreadyPlayingStopDoNotRetargetTheClock) {
+    SKIP_WITHOUT_RUST();
+    Fixture fixture;
+    ASSERT_TRUE(fixture.Build(Native::Quantization::Float32, false));
+    auto library = std::make_shared<PoseDatabaseLibrary>();
+    ASSERT_TRUE(library->Add("moves", fixture.database, fixture.bindings).IsOk());
+    const auto baselineSettings = Standard();
+    auto matchedSettings = baselineSettings;
+    matchedSettings.push_back(Text("stop.entry", "fast; metres; 0:1.8, 0.5:0.6, 1:0"));
+    StepInput in;
+    in.deltaSeconds = 0.1F;
+    in.playing = true;
+    in.vectorParameter = [](const std::string&, Math::Vector3& out) { out = {0.0F, 0.0F, 2.0F}; return true; };
+    for (int scenario = 0; scenario < 3; ++scenario) {
+        auto baseline = CreatePoseSearchNode(baselineSettings, library, SearchSettings{});
+        auto settings = matchedSettings;
+        if (scenario == 2) settings.back().text = "fast; metres; 0:1.8, 0.5:0.6, 100:0";
+        auto matched = CreatePoseSearchNode(settings, library, SearchSettings{});
+        ASSERT_TRUE(baseline);
+        ASSERT_TRUE(matched);
+        in.playingClip = scenario == 1 ? kFastGuid : kSlowGuid;
+        in.playingTimeSeconds = scenario == 1 ? 0.8 : 0.0;
+        in.numberParameter = [scenario](const std::string&, double& out) { out = 1.2; return scenario != 0; };
+        const auto expected = baseline->Step(in);
+        const auto actual = matched->Step(in);
+        ASSERT_EQ(actual.has_value(), expected.has_value());
+        if (actual) {
+            EXPECT_EQ(actual->clip, expected->clip);
+            EXPECT_EQ(actual->timeSeconds, expected->timeSeconds);
+        }
+    }
 }
 
 // The library ---------------------------------------------------------------------------------------------------

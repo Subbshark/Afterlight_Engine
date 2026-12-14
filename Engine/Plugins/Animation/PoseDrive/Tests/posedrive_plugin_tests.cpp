@@ -84,6 +84,17 @@ TEST(PoseDrivePluginTest, TheShippedLibraryLoadsThroughTheHostAndUnloads) {
     }), searchFields.end());
     EXPECT_EQ(Scene::AnimationExternalNodes().Find("posedrive.traversal_search"), nullptr);
 
+    EXPECT_NE(std::find_if(searchFields.begin(), searchFields.end(), [](const Scene::AnimationExternalField& field) {
+        return field.name == "stop.entry";
+    }), searchFields.end());
+    auto stop = database;
+    stop.name = "stop.entry";
+    stop.text = "jog_stop; StopDistance; 0:1.8, 0.5:0.6, 1:0";
+    node.externalParameters.push_back(stop);
+    EXPECT_TRUE(type->Validate(node).empty());
+    node.externalParameters.back().text = "jog_stop; StopDistance; 0:1, 1:1";
+    EXPECT_NE(type->Validate(node).find("Stop entry"), std::string::npos);
+
     EXPECT_TRUE(host.Unload(std::string(kPluginId)));
     EXPECT_EQ(Scene::AnimationExternalNodes().Find(std::string(kPoseSearchNodeType)), nullptr);
     EXPECT_FALSE(instance->Step(context).has_value()) << "the shell of an unloaded plugin does nothing";
