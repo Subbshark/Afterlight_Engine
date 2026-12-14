@@ -213,6 +213,71 @@ TEST_F(AnimationExternalNodeTest, ASwitchFadesFromWhatWasPlaying) {
     EXPECT_EQ(graph.nodeStates[1].externalFromClip.value, 0U) << "the fade is over";
 }
 
+
+TEST_F(AnimationExternalNodeTest, RateOnlyHoldsThenAdvancesWithoutSeekingOrRestartingFadeAndEvents) {
+    high.events = {{0.1, "first"}, {0.35, "first_plant"}};
+    Register([](const int step, const AnimationExternalContext&) -> std::optional<AnimationExternalPlayback> {
+        if (step == 0) return AnimationExternalPlayback{Asset::AssetGuid{7U}};
+        if (step == 1) return AnimationExternalPlayback{Asset::AssetGuid{8U}, 0.0, 1.0F, false, 0.2F};
+        if (step == 2) return AnimationExternalPlayback{Asset::AssetGuid{8U}, 0.9, 0.0F, true, 1.0F, true};
+        if (step == 3) return AnimationExternalPlayback{Asset::AssetGuid{99U}, 0.9, 10.0F, true, 1.0F, true};
+        if (step == 4) return AnimationExternalPlayback{Asset::AssetGuid{8U}, 0.0, 3.0F, true, 1.0F, true};
+        if (step == 5) return AnimationExternalPlayback{Asset::AssetGuid{8U}, 0.0, -1.0F, true, 1.0F, true};
+        return std::nullopt;
+    });
+    ASSERT_TRUE(Step());
+    ASSERT_TRUE(Step());
+    EXPECT_NEAR(HandHeight(), 2.0F, 1e-5F);
+    EXPECT_EQ(graph.firedEvents, (std::vector<std::string>{"first"}));
+    ASSERT_TRUE(Step());
+    EXPECT_NEAR(HandHeight(), 3.0F, 1e-5F);
+    EXPECT_NEAR(graph.nodeStates[1].externalTimeSeconds, 0.1, 1e-5);
+    EXPECT_TRUE(graph.firedEvents.empty());
+    EXPECT_FALSE(graph.nodeStates[1].externalLoop);
+    ASSERT_TRUE(Step());
+    EXPECT_EQ(graph.nodeStates[1].externalClip.value, 8U);
+    EXPECT_NEAR(graph.nodeStates[1].externalTimeSeconds, 0.1, 1e-5);
+    ASSERT_TRUE(Step());
+    EXPECT_NEAR(graph.nodeStates[1].externalTimeSeconds, 0.4, 1e-5);
+    EXPECT_EQ(graph.firedEvents, (std::vector<std::string>{"first_plant"}));
+    ASSERT_TRUE(Step());
+    EXPECT_NEAR(graph.nodeStates[1].externalTimeSeconds, 0.7, 1e-5);
+    EXPECT_TRUE(graph.firedEvents.empty());
+}
+
+
+// A planted marker moves backwards in the in-place clip in proportion to
+// authored travel. Play it on two measured paths and compare world drift.
+TEST_F(AnimationExternalNodeTest, RateControlledStartMatchesAPlantedPointAtTwoMovementSpeeds) {
+    const double authoredSpeed = 1.6;
+    high.bones[1].samples.back().pose.position.z = -static_cast<float>(authoredSpeed);
+    for (const float travelSpeed : {0.8F, 2.4F}) {
+        for (const bool match : {false, true}) {
+            ResetAnimationGraph(graph);
+            AnimationExternalNodes().Unregister("test.scripted");
+            Register([=](const int step, const AnimationExternalContext&) -> std::optional<AnimationExternalPlayback> {
+                if (step == 0) return AnimationExternalPlayback{Asset::AssetGuid{8U}, 0.0, 0.0F, false, 0.0F};
+                if (step == 1 || match) {
+                    const float speed = match ? static_cast<float>(travelSpeed / authoredSpeed) : 1.0F;
+                    return AnimationExternalPlayback{Asset::AssetGuid{8U}, 0.0, speed, false, 0.0F, true};
+                }
+                return std::nullopt;
+            });
+            constexpr float dt = 1.0F / 60.0F;
+            ASSERT_TRUE(Step(dt));
+            float worst = 0.0F;
+            for (int i = 1; i <= 20; ++i) {
+                ASSERT_TRUE(Step(dt));
+                const float actorDistance = static_cast<float>(i) * dt * travelSpeed;
+                const float footWorld = actorDistance + skeleton.pose[1].position.z;
+                worst = std::max(worst, std::abs(footWorld));
+            }
+            if (match) EXPECT_LT(worst, 0.0001F);
+            else EXPECT_GT(worst, 0.2F);
+        }
+    }
+}
+
 TEST_F(AnimationExternalNodeTest, ACutSwitchesAtOnce) {
     Register([](const int step, const AnimationExternalContext&) -> std::optional<AnimationExternalPlayback> {
         AnimationExternalPlayback playback;

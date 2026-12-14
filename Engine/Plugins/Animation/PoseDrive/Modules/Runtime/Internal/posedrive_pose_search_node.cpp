@@ -4,6 +4,7 @@
 
 #include "posedrive_router.h"
 #include "posedrive_stop_distance.h"
+#include "posedrive_start_distance.h"
 
 #include "posedrive_environment.h"
 #include "posedrive_pose_history.h"
@@ -42,6 +43,7 @@ struct Settings final {
     float blend = 0.2F;
     float playbackSpeed = 1.0F;
     std::optional<StopDistanceEntry> stopEntry;
+    std::optional<StartDistanceSettings> startDistance;
     std::string requireTags;
     std::string requireAnyTags;
     std::string forbidTags;
@@ -132,7 +134,7 @@ struct Settings final {
     static const std::unordered_set<std::string> names{
         "predict.velocity", "predict.current", "predict.facing", "path.position",   "path.target",       "path.heading",
         "probe.position",   "probe.heading",   "history.position", "history.heading", "movement.velocity", "traversal.rules",
-        "traversal.request", "stop.entry"};
+        "traversal.request", "stop.entry", "start.distance"};
     return names.contains(name);
 }
 
@@ -192,6 +194,14 @@ struct Settings final {
                 settings.stopEntry = StopDistanceEntry::Parse(parameter.text);
                 if (!settings.stopEntry) {
                     problem = "Stop entry needs clip ID; distance parameter; increasing seconds:decreasing metres, ending at 0";
+                }
+            }
+        } else if (name == "start.distance") {
+            problem = needText();
+            if (problem.empty()) {
+                settings.startDistance = StartDistanceSettings::Parse(parameter.text);
+                if (!settings.startDistance) {
+                    problem = "Run Start needs clip ID; distance parameter; max rate; increasing seconds:metres pairs from 0:0";
                 }
             }
         } else if (name == "requireTags") {
@@ -405,6 +415,12 @@ struct Settings final {
     if (settings.historyPosition.empty() && !settings.historyHeading.empty()) {
         return "\"history.heading\" needs \"history.position\"";
     }
+    if (settings.startDistance && (settings.traversalOnly || !settings.traversalRules.empty())) {
+        return "Run Start distance matching belongs on a locomotion Pose Search node, not a traversal search";
+    }
+    if (settings.startDistance && settings.stopEntry && settings.startDistance->clip == settings.stopEntry->clip) {
+        return "Run Start and Run Stop must name different clips";
+    }
     if (settings.stopEntry && (settings.traversalOnly || !settings.traversalRules.empty())) {
         return "Run Stop entry matching belongs on a locomotion Pose Search node, not a traversal search";
     }
@@ -587,6 +603,67 @@ public:
     }
 
     [[nodiscard]] std::optional<Playback> Step(const StepInput& context) override {
+        if (!m_settings.startDistance || !context.supportsRateOnly) {
+            m_start = {};
+            return Choose(context);
+        }
+        if (!std::isfinite(context.deltaSeconds) || context.deltaSeconds <= 0.0F) return std::nullopt;
+
+        const auto& setup = *m_settings.startDistance;
+        double distance = -1.0;
+        const bool validDistance = context.numberParameter && context.numberParameter(setup.distance, distance) &&
+                                   std::isfinite(distance) && distance >= 0.0;
+        // A graph may be reset or replaced while the modifier owns a rate.
+        if (m_start.clip != 0U && context.playingClip != m_start.clip) m_start = {};
+        auto selected = Choose(context);
+        if (selected && selected->clip != m_start.clip) {
+            m_start = {};
+            if (!validDistance || selected->loop || (context.playing && context.playingClip == selected->clip) ||
+                m_decision.clipId != setup.clip || !m_entry || m_chosenClip < 0) return selected;
+            const auto index = static_cast<std::size_t>(m_chosenClip);
+            const auto first = m_entry->clipFirstRow[index];
+            const auto end = m_entry->clipEndRow[index];
+            const auto& database = *m_entry->database;
+            const auto& clip = database.Clips()[index];
+            const double lastSample = end > first ? static_cast<double>(database.Sample(end - 1U).time) * clip.speed : 0.0;
+            if (setup.profile.EndSeconds() > lastSample + 1e-6) return selected;
+            const double target = setup.profile.SecondsAt(distance);
+            if (target >= setup.profile.EndSeconds()) return selected;
+            m_start = {selected->clip, selected->speed, distance, target};
+            selected->timeSeconds = target;
+            // The initial command samples the selected point exactly. Only the
+            // rate moves on following ticks; notifications are never re-seeked.
+            selected->speed = 0.0F;
+            return selected;
+        }
+        if (m_start.clip == 0U) return selected;
+
+        const auto rate = [&](float speed) { return Playback{m_start.clip, 0.0, speed, false, 0.0F, true}; };
+        const bool discontinuity = context.deltaSeconds > 0.25F || !std::isfinite(context.playingTimeSeconds) ||
+                                   context.playingTimeSeconds + 1e-6 < m_start.lastTime;
+        if (!validDistance || discontinuity || distance + 1e-6 < m_start.lastDistance ||
+            context.playingTimeSeconds + 1e-6 >= setup.profile.EndSeconds()) {
+            auto release = rate(m_start.nominalRate);
+            m_start = {};
+            return release;
+        }
+        m_start.lastTime = context.playingTimeSeconds;
+        m_start.lastDistance = std::max(m_start.lastDistance, distance);
+        const auto target = setup.profile.SecondsAt(m_start.lastDistance);
+        const auto speed = std::clamp((target - context.playingTimeSeconds) / context.deltaSeconds, 0.0, setup.maxRate);
+        return rate(static_cast<float>(speed));
+    }
+
+private:
+    struct StartClock final {
+        ClipGuid clip = 0;
+        float nominalRate = 1.0F;
+        double lastDistance = 0.0;
+        double lastTime = 0.0;
+    };
+    StartClock m_start{};
+
+    [[nodiscard]] std::optional<Playback> Choose(const StepInput& context) {
         ++m_frame;
         if (m_trace) {
             m_trace->requestedDatabase.clear();
@@ -914,6 +991,12 @@ public:
         playback.speed = m_settings.playbackSpeed * clipSpeed;
         playback.loop = clip.looping;
         playback.fadeSeconds = context.playing ? m_settings.blend : 0.0F;
+        if (m_start.clip != 0U && playback.clip == m_start.clip) {
+            decision.row = playingRow;
+            decision.reason = PoseSearchReason::KeepCurrent;
+            PublishDecision(std::move(decision), playingRow, best->row, true, query);
+            return std::nullopt;
+        }
 
         double decisionTime = sample.time;
         // Do not touch candidate selection, ordinary clips, or existing playback clocks.

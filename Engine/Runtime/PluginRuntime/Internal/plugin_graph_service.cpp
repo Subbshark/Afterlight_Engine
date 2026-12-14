@@ -166,6 +166,10 @@ public:
         playback.speed = out.speed;
         playback.loop = out.loop != 0;
         playback.fadeSeconds = out.fadeSeconds;
+        if (out.structSize >= offsetof(AeGraphPlayback, flags) + sizeof(out.flags)) {
+            if ((out.flags & ~AE_GRAPH_PLAYBACK_RATE_ONLY) != 0U) return std::nullopt;
+            playback.rateOnly = (out.flags & AE_GRAPH_PLAYBACK_RATE_ONLY) != 0U;
+        }
         return playback;
     }
 
@@ -970,7 +974,7 @@ AeResult ParameterVector(const AeGraphStepContext* context, const char* name, fl
 }
 
 const AeGraphService kTable{
-    {static_cast<std::uint32_t>(sizeof(AeGraphService)), AE_GRAPH_JOINT_GUIDES_VERSION},
+    {static_cast<std::uint32_t>(sizeof(AeGraphService)), AE_GRAPH_PLAYBACK_RATE_VERSION},
     &RegisterNodeType,
     &SettingCount,
     &SettingName,

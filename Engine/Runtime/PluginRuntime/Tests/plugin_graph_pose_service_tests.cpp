@@ -64,6 +64,45 @@ TEST(PluginGraphPoseService, CommitsRotationsAndRetainsSafeShellAfterUnload) {
     EXPECT_FLOAT_EQ(pose[0].rotation.z, 0);
     EXPECT_EQ(instance->Clone(), nullptr);
 }
+
+TEST(PluginGraphPoseService, PlaybackRateFlagUsesSizeGateAndRejectsUnknownFlags) {
+    Plugins::PluginHostContext host("test.graph_rate", {AE_CAPABILITY_RUNTIME_GRAPH}, nullptr, nullptr);
+    const auto* service = GraphServiceTable();
+    ASSERT_GE(service->header.version, AE_GRAPH_PLAYBACK_RATE_VERSION);
+    auto descriptor = Descriptor();
+    descriptor.typeName = "test.graph_rate";
+    descriptor.modifyPose = nullptr;
+    std::uint32_t mode = 0;
+    descriptor.user = &mode;
+    descriptor.step = [](void* user, void*, const AeGraphStepContext*, const AeGraphStep*, AeGraphPlayback* out) -> int32_t {
+        const auto mode = *static_cast<const std::uint32_t*>(user);
+        out->clip = 8;
+        out->speed = 0.5F;
+        if (mode == 0) out->structSize = offsetof(AeGraphPlayback, flags);
+        out->flags = mode == 2 ? 8U : AE_GRAPH_PLAYBACK_RATE_ONLY;
+        return 1;
+    };
+    ASSERT_EQ(service->registerNodeType(host.Host(), &descriptor), AE_OK);
+    Scene::AnimationGraphNode node;
+    ASSERT_TRUE(Scene::InitializeAnimationExternalNode(node, descriptor.typeName));
+    const auto type = Scene::AnimationExternalNodes().Find(descriptor.typeName);
+    auto instance = type->Create(node);
+    ASSERT_NE(instance, nullptr);
+    const std::vector<Scene::AnimationParameter> parameters;
+    const Scene::AnimationExternalContext context{node, parameters};
+    const auto old = instance->Step(context);
+    ASSERT_TRUE(old);
+    EXPECT_FALSE(old->rateOnly);
+    mode = 1;
+    const auto now = instance->Step(context);
+    ASSERT_TRUE(now);
+    EXPECT_TRUE(now->rateOnly);
+    EXPECT_FLOAT_EQ(now->speed, 0.5F);
+    mode = 2;
+    EXPECT_FALSE(instance->Step(context));
+    host.RunUnload();
+}
+
 TEST(PluginGraphPoseService, JointGuidesRespectDescriptorSizeAndRejectInvalidEdges) {
     Plugins::PluginHostContext host("test.joint_guides", {AE_CAPABILITY_RUNTIME_GRAPH}, nullptr, nullptr);
     const auto* service = GraphServiceTable();

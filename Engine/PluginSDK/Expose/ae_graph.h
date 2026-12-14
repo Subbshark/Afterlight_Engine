@@ -31,6 +31,7 @@ extern "C" {
 #define AE_GRAPH_FOOT_CONTACT_VERSION 4u
 #define AE_GRAPH_TERRAIN_CONTACT_VERSION 5u
 #define AE_GRAPH_JOINT_GUIDES_VERSION 6u
+#define AE_GRAPH_PLAYBACK_RATE_VERSION 7u
 
 /* What a node holds: its settings. Valid for the call it is passed to. */
 typedef struct AeGraphNodeView AeGraphNodeView;
@@ -56,6 +57,11 @@ typedef struct AeGraphStep {
     int32_t isLive;
 } AeGraphStep;
 
+/* Version 7: set the rate of the same active clip without a seek, restarting
+ * its events, changing loop mode or interrupting its existing fade. A stale
+ * clip id is ignored. A finite nonnegative speed is required; 0 holds. */
+#define AE_GRAPH_PLAYBACK_RATE_ONLY 1u
+
 /* What a type asks the node to play. */
 typedef struct AeGraphPlayback {
     uint32_t structSize;
@@ -64,6 +70,8 @@ typedef struct AeGraphPlayback {
     float speed;
     int32_t loop;
     float fadeSeconds; /* from what was playing (0 cuts) */
+    uint32_t reserved; /* kept zero; separates the flags from legacy tail padding */
+    uint32_t flags; /* optional, covered by structSize and Graph service version */
 } AeGraphPlayback;
 
 /* Borrowed for one modifyPose call. Parents precede children; units are meters.

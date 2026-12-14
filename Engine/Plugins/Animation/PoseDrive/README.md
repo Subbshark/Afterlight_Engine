@@ -135,3 +135,31 @@ playback after entry. The host retains its existing rules for blends and
 events; clip events earlier than the chosen entry are not replayed. Put
 mandatory gameplay triggers outside any portion that the stop can skip.
 Use Foot Plant after pose modifiers where contact correction is needed.
+
+### Run Start distance (opt-in)
+
+Use a non-looping **in-place forward start** in the pose database. Pose Search
+chooses the clip as usual. The optional **Run Start distance** field then
+drives that clip's playback rate without resetting its clock, fade, or events:
+
+`clip ID; forward distance parameter; max play rate; source seconds:metres pairs`
+
+For example, `jog_start@12345; StartTravel; 3; 0:0, 0.25:0.3, 0.75:1.2`.
+Use the exact built clip ID and your own measured profile. Both seconds and
+distance must increase starting at zero. End the profile at the authored
+handoff, no later than the last sampled clip frame. The max rate is explicit
+(0.01–16), and zero movement can hold the animation. A shorter path goes
+through the same frames more slowly, rather than replaying the start event.
+
+- Bind a script-sourced Float to cumulative actual forward **metres** since
+  the start request. Sample the grounded controller's post-movement world
+  displacement, projected onto the start direction. Do not use input speed,
+  raw acceleration, or total distance since the level loaded. Reset it at each
+  start, and set it negative for teleport, airborne, turn or rejected starts.
+- Use the normal PoseDrive transition/requirements to choose the jog;
+  put Stride Warp downstream to manage moving strides. This setting does not
+  add transitions or change actor or capsule motion.
+- Missing, decreasing or invalid input releases to normal playback; no
+  backward seek is issued. The setting is inactive for a different or looping
+  clip. Older Graph hosts retain ordinary playback. Graph service v7 adds a
+  size-gated rate-only request; it does not change existing requests.

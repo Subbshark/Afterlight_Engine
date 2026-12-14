@@ -77,6 +77,8 @@ public:
         input.playing = step.playing != 0;
         input.playingClip = step.playingClip;
         input.playingTimeSeconds = step.playingTimeSeconds;
+        input.supportsRateOnly = ae::Plugin::Graph()->header.version >= AE_GRAPH_PLAYBACK_RATE_VERSION &&
+            out.structSize >= offsetof(AeGraphPlayback, flags) + sizeof(out.flags);
         input.vectorParameter = [&context](const std::string& name, Math::Vector3& value) {
             float xyz[3]{};
             if (!context.Vector(name.c_str(), xyz)) {
@@ -120,6 +122,8 @@ public:
         if (!change) {
             return false;
         }
+        if (change->rateOnly && !input.supportsRateOnly) return false;
+        if (input.supportsRateOnly) out.flags = change->rateOnly ? AE_GRAPH_PLAYBACK_RATE_ONLY : 0U;
         out.clip = change->clip;
         out.timeSeconds = change->timeSeconds;
         out.speed = change->speed;
