@@ -25,3 +25,18 @@ do not read the source again.
 
 The plugin only registers supported fields through the versioned public SDK. The host owns
 the Inspector section, the source and selection checks, and the property history transaction.
+
+## Collision Inspector
+
+The same **Prefab Overrides** toggle also enables the read-only **Collision Inspector** for a
+single level object, including objects that aren't prefab instances. It lives in the same
+right-side Inspector and never changes overrides or physics settings. Use the viewport's
+**Show Collision** option for wireframes.
+
+Inspect the collider shape and source, overlap-only areas, and whether the selected object's
+mask and the player's mask both accept the other layer. **Layers compatible** is only a mask
+check, not proof of physical contact. In Edit the player is the current Play candidate; in
+Play it is the possessed player. **Editor Play only** identifies a temporary capsule the host
+added for the Play session; it is not saved or a promise about the packaged game.
+
+Both sections are enabled through the public Plugin SDK. No separate Collision plugin is installed.

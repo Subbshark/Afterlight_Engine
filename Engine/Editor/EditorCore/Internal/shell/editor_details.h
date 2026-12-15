@@ -103,6 +103,7 @@ private:
     void AddCameraPreview(Scene::Entity entity);
     void AddRagdollBuilder(Scene::Entity entity);
     void AddColliderFit(Scene::Entity entity);
+    void AddCollisionInspector(Scene::Entity entity);
     void AddSkeletonSource(int category, const Entry& entry, const Property& property, const void* instance,
                               bool writable);
     void AddSkeletonBones(int category, const void* instance);

@@ -3,6 +3,8 @@
 #include "plugin_services_editor.h"
 
 #include "ae_asset_doctor.h"
+#include "ae_collision_inspector.h"
+#include "editor_collision_inspector_registration.h"
 #include "ae_level_diff.h"
 #include "ae_outliner_search.h"
 #include "ae_prefab_overrides.h"
@@ -91,6 +93,24 @@ AeResult RegisterPrefabInspector(const AeHost* host, const uint32_t fields) {
 
 const AePrefabOverridesService kPrefabOverrides{
     {sizeof(AePrefabOverridesService), AE_PREFAB_OVERRIDES_INTERFACE}, RegisterPrefabInspector,
+};
+
+AeResult RegisterCollisionInspector(const AeHost* host) {
+    auto* context = Plugins::PluginHostContext::From(host);
+    if (!context || !context->HasCapability(AE_CAPABILITY_EDITOR_COLLISION_INSPECTOR)) return AE_ERR_DENIED;
+    if (std::this_thread::get_id() != g_registrationThread) return AE_ERR_WRONG_THREAD;
+    if (context->IsShuttingDown()) return AE_ERR_SHUTTING_DOWN;
+    auto& owner = Editor::CollisionInspectorOwner();
+    if (owner) return AE_ERR_BUSY;
+    if (!context->OnUnload([context] {
+            if (Editor::CollisionInspectorOwner() == context) Editor::CollisionInspectorOwner() = nullptr;
+        })) return AE_ERR_SHUTTING_DOWN;
+    owner = context;
+    return AE_OK;
+}
+
+const AeCollisionInspectorService kCollisionInspector{
+    {sizeof(AeCollisionInspectorService), AE_COLLISION_INSPECTOR_INTERFACE}, RegisterCollisionInspector,
 };
 
 AeResult ReadLevelViewport(const AeHost* host, AeLevelRenderSnapshot* out) {
@@ -219,8 +239,12 @@ bool RegisterEditorPluginServices(Plugins::PluginServiceRegistry& registry) {
         registry.Unregister(AE_SERVICE_ASSETS);
         return false;
     }
-    if (!registry.Register(AE_SERVICE_PREFAB_OVERRIDES, &kPrefabOverrides,
-                           AE_CAPABILITY_EDITOR_PREFAB_OVERRIDES)) {
+    const bool prefabRegistered = registry.Register(AE_SERVICE_PREFAB_OVERRIDES, &kPrefabOverrides,
+                                                     AE_CAPABILITY_EDITOR_PREFAB_OVERRIDES);
+    if (!prefabRegistered ||
+        !registry.Register(AE_SERVICE_COLLISION_INSPECTOR, &kCollisionInspector,
+                           AE_CAPABILITY_EDITOR_COLLISION_INSPECTOR)) {
+        if (prefabRegistered) registry.Unregister(AE_SERVICE_PREFAB_OVERRIDES);
         registry.Unregister(AE_SERVICE_OUTLINER_SEARCH);
         registry.Unregister(AE_SERVICE_LEVEL_CAMERA);
         registry.Unregister(AE_SERVICE_LEVEL_DIFF);
@@ -242,6 +266,8 @@ void UnregisterEditorPluginServices(Plugins::PluginServiceRegistry& registry) {
     g_registrationThread = {};
     Editor::PrefabOverridesInspector() = {};
     registry.Unregister(AE_SERVICE_PREFAB_OVERRIDES);
+    Editor::CollisionInspectorOwner() = nullptr;
+    registry.Unregister(AE_SERVICE_COLLISION_INSPECTOR);
     Editor::OutlinerSearch() = {};
     registry.Unregister(AE_SERVICE_OUTLINER_SEARCH);
     BindLevelCamera(nullptr, nullptr);

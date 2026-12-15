@@ -2347,6 +2347,7 @@ private:
         bool capturedEmptyDocument = false;
         bool dirtyBefore = false;
         EditorSelectionPaths selectionBefore;
+        Scene::Entity editorPlayCapsule = Scene::kInvalidEntity;
     };
 
     /// Play-entry spawn semantics. Called once by EnterPlayMode() after the document snapshot

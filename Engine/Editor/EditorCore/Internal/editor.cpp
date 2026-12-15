@@ -538,6 +538,9 @@ bool Editor::ApplyPlayEntrySpawn() {
     if (Scene::ResolveCharacterShapeEntity(entityManager, sceneGraph, player) == Scene::kInvalidEntity) {
         entityManager.AddComponent<Scene::ColliderComponent>(player,
                                                              Scene::Character3DObjectDefinition::MakeDefaultCollider());
+        if (m_playModeSession && entityManager.HasComponent<Scene::ColliderComponent>(player)) {
+            m_playModeSession->editorPlayCapsule = player;
+        }
         m_contentStatusMessage =
             "Player has no Collider3D; using a temporary capsule while playing. Add a Collider3D to keep one.";
     }

@@ -2,7 +2,7 @@
   "id": "ae.prefaboverrides",
   "displayName": "Prefab Overrides",
   "version": "1.0.0",
-  "description": "Compare supported properties of a placed prefab with its source and reset one property at a time.",
+  "description": "Compare supported properties of a placed prefab with its source and reset one property at a time. Diagnose collision for the selected level object.",
   "category": "Editor",
   "libraries": {
     "windows": "PrefabOverridesLibrary.dll",
