@@ -98,10 +98,12 @@ private:
     void ShowTextureSettings(const std::filesystem::path& texturePath);
 
     void Rebuild(Scene::Entity entity);
+    void AddPrefabOverridesSection(Scene::Entity entity);
     // Rows some objects need beyond their properties (editor_details_objects.cpp).
     void AddCameraPreview(Scene::Entity entity);
     void AddRagdollBuilder(Scene::Entity entity);
     void AddColliderFit(Scene::Entity entity);
+    void AddCollisionInspector(Scene::Entity entity);
     void AddSkeletonSource(int category, const Entry& entry, const Property& property, const void* instance,
                               bool writable);
     void AddSkeletonBones(int category, const void* instance);

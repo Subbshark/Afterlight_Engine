@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "asset_type_registry.h"
 #include "editor_details.h"
+#include "editor_prefab_overrides.h"
+#include "editor_collision_inspector_registration.h"
 #include "model_animations.h"
 
 #include "editor_asset_thumbnail.h"
@@ -312,6 +314,8 @@ std::uint64_t EditorDetails::StructureSignature(const Scene::Entity entity) cons
     std::uint64_t h = 1469598103934665603ULL;
     Hash(h, (static_cast<std::uint64_t>(entity.index) << 32U) | entity.generation);
     Hash(h, m_filter);
+    Hash(h, static_cast<std::uint64_t>(PrefabOverridesInspector().fields));
+    Hash(h, CollisionInspectorOwner() ? 1U : 0U);
     Hash(h, static_cast<std::uint64_t>(m_editor.m_selectedEntities.size()));
     Hash(h, static_cast<std::uint64_t>(m_editor.m_playModeState));
     Hash(h, m_editor.IsAuthoringCommandAllowed() ? 1U : 0U);
@@ -460,6 +464,9 @@ void EditorDetails::Rebuild(const Scene::Entity entity) {
     m_subtitle->setText(std::string(m_editor.GetObjectTypeName(entity)));
     const bool authoring = m_editor.IsAuthoringCommandAllowed();
     const bool simulating = m_editor.m_playModeState != EditorPlayModeState::Edit;
+
+    AddPrefabOverridesSection(entity);
+    AddCollisionInspector(entity);
 
     // The object's own row: its name (renaming owns uniqueness and its own history entry).
     if (MatchesFilter("Name")) {
