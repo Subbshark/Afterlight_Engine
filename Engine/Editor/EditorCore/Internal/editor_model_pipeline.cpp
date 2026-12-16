@@ -3,6 +3,7 @@
 #include "montage_sequencer_component.h"
 #include "glfw_window_handle.h"
 #include "shell/editor_shell.h"
+#include "shell/editor_asset_notice.h"
 #include "shell/widget/editor_widget_icons.h"
 #include "logging_macros.h"
 #include "animation_clip_asset.h"
@@ -765,6 +766,22 @@ void HashString64(std::uint64_t& seed, const std::string_view text) noexcept {
     HashCombine64(seed, h);
 }
 
+// A contribution is keyed by relative path. The tree signature can replace one
+// known local write's stamp without walking or hashing the whole project again.
+[[nodiscard]] std::uint64_t ObservedContentEntrySignature(const std::string_view key, const bool isDirectory,
+                                                          const std::uintmax_t size, const std::int64_t mtimeTicks) noexcept {
+    std::uint64_t signature = 1469598103934665603ULL;
+    HashString64(signature, key);
+    HashCombine64(signature, isDirectory ? 1ULL : 0ULL);
+    HashCombine64(signature, static_cast<std::uint64_t>(size));
+    HashCombine64(signature, static_cast<std::uint64_t>(mtimeTicks));
+    // Avalanche each entry before XOR, so simultaneous size or mtime changes
+    // on different paths do not cancel as simple additive deltas.
+    signature = (signature ^ (signature >> 30U)) * 0xBF58476D1CE4E5B9ULL;
+    signature = (signature ^ (signature >> 27U)) * 0x94D049BB133111EBULL;
+    return signature ^ (signature >> 31U);
+}
+
 [[nodiscard]] bool CopyFileAtomically(const std::filesystem::path& source,
                                          const std::filesystem::path& destination) {
     std::error_code ec;
@@ -1109,6 +1126,7 @@ void Editor::SeedObservedContentTree(const Asset::ProjectFileSnapshot& snapshot)
     m_lastObservedContentTree.clear();
     m_lastObservedContentTree.reserve(snapshot.entries.size());
     std::uint64_t signature = 1469598103934665603ULL;
+    HashString64(signature, snapshot.contentRoot.generic_string());
     for (const Asset::ProjectFileEntry& entry : snapshot.entries) {
         const std::string key = entry.relativePath.generic_string();
         ExternalFileStat stat;
@@ -1122,14 +1140,93 @@ void Editor::SeedObservedContentTree(const Asset::ProjectFileSnapshot& snapshot)
                 stat.size = std::filesystem::file_size(absolute, ec);
             }
         }
-        HashString64(signature, key);
-        HashCombine64(signature, stat.isDirectory ? 1ULL : 0ULL);
-        HashCombine64(signature, static_cast<std::uint64_t>(stat.size));
-        HashCombine64(signature, static_cast<std::uint64_t>(stat.mtimeTicks));
+        signature ^= ObservedContentEntrySignature(key, stat.isDirectory, stat.size, stat.mtimeTicks);
         m_lastObservedContentTree.emplace(key, stat);
     }
     m_lastContentSnapshotSignature = signature;
     m_hasContentSnapshotSignature = true;
+}
+
+bool Editor::SetMaterialGraphParameter(const std::filesystem::path& absolutePath, const std::string& name,
+                                       const std::array<float, 4>& value) {
+    if (name.empty() || !std::ranges::all_of(value, [](const float v) { return std::isfinite(v); })) {
+        return false;
+    }
+    return CommitInspectorMaterialEdit(absolutePath, [&name, &value](Asset::MaterialAsset& material) {
+        if (material.shaderGraph == Asset::kInvalidAssetGuid) {
+            return false;
+        }
+        if (const auto prior = material.graphParameters.find(name);
+            prior != material.graphParameters.end() && prior->second == value) {
+            return false;
+        }
+        material.graphParameters.insert_or_assign(name, value);
+        return true;
+    }, true);
+}
+
+bool Editor::CommitInspectorMaterialEdit(const std::filesystem::path& absolutePath,
+                                         const std::function<bool(Asset::MaterialAsset&)>& change,
+                                         const bool thumbnailNeutral) {
+    if (m_services == nullptr) {
+        return false;
+    }
+
+    // Suppress the watcher-wide thumbnail flush only for the exact single-file
+    // write we made, not for an external change before or after our edit.
+    const std::filesystem::path root = m_services->GetProjectFileIndex().GetContentRoot();
+    std::error_code error;
+    const std::filesystem::path relative = root.empty() ? std::filesystem::path{} :
+        std::filesystem::relative(absolutePath, root, error);
+    const std::string key = !error && !relative.empty() && relative != "." && *relative.begin() != ".." ?
+        relative.generic_string() : std::string{};
+    const auto existing = key.empty() ? m_lastObservedContentTree.end() : m_lastObservedContentTree.find(key);
+    const auto readStamp = [&absolutePath]() -> std::optional<ExternalFileStat> {
+        std::error_code timeError;
+        std::error_code sizeError;
+        const auto written = std::filesystem::last_write_time(absolutePath, timeError);
+        const auto size = std::filesystem::file_size(absolutePath, sizeError);
+        if (timeError || sizeError) return std::nullopt;
+        return ExternalFileStat{false, size, static_cast<std::int64_t>(written.time_since_epoch().count())};
+    };
+    const auto before = existing == m_lastObservedContentTree.end() ? std::nullopt : readStamp();
+    const bool matchedBefore = before && *before == existing->second;
+
+    Asset::MaterialAsset material{};
+    if (!Asset::LoadMaterialAsset(absolutePath, material)) {
+        return false;
+    }
+    if (!change(material)) {
+        return true;
+    }
+    if (!Asset::SaveMaterialAsset(material, absolutePath)) {
+        return false;
+    }
+
+    bool knownWrite = false;
+    // Packing a companion texture can refresh the baseline during change().
+    // Look up the material again rather than holding an invalidated iterator.
+    const auto known = m_lastObservedContentTree.find(key);
+    if (m_hasContentSnapshotSignature && matchedBefore &&
+        known != m_lastObservedContentTree.end() && *before == known->second) {
+        if (const auto after = readStamp()) {
+            const auto digest = [&key](const ExternalFileStat& stamp) {
+                return ObservedContentEntrySignature(key, stamp.isDirectory, stamp.size, stamp.mtimeTicks);
+            };
+            m_lastContentSnapshotSignature ^= digest(*before) ^ digest(*after);
+            known->second = *after;
+            m_stabilizingExternalFiles.erase(key);
+            knownWrite = true;
+        }
+    }
+    NotifyAssetChangedOnDisk(*m_services, absolutePath);
+
+    // A real surface edit also changes its own static thumbnail. A graph
+    // uniform override does not affect static thumbnail rendering.
+    if (!thumbnailNeutral || !knownWrite) {
+        InvalidateMaterialThumbnailCache(absolutePath);
+    }
+    return true;
 }
 
 bool Editor::PollExternalContentChangesNow() {

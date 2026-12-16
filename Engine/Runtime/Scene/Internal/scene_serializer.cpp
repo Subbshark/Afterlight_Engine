@@ -4073,6 +4073,19 @@ void EntityRefsToLocalIds(nlohmann::json& value, const std::unordered_map<Entity
                 }
                 componentsJson[*name]["controllerLocalId"] = controllerLocalId;
             }
+            if (type == std::type_index(typeid(AnimationGraphComponent))) {
+                const auto& graph = entityManager.GetComponent<AnimationGraphComponent>(entity);
+                auto& savedNodes = componentsJson[*name]["nodes"];
+                for (std::size_t i = 0; i < graph.nodes.size(); ++i) {
+                    const auto& node = graph.nodes[i];
+                    if (node.kind != AnimationGraphNodeKind::External) {
+                        continue;
+                    }
+                    if (const auto target = entityToLocalId.find(node.externalSceneTarget); target != entityToLocalId.end()) {
+                        savedNodes[i]["sceneTargetLocalId"] = target->second;
+                    }
+                }
+            }
             if (type == std::type_index(typeid(CameraFollowComponent))) {
                 // A follow camera's target is an entity reference: written as a file-local id,
                 // with a target outside the saved set dropped exactly like a pawn link.
@@ -4615,6 +4628,30 @@ void RollbackRestoredEntities(IEntityManager& entityManager, std::vector<Entity>
                         const auto rootIt = localIdToEntity.find(static_cast<std::uint32_t>(rootLocalId));
                         if (rootIt != localIdToEntity.end()) {
                             entityManager.GetComponent<PlayerComponent>(entity).cameraRoot = rootIt->second;
+                        }
+                    }
+                }
+                if (canonicalName == "AnimationGraphComponent" && entityManager.HasComponent<AnimationGraphComponent>(entity)) {
+                    auto& graph = entityManager.GetComponent<AnimationGraphComponent>(entity);
+                    if (const auto savedNodes = componentJson.find("nodes"); savedNodes != componentJson.end() && savedNodes->is_array()) {
+                        for (const auto& entry : *savedNodes) {
+                            if (!entry.is_object()) {
+                                continue;
+                            }
+                            const auto reference = entry.find("sceneTargetLocalId");
+                            if (reference == entry.end() || !reference->is_number_unsigned() ||
+                                reference->get<std::uint64_t>() > std::numeric_limits<std::uint32_t>::max()) {
+                                continue;
+                            }
+                            const auto target = localIdToEntity.find(reference->get<std::uint32_t>());
+                            if (target == localIdToEntity.end()) {
+                                continue;
+                            }
+                            const auto node = std::ranges::find(graph.nodes, entry.value("id", std::uint32_t{0}),
+                                                                 &AnimationGraphNode::id);
+                            if (node != graph.nodes.end() && node->kind == AnimationGraphNodeKind::External) {
+                                node->externalSceneTarget = target->second;
+                            }
                         }
                     }
                 }

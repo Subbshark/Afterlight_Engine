@@ -671,6 +671,11 @@ void BlueprintGraph::layoutNode(BlueprintNode& n) const {
     float titleW = kPinX + 18 + textWidth(n.title, kTitlePx, Weight::Medium) + 22;
     float subW = kPinX + 18 + textWidth(n.subtitle, kSubPx, Weight::Regular) + 16;
     w = std::max({leftW + rightW + 26.f, titleW, subW, 120.f});
+    if (n.keepOverviewTitle) {
+      const float textPx = textWidth(n.title, kOverviewTitlePx, Weight::Medium);
+      const float reservePx = 2 * kOverviewSidePx + kOverviewIconPx + kOverviewGapPx + 1.f;
+      w = std::max(w, (textPx + reservePx) / kMinimumZoom);
+    }
   } else {
     float big = n.title.empty() ? 0.f : textWidth(n.title, kBigPx, Weight::Semibold);
     w = std::max(leftW + big + rightW + 28.f, 72.f);
@@ -734,7 +739,7 @@ void BlueprintGraph::frameAll() {
   b.w = x1 - b.x; b.h = y1 - b.y;
   float pad = 40;
   float fit = std::min((m_graphRect.w - 2 * pad) / std::max(1.f, b.w), (m_graphRect.h - 2 * pad) / std::max(1.f, b.h));
-  m_zoom = std::clamp(fit, 0.3f, 1.25f);
+  m_zoom = std::clamp(fit, kMinimumZoom, 1.25f);
   m_pan = {(m_graphRect.w - b.w * m_zoom) * 0.5f - b.x * m_zoom, (m_graphRect.h - b.h * m_zoom) * 0.5f - b.y * m_zoom};
   invalidate();
 }

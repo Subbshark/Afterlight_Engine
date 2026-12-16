@@ -247,6 +247,14 @@ void Editor::Tick() {
     }
 
     static_cast<void>(m_loadingManager->Update());
+    // A material edit may originate in a secondary window. Release retired preview textures
+    // on the same render-thread tick that owns thumbnail uploads, even with the Asset Table hidden.
+    constexpr std::size_t kMaxThumbnailRetirementsPerTick = 8U;
+    for (std::size_t i = 0U; m_uiInitialized && i < kMaxThumbnailRetirementsPerTick &&
+                             !m_retiredMaterialThumbnailTextures.empty(); ++i) {
+        EditorUiAssets::DeleteDynamicTexture(m_retiredMaterialThumbnailTextures.back());
+        m_retiredMaterialThumbnailTextures.pop_back();
+    }
     // Texture uploads and off-screen thumbnail renders can each stall the frame. Drain at most
     // one completed thumbnail GPU task per tick; CPU decoding and asset reads remain parallel.
     if (!m_thumbnailGpuWorkQueue.empty()) {

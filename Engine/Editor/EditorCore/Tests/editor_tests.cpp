@@ -20,6 +20,8 @@
 
 #include <gtest/gtest.h>
 
+#include "i_event_system.h"
+#include "asset_reloaded_event.h"
 #include "scene_folder.h"
 #include "scene_object_type.h"
 
@@ -320,6 +322,30 @@ struct EditorAccess final {
         editor.InvalidateMaterialThumbnailCache(absolutePath);
     }
     static void RefreshProjectFileIndex(Editor& editor) { editor.RefreshProjectFileIndex(); }
+    static bool SetMaterialGraphParameter(Editor& editor, const std::filesystem::path& path,
+                                          const std::string& name, const std::array<float, 4>& value) {
+        return editor.SetMaterialGraphParameter(path, name, value);
+    }
+    static bool SetInspectorRoughness(Editor& editor, const std::filesystem::path& path, const float roughness) {
+        return editor.CommitInspectorMaterialEdit(path, [roughness](Asset::MaterialAsset& material) {
+            if (material.roughness == roughness) return false;
+            material.roughness = roughness;
+            return true;
+        });
+    }
+    static std::uint64_t SeedMaterialThumbnailRevision(Editor& editor, const std::filesystem::path& relative) {
+        const auto revision = ++editor.m_materialThumbnailGeneration;
+        editor.m_materialThumbnailCache.insert_or_assign(
+            relative.generic_string(), Editor::MaterialThumbnailEntry{0U, revision});
+        return revision;
+    }
+    static std::uint64_t MaterialThumbnailRevision(const Editor& editor, const std::filesystem::path& relative) {
+        return editor.GetMaterialThumbnailRevision(relative);
+    }
+    static std::array<std::uint64_t, 3> ThumbnailGenerations(const Editor& editor) {
+        return {editor.m_textureThumbnailGeneration, editor.m_meshThumbnailGeneration,
+                editor.m_materialThumbnailGeneration};
+    }
 
     [[nodiscard]] static Asset::AssetGuid PublishTextureSource(Editor& editor,
                                                                      const std::filesystem::path& source) {
@@ -6726,6 +6752,103 @@ TEST(EditorTest, SetSelectedMeshSourceAutoAttachesAPoseUvskelSkeletonUnderPlayer
         EXPECT_EQ(em.GetComponent<Scene::Skeleton3DComponent>(redoneChildren.front()).bones.size(), 2U);
         EXPECT_TRUE(em.HasComponent<Scene::SkinComponent>(meshEntity));
 
+        editor.Shutdown();
+    }
+    engine.Shutdown();
+    std::filesystem::remove_all(scratch);
+}
+
+TEST(EditorTest, GraphParameterSaveNotifiesSceneWithoutInvalidatingStaticThumbnails) {
+    const auto scratch = ::AE::Tests::MakeTestCaseDirectory("static_material_thumbnail_graph_override");
+    const auto content = scratch / "Content";
+    ASSERT_TRUE(std::filesystem::create_directories(content));
+    const auto path = content / "Display.astd";
+    Asset::MaterialAsset material{};
+    material.shaderGraph = Asset::AssetGuid{95U};
+    ASSERT_TRUE(Asset::SaveMaterialAsset(material, path));
+
+    auto config = MakeEditorTestConfig();
+    config.projectContentRoot = content;
+    config.projectSettingsFilePath = scratch / "project.aesettings";
+    config.assetDatabaseFilePath = scratch / "assets.json";
+    config.logFilePath = scratch / "log.txt";
+    config.settingsFilePath = scratch / "settings.json";
+    config.inputMapFilePath = scratch / "input_map.json";
+    config.saveDirectoryPath = scratch / "saves";
+    config.shaderCachePath = scratch / "shader_cache";
+    Core::EngineCore engine(config);
+    engine.Init();
+    ASSERT_TRUE(engine.Load());
+    {
+        auto& services = engine.GetServices();
+        const auto guid = services.GetAssetDatabase().Register(path);
+        Editor editor(services, scratch / "main.aescene", 16U, &engine);
+        editor.Init();
+        EditorAccess::RefreshProjectFileIndex(editor);
+        const auto before = EditorAccess::ThumbnailGenerations(editor);
+
+        std::vector<Asset::AssetGuid> announcements;
+        services.GetEventSystem().Subscribe<Asset::AssetReloadedEvent>(
+            [&announcements](const Asset::AssetReloadedEvent& event) { announcements.push_back(event.guid); });
+        const std::array<float, 4> changed{0.4375F, 0.0F, 0.0F, 0.0F};
+        ASSERT_TRUE(EditorAccess::SetMaterialGraphParameter(editor, path, "Depth", changed));
+        services.GetEventSystem().DispatchQueued();
+        ASSERT_EQ(announcements, std::vector<Asset::AssetGuid>{guid});
+        ASSERT_TRUE(Asset::LoadMaterialAsset(path, material));
+        EXPECT_EQ(material.graphParameters.at("Depth"), changed);
+
+        EXPECT_EQ(EditorAccess::ThumbnailGenerations(editor), before);
+        EditorAccess::RefreshProjectFileIndex(editor);
+        EXPECT_EQ(EditorAccess::ThumbnailGenerations(editor), before)
+            << "the same known save must not flush thumbnails again through the watcher";
+
+        // A separate write is not masked by the known save. Change field and file size.
+        const auto unrelated = content / "Other.astd";
+        material.shaderGraph = Asset::kInvalidAssetGuid;
+        material.graphParameters.clear();
+        ASSERT_TRUE(Asset::SaveMaterialAsset(material, unrelated));
+        EditorAccess::RefreshProjectFileIndex(editor);
+        EXPECT_NE(EditorAccess::ThumbnailGenerations(editor), before);
+
+        // If an external change lands on the same material before another slider edit,
+        // the newly saved override must not absorb the unrelated edit into the baseline.
+        const auto afterExternal = EditorAccess::ThumbnailGenerations(editor);
+        ASSERT_TRUE(Asset::LoadMaterialAsset(path, material));
+        material.isTransparent = true;
+        ASSERT_TRUE(Asset::SaveMaterialAsset(material, path));
+        ASSERT_TRUE(EditorAccess::SetMaterialGraphParameter(editor, path, "Depth", {0.625F, 0.0F, 0.0F, 0.0F}));
+        EditorAccess::RefreshProjectFileIndex(editor);
+        EXPECT_NE(EditorAccess::ThumbnailGenerations(editor), afterExternal);
+
+        // Invalidate and rebuild one preview: a different Inspector slot or Asset Table
+        // tile keeps its existing readback even though the listing generation changed.
+        const auto targetBefore = EditorAccess::SeedMaterialThumbnailRevision(editor, path.filename());
+        const auto otherBefore = EditorAccess::SeedMaterialThumbnailRevision(editor, unrelated.filename());
+        EditorAccess::InvalidateMaterialThumbnailCache(editor, path);
+        EXPECT_EQ(EditorAccess::MaterialThumbnailRevision(editor, path.filename()), 0U);
+        const auto targetAfter = EditorAccess::SeedMaterialThumbnailRevision(editor, path.filename());
+        EXPECT_GT(targetAfter, targetBefore);
+        EXPECT_EQ(EditorAccess::MaterialThumbnailRevision(editor, unrelated.filename()), otherBefore);
+
+        // Drain the earlier external-write scenario before counting this edit's reload.
+        services.GetEventSystem().DispatchQueued();
+        announcements.clear();
+        ASSERT_TRUE(EditorAccess::SetInspectorRoughness(editor, path, 0.3475F));
+        services.GetEventSystem().DispatchQueued();
+        ASSERT_EQ(announcements, std::vector<Asset::AssetGuid>{guid});
+        ASSERT_TRUE(Asset::LoadMaterialAsset(path, material));
+        EXPECT_FLOAT_EQ(material.roughness, 0.3475F);
+        EXPECT_EQ(EditorAccess::MaterialThumbnailRevision(editor, path.filename()), 0U);
+        EXPECT_EQ(EditorAccess::MaterialThumbnailRevision(editor, unrelated.filename()), otherBefore);
+
+        announcements.clear();
+        const auto afterSurface = EditorAccess::ThumbnailGenerations(editor);
+        ASSERT_TRUE(EditorAccess::SetInspectorRoughness(editor, path, 0.3475F));
+        services.GetEventSystem().DispatchQueued();
+        EXPECT_TRUE(announcements.empty());
+        EditorAccess::RefreshProjectFileIndex(editor);
+        EXPECT_EQ(EditorAccess::ThumbnailGenerations(editor), afterSurface);
+        EXPECT_EQ(EditorAccess::MaterialThumbnailRevision(editor, unrelated.filename()), otherBefore);
         editor.Shutdown();
     }
     engine.Shutdown();

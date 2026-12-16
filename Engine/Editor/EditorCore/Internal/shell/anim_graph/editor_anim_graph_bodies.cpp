@@ -8,6 +8,8 @@
 
 #include "animation_external_node.h"
 #include "animation_graph_editing.h"
+#include "collider_component.h"
+#include "mesh_component.h"
 #include "model_animations.h"
 #include "i_asset_database.h"
 #include "i_project_file_index.h"
@@ -91,7 +93,9 @@ struct ExternalLayout final {
                                                                               : Scene::AnimationExternalField::Kind::Text;
         layout.fields.push_back(std::move(raw));
     }
-    layout.rows += layout.fields.size();
+    const auto registered = Scene::AnimationExternalNodes().Find(node.externalType);
+    layout.rows += layout.fields.size() + (registered &&
+        registered->Presentation().target != Scene::AnimationExternalPresentation::Target::None ? 1U : 0U);
     return layout;
 }
 
@@ -116,8 +120,67 @@ constexpr float kExternalLabelWidth = 120.0F;
 
 } // namespace
 
+prism::Ref<prism::Widget> EditorAnimGraphPanel::BuildExternalSceneTarget(
+    const Node& node, Scene::AnimationExternalPresentation::Target kind) {
+    const auto& em = m_editor.m_services->GetEntityManager();
+    const bool transformOnly = kind == Scene::AnimationExternalPresentation::Target::Transform;
+    const auto hasSurface = [transformOnly](const Scene::IEntityManager& entities, const Scene::Entity candidate) {
+        if (!entities.IsAlive(candidate)) {
+            return false;
+        }
+        if (transformOnly) return entities.HasComponent<Scene::TransformComponent>(candidate);
+        if (entities.HasComponent<Scene::MeshComponent>(candidate) &&
+            Scene::HasAssignedMeshAsset(entities.GetComponent<Scene::MeshComponent>(candidate))) {
+            return true;
+        }
+        if (!entities.HasComponent<Scene::ColliderComponent>(candidate)) {
+            return false;
+        }
+        const auto& collider = entities.GetComponent<Scene::ColliderComponent>(candidate);
+        return !collider.disabled && collider.shapeType <= Scene::ColliderShapeType::Cylinder;
+    };
+    std::vector<Scene::Entity> choices{Scene::kInvalidEntity};
+    std::vector<std::string> names{"(none)"};
+    int selected = 0;
+    for (const Scene::Entity candidate : m_editor.CollectEntityEditorObjects()) {
+        if (candidate == m_view.skeleton || !hasSurface(em, candidate)) {
+            continue;
+        }
+        choices.push_back(candidate);
+        names.push_back(m_editor.GetEntityDisplayLabel(candidate));
+        if (candidate == node.externalSceneTarget) {
+            selected = static_cast<int>(names.size() - 1U);
+        }
+    }
+    if (selected == 0 && node.externalSceneTarget != Scene::kInvalidEntity) {
+        selected = static_cast<int>(names.size());
+        names.emplace_back("(missing or unsupported target)");
+    }
+    auto picker = prism::make<prism::ComboBox>(names, selected);
+    picker->setTooltip(transformOnly ? "Select an Outliner object with a transform."
+        : "Select an Outliner object with a static mesh or enabled primitive collider.");
+    picker->onChange = [this, id = node.id, choices = std::move(choices), hasSurface](const int index) {
+        if (index < 0 || static_cast<std::size_t>(index) >= choices.size()) {
+            return;
+        }
+        const Scene::Entity target = choices[static_cast<std::size_t>(index)];
+        if (target != Scene::kInvalidEntity && !hasSurface(m_editor.m_services->GetEntityManager(), target)) {
+            return;
+        }
+        if (EditNode(id, [target](Node& n) { n.externalSceneTarget = target; })) {
+            if (const Graph* graph = GraphPtr()) {
+                RefreshHeldRigPose(*graph);
+            }
+        }
+    };
+    return picker;
+}
+
 float EditorAnimGraphPanel::BodyHeight(const Node& node) {
-    const std::size_t rows = node.kind == Kind::External ? LayoutOf(node).rows : BodyRows(node.kind);
+    std::size_t rows = node.kind == Kind::External ? LayoutOf(node).rows : BodyRows(node.kind);
+    if (node.kind == Kind::LookAt) {
+        rows += std::clamp(node.bones.size(), std::size_t{1}, std::size_t{9});
+    }
     return rows == 0U ? 0.0F : static_cast<float>(rows) * kRow + 8.0F;
 }
 
@@ -677,6 +740,11 @@ prism::Ref<prism::Widget> EditorAnimGraphPanel::BuildBody(const Node& node) {
             line->setColor(status.empty() ? prism::ThemeColor(&prism::Theme::textDim) : prism::ThemeColor(&prism::Theme::error));
             line->setTooltip(status.empty() ? "The type of this node" : "What is wrong with the settings");
             body->add(line);
+            const auto presentation = type ? type->Presentation() : Scene::AnimationExternalPresentation{};
+            if (presentation.target != Scene::AnimationExternalPresentation::Target::None) {
+                body->add(Row(presentation.sceneTargetLabel.empty() ? "Scene target" : std::string{presentation.sceneTargetLabel},
+                              BuildExternalSceneTarget(node, presentation.target), kExternalLabelWidth));
+            }
             for (const Scene::AnimationExternalField& field : layout.fields) {
                 const std::string label = field.label.empty() ? field.name : field.label;
                 prism::Ref<prism::Widget> control;
@@ -707,12 +775,20 @@ prism::Ref<prism::Widget> EditorAnimGraphPanel::BuildBody(const Node& node) {
                         control = text;
                         break;
                     }
+                    case Scene::AnimationExternalField::Kind::Bone:
                     case Scene::AnimationExternalField::Kind::Choice: {
                         const std::string current = Scene::AnimationExternalText(node, field);
                         std::vector<std::string> values{std::string{}};
                         std::vector<std::string> items{"(none)"};
                         int selected = 0;
-                        for (const std::string& choice : field.choices) {
+                        std::vector<std::string> choices = field.choices;
+                        if (field.kind == Scene::AnimationExternalField::Kind::Bone) {
+                            const auto& em = m_editor.m_services->GetEntityManager();
+                            if (m_view.skeleton != Scene::kInvalidEntity && em.HasComponent<Scene::Skeleton3DComponent>(m_view.skeleton)) {
+                                for (const auto& bone : em.GetComponent<Scene::Skeleton3DComponent>(m_view.skeleton).bones) choices.push_back(bone.name);
+                            }
+                        }
+                        for (const std::string& choice : choices) {
                             values.push_back(choice);
                             items.push_back(choice);
                             if (choice == current) {
@@ -862,8 +938,41 @@ prism::Ref<prism::Widget> EditorAnimGraphPanel::BuildBody(const Node& node) {
                 body->add(Row("Bone", bonePicker(boneAt(0U), boneSlot(0U))));
                 targetRows();
                 body->add(Row("Axis", triple(node.pole, 0.1F, [](Node& n) -> Math::Vector3& { return n.pole; })));
-                body->add(Row("Clamp", number(node.clampDegrees, 1.0F, 0.0F, 180.0F, " deg", [](Node& n, const float v) { n.clampDegrees = v; })));
+                const float clampMax = node.bones.size() > 1U ? 75.0F : 180.0F;
+                auto clamp = number(std::min(node.clampDegrees, clampMax), 1.0F, 0.0F, clampMax, " deg",
+                                    [](Node& n, const float v) { n.clampDegrees = v; });
+                if (node.bones.size() > 1U) {
+                    clamp->setTooltip("Head rotation limit with spine assist. For larger turns, use a body-turn animation.");
+                }
+                body->add(Row("Clamp", clamp));
                 alphaRow();
+                const auto count = std::min(node.bones.size(), std::size_t{9});
+                for (std::size_t slot = 1; slot < count; ++slot) {
+                    body->add(Row("Spine " + std::to_string(slot), bonePicker(boneAt(slot),
+                        [slot](Node& n, const std::string& name) {
+                            if (slot >= n.bones.size()) { return; }
+                            if (name.empty()) {
+                                n.bones.erase(n.bones.begin() + static_cast<std::ptrdiff_t>(slot));
+                            } else if (std::ranges::find(n.bones, name) == n.bones.end()) {
+                                n.bones[slot] = name;
+                            }
+                        })));
+                }
+                auto add = bonePicker({}, [](Node& n, const std::string& name) {
+                    if (!name.empty() && !n.bones.empty() && n.bones.size() < 9U &&
+                        std::ranges::find(n.bones, name) == n.bones.end()) {
+                        n.bones.push_back(name);
+                    }
+                });
+                add->setTooltip("Choose a spine ancestor. Large yaw turns give higher spine bones more rotation.");
+                add->setEnabled(!node.bones.empty() && count < 9U);
+                auto remove = prism::make<prism::Button>("Remove", prism::Icon::Minus, prism::ButtonStyle::Flat);
+                remove->setTooltip("Remove the last spine slot");
+                remove->setEnabled(count > 1U);
+                remove->onClick = [this, id] {
+                    EditNode(id, [](Node& n) { if (n.bones.size() > 1U) { n.bones.pop_back(); } });
+                };
+                body->add(Row("Spine", pair(add, remove)));
             } else {
                 body->add(Row("Bone", bonePicker(boneAt(0U), boneSlot(0U))));
                 auto mode = prism::make<prism::ComboBox>(std::vector<std::string>{"Add to pose", "Replace pose"}, static_cast<int>(node.modifyMode));

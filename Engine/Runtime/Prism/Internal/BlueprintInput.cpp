@@ -95,8 +95,13 @@ public:
       const BlueprintNodeSpec& sp = m_lib[size_t(r.spec)];
       BlueprintNode probe = sp.make();
       Color cc = chromeFor(probe.category).accent;
-      c.fillRoundRect({rr.x + 12, rr.y + 8, 4, rr.h - 16}, 2, cc);
-      c.textIn(*t.ui, {rr.x + 24, rr.y, rr.w * 0.62f, rr.h}, r.text, sel ? Color(255, 255, 255) : t.text, HAlign::Left, true);
+      const float labelX = probe.keepOverviewTitle ? 31.f : 24.f;
+      if (probe.keepOverviewTitle && probe.icon != Icon::None) {
+        drawIcon(c, probe.icon, {rr.x + 10, rr.y + (rr.h - 15) * 0.5f, 15, 15}, sel ? t.textBright : t.text);
+      } else {
+        c.fillRoundRect({rr.x + 12, rr.y + 8, 4, rr.h - 16}, 2, cc);
+      }
+      c.textIn(*t.ui, {rr.x + labelX, rr.y, rr.w * 0.62f - (labelX - 24.f), rr.h}, r.text, sel ? Color(255, 255, 255) : t.text, HAlign::Left, true);
       c.textIn(*t.small, {rr.x + rr.w * 0.62f + 8, rr.y, rr.w * 0.38f - 20, rr.h}, r.category, sel ? Color(235, 240, 250) : t.textDim, HAlign::Right, true);
     }
     if (m_rows.empty()) c.textIn(*t.ui, list, "No matching nodes", t.textDisabled, HAlign::Center);
@@ -760,7 +765,7 @@ bool BlueprintGraph::toolbarClick(Vec2 p) {
 
 void BlueprintGraph::zoomAt(Vec2 p, float factor) {
   Vec2 w = screenToWorld(p);
-  m_zoom = std::clamp(m_zoom * factor, 0.3f, 2.0f);
+  m_zoom = std::clamp(m_zoom * factor, kMinimumZoom, 2.0f);
   m_pan = {p.x - m_graphRect.x - w.x * m_zoom, p.y - m_graphRect.y - w.y * m_zoom};
   // A pan in progress (two fingers pinching AND moving: a touch screen sends the pan and the zoom together)
   // holds the pan as "where it started + how far the pointer has gone". The zoom has just moved the pan, so the

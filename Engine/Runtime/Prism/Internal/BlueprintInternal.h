@@ -17,6 +17,9 @@ constexpr float kBodyPad = 8.f;
 constexpr float kPreviewH = 46.f;     // material preview band (colour swatch / value ramp / texture)
 constexpr float kRadius = 6.f;
 constexpr float kLabelPx = 13.f, kTitlePx = 14.f, kSubPx = 10.f, kBigPx = 22.f;
+// Screen-space spacing for host nodes which keep both glyph and title at low zoom.
+constexpr float kOverviewTitlePx = 10.f, kOverviewIconPx = 10.f;
+constexpr float kOverviewSidePx = 5.f, kOverviewGapPx = 3.f;
 
 enum class Weight { Regular, Medium, Semibold };
 

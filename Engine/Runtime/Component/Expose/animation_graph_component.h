@@ -5,6 +5,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -16,6 +17,7 @@
 #include "vector3.h"
 
 namespace AE::Scene {
+class IAnimationExternalNodeType;
 
 inline constexpr std::size_t kMaximumAnimationGraphNodes = 256U;
 inline constexpr std::size_t kMaximumAnimationParameters = 128U;
@@ -94,8 +96,8 @@ enum class AnimationGraphNodeKind : std::uint8_t {
     /// once per step, at the weight of whoever asks first.
     UsePose,
     /// A node a plugin supplies: `externalType` names the plugin's node type, `externalParameters` configure it, and the
-    /// type decides which animation plays and where in it (see animation_external_node.h). No inputs. A type nobody has
-    /// registered (its plugin is not loaded) shows no pose, as a clip that is still loading does.
+    /// type either supplies playback (no inputs) or modifies one input pose. A missing modifier passes its input
+    /// through; a missing playback source shows no pose (see animation_external_node.h).
     External,
 };
 
@@ -448,8 +450,21 @@ struct AnimationGraphNode final {
     /// External: the plugin's node type (for example "posedrive.pose_search") and its settings.
     std::string externalType;
     std::vector<AnimationExternalParameter> externalParameters;
+    /// Optional document-local object chosen for a scene-aware modifier. Saved as a remapped entity reference.
+    Entity externalSceneTarget = kInvalidEntity;
 
     [[nodiscard]] bool operator==(const AnimationGraphNode&) const = default;
+};
+
+/// Look At: a signed steering angle, never interpolated across the rear angle wrap.
+struct AnimationLookAtSteeringState final {
+    float yaw = 0.0F;      // radians relative to the incoming pose
+    float velocity = 0.0F; // radians per second during a large turn
+    bool initialized = false;
+    bool inRearApproach = false;
+    bool transitioning = false;
+
+    [[nodiscard]] bool operator==(const AnimationLookAtSteeringState&) const = default;
 };
 
 /// What a node remembers between steps. Kept beside the graph, index for index, and rebuilt
@@ -500,6 +515,15 @@ struct AnimationGraphNodeState final {
     float inertialSeconds = 0.0F;
     /// External: what its type keeps (made on the first step), and what it is playing now and what it left.
     AnimationExternalInstanceHandle external;
+    // Last authored configuration. Compared without allocations; only changed nodes are recreated.
+    std::shared_ptr<const IAnimationExternalNodeType> externalDefinition;
+    std::string externalConfiguredType;
+    std::string externalConfiguredName;
+    std::vector<AnimationExternalParameter> externalConfiguredParameters;
+    Entity externalConfiguredSceneTarget = kInvalidEntity;
+    std::uint64_t externalRegistryRevision = 0U;
+    bool externalConfigured = false;
+    bool externalCanCreate = false;
     Asset::AssetGuid externalClip{};
     double externalTimeSeconds = 0.0;
     float externalSpeed = 1.0F;
@@ -513,6 +537,9 @@ struct AnimationGraphNodeState final {
     bool externalFromStarted = false;
     float externalFadeElapsedSeconds = 0.0F;
     float externalFadeSeconds = 0.0F;
+
+    AnimationLookAtSteeringState lookAtSteering;
+    bool rootWarpAligned = false;
 
     [[nodiscard]] bool operator==(const AnimationGraphNodeState&) const = default;
 };
@@ -567,6 +594,70 @@ struct AnimationHostClip final {
     [[nodiscard]] bool operator==(const AnimationHostClip&) const = default;
 };
 
+/// Scratch passed from the selected graph branch to the physical root-motion consumer.
+struct AnimationGraphRootWarp final {
+    std::size_t nodeIndex = kMaximumAnimationGraphNodes;
+    Asset::AssetGuid clip{};
+    Entity marker = kInvalidEntity;
+    double before{}, now{}, end{};
+    Math::Vector2 rawBefore{}, rawNow{}, rawEnd{}, markerOffset{};
+    float markerYawOffset{};
+    bool valid{};
+    [[nodiscard]] bool operator==(const AnimationGraphRootWarp&) const = default;
+};
+
+// Low Vault's runtime-only reservation. The mover verifies every segment against the current
+// world. A missing graph or controller drops the reservation rather than leaving a movement lock.
+enum class LowVaultPhase : std::uint8_t { Idle, Flying, Landed, Blocked };
+struct MantleHand final {
+    std::uint32_t shoulder{}, elbow{}, wrist{};
+    Math::Vector3 position{};
+    Math::Quaternion rotation{};
+    [[nodiscard]] bool operator==(const MantleHand&) const = default;
+};
+struct MantleRootKey final {
+    float phase{};
+    Math::Vector3 center{};
+    [[nodiscard]] bool operator==(const MantleRootKey&) const = default;
+};
+struct AnimationRouteCurve final {
+    float horizontalStart{}, horizontalEnd{}, riseEnd{}, descentStart{};
+    [[nodiscard]] bool operator==(const AnimationRouteCurve&) const = default;
+};
+struct AnimationLowVault final {
+    Entity actor = kInvalidEntity;
+    Entity obstacle = kInvalidEntity;
+    Entity support = kInvalidEntity;
+    Asset::AssetGuid clip{};
+    Math::Vector3 start{}, landing{}, expected{};
+    float apexY{}, duration{}, time{}, poseTime{};
+    // Optional authored grip, in clip-normalized time and static world-space wrist frames.
+    float gripStart{}, gripEnd{}, gripBlend{};
+    std::array<MantleHand,2> gripHands{};
+    std::vector<MantleRootKey> mantleRoute;
+    AnimationRouteCurve routeCurve;
+    std::uint32_t mantleRootBone = kMaximumAnimationGraphNodes;
+    Math::Vector3 mantleRootRest{};
+    bool pressed{};
+    LowVaultPhase phase = LowVaultPhase::Idle;
+    [[nodiscard]] bool operator==(const AnimationLowVault&) const = default;
+};
+
+// Play-in-editor only. These are observations from the existing clearance queries, not
+// additional collision bodies, serialized graph state, or guessed contacts.
+enum class TraversalDebugState : std::uint8_t { None, Flying, Landed, Refused, Interrupted };
+struct TraversalDebugTrace final {
+    TraversalDebugState state = TraversalDebugState::None;
+    bool mantle = false;
+    bool probed = false;
+    Math::Vector3 start{}, probeEnd{}, halfExtents{}, reached{};
+    std::optional<Math::Vector3> obstacleCenter, landingCenter, blockedCenter;
+    Math::Vector3 obstacleHalf{};
+    std::vector<Math::Vector3> path;
+    std::string reason, sourceType;
+    [[nodiscard]] bool operator==(const TraversalDebugTrace&) const = default;
+};
+
 struct AnimationGraphComponent final {
     /// Outliner entity with AnimationSequencerComponent supplying clips to this graph.
     Entity sequencer = kInvalidEntity;
@@ -585,6 +676,9 @@ struct AnimationGraphComponent final {
     std::string activeStates;
     /// The root bone's ground travel over the last step, in the skeleton's space (root motion on).
     Math::Vector3 rootMotionDelta{};
+    AnimationGraphRootWarp rootWarp;
+    AnimationLowVault lowVault;
+    TraversalDebugTrace traversalDebug;
     /// Clip events the last step passed, in the clips that counted most (weight at least a half).
     std::vector<std::string> firedEvents;
     /// Montages playing on this graph's Slot nodes, set by the engine before each step.

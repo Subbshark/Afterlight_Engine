@@ -1,0 +1,587 @@
+// Copyright (c) 2026 Westward Studio. All Rights Reserved.
+#include "ae_graph.h"
+#include "animation_clip_asset.h"
+#include "animation_external_node.h"
+#include "animation_graph.h"
+#include "native_plugin_host.h"
+#include "quaternion.h"
+#include "plugin_service_registry.h"
+#include "skeleton_3d.h"
+#include "time_pose_contract.h"
+#include <gtest/gtest.h>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <optional>
+#include <string>
+
+namespace AE::PluginRuntime {
+const AeGraphService *GraphServiceTable() noexcept;
+}
+namespace AE::PluginRuntime::Tests {
+#ifdef AE_MOTIONRIG_LIBRARY_PATH
+TEST(MotionRigPlugin, LoadsRealLibraryRegistersNodesSolvesAndUnloads) {
+    Plugins::PluginServiceRegistry services;
+    ASSERT_TRUE(services.Register(AE_SERVICE_GRAPH, GraphServiceTable(), AE_CAPABILITY_RUNTIME_GRAPH));
+    Plugins::NativePluginRegistry registry;
+    Plugins::NativePluginHost host(registry, &services);
+    const auto loaded = host.Load(AE_MOTIONRIG_LIBRARY_PATH);
+    ASSERT_TRUE(loaded.IsLoaded()) << loaded.message;
+    for (const char *name : {"motionrig.hand_anchor", "motionrig.two_bone_arm_ik"}) {
+        Scene::AnimationGraphNode node;
+        ASSERT_TRUE(Scene::InitializeAnimationExternalNode(node, name));
+        EXPECT_EQ(node.inputs.size(), 1U);
+        EXPECT_TRUE(Scene::ValidateAnimationExternalNode(node).empty());
+        const auto type = Scene::AnimationExternalNodes().Find(name);
+        ASSERT_NE(type, nullptr);
+        EXPECT_EQ(type->Fields(node).front().kind, Scene::AnimationExternalField::Kind::Bone);
+        auto instance = type->Create(node);
+        ASSERT_NE(instance, nullptr);
+        std::vector<Scene::SkeletonBone> bones(4);
+        bones[0].name = "upperarm_l";
+        bones[1].name = "lowerarm_l";
+        bones[2].name = "hand_l";
+        bones[3].name = "head";
+        bones[1].parentIndex = 0;
+        bones[2].parentIndex = 1;
+        std::vector<Core::TransformPose> pose(4);
+        pose[1].position.x = 1;
+        pose[2].position.x = 1;
+        const std::vector<Scene::AnimationParameter> parameters;
+        Scene::AnimationExternalContext context{node, parameters};
+        instance->ModifyPose(context, bones, pose);
+        EXPECT_EQ(instance->Explain(), "Arm solved.");
+        EXPECT_NE(pose[0].rotation.w, 1.0F);
+        EXPECT_EQ(pose[1].position.x, 1.0F);
+        EXPECT_NE(instance->Clone(), nullptr);
+    }
+    EXPECT_TRUE(host.Unload("ae.motionrig"));
+    EXPECT_EQ(Scene::AnimationExternalNodes().Find("motionrig.hand_anchor"), nullptr);
+    EXPECT_EQ(Scene::AnimationExternalNodes().Find("motionrig.two_bone_arm_ik"), nullptr);
+}
+
+TEST(MotionRigPlugin, AllRegisteredNodesHaveReadableDisplayNames) {
+    Plugins::PluginServiceRegistry services;
+    ASSERT_TRUE(services.Register(AE_SERVICE_GRAPH, GraphServiceTable(), AE_CAPABILITY_RUNTIME_GRAPH));
+    Plugins::NativePluginRegistry registry;
+    Plugins::NativePluginHost host(registry, &services);
+    ASSERT_TRUE(host.Load(AE_MOTIONRIG_LIBRARY_PATH).IsLoaded());
+    constexpr std::array types{"motionrig.hand_anchor", "motionrig.two_bone_arm_ik", "motionrig.planted_turn",
+                               "motionrig.eye_focus", "motionrig.adaptive_grip", "motionrig.prop_grip"};
+    constexpr std::array names{"Hand Anchor", "Two-Bone Arm IK", "Planted Turn", "Eye Focus", "Adaptive Grip", "Prop Grip"};
+    for (std::size_t i = 0; i < types.size(); ++i) {
+        EXPECT_NE(Scene::AnimationExternalNodes().Find(types[i]), nullptr);
+        EXPECT_EQ(Scene::AnimationExternalDisplayName(types[i]), names[i]);
+    }
+}
+
+TEST(MotionRigPlugin, AdaptiveGripUsesTheRestSkeletonAndOnlyNeedsTheHandBone) {
+    Plugins::PluginServiceRegistry services;
+    ASSERT_TRUE(services.Register(AE_SERVICE_GRAPH, GraphServiceTable(), AE_CAPABILITY_RUNTIME_GRAPH));
+    Plugins::NativePluginRegistry registry;
+    Plugins::NativePluginHost host(registry, &services);
+    ASSERT_TRUE(host.Load(AE_MOTIONRIG_LIBRARY_PATH).IsLoaded());
+    Scene::AnimationGraphNode node;
+    ASSERT_TRUE(Scene::InitializeAnimationExternalNode(node, "motionrig.adaptive_grip"));
+    node.externalParameters = {{"hand", Scene::AnimationExternalValueKind::Text, 0, "LeftHand"},
+                               {"target_x", Scene::AnimationExternalValueKind::Float, 0.27F, {}},
+                               {"target_y", Scene::AnimationExternalValueKind::Float, 0.06F, {}},
+                               {"sphere_radius", Scene::AnimationExternalValueKind::Float, 0.04F, {}}};
+    const auto type = Scene::AnimationExternalNodes().Find("motionrig.adaptive_grip");
+    ASSERT_NE(type, nullptr);
+    int boneFields = 0;
+    for (const auto &field : type->Fields(node))
+        boneFields += field.kind == Scene::AnimationExternalField::Kind::Bone;
+    EXPECT_EQ(boneFields, 1);
+    const auto instance = type->Create(node);
+    ASSERT_NE(instance, nullptr);
+    std::array<Scene::SkeletonBone, 4> bones;
+    bones[0].name = "LeftHand";
+    bones[1].name = "LeftIndex1";
+    bones[2].name = "LeftIndex2";
+    bones[3].name = "LeftIndex3";
+    std::array<Core::TransformPose, 4> pose{};
+    for (int i = 1; i < 4; ++i) {
+        bones[i].parentIndex = i - 1;
+        bones[i].localPosition.x = 0.04F;
+        pose[i].position.x = 0.04F;
+        pose[i].rotation.z = std::sin(0.5F);
+        pose[i].rotation.w = std::cos(0.5F);
+    }
+    const std::vector<Scene::AnimationParameter> parameters;
+    Scene::AnimationExternalContext context{node, parameters};
+    instance->ModifyPose(context, bones, pose);
+    EXPECT_LT(pose[1].rotation.z, 0.4F);
+    EXPECT_EQ(pose[0].rotation.w, 1.0F);
+    EXPECT_FLOAT_EQ(pose[1].position.x, 0.04F);
+    EXPECT_NE(instance->Explain().find("Index (mapped)"), std::string::npos);
+    EXPECT_NE(instance->Clone(), nullptr);
+}
+
+TEST(MotionRigPlugin, PropGripTracksAllScenePrimitivesAndReleasesWhenTheyDisappear) {
+    Plugins::PluginServiceRegistry services;
+    ASSERT_TRUE(services.Register(AE_SERVICE_GRAPH, GraphServiceTable(), AE_CAPABILITY_RUNTIME_GRAPH));
+    Plugins::NativePluginRegistry registry;
+    Plugins::NativePluginHost host(registry, &services);
+    ASSERT_TRUE(host.Load(AE_MOTIONRIG_LIBRARY_PATH).IsLoaded());
+    Scene::AnimationGraphComponent graph;
+    graph.nodes.resize(3);
+    graph.nodes[0].id = 1;
+    graph.nodes[0].kind = Scene::AnimationGraphNodeKind::Output;
+    graph.nodes[0].inputs = {3};
+    graph.nodes[1].id = 2;
+    graph.nodes[1].kind = Scene::AnimationGraphNodeKind::Clip;
+    graph.nodes[1].clip = Asset::AssetGuid{42};
+    auto &propNode = graph.nodes[2];
+    propNode.id = 3;
+    ASSERT_TRUE(Scene::InitializeAnimationExternalNode(propNode, "motionrig.prop_grip"));
+    propNode.inputs = {2};
+    propNode.externalSceneTarget = Scene::Entity{5, 7};
+    const auto propType = Scene::AnimationExternalNodes().Find(propNode.externalType);
+    ASSERT_NE(propType, nullptr);
+    const auto propInstance = propType->Create(propNode);
+    ASSERT_NE(propInstance, nullptr);
+    EXPECT_TRUE(propInstance->WaitsForRootWarp());
+    const auto armType = Scene::AnimationExternalNodes().Find("motionrig.two_bone_arm_ik");
+    ASSERT_NE(armType, nullptr);
+    EXPECT_EQ(armType->Presentation().displayName, "Two-Bone Arm IK");
+    EXPECT_EQ(armType->Presentation().category, "MotionRig");
+    using Presentation = Scene::AnimationExternalPresentation;
+    EXPECT_EQ(armType->Presentation().icon, Presentation::Icon::TwoBoneIK);
+    EXPECT_EQ(propType->Presentation().target, Presentation::Target::Surface);
+    EXPECT_EQ(propType->Presentation().sceneTargetLabel, "Target Object");
+    EXPECT_FALSE(propType->TargetGuide(propNode));
+    Scene::AnimationGraphNode armNode;
+    ASSERT_TRUE(Scene::InitializeAnimationExternalNode(armNode,"motionrig.two_bone_arm_ik"));
+    const auto armGuide = armType->TargetGuide(armNode);
+    ASSERT_TRUE(armGuide);
+    EXPECT_TRUE(armGuide->frameBone.empty());
+    EXPECT_EQ(armGuide->offsetKeys[0],"target_x");
+    EXPECT_EQ(armGuide->measureBones[0],"upperarm_l");
+    ASSERT_EQ(armGuide->lines.size(),4U);
+    EXPECT_EQ(armGuide->lines[1].label,"Head to hand");
+    EXPECT_EQ(armGuide->lines[2].label,"Arm reach");
+    EXPECT_EQ(armGuide->lines[3].tone,Scene::AnimationOverlayTone::Warn);
+    const auto anchorType=Scene::AnimationExternalNodes().Find("motionrig.hand_anchor");
+    ASSERT_NE(anchorType,nullptr);
+    Scene::AnimationGraphNode anchorNode;
+    ASSERT_TRUE(Scene::InitializeAnimationExternalNode(anchorNode,"motionrig.hand_anchor"));
+    const auto anchorTarget=anchorType->TargetGuide(anchorNode);
+    ASSERT_TRUE(anchorTarget);
+    EXPECT_EQ(anchorTarget->frameBone,"head");
+    const auto fields=Scene::DescribeAnimationExternalNode(anchorNode);
+    const auto aim=std::ranges::find(fields,std::string{"head_aim"},&Scene::AnimationExternalField::name);
+    ASSERT_NE(aim,fields.end());
+    ASSERT_TRUE(Scene::SetAnimationExternalSetting(anchorNode,*aim,1.F,{}));
+    const auto aiming=anchorType->TargetGuide(anchorNode);
+    ASSERT_TRUE(aiming);
+    EXPECT_EQ(aiming->distanceKey,"aim_distance");
+    ASSERT_EQ(aiming->lines.size(),4U);
+    EXPECT_EQ(aiming->lines[1].to,3U);
+    EXPECT_EQ(aiming->lines[1].measureTo,1U);
+
+
+    Scene::Skeleton3DComponent rig;
+    rig.bones.resize(4);
+    const char *names[]{"hand_l", "LeftIndex1", "LeftIndex2", "LeftIndex3"};
+    Asset::AnimationClipAsset clip;
+    clip.durationSeconds = 10;
+    for (int i = 0; i < 4; ++i) {
+        auto &b = rig.bones[i];
+        b.name = names[i];
+        b.parentIndex = i - 1;
+        b.localPosition.x = i ? 0.04F : 0;
+        Asset::AnimationAssetSample start;
+        start.pose.position = b.localPosition;
+        if (i) {
+            start.pose.rotation.z = std::sin(0.5F);
+            start.pose.rotation.w = std::cos(0.5F);
+        }
+        auto end = start;
+        end.timeSeconds = 10.0F;
+        clip.bones.push_back({b.name, {start, end}});
+    }
+    std::optional<Scene::AnimationSceneGripTarget> target;
+    const float closed = std::sin(0.5F);
+    int reads = 0;
+    bool wantMesh = false;
+    const Scene::AnimationSceneGripTargetResolver scene = [&](Scene::Entity bound, bool preferMesh) {
+        EXPECT_EQ(preferMesh,wantMesh);
+        EXPECT_EQ(bound, propNode.externalSceneTarget);
+        ++reads;
+        return target;
+    };
+    const auto step = [&] {
+        return Scene::StepSkeletalAnimationGraph(graph, [&](Asset::AssetGuid) { return &clip; },
+                                                  1.0F / 60, rig, {}, Scene::kInvalidEntity, scene);
+    };
+    std::array<float, 4> opened{};
+    for (uint32_t shape = 0; shape < opened.size(); ++shape) {
+        SCOPED_TRACE(shape);
+        target = Scene::AnimationSceneGripTarget{{0.7F, 0.06F, 0}, 0.04F,
+                    {0, 0, 0.258819F, 0.965926F}, {0.025F, 0.065F, 0.04F}, 0.15F, shape};
+        ASSERT_TRUE(step());
+        EXPECT_NEAR(rig.pose[1].rotation.z, closed, 0.001F);
+        target->center.x = 0.25F;
+        for (int i = 0; i < 55; ++i) ASSERT_TRUE(step());
+        opened[shape] = rig.pose[1].rotation.z;
+        EXPECT_LT(opened[shape], closed - 0.08F);
+        EXPECT_FLOAT_EQ(rig.pose[0].rotation.w, 1.0F);
+        EXPECT_FLOAT_EQ(rig.pose[1].position.x, 0.04F);
+        target->center.x = 0.7F;
+        for (int i = 0; i < 55; ++i) ASSERT_TRUE(step());
+        EXPECT_NEAR(rig.pose[1].rotation.z, closed, 0.001F);
+        target->center.x = 0.25F;
+        for (int i = 0; i < 28; ++i) ASSERT_TRUE(step());
+        EXPECT_LT(rig.pose[1].rotation.z, closed - 0.08F);
+        const double beforeRemoval = graph.nodeStates[1].timeSeconds;
+        target.reset();
+        ASSERT_TRUE(step());
+        EXPECT_NEAR(rig.pose[1].rotation.z, closed, 0.001F);
+        EXPECT_GT(graph.nodeStates[1].timeSeconds, beforeRemoval);
+    }
+    EXPECT_EQ(reads, 560);
+    wantMesh = true;
+    const auto meshSetting = std::find_if(propNode.externalParameters.begin(),propNode.externalParameters.end(),
+        [](const auto& parameter) { return parameter.name == "mesh_surface"; });
+    if (meshSetting != propNode.externalParameters.end())
+        meshSetting->value = 1;
+    else
+        propNode.externalParameters.push_back({"mesh_surface",Scene::AnimationExternalValueKind::Bool,1,{}});
+    target.emplace();
+    Math::Vector3 center{.7F,.06F,0};
+    unsigned meshCalls=0;
+    target->sampleMesh = [&](Math::Vector3 a,Math::Vector3 b,Math::Vector3* nearest) {
+        ++meshCalls;
+        const auto delta=b-a;
+        const float len2 = Math::LengthSquared(delta);
+        const auto onSegment = len2 > 0 ?
+            a + delta * std::clamp(Math::Dot(center-a,delta)/len2,0.F,1.F) : a;
+        const float distance = Math::Length(onSegment-center);
+        if (nearest)
+            *nearest = distance > 0 ? center + (onSegment-center)*(.04F/distance) : center;
+        return distance-.04F;
+    };
+    ASSERT_TRUE(step());
+    EXPECT_NEAR(rig.pose[1].rotation.z,closed,.001F);
+    center.x=.25F;
+    for (int i=0;i<55;++i) ASSERT_TRUE(step());
+    EXPECT_GT(meshCalls,100U);
+    EXPECT_LT(rig.pose[1].rotation.z,closed-.08F);
+    EXPECT_FLOAT_EQ(rig.pose[0].rotation.w,1.F);
+}
+
+TEST(MotionRigPlugin, PropGripUsesSceneMotionToKeepThePalmOnTheSameSide) {
+    Plugins::PluginServiceRegistry services;
+    ASSERT_TRUE(services.Register(AE_SERVICE_GRAPH, GraphServiceTable(), AE_CAPABILITY_RUNTIME_GRAPH));
+    Plugins::NativePluginRegistry registry;
+    Plugins::NativePluginHost host(registry, &services);
+    ASSERT_TRUE(host.Load(AE_MOTIONRIG_LIBRARY_PATH).IsLoaded());
+    Scene::AnimationGraphNode node;
+    ASSERT_TRUE(Scene::InitializeAnimationExternalNode(node, "motionrig.prop_grip"));
+    const auto type = Scene::AnimationExternalNodes().Find("motionrig.prop_grip");
+    ASSERT_NE(type, nullptr);
+    node.externalParameters = {{"hand", Scene::AnimationExternalValueKind::Text, 0, "hand_l"},
+                               {"avoid_palm", Scene::AnimationExternalValueKind::Bool, 1, {}}};
+    const auto instance = type->Create(node);
+    ASSERT_NE(instance, nullptr);
+    std::array<Scene::SkeletonBone, 5> bones;
+    std::array<Core::TransformPose, 5> incoming{};
+    constexpr std::array names{"upper", "forearm", "hand_l", "LeftIndex1", "LeftIndex2"};
+    for (int i = 0; i < 5; ++i) {
+        bones[i].name = names[i];
+        bones[i].parentIndex = i - 1;
+        incoming[i].position = i == 0 ? Math::Vector3{0, 0.05F, 0}
+            : i == 1 ? Math::Vector3{0.23F, -0.08F, 0}
+            : i == 2 ? Math::Vector3{0.23F, 0.03F, 0} : Math::Vector3{0.04F, 0, 0};
+        bones[i].localPosition = incoming[i].position;
+    }
+    const std::vector<Scene::AnimationParameter> parameters;
+    Scene::AnimationExternalContext context{node, parameters};
+    context.deltaSeconds = 1.F / 60;
+    const auto step = [&](float y) {
+        auto pose = incoming;
+        auto &target = context.targetPrimitive.emplace();
+        target.center.y = y;
+        target.sourceEntity = {5, 7};
+        target.meshRevision = 2;
+        target.meshBasis[0] = target.meshBasis[4] = target.meshBasis[8] = 1;
+        target.sampleMesh = [y](Math::Vector3 a, Math::Vector3 b, Math::Vector3 *nearest) {
+            if (nearest)
+                *nearest = {a.x, y, a.z};
+            return (a.y - y) * (b.y - y) <= 0 ? 0.F : std::min(std::abs(a.y - y), std::abs(b.y - y));
+        };
+        instance->ModifyPose(context, bones, pose);
+        const auto forearm = Math::Multiply(pose[0].rotation, pose[1].rotation);
+        return pose[0].position + Math::RotateVector(pose[0].rotation, pose[1].position) +
+            Math::RotateVector(forearm, pose[2].position);
+    };
+    EXPECT_NEAR(step(-0.03F).y, 0.F, 1.e-6F);
+    EXPECT_NEAR(step(0.03F).y, 0.04F, 0.00012F);
+    EXPECT_NE(instance->Explain().find("Palm clearance corrected"), std::string::npos);
+    EXPECT_LT(step(-0.06F).y, 0.039F);
+}
+
+class MotionRigGraphTest : public ::testing::Test {
+  protected:
+    Plugins::PluginServiceRegistry services;
+    Plugins::NativePluginRegistry registry;
+    Plugins::NativePluginHost host{registry, &services};
+    Scene::AnimationGraphComponent graph;
+    Scene::Skeleton3DComponent skeleton;
+    Asset::AnimationClipAsset clip;
+    void SetUp() override {
+        ASSERT_TRUE(services.Register(AE_SERVICE_GRAPH, GraphServiceTable(), AE_CAPABILITY_RUNTIME_GRAPH));
+        ASSERT_TRUE(host.Load(AE_MOTIONRIG_LIBRARY_PATH).IsLoaded());
+        graph.nodes.resize(3);
+        auto &output = graph.nodes[0];
+        output.id = 1;
+        output.kind = Scene::AnimationGraphNodeKind::Output;
+        output.inputs = {3};
+        auto &source = graph.nodes[1];
+        source.id = 2;
+        source.kind = Scene::AnimationGraphNodeKind::Clip;
+        source.clip = Asset::AssetGuid{42};
+        auto &modifier = graph.nodes[2];
+        modifier.id = 3;
+        ASSERT_TRUE(Scene::InitializeAnimationExternalNode(modifier, "motionrig.hand_anchor"));
+        modifier.inputs = {2};
+        skeleton.bones.resize(4);
+        const char *names[]{"upperarm_l", "lowerarm_l", "hand_l", "head"};
+        clip.durationSeconds = 10;
+        for (int i = 0; i < 4; ++i) {
+            auto &bone = skeleton.bones[i];
+            bone.name = names[i];
+            if (i == 1 || i == 2) {
+                bone.parentIndex = i - 1;
+                bone.localPosition.x = 1;
+            }
+            Asset::AnimationAssetSample first;
+            first.pose.position = bone.localPosition;
+            auto last = first;
+            last.timeSeconds = 10;
+            clip.bones.push_back(Asset::AnimationAssetBoneTrack{bone.name, {first, last}});
+        }
+        ASSERT_TRUE(Scene::IsAnimationGraphComponentValid(graph));
+    }
+    void TearDown() override { static_cast<void>(host.Unload("ae.motionrig")); }
+    void Set(const char *name, float number, const std::string &text = {}) {
+        for (const auto &field : Scene::DescribeAnimationExternalNode(graph.nodes[2]))
+            if (field.name == name) {
+                ASSERT_TRUE(Scene::SetAnimationExternalSetting(graph.nodes[2], field, number, text));
+                return;
+            }
+        FAIL() << "Missing field " << name;
+    }
+    void Step() {
+        ASSERT_TRUE(Scene::StepSkeletalAnimationGraph(
+            graph, [this](Asset::AssetGuid id) { return id.value == 42 ? &clip : nullptr; }, 1.0F / 60.0F, skeleton));
+    }
+    void ExpectInput() {
+        ASSERT_EQ(skeleton.pose.size(), 4U);
+        EXPECT_NEAR(skeleton.pose[0].rotation.w, 1, 1e-6);
+    }
+    void ExpectSolved() {
+        ASSERT_EQ(skeleton.pose.size(), 4U);
+        EXPECT_LT(std::abs(skeleton.pose[0].rotation.w), 0.99F);
+    }
+};
+
+TEST_F(MotionRigGraphTest, EyeFocusTracksTheClipAndPassesThroughMissingEyes) {
+    ASSERT_TRUE(Scene::InitializeAnimationExternalNode(graph.nodes[2], "motionrig.eye_focus"));
+    graph.nodes[2].inputs = {2};
+    skeleton.bones.clear();
+    skeleton.bones.resize(5);
+    clip.bones.clear();
+    const char *names[]{"head", "eye_l", "eye_r", "LookAt_Target", "eyelid"};
+    for (int i = 0; i < 5; ++i) {
+        auto &bone = skeleton.bones[i];
+        bone.name = names[i];
+        bone.parentIndex = i == 0 || i == 3 ? -1 : 0;
+        if (i == 1) bone.localPosition.x = -0.032F;
+        if (i == 2) bone.localPosition.x = 0.032F;
+        if (i == 3) {
+            bone.localPosition.x = 0.4F;
+            bone.localPosition.z = 2.0F;
+        }
+        Asset::AnimationAssetSample first;
+        first.pose.position = bone.localPosition;
+        auto last = first;
+        last.timeSeconds = 10;
+        clip.bones.push_back(Asset::AnimationAssetBoneTrack{bone.name, {first, last}});
+    }
+    ASSERT_TRUE(Scene::ValidateAnimationExternalNode(graph.nodes[2]).empty());
+    Step();
+    ASSERT_EQ(skeleton.pose.size(), 5U);
+    EXPECT_GT(skeleton.pose[1].rotation.y, 0.08F);
+    EXPECT_GT(skeleton.pose[2].rotation.y, 0.08F);
+    EXPECT_FLOAT_EQ(skeleton.pose[0].rotation.w, 1.0F);
+    EXPECT_FLOAT_EQ(skeleton.pose[4].rotation.w, 1.0F);
+
+    Set("eye_r", 0, "not_present");
+    Step();
+    ASSERT_EQ(skeleton.pose.size(), 5U);
+    for (const auto &bone : skeleton.pose)
+        EXPECT_FLOAT_EQ(bone.rotation.w, 1.0F);
+    EXPECT_TRUE(host.Unload("ae.motionrig"));
+    EXPECT_EQ(Scene::AnimationExternalNodes().Find("motionrig.eye_focus"), nullptr);
+}
+
+TEST_F(MotionRigGraphTest, AnimatedCharacterKeepsHandAtHeadOffsetAcrossPlayback) {
+    // A parented character rig with a moving torso, head, and animated shoulder.
+    const char *names[]{"root", "chest", "upperarm_l", "lowerarm_l", "hand_l", "neck", "head"};
+    const int parents[]{-1, 0, 1, 2, 3, 1, 5};
+    skeleton.bones.clear();
+    clip.bones.clear();
+    skeleton.bones.resize(7);
+    clip.durationSeconds = 2.0;
+    graph.nodes[1].loop = false;
+    for (int i = 0; i < 7; ++i) {
+        auto &bone = skeleton.bones[i];
+        bone.name = names[i];
+        bone.parentIndex = parents[i];
+        if (i == 3 || i == 4)
+            bone.localPosition.x = 1;
+        if (i == 5)
+            bone.localPosition.y = 0.3F;
+        Asset::AnimationAssetSample first;
+        first.pose.position = bone.localPosition;
+        auto last = first;
+        last.timeSeconds = 2.0;
+        if (i == 1) { // turn and raise the torso over two seconds
+            last.pose.rotation.z = 0.17364818F;
+            last.pose.rotation.w = 0.98480775F;
+            last.pose.position.y = 0.12F;
+        }
+        if (i == 2) { // an independent shoulder animation is blended by the solver
+            last.pose.rotation.z = -0.25881905F;
+            last.pose.rotation.w = 0.96592583F;
+        }
+        if (i == 6) { // head pitches up as the character moves
+            last.pose.rotation.x = 0.5F;
+            last.pose.rotation.w = 0.8660254F;
+        }
+        clip.bones.push_back(Asset::AnimationAssetBoneTrack{bone.name, {first, last}});
+    }
+    Set("target_x", 1.0F);
+    Set("target_y", 0.35F);
+    Set("target_z", 0.1F);
+    Set("pole_x", 0.0F);
+    Set("pole_y", 1.0F);
+    Set("pole_anchor", 1.0F);
+    Set("orient_hand", 1.0F);
+    ASSERT_TRUE(Scene::IsAnimationGraphComponentValid(graph));
+    Math::Vector3 previousElbow{};
+    for (int frame = 0; frame < 120; ++frame) {
+        Step();
+        ASSERT_EQ(skeleton.pose.size(), 7U);
+        std::array<Math::Vector3, 7> positions{};
+        std::array<Math::Quaternion, 7> rotations{};
+        for (int i = 0; i < 7; ++i) {
+            const auto &local = skeleton.pose[i];
+            const int parent = parents[i];
+            if (parent < 0) {
+                positions[i] = local.position;
+                rotations[i] = local.rotation;
+            } else {
+                positions[i] = positions[parent] + Math::RotateVector(rotations[parent], local.position);
+                rotations[i] = Math::Multiply(rotations[parent], local.rotation);
+            }
+        }
+        const Math::Vector3 expected =
+            positions[6] + Math::RotateVector(rotations[6], Math::Vector3{1.0F, 0.35F, 0.1F});
+        EXPECT_LT(Math::Length(positions[4] - expected), 0.002F) << "frame " << frame;
+        EXPECT_LT(Math::Length(positions[3] - previousElbow), frame == 0 ? 3.0F : 0.08F)
+            << "elbow jump at frame " << frame;
+        previousElbow = positions[3];
+    }
+    EXPECT_GT(graph.nodeStates[1].timeSeconds, 1.9);
+}
+
+TEST_F(MotionRigGraphTest, LiveSettingsRefreshOnlyTheModifier) {
+    Step();
+    ExpectSolved();
+    const double before = graph.nodeStates[1].timeSeconds;
+    Set("weight", 0);
+    Step();
+    ExpectInput();
+    EXPECT_GT(graph.nodeStates[1].timeSeconds, before);
+    Set("weight", 1);
+    Step();
+    ExpectSolved();
+}
+TEST_F(MotionRigGraphTest, UnloadAndReloadRestoresExistingGraph) {
+    Step();
+    ExpectSolved();
+    ASSERT_TRUE(host.Unload("ae.motionrig"));
+    Step();
+    ExpectInput();
+    ASSERT_TRUE(host.Load(AE_MOTIONRIG_LIBRARY_PATH).IsLoaded());
+    Step();
+    ExpectSolved();
+}
+TEST_F(MotionRigGraphTest, InvalidBoneCanBeRepairedDuringPlayback) {
+    Step();
+    ExpectSolved();
+    Set("lower", 0, "missing");
+    Step();
+    ExpectInput();
+    Set("lower", 0, "lowerarm_l");
+    Step();
+    ExpectSolved();
+}
+TEST_F(MotionRigGraphTest, ParameterAndRagdollWeightsPassThroughInput) {
+    Set("weight_parameter", 0, "ArmBlend");
+    Scene::AnimationParameter blend;
+    blend.name = "ArmBlend";
+    blend.value = 0;
+    graph.parameters.push_back(blend);
+    Step();
+    ExpectInput();
+    ASSERT_TRUE(Scene::SetAnimationGraphParameter(graph, "ArmBlend", 1));
+    Step();
+    ExpectSolved();
+    skeleton.ragdollWeight = 1;
+    Step();
+    ExpectInput();
+    skeleton.ragdollWeight = 0;
+    Step();
+    ExpectSolved();
+}
+
+TEST_F(MotionRigGraphTest, ClonedGraphKeepsIndependentLiveSettings) {
+    Step();
+    ExpectSolved();
+    auto copy = graph;
+    Set("weight", 0);
+    Step();
+    ExpectInput();
+    ASSERT_TRUE(
+        Scene::StepSkeletalAnimationGraph(copy, [this](Asset::AssetGuid) { return &clip; }, 1.0F / 60.0F, skeleton));
+    ExpectSolved();
+    EXPECT_NE(graph.nodeStates[2].external.Get(), copy.nodeStates[2].external.Get());
+}
+TEST_F(MotionRigGraphTest, UnrelatedRegistryChangeKeepsTheLiveInstance) {
+    Step();
+    ExpectSolved();
+    const auto *instance = graph.nodeStates[2].external.Get();
+    ASSERT_TRUE(Scene::AnimationExternalNodes().Unregister("motionrig.two_bone_arm_ik"));
+    Step();
+    ExpectSolved();
+    EXPECT_EQ(graph.nodeStates[2].external.Get(), instance);
+}
+TEST_F(MotionRigGraphTest, InvalidSettingsCanBeRepairedWithoutResettingTheClip) {
+    Step();
+    ExpectSolved();
+    const double before = graph.nodeStates[1].timeSeconds;
+    Set("min_bend", 170);
+    Step();
+    ExpectInput();
+    EXPECT_GT(graph.nodeStates[1].timeSeconds, before);
+    Set("min_bend", 1);
+    Step();
+    ExpectSolved();
+}
+
+#endif
+} // namespace AE::PluginRuntime::Tests

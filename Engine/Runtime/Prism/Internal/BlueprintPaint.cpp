@@ -339,17 +339,34 @@ void BlueprintPaint::node(const BlueprintGraph& g, Canvas& c, const BlueprintNod
     paintCategoryFade(c, {r.x, r.y, r.w, hh}, rad, ch, 0.34f);
     c.fillRect({r.x + 1.f, r.y + hh - 1.f, std::max(0.f, r.w - 2.f), 1.f}, Color(255, 255, 255, 19));
     c.popClip();
-    drawBlueprintNodeIcon(c, nodeIconFor(n), {r.x + 9 * s, r.y + (hh - 20 * s) * 0.5f, 20 * s, 20 * s});
-    if (labels) {
-      float tx = r.x + 36 * s;
-      const Font& tf = font(kTitlePx, Weight::Medium, s);
+    const bool shortAnimTitle = !labels && n.category == BlueprintNodeCategory::Animation && !n.title.empty();
+    const bool keepGlyph = shortAnimTitle && n.keepOverviewTitle;
+    const Font& titleFont = font(kTitlePx, Weight::Medium, shortAnimTitle ? std::max(s, kOverviewTitlePx / kTitlePx) : s);
+    const bool titleNeedsIconSpace = shortAnimTitle && !keepGlyph && titleFont.width(n.title) > r.w - 44 * s;
+    const float iconSize = keepGlyph ? std::max(kOverviewIconPx, 20 * s) : 20 * s;
+    const float iconLeft = keepGlyph ? kOverviewSidePx : 9 * s;
+    if (!titleNeedsIconSpace)
+      drawBlueprintNodeIcon(c, nodeIconFor(n), {r.x + iconLeft, r.y + (hh - iconSize) * 0.5f, iconSize, iconSize});
+    const Color titleInk(255, 255, 255);
+    if (shortAnimTitle) {
+      // A fitted animation graph can go below 50%. Keep the useful row; hosts
+      // can also reserve enough width to retain both the glyph and the full title.
+      const float left = keepGlyph ? iconLeft + iconSize + kOverviewGapPx
+                                    : titleNeedsIconSpace ? 3.f : 36 * s;
+      const float right = keepGlyph ? kOverviewSidePx : titleNeedsIconSpace ? 3.f : 8 * s;
+      c.pushClip({r.x, r.y, r.w, hh});
+      c.textIn(titleFont, {r.x + left, r.y, std::max(0.f, r.w - left - right), hh},
+               n.title, titleInk, HAlign::Left, true);
+      c.popClip();
+    } else if (labels) {
+      const float tx = r.x + 36 * s;
       if (n.subtitle.empty()) {
-        c.textIn(tf, {tx, r.y, r.w - 44 * s, hh}, n.title, Color(255, 255, 255), HAlign::Left, true);
+        c.textIn(titleFont, {tx, r.y, r.w - 44 * s, hh}, n.title, titleInk, HAlign::Left, true);
       } else {
         // Title over subtitle, the pair centred in the header like the icon beside it.
         const float titleH = 18 * s, subH = 13 * s, gap = 1 * s;
         const float top = r.y + std::max(0.f, (hh - (titleH + gap + subH)) * 0.5f);
-        c.textIn(tf, {tx, top, r.w - 44 * s, titleH}, n.title, Color(255, 255, 255), HAlign::Left, true);
+        c.textIn(titleFont, {tx, top, r.w - 44 * s, titleH}, n.title, titleInk, HAlign::Left, true);
         c.textIn(font(kSubPx, Weight::Regular, s), {tx, top + titleH + gap, r.w - 44 * s, subH}, n.subtitle, ch.sub, HAlign::Left, true);
       }
     }

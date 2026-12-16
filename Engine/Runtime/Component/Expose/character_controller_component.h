@@ -130,6 +130,11 @@ struct CharacterControllerComponent final {
     /// Metres per second. With built-in movement off, set this and the body goes there, sliding
     /// along walls. With it on and Floating, Space rises and Left Ctrl sinks.
     Math::Vector3 velocity{};
+    // Runtime-only ground motion for the next physics step. Consumed even if
+    // the animation graph is stopped or removed before another evaluation.
+    bool rootWarpMovePending = false;
+    float rootWarpVelocityX = 0.0F;
+    float rootWarpVelocityZ = 0.0F;
     bool grounded = false;
     bool isOnCeiling = false;
     /// Touching a wall after the last step.

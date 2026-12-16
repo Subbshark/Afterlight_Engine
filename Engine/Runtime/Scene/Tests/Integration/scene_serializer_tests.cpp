@@ -4,6 +4,10 @@
 #include "scene_serializer.h"
 
 #include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <numbers>
+#include <thread>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -21,6 +25,11 @@
 #include <nlohmann/json.hpp>
 
 #include "asset_guid.h"
+#include "asset_database.h"
+#include "asset_handle.h"
+#include "asset_manager.h"
+#include "mesh_asset.h"
+#include "thread_pool.h"
 #include "ae_file_envelope.h"
 #include "scene_content_upgrade.h"
 #include "unresolved_components_component.h"
@@ -31,6 +40,7 @@
 #include "memory_manager.h"
 #include "animation_sequencer_component.h"
 #include "animation_graph_component.h"
+#include "animation_graph.h"
 #include "area_component.h"
 #include "audio_source_component.h"
 #include "camera_component.h"
@@ -1726,6 +1736,230 @@ TEST_F(SceneSerializerTest, CaptureThenRestore_ExternalGraphNodesKeepTheirTypeAn
     const std::vector<Entity> roots = serializer.Restore(restoredManager, *snapshot);
     ASSERT_EQ(roots.size(), 1U);
     EXPECT_TRUE(restoredManager.GetComponent<AnimationGraphComponent>(roots[0]).HasSameSettings(graph));
+}
+
+TEST_F(SceneSerializerTest, ScenePrimitiveTargetFollowsWorldTransformsAndColliderScale) {
+    const Entity skeleton = entityManager.CreateEntity();
+    const Entity ball = entityManager.CreateEntity();
+    TransformComponent rig;
+    rig.localPosition = {4.0F, 0.0F, 0.0F};
+    rig.localScale = {2.0F, 2.0F, 2.0F};
+    TransformComponent prop;
+    prop.localPosition = {5.0F, 2.0F, 0.0F};
+    prop.localScale = {1.0F, 3.0F, 2.0F};
+    SceneGraph sceneGraph;
+    sceneGraph.AttachTransform(entityManager, skeleton, rig);
+    sceneGraph.AttachTransform(entityManager, ball, prop);
+    ColliderComponent collider;
+    collider.shapeType = ColliderShapeType::Sphere;
+    collider.radius = 0.1F;
+    entityManager.AddComponent<ColliderComponent>(ball, collider);
+    sceneGraph.Update(entityManager);
+    const auto first = ResolveAnimationScenePrimitive(entityManager, skeleton, ball);
+    ASSERT_TRUE(first.has_value());
+    EXPECT_FLOAT_EQ(first->center.x, 0.5F);
+    EXPECT_FLOAT_EQ(first->center.y, 1.0F);
+    EXPECT_FLOAT_EQ(first->radius, 0.15F);
+    prop.localPosition = {7.0F, 2.0F, 0.0F};
+    sceneGraph.SetLocalTransform(entityManager, ball, prop);
+    sceneGraph.Update(entityManager);
+    const auto moved = ResolveAnimationScenePrimitive(entityManager, skeleton, ball);
+    ASSERT_TRUE(moved.has_value());
+    EXPECT_FLOAT_EQ(moved->center.x, 1.5F);
+
+    const Entity parent = entityManager.CreateEntity();
+    TransformComponent parentFrame;
+    parentFrame.localPosition = {6.0F, 1.0F, 0.0F};
+    parentFrame.localRotation = Math::Quaternion{0.0F, 0.0F, 0.70710678F, 0.70710678F};
+    parentFrame.localScale = {1.0F, 2.0F, 0.5F};
+    sceneGraph.AttachTransform(entityManager, parent, parentFrame);
+    sceneGraph.SetParent(entityManager, ball, parent);
+    prop.localPosition = {1.0F, 1.0F, 0.0F};
+    prop.localScale = {1.0F, 1.0F, 1.0F};
+    sceneGraph.SetLocalTransform(entityManager, ball, prop);
+    sceneGraph.Update(entityManager);
+    const auto parented = ResolveAnimationScenePrimitive(entityManager, skeleton, ball);
+    ASSERT_TRUE(parented.has_value());
+    EXPECT_NEAR(parented->center.x, 0.0F, 1.0e-5F);
+    EXPECT_NEAR(parented->center.y, 1.0F, 1.0e-5F);
+    EXPECT_FLOAT_EQ(parented->radius, 0.1F);
+    auto& bound = entityManager.GetComponent<ColliderComponent>(ball);
+    bound.halfExtents = {0.1F, 0.2F, 0.3F};
+    bound.height = 0.5F;
+    const auto worldScale = entityManager.GetComponent<WorldTransformComponent>(ball).worldScale;
+    for (const auto type : {ColliderShapeType::Box, ColliderShapeType::Capsule, ColliderShapeType::Cylinder}) {
+        SCOPED_TRACE(static_cast<int>(type));
+        bound.shapeType = type;
+        const auto sample = ResolveAnimationScenePrimitive(entityManager, skeleton, ball);
+        ASSERT_TRUE(sample.has_value());
+        EXPECT_EQ(sample->shape, static_cast<std::uint32_t>(type));
+        const auto physicsShape = ScaleCollider(bound, worldScale);
+        EXPECT_FLOAT_EQ(sample->halfExtents.x, physicsShape.halfExtents.x * 0.5F);
+        EXPECT_FLOAT_EQ(sample->radius, physicsShape.radius * 0.5F);
+        EXPECT_FLOAT_EQ(sample->height, physicsShape.height * 0.5F);
+        const auto up = Math::RotateVector(sample->rotation, {0, 1, 0});
+        EXPECT_NEAR(up.x, -1.0F, 1.e-5F);
+        EXPECT_NEAR(up.y, 0.0F, 1.e-5F);
+    }
+    bound.shapeType = ColliderShapeType::Compound;
+    EXPECT_FALSE(ResolveAnimationScenePrimitive(entityManager, skeleton, ball));
+    entityManager.GetComponent<ColliderComponent>(ball).disabled = true;
+    EXPECT_FALSE(ResolveAnimationScenePrimitive(entityManager, skeleton, ball));
+}
+
+TEST_F(SceneSerializerTest, StaticMeshGripKeepsTheHandleHoleAndTracksSceneTransforms) {
+    Threading::ThreadPool pool{1};
+    Asset::AssetDatabase database;
+    Asset::AssetManager assets{pool,eventSystem};
+    std::atomic<float> tube{0.025F};
+    assets.RegisterLoader<Asset::MeshAsset>([&](const std::filesystem::path& path, Asset::MeshAsset& out) {
+        if (path.stem() == "grip-test-sheet") {
+            for (const auto point : {Math::Vector3{-.1F,-.1F,0}, Math::Vector3{.1F,-.1F,0},
+                                     Math::Vector3{.1F,.1F,0}, Math::Vector3{-.1F,.1F,0}}) {
+                Asset::MeshVertex vertex{};
+                vertex.position=point;
+                out.vertices.push_back(vertex);
+            }
+            out.indices={0,1,2,0,2,3};
+            return true;
+        }
+        constexpr std::uint32_t ring=24, crossSection=24;
+        constexpr float tau=2*std::numbers::pi_v<float>;
+        for (std::uint32_t i=0; i<ring; ++i) {
+            const float a=tau*i/ring;
+            for (std::uint32_t j=0; j<crossSection; ++j) {
+                const float b=tau*j/crossSection;
+                const float r=0.1F+tube.load()*std::cos(b);
+                Asset::MeshVertex vert{};
+                vert.position={r*std::cos(a),r*std::sin(a),tube.load()*std::sin(b)};
+                out.vertices.push_back(vert);
+                const auto next=((i+1)%ring)*crossSection+j;
+                const auto first=i*crossSection+j;
+                const auto nextChord=i*crossSection+(j+1)%crossSection;
+                const auto opposite=((i+1)%ring)*crossSection+(j+1)%crossSection;
+                for (const auto n : {first,next,nextChord,next,opposite,nextChord})
+                    out.indices.push_back(n);
+            }
+        }
+        return true;
+    });
+    const auto guid=database.Register("grip-test-ring.aemodel");
+    const auto pin=assets.Load<Asset::MeshAsset>(guid,database);
+    for (int i=0; i<200000 && !pin.IsReady() && !pin.HasFailed(); ++i)
+        std::this_thread::yield();
+    ASSERT_TRUE(pin.IsReady());
+    const Entity skeleton=entityManager.CreateEntity(), prop=entityManager.CreateEntity();
+    entityManager.AddComponent<MeshComponent>(prop,MeshComponent{guid});
+    SceneGraph scene;
+    scene.AttachTransform(entityManager,skeleton,{});
+    scene.AttachTransform(entityManager,prop,{});
+    scene.Update(entityManager);
+    const auto target=ResolveAnimationSceneGripTarget(entityManager,skeleton,prop,false,assets,database);
+    ASSERT_TRUE(target && target->sampleMesh);
+    EXPECT_EQ(target->sourceEntity, prop);
+    EXPECT_NE(target->meshRevision, 0U);
+    Math::Vector3 nearest;
+    EXPECT_NEAR(target->sampleMesh({0,0,-.1F},{0,0,.1F},&nearest),.075F,.001F);
+    EXPECT_NEAR(Math::Length(nearest),.075F,.001F);
+    EXPECT_NEAR(target->sampleMesh({.1F,0,-.1F},{.1F,0,.1F},nullptr),0,1.e-5F);
+    EXPECT_LT(target->sampleMesh({.1F,0,0},{.1F,0,.004F},nullptr),-.02F);
+    const auto oldGeometry=pin.TryGet();
+    tube.store(.04F);
+    assets.Reload(guid,database);
+    for (int i=0; i<200000 && (!pin.IsReady() || pin.TryGet()==oldGeometry); ++i)
+        std::this_thread::yield();
+    ASSERT_TRUE(pin.IsReady());
+    ASSERT_NE(pin.TryGet(),oldGeometry);
+    const auto reloaded=ResolveAnimationSceneGripTarget(entityManager,skeleton,prop,true,assets,database);
+    ASSERT_TRUE(reloaded && reloaded->sampleMesh);
+    EXPECT_EQ(reloaded->sourceEntity, prop);
+    EXPECT_NE(reloaded->meshRevision, target->meshRevision);
+    EXPECT_NEAR(reloaded->sampleMesh({0,0,-.1F},{0,0,.1F},nullptr),.06F,.001F);
+    EXPECT_NEAR(target->sampleMesh({0,0,-.1F},{0,0,.1F},nullptr),.075F,.001F);
+
+    // An authored primitive is still preferred unless Mesh surface is explicitly enabled.
+    entityManager.AddComponent<ColliderComponent>(prop,ColliderComponent{});
+    const auto primitive=ResolveAnimationSceneGripTarget(entityManager,skeleton,prop,false,assets,database);
+    ASSERT_TRUE(primitive);
+    EXPECT_FALSE(primitive->sampleMesh);
+    EXPECT_EQ(primitive->sourceEntity, prop);
+    const Entity parent=entityManager.CreateEntity();
+    TransformComponent transform;
+    transform.localPosition={1,2,3};
+    transform.localScale={-2,3,1};
+    transform.localRotation={0,0,.70710678F,.70710678F};
+    scene.AttachTransform(entityManager,parent,transform);
+    scene.SetParent(entityManager,prop,parent);
+    scene.Update(entityManager);
+    const auto moved=ResolveAnimationSceneGripTarget(entityManager,skeleton,prop,true,assets,database);
+    ASSERT_TRUE(moved && moved->sampleMesh);
+    EXPECT_EQ(moved->meshRevision, reloaded->meshRevision);
+    EXPECT_NE(moved->meshBasis[0], reloaded->meshBasis[0]);
+    EXPECT_NEAR(moved->sampleMesh({1,2,2.8F},{1,2,3.2F},nullptr),.12F,.004F);
+    EXPECT_LT(moved->sampleMesh({1,1.8F,3},{1,1.8F,3},nullptr),-.03F);
+    transform.localPosition.y += .08F;
+    scene.SetLocalTransform(entityManager,parent,transform);
+    scene.Update(entityManager);
+    const auto translated=ResolveAnimationSceneGripTarget(entityManager,skeleton,prop,true,assets,database);
+    ASSERT_TRUE(translated && translated->sampleMesh);
+    EXPECT_EQ(translated->meshRevision,moved->meshRevision);
+    for (int j=0; j<9; ++j)
+        EXPECT_FLOAT_EQ(translated->meshBasis[j],moved->meshBasis[j]);
+    EXPECT_NEAR(translated->center.y-moved->center.y,.08F,1.e-6F);
+    EXPECT_NEAR(translated->sampleMesh({1,2.08F,2.8F},{1,2.08F,3.2F},nullptr),.12F,.004F);
+    const auto missing=ResolveAnimationSceneGripTarget(entityManager,skeleton,Entity{99999,1},true,assets,database);
+    EXPECT_FALSE(missing);
+    const auto sheetGuid=database.Register("grip-test-sheet.aemodel");
+    const auto sheetPin=assets.Load<Asset::MeshAsset>(sheetGuid,database);
+    for (int i=0;i<200000 && !sheetPin.IsReady() && !sheetPin.HasFailed(); ++i)
+        std::this_thread::yield();
+    ASSERT_TRUE(sheetPin.IsReady());
+    const auto sheet=entityManager.CreateEntity();
+    entityManager.AddComponent<MeshComponent>(sheet,MeshComponent{sheetGuid});
+    scene.AttachTransform(entityManager,sheet,{});
+    scene.Update(entityManager);
+    const auto thin=ResolveAnimationSceneGripTarget(entityManager,skeleton,sheet,false,assets,database);
+    ASSERT_TRUE(thin && thin->sampleMesh);
+    EXPECT_NEAR(thin->sampleMesh({0,0,.005F},{0,0,.01F},nullptr),.005F,1.e-5F);
+    EXPECT_NEAR(thin->sampleMesh({0,0,-.01F},{0,0,-.005F},nullptr),.005F,1.e-5F);
+    EXPECT_NEAR(thin->sampleMesh({0,0,-.01F},{0,0,.01F},nullptr),0,1.e-5F);
+}
+
+TEST_F(SceneSerializerTest, ExternalGraphSceneTargetRemapsAndDoesNotEscapeSavedSet) {
+    const Entity rig = entityManager.CreateEntity();
+    const Entity ball = entityManager.CreateEntity();
+    entityManager.AddComponent<NameComponent>(rig, NameComponent{"Prop Grip rig"});
+    entityManager.AddComponent<NameComponent>(ball, NameComponent{"Sphere prop"});
+    AnimationGraphComponent graph;
+    AnimationGraphNode external;
+    external.id = 3U;
+    external.kind = AnimationGraphNodeKind::External;
+    external.name = "Prop Grip";
+    external.externalType = "motionrig.prop_grip";
+    external.inputs = {2U};
+    external.externalSceneTarget = ball;
+    graph.nodes[0].inputs = {3U};
+    graph.nodes.push_back(external);
+    ASSERT_TRUE(IsAnimationGraphComponentValid(graph)) << DescribeAnimationGraphProblem(graph);
+    entityManager.AddComponent<AnimationGraphComponent>(rig, graph);
+    const auto complete = serializer.Capture(entityManager, {rig, ball}, SceneAssetType::Scene);
+    ASSERT_TRUE(complete.has_value());
+    EntityManager restored(memoryManager.GetDefaultAllocator(), eventSystem);
+    for (int n = 0; n < 5; ++n) static_cast<void>(restored.CreateEntity());
+    const auto roots = serializer.Restore(restored, *complete);
+    ASSERT_EQ(roots.size(), 2U);
+    const Entity loadedRig = restored.HasComponent<AnimationGraphComponent>(roots[0]) ? roots[0] : roots[1];
+    const Entity loadedBall = loadedRig == roots[0] ? roots[1] : roots[0];
+    EXPECT_NE(loadedBall, ball);
+    EXPECT_EQ(restored.GetComponent<NameComponent>(loadedBall).name, "Sphere prop");
+    EXPECT_EQ(restored.GetComponent<AnimationGraphComponent>(loadedRig).nodes.back().externalSceneTarget, loadedBall);
+    const auto subset = serializer.Capture(entityManager, {rig}, SceneAssetType::Scene);
+    ASSERT_TRUE(subset.has_value());
+    EntityManager withoutBall(memoryManager.GetDefaultAllocator(), eventSystem);
+    const auto subsetRoots = serializer.Restore(withoutBall, *subset);
+    ASSERT_EQ(subsetRoots.size(), 1U);
+    EXPECT_EQ(withoutBall.GetComponent<AnimationGraphComponent>(subsetRoots.front()).nodes.back().externalSceneTarget,
+              kInvalidEntity);
 }
 
 TEST_F(SceneSerializerTest, Restore_LegacyPoseDriveTraversalNodeMigratesToPoseSearch) {
