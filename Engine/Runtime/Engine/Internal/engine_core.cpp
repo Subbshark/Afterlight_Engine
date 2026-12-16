@@ -1315,6 +1315,7 @@ void EngineCore::BeginFrame() {
 }
 
 void EngineCore::Update() {
+    m_levelInteraction.reset();
     ProfilerCapture* const capture = ResolveProfilerCapture();
     ScopedDiagnosticSpan updateSpan(capture, DiagnosticCategory::Cpu,
                                     "EngineCore::Update", 0U, m_frameStats.frameNumber);
@@ -1418,6 +1419,10 @@ void EngineCore::Update() {
     AE_TRACE("Update: {} fixed step(s), alpha={}", fixedStep.stepsToRun, fixedStep.alpha);
     m_eventSystem->DispatchQueued();
     ReconcileBlueprintInstances();
+    if (m_simulationExecutionMode == SimulationExecutionMode::Running) {
+        RouteBlueprintJump();
+        RouteBlueprintInputEvents();
+    }
 
     const float fixedDeltaTimeSeconds =
         m_config.fixedUpdateFps > 0.0 ? static_cast<float>(1.0 / m_config.fixedUpdateFps) : 0.0F;
@@ -1520,6 +1525,11 @@ void EngineCore::Update() {
                 Scene::InteractionArea3D::HasInteractor(
                     m_entityManager->GetComponent<Scene::InteractionArea3DComponent>(area), player)) {
                 m_eventSystem->QueueEvent(Gameplay::InteractRequestedEvent{player, area});
+                // The legacy raw-E fallback remains available to existing gameplay consumers.
+                // A Level Blueprint follows only the named project binding.
+                if (m_inputSystem->IsActionTriggered(Gameplay::kInteractAction)) {
+                    m_levelInteraction.emplace(player, area);
+                }
             }
         }
     }
@@ -1836,6 +1846,8 @@ void EngineCore::Shutdown() {
     m_projectSettingsSubscriptions.clear();
     m_blueprintFailedSources.clear();
     m_blueprints.clear(); // hosts point into the entity manager, so they go first
+    m_liveLevelBlueprints.clear();
+    m_levelInteraction.reset();
     m_vfxEntityInstances.clear();
     m_effectAttachments.Clear();
     m_montageNotifyEffects.Clear();
@@ -2019,7 +2031,10 @@ bool EngineCore::SetTransientSimulationSessionActive(const bool active) noexcept
         ResetScriptGameState();
     }
     if (!active && m_transientSimulationSessionActive) {
-        // Play ends: nothing a script started keeps playing in the editor.
+        // Play ends: no Level timers or input edge carries over to the next session.
+        m_liveLevelBlueprints.clear();
+        m_levelInteraction.reset();
+        // Nothing a script started keeps playing in the editor.
         ClearScriptEffects();
     }
     m_transientSimulationSessionActive = active;

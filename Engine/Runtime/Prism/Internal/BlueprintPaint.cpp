@@ -1,7 +1,9 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 // PRISM - BlueprintGraph rendering: grid, comments, spline wires, nodes, pins, toolbar and minimap.
 #include "BlueprintInternal.h"
+#include "BlueprintNodeIcons.h"
 #include "prism/Application.h"
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <vector>
@@ -12,13 +14,17 @@ using PT = BlueprintPinType;
 using namespace bp;
 
 struct BlueprintPaint {
-  static void node(const BlueprintGraph& g, Canvas& c, const BlueprintNode& n);
+  struct Lead { std::vector<Vec2> points; Color color; float thickness; };
+  static void node(const BlueprintGraph& g, Canvas& c, const BlueprintNode& n,
+                   const std::vector<Lead>* leads);
+  static void directionalPin(Canvas& c, Vec2 at, PT type, bool input, bool connected, float s,
+                             Color hollowFill, bool hot);
   static void pin(Canvas& c, Vec2 at, PT type, bool connected, float s, Color hollowFill, bool hot, bool chevron, bool exec);
 };
 
 namespace {
 
-Color bgColor() { return Color(36, 37, 40); }
+Color bgColor() { return Color(29, 29, 30); }
 constexpr float kPi = 3.14159265f;
 
 Vec2 bez(Vec2 a, Vec2 b, Vec2 c, Vec2 d, float t) {
@@ -112,7 +118,6 @@ Icon nodeIconFor(const BlueprintNode& n) {
   if (has("and") && t.size() <= 4) return Icon::NodeLogic;
   if (t == "or" || t == "not") return Icon::NodeLogic;
   if (t == ">" || t == "<" || t == "==") return Icon::NodeCompare;
-  if (n.category == BlueprintNodeCategory::PureMath && n.style == BlueprintNodeStyle::Compact) return Icon::NodeMath;
   // animation
   if (has("sequence player")) return Icon::NodeClip;
   if (has("blend space")) return Icon::NodeBlendSpace;
@@ -158,8 +163,8 @@ Icon nodeIconFor(const BlueprintNode& n) {
   switch (n.category) {
     case BlueprintNodeCategory::Event: return Icon::EventGraph;
     case BlueprintNodeCategory::Function: return Icon::NodeFunction;
-    case BlueprintNodeCategory::PureMath: return Icon::NodeFunction;
-    case BlueprintNodeCategory::Variable: return Icon::Dot;
+    case BlueprintNodeCategory::PureMath: return Icon::NodeMath;
+    case BlueprintNodeCategory::Variable: return Icon::NodeSlider;
     case BlueprintNodeCategory::Material: return Icon::Material;
     case BlueprintNodeCategory::Texture: return Icon::NodeTexture;
     case BlueprintNodeCategory::Flow: return Icon::NodeSequence;
@@ -200,12 +205,106 @@ void BlueprintPaint::pin(Canvas& c, Vec2 at, PT type, bool connected, float s, C
   }
 }
 
+void BlueprintPaint::directionalPin(Canvas& c, Vec2 at, PT type, bool input, bool connected, float s,
+                                    Color hollowFill, bool hot) {
+  const Color color = blueprintPinColor(type);
+  if (hot) c.fillCircle(at, (kPinR + 4.5f) * s, color.alpha(0.28f));
+
+  // A short contact on the cable side shows direction without breaking the round silhouette.
+  // Linked contacts already have a matching spline lead above the card's fill.
+  if (!connected) {
+    const float sign = input ? -1.f : 1.f;
+    const Vec2 terminal = at + Vec2{sign * 7.7f * s, 0};
+    const Color contact = color.mix(hollowFill, 0.28f);
+    c.line(at + Vec2{sign * 4.6f * s, 0}, terminal, contact, 1.7f * s);
+    c.fillCircle(terminal, 0.85f * s, contact);
+  }
+
+  if (type != PT::Exec) {
+    // The rim remains visible when linked; the solid core, not a different shape, marks the connection.
+    c.fillCircle(at, kPinR * s, hollowFill);
+    c.strokeCircle(at, 4.8f * s, color, 1.6f * s);
+    if (connected) c.fillCircle(at, 3.05f * s, color);
+    return;
+  }
+
+  // Rounded execution arrow with a smaller recessed arrow for the unconnected state.
+  constexpr Vec2 corners[] = {{-5.5f, -5.9f}, {0.8f, -5.9f}, {7.0f, 0.f},
+                              {0.8f, 5.9f}, {-5.5f, 5.9f}};
+  const auto arrow = [&](float scale, Color fill) {
+    std::array<Vec2, 25> outline;
+    size_t next = 0;
+    for (size_t i = 0; i < 5; ++i) {
+      const Vec2 corner = corners[i];
+      const Vec2 start = corner + (corners[(i + 4) % 5] - corner) * .24f;
+      const Vec2 end = corner + (corners[(i + 1) % 5] - corner) * .24f;
+      for (int j = 0; j <= 4; ++j) {
+        const float t = float(j) * .25f, u = 1.f - t;
+        const Vec2 point = start * (u * u) + corner * (2.f * u * t) + end * (t * t);
+        outline[next++] = at + point * (s * scale);
+      }
+    }
+    c.fillPolygon(outline, fill);
+  };
+  arrow(1.f, color);
+  if (!connected) arrow(.59f, hollowFill);
+}
+
+// Keep the rounded ends neutral, with a symmetric category fade in the center.
+static void paintCategoryFade(Canvas& c, Rect title, float radius, const Chrome& ch, float strength) {
+  const float middle = title.center().x;
+  const float half = std::max(0.f, title.w * 0.5f - radius);
+  if (half < 1.f || title.h < 1.f) return;
+  const Color tint = ch.edge.mix(ch.accent, strength);
+  c.gradientH({middle - half, title.y, half, title.h}, ch.edge, tint);
+  c.gradientH({middle, title.y, half, title.h}, tint, ch.edge);
+}
+
+// Value wells are controls, not extra pins: paint inside the existing hit rectangle.
+static void paintInlineValue(Canvas& c, Rect b, PT type, const std::string& value, float s) {
+  const float radius = std::min({5.5f * s, b.h * .5f, b.w * .5f});
+  const Color matte(28, 29, 30);
+  const Color stroke(91, 91, 90);
+  if (type == PT::Bool) {
+    const bool checked = value == "true";
+    const Color tint = blueprintPinColor(type);
+    c.fillRoundRect(b, radius, checked ? matte.mix(tint, 0.32f) : matte);
+    c.strokeRoundRect(b, radius, checked ? stroke.mix(tint, 0.54f) : stroke, 1);
+    if (checked) {
+      const Vec2 a{b.x + b.w * .26f, b.y + b.h * .52f};
+      const Vec2 mid{b.x + b.w * .43f, b.y + b.h * .69f};
+      const Vec2 end{b.x + b.w * .75f, b.y + b.h * .33f};
+      const Color ink(252, 242, 229);
+      const float weight = std::max(1.f, 1.65f * s);
+      c.line(a, mid, ink, weight); c.line(mid, end, ink, weight);
+      c.fillCircle(mid, weight * .5f, ink);
+    }
+    return;
+  }
+
+  c.fillRoundRect(b, radius, type == PT::Object ? matte.mix(blueprintPinColor(type), .13f) : matte);
+  c.strokeRoundRect(b, radius, stroke, 1);
+  if (type == PT::Color) {
+    Color color;
+    if (parseColor(value, color)) c.fillRoundRect(b.deflated(2.f * s), std::max(0.f, radius - 2.f * s), color);
+    return;
+  }
+
+  const float padding = std::min(5.f * s, b.w * .15f);
+  const Rect text{b.x + padding, b.y, b.w - 2.f * padding, b.h};
+  const bool numeric = type == PT::Float || type == PT::Int;
+  c.textIn(font(kLabelPx - 1, numeric ? Weight::Medium : Weight::Regular, s), text, value,
+           Color(236, 234, 229), numeric ? HAlign::Right : HAlign::Left, true);
+}
+
 // ---------------------------------------------------------------------------- nodes
-void BlueprintPaint::node(const BlueprintGraph& g, Canvas& c, const BlueprintNode& n) {
+void BlueprintPaint::node(const BlueprintGraph& g, Canvas& c, const BlueprintNode& n,
+                          const std::vector<Lead>* leads) {
   const float s = g.m_zoom;
   const Rect r = g.nodeScreenRect(n);
   const Chrome ch = chromeFor(n.category);
-  const float rad = std::max(2.f, kRadius * s);
+  const bool compact = n.style == BlueprintNodeStyle::Compact;
+  const float rad = std::min(r.h * 0.5f, std::max(2.f, (compact ? 17.f : 9.f) * s));
   const bool labels = s >= 0.5f;
   const bool hover = g.m_hoverNode == n.id;
 
@@ -219,24 +318,26 @@ void BlueprintPaint::node(const BlueprintGraph& g, Canvas& c, const BlueprintNod
     }
   }
 
-  c.shadow(r, rad, std::max(2, int(10 * s)), Color(0, 0, 0, 90));
-  c.fillRoundRect(r, rad, ch.bodyDark);
-  float inset = std::max(1.f, rad * 0.35f);
-  c.gradientV(r.deflated(inset), ch.body, ch.bodyDark);
+  c.shadow(r, rad, std::max(2, int(8 * s)), Color(0, 0, 0, 85));
+  c.fillRoundRect(r, rad, compact ? ch.edge : ch.bodyDark);
+  if (compact) {
+    // The whole getter/operator capsule is its title. Preserve its existing dimensions and pin positions.
+    paintCategoryFade(c, r, rad, ch, 0.29f);
+  } else {
+    const float inset = std::max(1.f, rad * 0.35f);
+    c.gradientV(r.deflated(inset), ch.body, ch.bodyDark);
+  }
 
   if (n.style == BlueprintNodeStyle::Reroute) {
     c.fillRoundRect(r, r.h * 0.5f, Color(30, 33, 40));
     c.strokeRoundRect(r, r.h * 0.5f, n.selected ? Color(255, 176, 48) : Color(150, 156, 168, 200), 1);
   } else if (n.style == BlueprintNodeStyle::Header) {
     float hh = (n.subtitle.empty() ? kHeaderShort : kHeaderTall) * s;
+    // Keep both corners neutral; let the category color peak in the middle of the title strip.
     c.pushClip({r.x, r.y, r.w, hh});
-    float cap = rad * 2 + 2;
-    c.fillRoundRect({r.x, r.y, cap, hh + rad}, rad, ch.left);
-    c.fillRoundRect({r.right() - cap, r.y, cap, hh + rad}, rad, ch.right);
-    c.gradientH({r.x + rad, r.y, r.w - 2 * rad, hh}, ch.left, ch.right);
-    float sheen = std::clamp(theme().gloss, 0.f, 1.f);          // matte by default; raise Theme::gloss for the glossy look
-    if (sheen > 0.02f) c.gradientV({r.x + rad, r.y, r.w - 2 * rad, hh * 0.5f}, Color(255, 255, 255, uint8_t(100 * sheen)), Color(255, 255, 255, 0));
-    c.fillRect({r.x, r.y + hh - 1, r.w, 1}, Color(0, 0, 0, 90));
+    c.fillRoundRect({r.x, r.y, r.w, hh + rad}, rad, ch.edge);
+    paintCategoryFade(c, {r.x, r.y, r.w, hh}, rad, ch, 0.34f);
+    c.fillRect({r.x + 1.f, r.y + hh - 1.f, std::max(0.f, r.w - 2.f), 1.f}, Color(255, 255, 255, 19));
     c.popClip();
     const bool shortAnimTitle = !labels && n.category == BlueprintNodeCategory::Animation && !n.title.empty();
     const bool keepGlyph = shortAnimTitle && n.keepOverviewTitle;
@@ -245,8 +346,7 @@ void BlueprintPaint::node(const BlueprintGraph& g, Canvas& c, const BlueprintNod
     const float iconSize = keepGlyph ? std::max(kOverviewIconPx, 20 * s) : 20 * s;
     const float iconLeft = keepGlyph ? kOverviewSidePx : 9 * s;
     if (!titleNeedsIconSpace)
-      drawIcon(c, nodeIconFor(n), {r.x + iconLeft, r.y + (hh - iconSize) * 0.5f, iconSize, iconSize},
-               Color(250, 251, 253), keepGlyph ? std::max(0.9f, 1.7f * s) : 1.7f * s);
+      drawBlueprintNodeIcon(c, nodeIconFor(n), {r.x + iconLeft, r.y + (hh - iconSize) * 0.5f, iconSize, iconSize});
     const Color titleInk(255, 255, 255);
     if (shortAnimTitle) {
       // A fitted animation graph can go below 50%. Keep the useful row; hosts
@@ -274,11 +374,6 @@ void BlueprintPaint::node(const BlueprintGraph& g, Canvas& c, const BlueprintNod
     const Font& bf = font(kBigPx, Weight::Semibold, s);
     float gx = r.x + n.colL * s, gw = std::max(0.f, r.w - (n.colL + n.colR) * s);
     c.textIn(bf, {gx, r.y, gw, r.h}, n.title, Color(236, 240, 246, 235), HAlign::Center, false);
-  }
-
-  // PRISM signature: a slim category rail on header-less nodes (Get, Branch, maths), so they read at a glance without a header.
-  if (n.style == BlueprintNodeStyle::Compact) {
-    c.fillRoundRect({r.x + 1.5f * s, r.y + rad * 0.9f, 3.2f * s, std::max(2.f, r.h - rad * 1.8f)}, 1.6f * s, ch.left.lighten(0.15f));
   }
 
   // material preview band
@@ -319,14 +414,23 @@ void BlueprintPaint::node(const BlueprintGraph& g, Canvas& c, const BlueprintNod
   }
 
   // outline
-  Color border = n.selected ? Color(255, 176, 48) : hover ? Color(214, 226, 244, 235) : Color(170, 178, 192, 150);
+  const Color border = n.selected ? Color(252, 241, 219)
+      : hover ? Color(219, 214, 206, 235) : Color(166, 164, 160, 109);
   if (n.style != BlueprintNodeStyle::Reroute) {
-    if (n.selected) c.strokeRoundRect(r.inflated(2 * s), rad + 2 * s, Color(255, 176, 48, 70), std::max(2, int(3 * s)));
+    if (n.selected) c.strokeRoundRect(r.inflated(2 * s), rad + 2 * s, Color(248, 226, 194, 27), std::max(2, int(3 * s)));
     c.strokeRoundRect(r, rad, border, n.selected ? std::max(2, int(std::lround(1.6f * s))) : 1);
   }
   if (done > 0) {
     if (pulse > 0.01f) c.strokeRoundRect(r.inflated(3 * s), rad + 3 * s, Color(255, 214, 90, uint8_t(60 + 190 * pulse)), std::max(2, int(3 * s)));
     c.strokeRoundRect(r, rad, Color(110, 230, 140, uint8_t(120 + 100 * pulse)), 2);
+  }
+
+  // Restore only the local part of each cable hidden by this card. Using the original
+  // spline samples (and the same color/width) lets a bent wire meet its socket cleanly.
+  if (leads) {
+    c.pushClip(r);
+    for (const auto& lead : *leads) polyline(c, lead.points, lead.color, lead.thickness);
+    c.popClip();
   }
 
   // pins
@@ -341,41 +445,29 @@ void BlueprintPaint::node(const BlueprintGraph& g, Canvas& c, const BlueprintNod
       bool hot = (g.m_hoverPin.node == n.id && g.m_hoverPin.pin == i && g.m_hoverPin.input == input) ||
                  (g.m_drag == BlueprintGraph::Drag::Wire && g.m_wireTarget.node == n.id && g.m_wireTarget.pin == i && g.m_wireTarget.input == input && g.m_wireValid);
       PT t = p.type == PT::Wildcard ? g.resolvedType(n.id, i, input) : p.type;
-      BlueprintPaint::pin(c, at, t, conn, reroute ? s * 0.8f : s, ch.bodyDark.mix(Color(8, 12, 18), 0.4f), hot, !reroute && t != PT::Exec, t == PT::Exec);
+      const Color hollow = ch.bodyDark.mix(Color(8, 12, 18), 0.4f);
+      if (!reroute && g.m_pinStyle == BlueprintPinStyle::Directional)
+        BlueprintPaint::directionalPin(c, at, t, input, conn, s, hollow, hot);
+      else
+        BlueprintPaint::pin(c, at, t, conn, reroute ? s * 0.8f : s, hollow, hot, !reroute && t != PT::Exec, t == PT::Exec);
       if (!labels || reroute) continue;
       if (!p.hideLabel && !p.name.empty()) {
         const Font& lf = font(kLabelPx, Weight::Regular, s);
-        float lw = textWidth(p.name, kLabelPx, Weight::Regular) * s + 4 * s;
-        Color lc = hot ? Color(255, 255, 255) : Color(222, 228, 238);
-        // Kept within the width the layout gave it (measured at zoom 1): a zoomed font a pixel wider
-        // ends in an ellipsis rather than running under the default-value box.
-        if (input) c.textIn(lf, {at.x + (kPinR + 7) * s, at.y - kRowH * 0.5f * s, lw, kRowH * s}, p.name, lc, HAlign::Left, true);
-        else c.textIn(lf, {at.x - (kPinR + 7) * s - lw, at.y - kRowH * 0.5f * s, lw, kRowH * s}, p.name, lc, HAlign::Right, true);
+        const bool overLabel = g.m_drag == BlueprintGraph::Drag::None &&
+            g.m_hoverPinLabel.node == n.id && g.m_hoverPinLabel.pin == i && g.m_hoverPinLabel.input == input;
+        Color ink(222, 228, 238);
+        if (hot || overLabel) {
+          ink = blueprintPinColor(t);
+          if (ink.luminance() < .50f) ink = ink.mix(Color(255, 255, 255), .28f);
+        }
+        // Share the label geometry with pointer hover, but leave the actual pin hit target untouched.
+        c.textIn(lf, g.pinLabelRect(n, i, input), p.name, ink, input ? HAlign::Left : HAlign::Right, true);
       }
       if (input && !conn && t != PT::Exec && (!p.defaultValue.empty() || p.editable)) {
         Rect lb = g.defaultBoxLocal(n, i);
         Vec2 o = g.worldToScreen(n.pos);
-        Rect b{o.x + lb.x * s, o.y + lb.y * s, lb.w * s, lb.h * s};
-        bool editing = false;
-        if (t == PT::Bool) {
-          c.fillRoundRect(b, 3 * s, Color(20, 22, 26));
-          c.strokeRoundRect(b, 3 * s, Color(120, 126, 138), 1);
-          if (p.defaultValue == "true") {
-            Vec2 a{b.x + b.w * 0.24f, b.y + b.h * 0.54f}, m{b.x + b.w * 0.44f, b.y + b.h * 0.74f}, e{b.x + b.w * 0.78f, b.y + b.h * 0.26f};
-            c.line(a, m, Color(240, 244, 250), std::max(1.2f, 1.8f * s)); c.line(m, e, Color(240, 244, 250), std::max(1.2f, 1.8f * s));
-          }
-        } else if (t == PT::Color) {
-          Color sw;
-          c.fillRoundRect(b, 3 * s, Color(20, 22, 26));
-          if (parseColor(p.defaultValue, sw)) c.fillRoundRect(b.deflated(2 * s), 2 * s, sw);
-          c.strokeRoundRect(b, 3 * s, Color(120, 126, 138), 1);
-        } else {
-          bool chip = t == PT::Object;
-          c.fillRoundRect(b, 3 * s, chip ? Color(92, 94, 100, 235) : Color(18, 20, 24, 235));
-          c.strokeRoundRect(b, 3 * s, chip ? Color(150, 152, 160, 160) : Color(96, 102, 114), 1);
-          c.textIn(font(kLabelPx - 1, Weight::Regular, s), b, p.defaultValue, chip ? Color(246, 248, 252) : Color(210, 216, 226), HAlign::Center, true);
-        }
-        (void)editing;
+        const Rect box{o.x + lb.x * s, o.y + lb.y * s, lb.w * s, lb.h * s};
+        paintInlineValue(c, box, t, p.defaultValue, s);
       }
     }
   }
@@ -397,21 +489,38 @@ void BlueprintPaint::node(const BlueprintGraph& g, Canvas& c, const BlueprintNod
 // ---------------------------------------------------------------------------- grid
 void BlueprintGraph::paintGrid(Canvas& c, Rect view) {
   c.fillRect(view, bgColor());
-  auto lines = [&](float step, Color col) {
-    float ss = step * m_zoom;
-    if (ss < 5.5f) return;
-    float ox = std::fmod(m_pan.x, ss), oy = std::fmod(m_pan.y, ss);
-    if (ox < 0) ox += ss;
-    if (oy < 0) oy += ss;
-    for (float x = view.x + ox; x < view.right(); x += ss) c.fillRect({std::floor(x), view.y, 1, view.h}, col);
-    for (float y = view.y + oy; y < view.bottom(); y += ss) c.fillRect({view.x, std::floor(y), view.w, 1}, col);
+  // Anchor the dot lattice and the larger guides to world coordinates, including negative pans.
+  const auto offset = [](float pan, float spacing) {
+    const float remainder = std::fmod(pan, spacing);
+    return remainder < 0.f ? remainder + spacing : remainder;
   };
-  lines(16, Color(255, 255, 255, 7));
-  lines(128, Color(255, 255, 255, 16));
-  // origin axes
-  Vec2 o = worldToScreen({0, 0});
-  if (o.x > view.x && o.x < view.right()) c.fillRect({std::floor(o.x), view.y, 1, view.h}, Color(255, 255, 255, 26));
-  if (o.y > view.y && o.y < view.bottom()) c.fillRect({view.x, std::floor(o.y), view.w, 1}, Color(255, 255, 255, 26));
+  const float major = 128.f * m_zoom;
+  const float majorX = view.x + offset(m_pan.x, major);
+  const float majorY = view.y + offset(m_pan.y, major);
+  const Color guide(229, 224, 217, 13);
+  for (float x = majorX; x < view.right(); x += major)
+    c.fillRect({std::floor(x), view.y, 1.f, view.h}, guide);
+  for (float y = majorY; y < view.bottom(); y += major)
+    c.fillRect({view.x, std::floor(y), view.w, 1.f}, guide);
+
+  // Fade the detail out at lower zoom instead of letting dense dots shimmer.
+  const float spacing = 32.f * m_zoom;
+  const float fade = std::clamp((spacing - 14.f) / 11.f, 0.f, 1.f);
+  if (fade > 0.f) {
+    const float x0 = view.x + offset(m_pan.x, spacing);
+    const float y0 = view.y + offset(m_pan.y, spacing);
+    const Color dot(229, 224, 217, uint8_t(std::lround(37.f * fade)));
+    for (float y = y0; y < view.bottom(); y += spacing) {
+      for (float x = x0; x < view.right(); x += spacing)
+        c.fillRect({std::floor(x), std::floor(y), 1.f, 1.f}, dot);
+    }
+  }
+
+  // A slightly stronger origin remains visible without giving either axis a competing hue.
+  const Vec2 o = worldToScreen({0, 0});
+  const Color origin(229, 224, 217, 27);
+  if (o.x > view.x && o.x < view.right()) c.fillRect({std::floor(o.x), view.y, 1.f, view.h}, origin);
+  if (o.y > view.y && o.y < view.bottom()) c.fillRect({view.x, std::floor(o.y), view.w, 1.f}, origin);
 }
 
 // ---------------------------------------------------------------------------- main paint
@@ -444,6 +553,7 @@ void BlueprintGraph::paint(Canvas& c) {
   }
 
   // wires
+  std::unordered_map<int, std::vector<BlueprintPaint::Lead>> directionalLeads;
   const Rect cull = m_graphRect.inflated(80);
   for (size_t wi = 0; wi < m_wires.size(); wi++) {
     const BlueprintWire& w = m_wires[wi];
@@ -463,6 +573,25 @@ void BlueprintGraph::paint(Canvas& c) {
     if (dimOn && !(m_related.count(w.fromNodeId) && m_related.count(w.toNodeId))) col = col.alpha(0.18f);
     auto pts = wirePoints(pa, pb, 40);
     polyline(c, pts, col, th);
+    if (m_pinStyle == BlueprintPinStyle::Directional) {
+      auto collectLead = [&](const BlueprintNode& node, bool input) {
+        if (node.style == BlueprintNodeStyle::Reroute) return;
+        const Rect bounds = nodeScreenRect(node);
+        if (!bounds.intersects(m_graphRect)) return;
+        const auto pointFromPin = [&](size_t i) { return input ? pts[pts.size() - 1 - i] : pts[i]; };
+        auto& lead = directionalLeads[node.id].emplace_back(BlueprintPaint::Lead{{pointFromPin(0)}, col, th});
+        float traveled = 0.f;
+        for (size_t i = 1; i < pts.size(); ++i) {
+          const Vec2 p = pointFromPin(i);
+          traveled += (p - lead.points.back()).length();
+          lead.points.push_back(p);
+          if ((input ? p.x <= bounds.x - 1.f : p.x >= bounds.right() + 1.f) ||
+              traveled >= 2.5f * kPinX * s) break;
+        }
+      };
+      collectLead(*a, false);
+      collectLead(*b, true);
+    }
     if (m_runActive && (exec || !usesExecFlow())) {
       auto it = std::find(m_runOrder.begin(), m_runOrder.end(), w.fromNodeId);
       if (it != m_runOrder.end()) {
@@ -478,10 +607,15 @@ void BlueprintGraph::paint(Canvas& c) {
   }
 
   // nodes (selected ones last so their outline is never covered)
-  for (const auto& n : m_nodes)
-    if (!n.selected && nodeScreenRect(n).inflated(20).intersects(m_graphRect)) BlueprintPaint::node(*this, c, n), dimOn && !m_related.count(n.id) ? c.fillRoundRect(nodeScreenRect(n), 6 * m_zoom, theme().window.alpha(0.72f)) : void();
-  for (const auto& n : m_nodes)
-    if (n.selected && nodeScreenRect(n).inflated(20).intersects(m_graphRect)) BlueprintPaint::node(*this, c, n);
+  for (bool selected : {false, true}) {
+    for (const auto& n : m_nodes) {
+      if (n.selected != selected || !nodeScreenRect(n).inflated(20).intersects(m_graphRect)) continue;
+      const auto lead = directionalLeads.find(n.id);
+      BlueprintPaint::node(*this, c, n, lead == directionalLeads.end() ? nullptr : &lead->second);
+      if (!selected && dimOn && !m_related.count(n.id))
+        c.fillRoundRect(nodeScreenRect(n), 6 * m_zoom, theme().window.alpha(0.72f));
+    }
+  }
 
   // wire being dragged
   if (m_drag == Drag::Wire) {
@@ -791,7 +925,7 @@ void BlueprintGraph::paintMinimap(Canvas& c) {
   for (auto& cm : m_comments) c.fillRect({off.x + cm.bounds.x * k, off.y + cm.bounds.y * k, cm.bounds.w * k, cm.bounds.h * k}, cm.color.withAlpha(60));
   for (auto& n : m_nodes) {
     Rect r{off.x + n.pos.x * k, off.y + n.pos.y * k, std::max(2.f, n.size.x * k), std::max(2.f, n.size.y * k)};
-    c.fillRect(r, n.selected ? Color(255, 176, 48) : chromeFor(n.category).left);
+    c.fillRect(r, n.selected ? Color(252, 241, 219) : chromeFor(n.category).accent);
   }
   Rect vr{off.x + vtl.x * k, off.y + vtl.y * k, (vbr.x - vtl.x) * k, (vbr.y - vtl.y) * k};
   c.strokeRect(vr, Color(255, 255, 255, 220), 1);

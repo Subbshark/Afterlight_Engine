@@ -138,7 +138,7 @@ EditorShell::EditorShell(Editor& editor)
                               },
                               &editor.m_projectSettingsWindow.focusPending),
       m_shortcutsWindow(editor, m_host), m_inputMapWindow(editor, m_host), m_captureWindow(editor, m_host), m_audioMixerWindow(editor, m_host), m_pluginsWindow(editor, m_host), m_montageEditor(editor, m_host), m_materialGraphEditor(editor, m_host), m_vfxEditor(editor, m_host), m_retargetEditor(editor, m_host), m_animationLibraryEditor(editor, m_host), m_assetTable(editor), m_details2(editor), m_dockPanels(editor),
-      m_viewToolbar(editor) {
+      m_viewToolbar(editor), m_levelBlueprint(editor) {
     m_entityEditor.onBrowse = [this](const std::filesystem::path& path) {
         ShowDockPanel(0, true);
         m_assetTable.RevealFile(path);
@@ -234,7 +234,7 @@ void EditorShell::Shutdown() {
 prism::Ref<prism::Widget> EditorShell::BuildLayout() {
     // Editor design sheet, top to bottom:
     //   [#1 logo] [#15 title bar: menus | drag strip | - [] x]
-    //   [       ] [#2 viewport / level name tab               ]
+    //   [       ] [#2 level name tab | Level Blueprint         ]
     //   sub row 1: #4 #5 #3 | #14 | transport
     //   sub row 2: gizmo / snap / view settings (full width)
     //   [#6 Outliner | #25 viewport over the dock panel | #17 Details]
@@ -566,6 +566,10 @@ private:
 prism::Ref<prism::Widget> EditorShell::BuildTitleBar() {
     auto viewportTab = prism::make<DocumentTab>();
     viewportTab->onClick = [this] {
+        if (m_centerPages && m_centerPages->activeIndex() == 1) {
+            ShowLevelViewport();
+            return;
+        }
         const Scene::Entity viewport = m_editor.GetDocumentViewport();
         if (viewport != Scene::kInvalidEntity) {
             m_editor.SelectEntity(viewport);
@@ -573,8 +577,15 @@ prism::Ref<prism::Widget> EditorShell::BuildTitleBar() {
     };
     m_viewportNameTab = viewportTab;
 
+    m_levelBlueprintTab = prism::make<DocumentTab>();
+    m_levelBlueprintTab->setName("Level Blueprint");
+    m_levelBlueprintTab->setFallbackIcon(prism::Icon::Blueprint);
+    m_levelBlueprintTab->setActive(false);
+    m_levelBlueprintTab->onClick = [this] { ShowLevelBlueprint(); };
+
     EditorHeaderDesc desc;
     desc.documentTab = viewportTab;
+    desc.afterDocumentTab.push_back(m_levelBlueprintTab);
     desc.toolbarRow = BuildToolbarRow();
     desc.onClose = [] { prism::Application::get().quit(); };
     desc.mainWindow = true;
@@ -704,14 +715,9 @@ prism::Ref<prism::Widget> EditorShell::BuildToolbarRow() {
     row->add(modeBox, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Center});
     row->add(HSeparator());
 
-    auto blueprint = ToolButton(prism::Icon::Blueprint, "Blueprint editor (beta)");
-    blueprint->onClick = [] {
-        if (prism::Application::exists()) {
-            prism::Application::get().notify("Blueprint editor (beta) - coming in the blueprint milestone",
-                                             prism::ToastLevel::Info);
-        }
-    };
-    row->add(blueprint, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Center});
+    m_levelBlueprintButton = ToolButton(prism::Icon::Blueprint, "Open Level Blueprint");
+    m_levelBlueprintButton->onClick = [this] { ShowLevelBlueprint(); };
+    row->add(m_levelBlueprintButton, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Center});
 
     m_terrainBrushButton = prism::make<prism::Button>("Terrain", prism::Icon::Globe, prism::ButtonStyle::Toolbar);
     m_terrainBrushButton->setTooltip("Terrain Brush settings (Raise / Lower / Flatten / Smooth / Paint Splat)");
@@ -1074,7 +1080,86 @@ prism::Ref<prism::Widget> EditorShell::BuildViewport() {
     m_viewportFrame = prism::make<prism::PanelFrame>();
     m_viewportFrame->setFilled(false);
     m_viewportFrame->setChild(stack);
-    return m_viewportFrame;
+    m_centerPages = prism::make<prism::StackSwitcher>();
+    m_centerPages->addPage(m_viewportFrame);
+    m_centerPages->addPage(BuildLevelBlueprintPage());
+    return m_centerPages;
+}
+
+void EditorShell::ShowLevelBlueprint() {
+    if (!m_centerPages || m_editor.GetPlayModeState() != EditorPlayModeState::Edit) return;
+    m_levelBlueprint.Refresh();
+    const bool open = m_levelBlueprint.OpenLevel(m_editor.GetDocumentSceneRoot(), false);
+    m_levelBlueprintPages->setActiveIndex(open ? 1 : 0);
+    m_centerPages->setActiveIndex(1);
+    m_viewport->setVisible(false);
+    m_viewportNameTab->setActive(false);
+    m_levelBlueprintTab->setActive(true);
+}
+
+void EditorShell::ShowLevelViewport() {
+    if (!m_centerPages) return;
+    m_centerPages->setActiveIndex(0);
+    m_viewport->setVisible(true);
+    m_viewportNameTab->setActive(true);
+    m_levelBlueprintTab->setActive(false);
+}
+
+prism::Ref<prism::Widget> EditorShell::BuildLevelBlueprintPage() {
+    m_levelBlueprintPages = prism::make<prism::StackSwitcher>();
+    auto empty = prism::vbox(8.f);
+    empty->setPadding(prism::Margin(18));
+    empty->add(prism::make<prism::Label>("Level Blueprint"));
+    empty->add(prism::make<prism::Label>("One graph for the whole level. It runs when you enter Play."));
+    auto create = prism::make<prism::Button>("Create Level Blueprint", prism::Icon::Blueprint);
+    create->onClick = [this] {
+        if (m_levelBlueprint.OpenLevel(m_editor.GetDocumentSceneRoot(), true)) m_levelBlueprintPages->setActiveIndex(1);
+    };
+    empty->add(create, prism::Slot{0.f, {}, prism::HAlign::Left, prism::VAlign::Center});
+    m_levelBlueprintPages->addPage(Panel(empty));
+
+    auto page = prism::vbox(4.f);
+    auto tools = prism::hbox(4.f);
+    tools->setPadding(prism::Margin(5.f, 2.f));
+    auto compile = prism::make<prism::Button>("Compile", prism::Icon::Compile, prism::ButtonStyle::Toolbar);
+    compile->onClick = [this] { m_levelBlueprint.Compile(); };
+    tools->add(compile);
+    auto save = prism::make<prism::Button>("Save Level", prism::Icon::Save, prism::ButtonStyle::Toolbar);
+    save->onClick = [this] { static_cast<void>(m_levelBlueprint.Save()); };
+    tools->add(save);
+    auto reference = prism::make<prism::Button>("Add Selected Reference", prism::Icon::Plus, prism::ButtonStyle::Toolbar);
+    reference->setTooltip("Select one object in the Outliner to add its level-local reference");
+    reference->onClick = [this] { m_levelBlueprint.AddLevelReferenceAtCenter(); };
+    tools->add(reference);
+    auto body = prism::make<prism::Splitter>(prism::Orientation::Horizontal);
+    body->add(m_levelBlueprint.Build(), prism::Splitter::Pane{620.f, 165.f, 1e9F, true});
+    // Splitter measures each pane at its actual width, before the scroll box lays out property editors.
+    const auto details = m_levelBlueprint.Side();
+    details->setVisible(false);
+    body->add(details, prism::Splitter::Pane{315.f, 220.f, 460.f, false});
+    auto variables = prism::make<prism::Button>("Variables", prism::Icon::Properties, prism::ButtonStyle::Toolbar);
+    variables->setCheckable(true);
+    const std::weak_ptr<prism::Widget> weakDetails = details;
+    const std::weak_ptr<prism::Button> weakVariables = variables;
+    variables->onClick = [weakDetails, weakVariables] {
+        if (const auto panel = weakDetails.lock()) {
+            const bool visible = !panel->visible();
+            panel->setVisible(visible);
+            if (const auto button = weakVariables.lock()) button->setChecked(visible);
+        }
+    };
+    tools->add(variables);
+    auto pins = prism::make<prism::Button>("Pin Style", prism::Icon::ChevronDown, prism::ButtonStyle::Toolbar);
+    pins->setTooltip("Choose Classic or Directional pins for this view. Does not change the level.");
+    const std::weak_ptr<prism::Button> weakPins = pins;
+    pins->onClick = [this, weakPins] {
+        if (const auto button = weakPins.lock()) m_levelBlueprint.ShowPinStyleMenu(button->rect());
+    };
+    tools->add(pins);
+    page->add(tools);
+    page->add(body, prism::Slot{1.f});
+    m_levelBlueprintPages->addPage(Panel(page));
+    return m_levelBlueprintPages;
 }
 
 prism::Ref<prism::Widget> EditorShell::BuildDetails() {
@@ -1689,6 +1774,18 @@ void EditorShell::RefreshDetails() {
 
 void EditorShell::RefreshToolbar() {
     const EditorPlayModeState play = m_editor.GetPlayModeState();
+    if (m_levelBlueprintButton) m_levelBlueprintButton->setEnabled(play == EditorPlayModeState::Edit);
+    if (m_centerPages && m_centerPages->activeIndex() == 1) {
+        if (play != EditorPlayModeState::Edit) {
+            ShowLevelViewport();
+        } else if (m_levelBlueprintPages && m_levelBlueprintPages->activeIndex() == 1) {
+            m_levelBlueprint.Refresh();
+            if (!m_levelBlueprint.IsOpen()) {
+                m_levelBlueprintPages->setActiveIndex(
+                    m_levelBlueprint.OpenLevel(m_editor.GetDocumentSceneRoot(), false) ? 1 : 0);
+            }
+        }
+    }
     if (m_playButton) {
         m_playButton->setChecked(play == EditorPlayModeState::Playing);
     }
@@ -1709,7 +1806,7 @@ void EditorShell::RefreshToolbar() {
     }
     if (m_viewportNameTab) {
         // The same Viewport object the Outliner shows: its own name and its own icon.
-        auto* tab = static_cast<DocumentTab*>(m_viewportNameTab.get());
+        auto* tab = m_viewportNameTab.get();
         const Scene::Entity viewport = m_editor.GetDocumentViewport();
         if (viewport != Scene::kInvalidEntity) {
             tab->setName(m_editor.GetEntityDisplayLabel(viewport));

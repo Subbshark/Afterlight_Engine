@@ -4,6 +4,7 @@
 #include "prism/Application.h"
 #include "prism/ColorPicker.h"
 #include "prism/Menu.h"
+#include "prism/SearchMenu.h"
 #include "prism/Icons.h"
 #include "prism/TextInput.h"
 #include <algorithm>
@@ -31,10 +32,20 @@ bool cancelPos(Vec2 p) { return std::fabs(p.x) > 1e4f || std::fabs(p.y) > 1e4f; 
 
 class Palette : public Widget {
 public:
-  struct Row { bool header = false; std::string text, category; int spec = -1; };
+  struct Row { int group = -1; std::string text, category; int spec = -1; };
+  struct Group { std::string name; std::vector<int> specs; bool expanded = false; };
 
   Palette(BlueprintPinFilter f, std::function<void(const BlueprintNodeSpec&)> pick, const std::vector<BlueprintNodeSpec>& lib)
       : m_filter(f), m_pick(std::move(pick)), m_lib(lib) {
+    // Build the compatible catalogue once per popup, not for every fold or search keystroke.
+    for (size_t i = 0; i < m_lib.size(); ++i) {
+      if (!allowed(m_lib[i])) continue;
+      const std::string top = m_lib[i].category.substr(0, m_lib[i].category.find('|'));
+      auto group = std::find_if(m_groups.begin(), m_groups.end(), [&](const Group& g) { return g.name == top; });
+      if (group == m_groups.end()) group = m_groups.insert(m_groups.end(), Group{top, {}, false});
+      group->specs.push_back(int(i));
+      m_compatible.push_back(int(i));
+    }
     m_input = make<TextInput>("", "Search nodes...");
     m_input->setLeadingIcon(Icon::Search);
     m_input->setClearable(true);
@@ -69,15 +80,21 @@ public:
       Rect rr{list.x, y, list.w, kRow};
       y += kRow;
       if (rr.bottom() < list.y || rr.y > list.bottom()) continue;
-      if (r.header) {
-        c.textIn(*t.semibold, {rr.x + 12, rr.y, rr.w - 20, rr.h}, r.text, t.textDim, HAlign::Left, true);
+      const bool sel = int(i) == m_sel;
+      if (sel) c.fillRoundRect(rr.deflated(Margin(4, 1)), 4, t.rowSelected);
+      if (r.group >= 0) {
+        const Group& group = m_groups[size_t(r.group)];
+        const Color fg = sel ? t.textBright : t.text;
+        drawIcon(c, group.expanded ? Icon::ChevronDown : Icon::ChevronRight,
+                 {rr.x + 9, rr.y + 6, 14, 14}, fg, 1.4f);
+        c.textIn(*t.semibold, {rr.x + 29, rr.y, rr.w - 73, rr.h}, group.name, fg, HAlign::Left, true);
+        c.textIn(*t.small, {rr.right() - 38, rr.y, 26, rr.h}, std::to_string(group.specs.size()),
+                 sel ? t.textBright : t.textDim, HAlign::Right, true);
         continue;
       }
-      bool sel = int(i) == m_sel;
-      if (sel) c.fillRoundRect(rr.deflated(Margin(4, 1)), 4, t.rowSelected);
       const BlueprintNodeSpec& sp = m_lib[size_t(r.spec)];
       BlueprintNode probe = sp.make();
-      Color cc = chromeFor(probe.category).left;
+      Color cc = chromeFor(probe.category).accent;
       const float labelX = probe.keepOverviewTitle ? 31.f : 24.f;
       if (probe.keepOverviewTitle && probe.icon != Icon::None) {
         drawIcon(c, probe.icon, {rr.x + 10, rr.y + (rr.h - 15) * 0.5f, 15, 15}, sel ? t.textBright : t.text);
@@ -89,6 +106,12 @@ public:
     }
     if (m_rows.empty()) c.textIn(*t.ui, list, "No matching nodes", t.textDisabled, HAlign::Center);
     c.popClip();
+    const float contentH = float(m_rows.size()) * kRow;
+    if (list.h > 0 && contentH > list.h) {
+      const float thumbH = std::min(list.h, std::max(18.f, list.h * list.h / contentH));
+      const float thumbY = list.y + (list.h - thumbH) * m_scroll / (contentH - list.h);
+      c.fillRoundRect({list.right() - 3, thumbY, 3, thumbH}, 1.5f, t.textDim);
+    }
   }
 
   bool onMouseMove(const MouseEvent& e) override {
@@ -98,24 +121,25 @@ public:
       return true;
     }
     int i = rowAt(e.pos);
-    if (i >= 0 && !m_rows[size_t(i)].header && i != m_sel) { m_sel = i; invalidate(); }
+    if (i >= 0 && i != m_sel) { m_sel = i; invalidate(); }
     return true;
   }
   bool onMouseDown(const MouseEvent& e) override {
+    if (e.button != MouseButton::Left) return true;
     int i = rowAt(e.pos);
     if (touchUi()) {     // touch: a row is picked on release, so a drag can scroll instead
       if (i >= 0) { m_touchDown = true; m_touchScrolled = false; m_touchStartY = e.pos.y; m_touchStartScroll = m_scroll; }
       return true;
     }
-    if (i >= 0 && !m_rows[size_t(i)].header) { m_sel = i; accept(); }
+    if (i >= 0) { m_sel = i; accept(); }
     return true;
   }
   bool onMouseUp(const MouseEvent& e) override {
-    if (!m_touchDown) return false;
+    if (e.button != MouseButton::Left || !m_touchDown) return false;
     m_touchDown = false;
     if (m_touchScrolled || cancelPos(e.pos)) return true;
     int i = rowAt(e.pos);
-    if (i >= 0 && !m_rows[size_t(i)].header) { m_sel = i; accept(); }
+    if (i >= 0) { m_sel = i; accept(); }
     return true;
   }
   bool onMouseWheel(const MouseEvent& e) override {
@@ -150,26 +174,24 @@ private:
     return i >= 0 && i < int(m_rows.size()) ? i : -1;
   }
   void step(int d) {
-    if (m_rows.empty()) return;
-    int i = m_sel;
-    do { i += d > 0 ? 1 : -1; } while (i >= 0 && i < int(m_rows.size()) && m_rows[size_t(i)].header);
-    if (i < 0 || i >= int(m_rows.size())) {
-      // wrap/clamp: find the first/last selectable
-      i = m_sel;
-      for (int k = d > 0 ? int(m_rows.size()) - 1 : 0; k >= 0 && k < int(m_rows.size()); k += d > 0 ? -1 : 1) if (!m_rows[size_t(k)].header) { i = k; break; }
-      if (d > 0 && std::abs(d) == 1) i = firstSelectable();
-      else if (d < 0 && std::abs(d) == 1) i = lastSelectable();
-    }
-    m_sel = i;
-    float top = float(m_sel) * kRow, bottom = top + kRow, vh = listRect().h;
+    const int n = int(m_rows.size());
+    if (n == 0) return;
+    if (std::abs(d) == 1) m_sel = (m_sel + d + n) % n;
+    else m_sel = std::clamp(m_sel + d, 0, n - 1);
+    const float top = float(m_sel) * kRow, bottom = top + kRow, vh = listRect().h;
     if (top < m_scroll) m_scroll = top;
     if (bottom > m_scroll + vh) m_scroll = bottom - vh;
+    m_scroll = clampScroll(m_scroll);
     invalidate();
   }
-  int firstSelectable() const { for (size_t k = 0; k < m_rows.size(); k++) if (!m_rows[k].header) return int(k); return -1; }
-  int lastSelectable() const { for (int k = int(m_rows.size()) - 1; k >= 0; k--) if (!m_rows[size_t(k)].header) return k; return -1; }
   void accept() {
-    if (m_sel < 0 || m_sel >= int(m_rows.size()) || m_rows[size_t(m_sel)].header) return;
+    if (m_sel < 0 || m_sel >= int(m_rows.size())) return;
+    const int group = m_rows[size_t(m_sel)].group;
+    if (group >= 0) {
+      m_groups[size_t(group)].expanded = !m_groups[size_t(group)].expanded;
+      rebuild(group);
+      return;
+    }
     int spec = m_rows[size_t(m_sel)].spec;
     // Everything needed is copied first: closing the popup can free this palette.
     auto pick = m_pick;
@@ -185,7 +207,7 @@ private:
       if (m_filter.fromKind == PK::Output ? blueprintTypesCompatible(m_filter.type, p.type) : blueprintTypesCompatible(p.type, m_filter.type)) return true;
     return false;
   }
-  void rebuild() {
+  void rebuild(int keepGroup = -1) {
     m_rows.clear();
     auto& lib = m_lib;
     std::vector<std::string> toks;
@@ -195,24 +217,22 @@ private:
       if (!cur.empty()) toks.push_back(cur);
     }
     if (toks.empty()) {
-      std::vector<std::string> cats;
-      for (size_t i = 0; i < lib.size(); i++) {
-        if (!allowed(lib[i])) continue;
-        std::string top = lib[i].category.substr(0, lib[i].category.find('|'));
-        if (std::find(cats.begin(), cats.end(), top) == cats.end()) cats.push_back(top);
-      }
-      for (auto& cat : cats) {
-        m_rows.push_back({true, cat, "", -1});
-        for (size_t i = 0; i < lib.size(); i++)
-          if (lib[i].category.substr(0, lib[i].category.find('|')) == cat && allowed(lib[i])) {
-            std::string sub = lib[i].category.find('|') == std::string::npos ? "" : lib[i].category.substr(lib[i].category.find('|') + 1);
-            m_rows.push_back({false, lib[i].name, sub, int(i)});
-          }
+      for (size_t i = 0; i < m_groups.size(); ++i) {
+        const Group& group = m_groups[i];
+        m_rows.push_back({int(i), {}, {}, -1});
+        if (!group.expanded) continue;
+        for (const int spec : group.specs) {
+          const auto& entry = lib[size_t(spec)];
+          const size_t split = entry.category.find('|');
+          m_rows.push_back({-1, entry.name,
+                            split == std::string::npos ? "" : entry.category.substr(split + 1), spec});
+        }
       }
     } else {
+      // A search always sees every compatible node, independent of the browsing fold state.
       std::vector<std::pair<int, int>> scored;
-      for (size_t i = 0; i < lib.size(); i++) {
-        if (!allowed(lib[i])) continue;
+      for (const int spec : m_compatible) {
+        const size_t i = size_t(spec);
         std::string name = lower(lib[i].name), hay = name + " " + lower(lib[i].category) + " " + lower(lib[i].keywords);
         int score = 0;
         bool ok = true;
@@ -227,16 +247,24 @@ private:
         if (ok) scored.push_back({score, int(i)});
       }
       std::stable_sort(scored.begin(), scored.end(), [&](auto& a, auto& b) { return a.first < b.first; });
-      for (auto& [sc, i] : scored) m_rows.push_back({false, lib[size_t(i)].name, lib[size_t(i)].category.substr(0, lib[size_t(i)].category.find('|')), i});
+      for (auto& [sc, i] : scored) m_rows.push_back({-1, lib[size_t(i)].name, lib[size_t(i)].category.substr(0, lib[size_t(i)].category.find('|')), i});
     }
-    m_sel = firstSelectable();
-    m_scroll = 0;
+    if (keepGroup >= 0) {
+      const auto it = std::find_if(m_rows.begin(), m_rows.end(), [keepGroup](const Row& row) { return row.group == keepGroup; });
+      m_sel = it == m_rows.end() ? -1 : int(it - m_rows.begin());
+      m_scroll = clampScroll(m_scroll);
+    } else {
+      m_sel = m_rows.empty() ? -1 : 0;
+      m_scroll = 0;
+    }
     invalidate();
   }
 
   BlueprintPinFilter m_filter;
   std::function<void(const BlueprintNodeSpec&)> m_pick;
   std::vector<BlueprintNodeSpec> m_lib;
+  std::vector<Group> m_groups;
+  std::vector<int> m_compatible;
   Ref<TextInput> m_input;
   std::string m_query;
   std::vector<Row> m_rows;
@@ -400,6 +428,27 @@ BlueprintGraph::PinHit BlueprintGraph::pinAt(Vec2 p) const {
   return best;
 }
 
+Rect BlueprintGraph::pinLabelRect(const BlueprintNode& n, int i, bool input) const {
+  const auto& pin = (input ? n.inputs : n.outputs)[size_t(i)];
+  const Vec2 at = pinScreen(n, i, input);
+  const float width = (textWidth(pin.name, kLabelPx, Weight::Regular) + 4.f) * m_zoom;
+  const float gap = (kPinR + 7.f) * m_zoom;
+  const float row = kRowH * m_zoom;
+  return {input ? at.x + gap : at.x - gap - width, at.y - row * .5f, width, row};
+}
+
+BlueprintGraph::PinHit BlueprintGraph::pinLabelAt(const BlueprintNode* node, Vec2 p) const {
+  if (!node || node->style == BlueprintNodeStyle::Reroute || m_zoom < .5f) return {};
+  for (bool input : {true, false}) {
+    const auto& pins = input ? node->inputs : node->outputs;
+    for (size_t i = 0; i < pins.size(); ++i) {
+      if (pins[i].hideLabel || pins[i].name.empty()) continue;
+      if (pinLabelRect(*node, int(i), input).contains(p)) return {node->id, int(i), input};
+    }
+  }
+  return {};
+}
+
 const BlueprintNode* BlueprintGraph::nodeAt(Vec2 p) const {
   for (auto it = m_nodes.rbegin(); it != m_nodes.rend(); ++it)
     if (it->selected && nodeScreenRect(*it).contains(p)) return &*it;
@@ -521,7 +570,9 @@ void BlueprintGraph::editDefault(const PinHit& h) {
         editDefault(h);
         m_typingChoice = false;
       }));
-      showMenu(std::move(items), Rect{o.x + lb.x * m_zoom, o.y + lb.y * m_zoom, lb.w * m_zoom, lb.h * m_zoom}, PopupPlacement::Below);
+      const Rect anchor{o.x + lb.x * m_zoom, o.y + lb.y * m_zoom, lb.w * m_zoom, lb.h * m_zoom};
+      if (choices.size() > 16U) showSearchMenu(std::move(items), anchor, PopupPlacement::Below, "Search values...");
+      else showMenu(std::move(items), anchor, PopupPlacement::Below);
       return;
     }
   }
@@ -848,13 +899,16 @@ bool BlueprintGraph::onMouseMove(const MouseEvent& e) {
     if (e.pos.y < m_graphRect.y) for (size_t i = 0; i < m_btns.size(); i++) if (m_btns[i].r.contains(e.pos)) btn = int(i);
     PinHit hp = e.pos.y >= m_graphRect.y ? pinAt(e.pos) : PinHit{};
     const BlueprintNode* nh = e.pos.y >= m_graphRect.y ? nodeAt(e.pos) : nullptr;
+    const PinHit label = hp ? PinHit{} : pinLabelAt(nh, e.pos);
     int wh = (!hp && !nh && e.pos.y >= m_graphRect.y) ? wireAt(e.pos) : -1;
     bool changed = btn != m_toolbarHover || hp.node != m_hoverPin.node || hp.pin != m_hoverPin.pin || hp.input != m_hoverPin.input ||
+                   label.node != m_hoverPinLabel.node || label.pin != m_hoverPinLabel.pin || label.input != m_hoverPinLabel.input ||
                    (nh ? nh->id : -1) != m_hoverNode || wh != m_hoverWire;
-    m_toolbarHover = btn; m_hoverPin = hp; m_hoverNode = nh ? nh->id : -1; m_hoverWire = wh;
+    m_toolbarHover = btn; m_hoverPin = hp; m_hoverPinLabel = label; m_hoverNode = nh ? nh->id : -1; m_hoverWire = wh;
     if (changed) invalidate();
     return false;
   }
+  m_hoverPinLabel = {};
   if (cancelPos(e.pos)) { cancelDrag(); return true; }
   if ((e.pos - m_dragStartScreen).length() > dragSlop()) m_dragMoved = true;
   switch (m_drag) {
@@ -1022,7 +1076,7 @@ bool BlueprintGraph::onMouseUp(const MouseEvent& e) {
 }
 
 void BlueprintGraph::onMouseLeave() {
-  m_hoverPin = {}; m_hoverNode = -1; m_hoverWire = -1; m_toolbarHover = -1;
+  m_hoverPin = {}; m_hoverPinLabel = {}; m_hoverNode = -1; m_hoverWire = -1; m_toolbarHover = -1;
   invalidate();
 }
 
@@ -1039,12 +1093,16 @@ const std::string& BlueprintGraph::tooltipAt(Vec2 p) const {
     return m_tipCache;
   }
   if (m_drag != Drag::None) return m_tipCache;
-  if (PinHit h = pinAt(p)) {
+  PinHit h = pinAt(p);
+  if (!h) h = pinLabelAt(nodeAt(p), p);
+  if (h) {
     const BlueprintNode* n = findNode(h.node);
     const BlueprintPin& pin = (h.input ? n->inputs : n->outputs)[size_t(h.pin)];
     PT t = resolvedType(h.node, h.pin, h.input);
     m_tipCache = (pin.name.empty() || pin.hideLabel ? std::string(h.input ? "Input" : "Output") : pin.name) + "\n" + blueprintPinTypeName(t) + (h.input ? " (input)" : " (output)");
-    if (!pin.defaultValue.empty() && !isPinConnected(h.node, h.pin, h.input)) m_tipCache += "\nDefault: " + pin.defaultValue;
+    const bool connected = isPinConnected(h.node, h.pin, h.input);
+    if (m_pinStyle == BlueprintPinStyle::Directional) m_tipCache += connected ? "\nConnected" : "\nUnconnected";
+    if (!pin.defaultValue.empty() && !connected) m_tipCache += "\nDefault: " + pin.defaultValue;
     return m_tipCache;
   }
   if (const BlueprintNode* n = nodeAt(p)) {
@@ -1154,6 +1212,21 @@ void BlueprintGraph::showNodeMenu(int nodeId, Vec2 p) {
   showContextMenu(std::move(items), p);
 }
 
+std::vector<MenuItem> BlueprintGraph::pinStyleMenuItems() {
+  return {
+    MenuItem::Check("Classic", m_pinStyle == BlueprintPinStyle::Classic,
+                    [this] { setPinStyle(BlueprintPinStyle::Classic); }),
+    MenuItem::Check("Directional", m_pinStyle == BlueprintPinStyle::Directional,
+                    [this] { setPinStyle(BlueprintPinStyle::Directional); }),
+  };
+}
+
+void BlueprintGraph::showPinStyleMenu(Rect anchor) {
+  auto items = pinStyleMenuItems();
+  items.insert(items.begin(), MenuItem::Header("Pin Style (view only)"));
+  showMenu(std::move(items), anchor, PopupPlacement::Below);
+}
+
 void BlueprintGraph::showPinMenu(const PinHit& h, Vec2 p) {
   const BlueprintNode* n = findNode(h.node);
   if (!n) return;
@@ -1171,6 +1244,7 @@ void BlueprintGraph::showPinMenu(const PinHit& h, Vec2 p) {
   }
   items.push_back(MenuItem::Sep());
   items.push_back(MenuItem::Item("Node...", [this, nodeId, p] { showNodeMenu(nodeId, p); }));
+  items.push_back(MenuItem::Sub("Pin Style", pinStyleMenuItems()));
   showContextMenu(std::move(items), p);
 }
 

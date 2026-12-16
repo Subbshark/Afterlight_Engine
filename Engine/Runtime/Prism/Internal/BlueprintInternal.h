@@ -28,7 +28,7 @@ const Font& font(float basePx, Weight w, float zoom);
 float textWidth(std::string_view s, float basePx, Weight w);
 
 // Colours of the node chrome.
-struct Chrome { Color left, right, body, bodyDark, sub; };
+struct Chrome { Color accent, edge, body, bodyDark, sub; };
 Chrome chromeFor(BlueprintNodeCategory c);
 
 inline bool isExec(const BlueprintPin& p) { return p.type == BlueprintPinType::Exec; }

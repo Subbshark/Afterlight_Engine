@@ -12,6 +12,9 @@
 
 namespace AE::Asset {
 
+inline constexpr std::string_view kPlayerJumpEvent = "player_jump";
+
+
 /// A pin of a blueprint node: its label, its type, and the value an unwired input starts with.
 struct BlueprintPinSpec final {
     std::string name;

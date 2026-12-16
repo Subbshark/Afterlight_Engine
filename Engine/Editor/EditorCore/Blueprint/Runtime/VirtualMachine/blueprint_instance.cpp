@@ -431,6 +431,11 @@ BlueprintInstance::BlueprintInstance(std::shared_ptr<const Program> program, Blu
 
 BlueprintInstance::~BlueprintInstance() = default;
 
+bool BlueprintInstance::HasEvent(const std::string_view event) const {
+    return std::ranges::any_of(m_state->program->handlers,
+        [event](const auto& handler) { return handler.first == event; });
+}
+
 bool BlueprintInstance::RaiseEvent(const std::string_view event, const std::span<const Value> args) {
     if (m_state->DebuggerBusy()) return false;
     const auto& handlers = m_state->program->handlers;

@@ -37,32 +37,24 @@ const Font& font(float basePx, Weight w, float zoom) {
 float textWidth(std::string_view s, float basePx, Weight w) { return font(basePx, w, 1.0f).width(s); }
 
 Chrome chromeFor(BlueprintNodeCategory c) {
-  auto mk = [](Color base) {
-    Chrome ch;
-    // Neutral graphite node: the only colour on a node is its title tile (header), matte and slightly muted.
-    Color tile = base.mix(Color(96, 98, 104), 0.22f);
-    ch.left = tile.lighten(0.04f);
-    ch.right = tile.darken(0.16f);
-    ch.body = Color(40, 42, 46);
-    ch.bodyDark = Color(30, 32, 36);
-    ch.sub = Color(212, 216, 224).mix(tile, 0.18f);
-    return ch;
+  const auto matte = [](Color accent) {
+    return Chrome{accent, Color(47, 48, 49), Color(38, 39, 40), Color(34, 35, 36), Color(207, 204, 198)};
   };
   switch (c) {
-    case BlueprintNodeCategory::Event:    return mk(Color(176, 36, 36));
-    case BlueprintNodeCategory::Function: return mk(Color(54, 104, 158));
-    case BlueprintNodeCategory::PureMath: return mk(Color(70, 124, 66));
-    case BlueprintNodeCategory::Material: return mk(Color(176, 96, 36));
-    case BlueprintNodeCategory::Variable: return mk(Color(124, 62, 168));
-    case BlueprintNodeCategory::Texture:  return mk(Color(190, 84, 48));
-    case BlueprintNodeCategory::Flow:     return mk(Color(88, 96, 110));
-    case BlueprintNodeCategory::Animation: return mk(Color(30, 142, 140));
-    case BlueprintNodeCategory::State:    return mk(Color(84, 88, 186));
-    case BlueprintNodeCategory::Behavior: return mk(Color(66, 150, 92));
-    case BlueprintNodeCategory::Effect:   return mk(Color(190, 66, 150));
-    case BlueprintNodeCategory::Audio:    return mk(Color(196, 148, 40));
+    case BlueprintNodeCategory::Event:     return matte(Color(221, 132, 126)); // terracotta
+    case BlueprintNodeCategory::Function:  return matte(Color(216, 179, 119)); // warm sand
+    case BlueprintNodeCategory::PureMath:  return matte(Color(144, 183, 153)); // sage
+    case BlueprintNodeCategory::Variable:  return matte(Color(186, 159, 209)); // lilac
+    case BlueprintNodeCategory::Flow:      return matte(Color(154, 165, 178)); // silver
+    case BlueprintNodeCategory::Material:  return matte(Color(198, 140, 107));
+    case BlueprintNodeCategory::Texture:   return matte(Color(190, 149, 129));
+    case BlueprintNodeCategory::Animation: return matte(Color(109, 185, 181));
+    case BlueprintNodeCategory::State:     return matte(Color(157, 160, 208));
+    case BlueprintNodeCategory::Behavior:  return matte(Color(133, 178, 122));
+    case BlueprintNodeCategory::Effect:    return matte(Color(205, 138, 172));
+    case BlueprintNodeCategory::Audio:     return matte(Color(201, 168, 126));
   }
-  return mk(Color(80, 80, 90));
+  return matte(Color(169, 166, 159));
 }
 
 } // namespace bp
@@ -449,6 +441,7 @@ void BlueprintGraph::setPreset(BlueprintGraphPreset preset) {
 }
 
 void BlueprintGraph::clear() {
+  m_hoverPinLabel = {};
   clearNodeBodies();
   m_nodes.clear(); m_wires.clear(); m_comments.clear(); m_vars.clear(); m_subs.clear(); m_breaks.clear();
   stopRun();
@@ -827,7 +820,7 @@ bool parse(const std::string& text, Parsed& out) {
     } else if (k == "N") {
       BlueprintNode n;
       int st, cat;
-      if ((f.size() != 9 && f.size() != 11 && f.size() != 12) || !toInt(f[1], n.id) || !toInt(f[2], st) || !toInt(f[3], cat) || !toFloat(f[4], n.pos.x) || !toFloat(f[5], n.pos.y)) return false;
+      if ((f.size() != 9 && f.size() != 11 && f.size() != 12 && f.size() != 13) || !toInt(f[1], n.id) || !toInt(f[2], st) || !toInt(f[3], cat) || !toFloat(f[4], n.pos.x) || !toFloat(f[5], n.pos.y)) return false;
       if (st < 0 || st > 2 || cat < 0 || cat > int(BlueprintNodeCategory::Audio)) return false;
       n.style = BlueprintNodeStyle(st); n.category = BlueprintNodeCategory(cat);
       n.title = unesc(f[6]); n.subtitle = unesc(f[7]); n.tooltip = unesc(f[8]);
@@ -836,7 +829,8 @@ bool parse(const std::string& text, Parsed& out) {
         if (!toInt(f[9], pv) || pv < 0 || pv > 4) return false;
         n.preview = BlueprintNode::Preview(pv); n.previewValue = unesc(f[10]);
       }
-      if (f.size() == 12) n.typeKey = unesc(f[11]);
+      if (f.size() >= 12) n.typeKey = unesc(f[11]);
+      if (f.size() == 13) n.hostBinding = unesc(f[12]);
       out.nodes.push_back(std::move(n));
     } else if (k == "I" || k == "O") {
       int t, hide, req;
@@ -914,7 +908,9 @@ std::vector<std::string> BlueprintGraph::diffAgainst(const std::string& savedTex
 namespace {
 void writeNode(std::ostream& o, const BlueprintNode& n) {
   o << "N\t" << n.id << '\t' << int(n.style) << '\t' << int(n.category) << '\t' << n.pos.x << '\t' << n.pos.y << '\t'
-    << esc(n.title) << '\t' << esc(n.subtitle) << '\t' << esc(n.tooltip) << '\t' << int(n.preview) << '\t' << esc(n.previewValue) << '\t' << esc(n.typeKey) << '\n';
+    << esc(n.title) << '\t' << esc(n.subtitle) << '\t' << esc(n.tooltip) << '\t' << int(n.preview) << '\t' << esc(n.previewValue) << '\t' << esc(n.typeKey);
+  if (!n.hostBinding.empty()) o << '\t' << esc(n.hostBinding);
+  o << '\n';
   for (auto& p : n.inputs) o << "I\t" << int(p.type) << '\t' << esc(p.name) << '\t' << esc(p.defaultValue) << '\t' << p.hideLabel << '\t' << p.required << '\n';
   for (auto& p : n.outputs) o << "O\t" << int(p.type) << '\t' << esc(p.name) << '\t' << esc(p.defaultValue) << '\t' << p.hideLabel << '\t' << p.required << '\n';
 }

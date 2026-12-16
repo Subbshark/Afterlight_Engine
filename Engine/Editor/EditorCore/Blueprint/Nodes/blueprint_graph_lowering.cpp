@@ -13,6 +13,9 @@
 #include <utility>
 
 #include "blueprint_parser.h"
+#include "input_names.h"
+#include "Level/blueprint_level_nodes.h"
+#include "input_system.h"
 
 namespace AE::Asset {
 namespace {
@@ -346,17 +349,60 @@ public:
         // Event chains, grouped by event so two Event Tick nodes run one after the other.
         std::map<std::string, std::vector<const BlueprintNode*>> byEvent;
         std::vector<std::string> order;
+        std::set<std::pair<std::string_view, std::string_view>> subscriptions;
+        std::map<std::uint32_t, std::string_view> inputSelectors;
         for (const BlueprintNode& node : m_bp.nodes) {
             const BlueprintNodeType* const type = FindBlueprintNodeType(node.type);
+            if (objectKind == kLevelBlueprintKind && !IsLevelBlueprintNode(node.type)) {
+                m_out.problems.emplace_back(node.id, "This node is not supported by Level Blueprint v1");
+                continue;
+            }
             if (type == nullptr) {
                 m_out.problems.emplace_back(node.id, "unknown node \"" + node.type + "\"");
                 continue;
             }
             if (type->role == Role::Event) {
-                if (!byEvent.contains(type->event)) {
-                    order.push_back(type->event);
+                if (const auto* input = FindBlueprintInputNode(node.type)) {
+                    if (WireFromOutput(node.id, 0U) == nullptr) continue;
+                    if (WireToInput(node.id, 0U) != nullptr) {
+                        m_out.problems.emplace_back(node.id, "Select a literal Action or Key on the input event; it cannot be wired");
+                        continue;
+                    }
+                    const std::string& selector = node.inputValues.empty() ? type->inputs.front().defaultText
+                                                                          : node.inputValues.front();
+                    if (input->keyboard && !Input::ParseKeyName(selector).has_value()) {
+                        m_out.problems.emplace_back(node.id, "Select a valid keyboard key");
+                        continue;
+                    }
+                    if (!input->keyboard && (selector.empty() || selector.size() > Input::kMaximumInputActionNameBytes ||
+                                             selector.find('\0') != std::string::npos)) {
+                        m_out.problems.emplace_back(node.id, "Select an action from the Input Map");
+                        continue;
+                    }
+                    inputSelectors.emplace(node.id, selector);
+                    if (subscriptions.emplace(input->event, selector).second) {
+                        m_out.inputSubscriptions.push_back(BlueprintInputSubscription{*input, selector});
+                    }
                 }
-                byEvent[type->event].push_back(&node);
+                if (type->event == kPlayerJumpEvent) {
+                    // Placing a node without wiring it does not opt in or intercept stock input.
+                    if (WireFromOutput(node.id, 0U) == nullptr) continue;
+                    if (byEvent.contains(type->event)) {
+                        m_out.problems.emplace_back(node.id, "Only one connected On Jump is allowed per Blueprint");
+                        continue;
+                    }
+                }
+                std::string handlerName = type->event;
+                if (node.type == kLevelInteractNode) {
+                    if (WireFromOutput(node.id, 0U) == nullptr) continue;
+                    handlerName = LevelInteractHandler(node.variable);
+                    if (handlerName.empty()) {
+                        m_out.problems.emplace_back(node.id, "Select an Interaction Area from this level's Outliner");
+                        continue;
+                    }
+                }
+                if (!byEvent.contains(handlerName)) order.push_back(handlerName);
+                byEvent[handlerName].push_back(&node);
             }
             if (type->role == Role::RetriggerableDelay) {
                 m_delays.push_back(node.id);
@@ -384,12 +430,21 @@ public:
             m_blocks.push_back(&handler.body);
             m_depth = 1;
             for (const BlueprintNode* node : nodes) {
-                // A widget event names its widget: only that one's (empty: every widget's).
-                const std::string widget = !type->inputs.empty() && !node->inputValues.empty() ? node->inputValues[0] : std::string{};
-                if (!widget.empty() && type->outputs.size() > 1U) {
+                // Named events filter the first payload value. An empty widget selector means every widget.
+                const auto input = inputSelectors.find(node->id);
+                const std::string selector = input != inputSelectors.end() ? std::string(input->second)
+                    : !type->inputs.empty() && !node->inputValues.empty() ? node->inputValues.front()
+                    : objectKind == kLevelBlueprintKind && event == "timer" ? type->inputs.front().defaultText
+                    : std::string{};
+                if (objectKind == kLevelBlueprintKind && event == "timer" &&
+                    (selector.empty() || selector.size() > 128U || WireToInput(node->id, 0U) != nullptr)) {
+                    m_out.problems.emplace_back(node->id, "Choose a literal Level timer name (1 to 128 bytes)");
+                    continue;
+                }
+                if (!selector.empty() && type->outputs.size() > 1U) {
                     B::StmtPtr guard = MakeStmt(B::StmtKind::If);
                     B::ConditionalBlock branch;
-                    branch.condition = BinaryExpr("==", NameExpr("arg1"), StringLiteral(widget));
+                    branch.condition = BinaryExpr("==", NameExpr("arg1"), StringLiteral(selector));
                     branch.body = EmitBlock(node->id, 0U);
                     guard->branches.push_back(std::move(branch));
                     StampStatement(*guard, node->id);
@@ -801,6 +856,11 @@ private:
             case Role::ForLoop: return NameExpr("i" + tag);
             case Role::FlipFlop: return NameExpr("flip" + tag);
             case Role::Pure: {
+                if (node.type == kLevelReferenceNode) {
+                    std::vector<B::ExprPtr> args;
+                    args.push_back(StringLiteral(node.variable));
+                    return CallExpr(MemberExpr(NameExpr("level"), "reference"), std::move(args));
+                }
                 if (m_pureDepth > 64 || pin >= type->outputCode.size()) {
                     m_out.problems.emplace_back(id, "its data wires lead back into themselves");
                     return NoneExpr();
@@ -890,6 +950,7 @@ BlueprintCompilation CompileBlueprintGraph(const BlueprintAsset& blueprint, cons
     BlueprintLowering lowered = LowerBlueprintGraph(blueprint, objectName, objectKind);
     BlueprintCompilation compilation;
     compilation.problems = std::move(lowered.problems);
+    compilation.inputSubscriptions = std::move(lowered.inputSubscriptions);
     compilation.result = Blueprint::CompileBlueprintTree(lowered.file, host);
     return compilation;
 }

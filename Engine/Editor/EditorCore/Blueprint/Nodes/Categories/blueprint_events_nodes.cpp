@@ -13,6 +13,9 @@ void RegisterEventsBlueprintNodes(std::vector<Asset::BlueprintNodeType>& out) {
 
     // Lifecycle, physics, animation, and montage events
     b.Event("event_ready", "Event Ready", "ready", {}, "beginplay begin play start", "Once, when the object starts");
+    b.Event("event_player_jump", "On Jump", std::string{Asset::kPlayerJumpEvent}, {},
+            "input jump pressed player",
+            "A connected event handles the possessed player's named Jump press instead of the default jump");
     b.Event("event_tick", "Event Tick", "tick", {Pin{"Delta Seconds", T::Float, ""}}, "update frame", "Every frame");
     b.Event("event_collision_enter", "On Collision Enter", "collision_enter", {Pin{"Other", T::String, ""}}, "hit contact", "Started touching another body");
     b.Event("event_collision_exit", "On Collision Exit", "collision_exit", {Pin{"Other", T::String, ""}}, "hit contact", "Stopped touching another body");
