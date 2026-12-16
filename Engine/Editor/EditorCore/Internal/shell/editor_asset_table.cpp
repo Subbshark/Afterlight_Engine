@@ -2815,7 +2815,7 @@ const EditorAssetTable::Preview* EditorAssetTable::PreviewFor(
         case ItemType::Texture: texture = m_editor.GetTextureThumbnail(entry.relativePath); break;
         case ItemType::Material:
             texture = m_editor.GetMaterialThumbnail(entry.relativePath);
-            generation = m_editor.m_materialThumbnailGeneration;
+            generation = m_editor.GetMaterialThumbnailRevision(entry.relativePath);
             renderTarget = true;
             break;
         case ItemType::ParticleSystem:

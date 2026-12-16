@@ -8,10 +8,13 @@
 #include "texture_asset.h"
 
 #include "editor_asset_thumbnail.h"
-#include "editor_asset_notice.h"
 
 #include "asset_guid.h"
+#include "camera_component.h"
 #include "color.h"
+#include "editor_internal_entity_component.h"
+#include "scene_capture_component.h"
+#include "scene_component_metadata.h"
 #include "i_project_file_index.h"
 #include "material_asset.h"
 #include "material_graph_asset.h"
@@ -32,9 +35,11 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <utility>
@@ -45,6 +50,35 @@ namespace AE::Editor {
 namespace {
 
 using Material = Asset::MaterialAsset;
+
+// The slider is a convenient range, not a constraint on a shader parameter.
+// Authors can still type a precise value outside it, including a negative value.
+[[nodiscard]] std::pair<float, float> GraphSliderRange(const float defaultValue, const float value) {
+    const float initial = std::isfinite(defaultValue) ? std::clamp(defaultValue, -1.0e9F, 1.0e9F) : 0.0F;
+    const float lo = initial < 0.0F ? -std::max(1.0F, -2.0F * initial) : 0.0F;
+    const float hi = initial < 0.0F ? 0.0F : (initial <= 1.0F ? 1.0F : 2.0F * initial);
+    return {std::min(lo, value), std::max(hi, value)};
+}
+
+class MaterialCommitSlider final : public prism::Slider {
+public:
+    using prism::Slider::Slider;
+
+    // Accessibility changes have no mouse-up. Commit them too.
+    bool accessSetValue(const std::string& text) override {
+        char* end = nullptr;
+        const float requested = std::strtof(text.c_str(), &end);
+        if (!enabled() || end == text.c_str() || !std::isfinite(requested)) {
+            return false;
+        }
+        const float previous = value();
+        setValue(requested, true);
+        if (value() != previous && onCommit) {
+            onCommit(value());
+        }
+        return true;
+    }
+};
 
 [[nodiscard]] prism::Color ToColor(const Math::Color& c, const float alpha = 1.0F) {
     const auto toByte = [](const float v) {
@@ -158,16 +192,24 @@ void EditorDetails::AddMaterialSection(const std::filesystem::path& absolutePath
     static_cast<void>(slotLabel);
     const std::string title = absolutePath.stem().string();
 
-    // Every edit: read the file as it is now, change the one field, write it back, and let the
-    // thumbnails and the renderer pick up the new file (as the previous Inspector did).
+    // Read the current file at commit, so widgets cannot overwrite another
+    // control's changes. Continuous controls keep their UI preview local until
+    // the gesture is accepted; only then is the live scene notified.
     Editor& editor = m_editor;
-    const auto edit = [&editor, absolutePath](const std::function<void(Material&)>& change) {
-        // SaveMaterialAndNotify writes the file and announces the new bytes, so both the Content
-        // Browser thumbnail (invalidated here) and the renderer's material cache - which is what the
-        // scene actually draws the object with - rebuild from the saved file next frame.
-        if (SaveMaterialAndNotify(editor.GetActiveServices(), absolutePath, change)) {
-            editor.InvalidateMaterialThumbnailCache(absolutePath);
-        }
+    const auto commit = [&editor, absolutePath](const std::function<bool(Material&)>& change) {
+        return editor.CommitInspectorMaterialEdit(absolutePath, change);
+    };
+    const auto edit = [commit](const std::function<void(Material&)>& change) {
+        return commit([&](Material& material) {
+            change(material);
+            return true;
+        });
+    };
+
+    const auto applyValue = [](auto& property, const auto value) {
+        if (property == value) return false;
+        property = value;
+        return true;
     };
 
     int category = -1;
@@ -181,19 +223,41 @@ void EditorDetails::AddMaterialSection(const std::filesystem::path& absolutePath
     };
     const auto slider = [&](const char* label, float Material::*field, const float lo, const float hi,
                             const char* tip = "") {
-        auto s = prism::make<prism::Slider>(lo, hi, loaded.*field, 0.0F);
+        auto s = prism::make<MaterialCommitSlider>(lo, hi, loaded.*field, 0.0F);
         s->setDecimals(2);
-        s->onChange = [edit, field](const float v) { edit([&](Material& m) { m.*field = v; }); };
+        s->onCommit = [commit, field, applyValue](const float v) {
+            if (std::isfinite(v)) commit([&](Material& m) { return applyValue(m.*field, v); });
+        };
         add(label, s, tip);
     };
     const auto check = [&](const char* label, bool Material::*field, const char* tip = "") {
         auto c = prism::make<prism::CheckBox>("", loaded.*field);
-        c->onChange = [edit, field](const bool v) { edit([&](Material& m) { m.*field = v; }); };
+        c->onChange = [commit, field, applyValue](const bool v) {
+            commit([&](Material& m) { return applyValue(m.*field, v); });
+        };
         add(label, c, tip);
     };
     const auto color = [&](const char* label, Math::Color Material::*field, const char* tip = "") {
         auto f = prism::make<prism::ColorField>(ToColor(loaded.*field));
-        f->onChange = [edit, field](const prism::Color c) { edit([&](Material& m) { m.*field = FromColor(c); }); };
+        const std::weak_ptr<prism::ColorField> weak = f;
+        const auto saved = std::make_shared<prism::Color>(f->color());
+        f->onCommit = [commit, field, weak, saved] {
+            if (const auto swatch = weak.lock()) {
+                const prism::Color selected = swatch->color();
+                if (selected == *saved) return;
+                const Math::Color value = FromColor(selected);
+                if (commit([&](Material& m) {
+                        auto& current = m.*field;
+                        if (current.r == value.r && current.g == value.g && current.b == value.b) return false;
+                        current = value;
+                        return true;
+                    })) {
+                    *saved = selected;
+                } else {
+                    swatch->setColor(*saved);
+                }
+            }
+        };
         add(label, f, tip);
     };
     const auto vec2 = [&](const char* label, Math::Vector2 Material::*field, const float step) {
@@ -202,8 +266,10 @@ void EditorDetails::AddMaterialSection(const std::filesystem::path& absolutePath
             const float value = axis == 0 ? (loaded.*field).x : (loaded.*field).y;
             auto n = prism::make<prism::NumberField>(value, step, 3);
             n->setAxisLabel(axis == 0 ? "X" : "Y", axis == 0 ? prism::theme().axisX : prism::theme().axisY);
-            n->onChange = [edit, field, axis](const float v) {
-                edit([&](Material& m) { (axis == 0 ? (m.*field).x : (m.*field).y) = v; });
+            n->onCommit = [commit, field, axis, applyValue](const float v) {
+                if (std::isfinite(v)) commit([&](Material& m) {
+                    return applyValue(axis == 0 ? (m.*field).x : (m.*field).y, v);
+                });
             };
             n->setEnabled(writable);
             row->add(n, prism::Slot{1.0F});
@@ -310,12 +376,16 @@ void EditorDetails::AddMaterialSection(const std::filesystem::path& absolutePath
         }
         const Asset::MaterialMapSettings settings = loaded.Map(map);
         // A setting of a separate Metallic / Roughness map is baked into the ORM map it is packed into.
-        const auto editMap = [edit, map, packed, this, path = absolutePath](const std::function<void(Asset::MaterialMapSettings&)>& change) {
-            edit([&](Material& m) {
-                change(m.Map(map));
+        const auto editMap = [commit, map, packed, this, path = absolutePath](const std::function<void(Asset::MaterialMapSettings&)>& change) {
+            commit([&](Material& m) {
+                auto& current = m.Map(map);
+                const auto before = current;
+                change(current);
+                if (before == current) return false;
                 if (packed) {
                     PackSeparateMaps(m, path, false, false);
                 }
+                return true;
             });
         };
         const std::string prefix = std::string("  ");
@@ -353,9 +423,11 @@ void EditorDetails::AddMaterialSection(const std::filesystem::path& absolutePath
         auto invert = prism::make<prism::CheckBox>("", settings.invert);
         invert->onChange = [editMap](const bool v) { editMap([&](Asset::MaterialMapSettings& s) { s.invert = v; }); };
         add((prefix + "Invert").c_str(), invert, "Reads the map inverted (white becomes black).");
-        auto strength = prism::make<prism::Slider>(0.0F, 1.0F, settings.strength, 0.0F);
+        auto strength = prism::make<MaterialCommitSlider>(0.0F, 1.0F, settings.strength, 0.0F);
         strength->setDecimals(2);
-        strength->onChange = [editMap](const float v) { editMap([&](Asset::MaterialMapSettings& s) { s.strength = v; }); };
+        strength->onCommit = [editMap](const float v) {
+            if (std::isfinite(v)) editMap([&](Asset::MaterialMapSettings& s) { s.strength = v; });
+        };
         add((prefix + "Strength").c_str(), strength, "How strongly the map acts: 0 is as if there were no map, 1 the map as authored.");
     };
 
@@ -407,7 +479,11 @@ void EditorDetails::AddMaterialSection(const std::filesystem::path& absolutePath
     check("No Fog", &Material::disableFog);
     {
         auto n = prism::make<prism::NumberField>(static_cast<float>(loaded.renderPriority), 1.0F, 0);
-        n->onChange = [edit](const float v) { edit([&](Material& m) { m.renderPriority = static_cast<std::int32_t>(std::lround(v)); }); };
+        n->onCommit = [commit, applyValue](const float v) {
+            if (std::isfinite(v)) commit([&](Material& m) {
+                return applyValue(m.renderPriority, static_cast<std::int32_t>(std::lround(v)));
+            });
+        };
         add("Render Priority", n, "Draw order among transparent materials.");
     }
 
@@ -517,9 +593,8 @@ void EditorDetails::AddMaterialSection(const std::filesystem::path& absolutePath
         add("Shader Graph", graphRow, "The material's surface as a node graph: pick any .ashd of the project, make a new one beside the material, or open it in its editor.");
     }
 
-    // The graph's own settings, like a shader's uniforms: every node with a parameter name is a value this material sets
-    // (a number, a colour), and every texture slot the graph names that the material's own maps do not answer is a
-    // picture this material picks (or a Scene Capture with the same Texture Slot supplies).
+    // Graph parameters live on the material. A custom texture slot may also read an
+    // explicitly assigned camera in the active document; the image is its fallback.
     if (loaded.shaderGraph != Asset::kInvalidAssetGuid && m_editor.m_services != nullptr) {
         const std::filesystem::path graphPath = m_editor.m_services->GetAssetDatabase().Resolve(loaded.shaderGraph);
         Asset::MaterialGraphAsset graph;
@@ -532,18 +607,61 @@ void EditorDetails::AddMaterialSection(const std::filesystem::path& absolutePath
                     const auto own = loaded.graphParameters.find(name);
                     const std::array<float, 4> shown = own != loaded.graphParameters.end() ? own->second : parameter.defaultValue;
                     if (parameter.type == Asset::MaterialPinType::Float) {
-                        auto number = prism::make<prism::NumberField>(shown[0], 0.01F, 4);
-                        number->onChange = [edit, name](const float v) {
-                            edit([&](Material& m) { m.graphParameters[name] = {v, 0.0F, 0.0F, 0.0F}; });
+                        const float initial = std::isfinite(shown[0]) ? shown[0] : 0.0F;
+                        const float defaultValue = parameter.defaultValue[0];
+                        const auto [lo, hi] = GraphSliderRange(defaultValue, initial);
+                        auto bar = prism::make<MaterialCommitSlider>(lo, hi, initial);
+                        bar->setDecimals(4);
+                        bar->setAccessName(name + " slider");
+                        auto number = prism::make<prism::NumberField>(initial, 0.01F, 4);
+                        number->setScrubbable(false);
+                        number->setAccessName(name + " exact value");
+                        bar->setEnabled(writable);
+                        number->setEnabled(writable);
+
+                        // Keep the fields in sync while dragging, but don't rewrite the
+                        // material and invalidate its thumbnail for each pointer event.
+                        const auto saved = std::make_shared<float>(initial);
+                        const auto commitGraph = [&editor, absolutePath, name, saved](const float v) {
+                            if (std::isfinite(v) && v != *saved &&
+                                editor.SetMaterialGraphParameter(absolutePath, name, {v, 0.0F, 0.0F, 0.0F})) {
+                                *saved = v;
+                            }
                         };
-                        add(name.c_str(), number, "A value of the graph: this material's own number for it");
+                        const std::weak_ptr<prism::NumberField> weakNumber = number;
+                        const std::weak_ptr<MaterialCommitSlider> weakBar = bar;
+                        bar->onChange = [weakNumber](const float v) {
+                            if (const auto field = weakNumber.lock()) {
+                                field->setValue(v);
+                            }
+                        };
+                        bar->onCommit = commitGraph;
+                        number->onCommit = [weakBar, weakNumber, defaultValue, commitGraph, saved](const float v) {
+                            if (!std::isfinite(v)) {
+                                if (const auto field = weakNumber.lock()) {
+                                    field->setValue(*saved);
+                                }
+                                return;
+                            }
+                            if (const auto sliderField = weakBar.lock()) {
+                                const auto [min, max] = GraphSliderRange(defaultValue, v);
+                                sliderField->setRange(min, max);
+                                sliderField->setValue(v);
+                            }
+                            commitGraph(v);
+                        };
+                        auto row = prism::hbox(4.0F);
+                        row->add(bar, prism::Slot{1.0F});
+                        row->add(number);
+                        add(name.c_str(), row, "Drag the slider or type an exact value. Applies when you release or confirm.");
                     } else {
                         auto field = prism::make<prism::ColorField>(ToColor(Math::Color{shown[0], shown[1], shown[2]}));
-                        field->onChange = [edit, name](const prism::Color c) {
-                            edit([&](Material& m) {
-                                const Math::Color value = FromColor(c);
-                                m.graphParameters[name] = {value.r, value.g, value.b, 1.0F};
-                            });
+                        const std::weak_ptr<prism::ColorField> weak = field;
+                        field->onCommit = [&editor, absolutePath, name, weak] {
+                            if (const auto swatch = weak.lock()) {
+                                const Math::Color v = FromColor(swatch->color());
+                                editor.SetMaterialGraphParameter(absolutePath, name, {v.r, v.g, v.b, 1.0F});
+                            }
                         };
                         add(name.c_str(), field, "A value of the graph: this material's own colour for it");
                     }
@@ -555,33 +673,210 @@ void EditorDetails::AddMaterialSection(const std::filesystem::path& absolutePath
                     const std::string slotName = slot.name;
                     const auto named = loaded.graphTextures.find(slotName);
                     const Asset::AssetGuid current = named != loaded.graphTextures.end() ? named->second : Asset::AssetGuid{};
-                    const std::string label = current == Asset::AssetGuid{} ? std::string("Scene Capture / empty")
-                                                                            : PathOfGuid(current).stem().string();
-                    auto pick = prism::make<prism::Button>(label, prism::Icon::None, prism::ButtonStyle::Default);
+                    auto pick = prism::make<prism::Button>("Choose Camera...", prism::Icon::None, prism::ButtonStyle::Default);
                     std::weak_ptr<prism::Button> weak = pick;
-                    pick->onClick = [this, edit, slotName, weak, current] {
-                        PickerActions actions;
-                        actions.current = PathOfGuid(current);
-                        actions.empty = [this, edit, slotName] {
-                            edit([&](Material& m) { m.graphTextures.erase(slotName); });
-                            m_rebuildRequested = true;
-                        };
-                        actions.file = [this, edit, slotName](const std::filesystem::path& absolute) {
-                            const Asset::AssetGuid guid = PublishPicked(absolute);
-                            if (guid == Asset::AssetGuid{}) {
-                                m_editor.m_contentStatusMessage = "Could not read " + absolute.filename().string() + " as a texture.";
-                                return;
+                    const std::string fallback = current == Asset::AssetGuid{} ? "" : PathOfGuid(current).stem().string();
+                    // Query only the small set of live captures on refresh. Walk the Outliner
+                    // only when the author opens the picker or applies a camera choice.
+                    struct Sources final {
+                        std::size_t enabledCount = 0U;
+                        Scene::Entity live = Scene::kInvalidEntity;
+                        Scene::Entity disabled = Scene::kInvalidEntity;
+                        bool main = false;
+                    };
+                    const auto providers = [this, slotName] {
+                        Sources found;
+                        auto& em = m_editor.m_services->GetEntityManager();
+                        em.ForEach<Scene::SceneCaptureComponent>([&](Scene::Entity entity, const Scene::SceneCaptureComponent& capture) {
+                            if (capture.slotName == slotName && Scene::IsSceneCaptureComponentValid(capture) &&
+                                !em.HasComponent<Scene::EditorInternalEntityComponent>(entity) &&
+                                em.HasComponent<Scene::CameraComponent>(entity) && em.HasComponent<Scene::WorldTransformComponent>(entity)) {
+                                if (capture.enabled) {
+                                    found.live = entity;
+                                    found.main = em.GetComponent<Scene::CameraComponent>(entity).current;
+                                    ++found.enabledCount;
+                                } else {
+                                    found.disabled = entity;
+                                }
                             }
-                            edit([&](Material& m) { m.graphTextures[slotName] = guid; });
-                            m_rebuildRequested = true;
-                        };
+                        });
+                        return found;
+                    };
+                    auto state = std::make_shared<Row>();
+                    state->editor = pick.get();
+                    state->sync = [this, weak, providers, fallback](const void*) {
                         if (auto button = weak.lock()) {
-                            ShowPicker(PickerSpecFor({".texture", ".png"}), std::move(actions), button->rect());
+                            const auto sources = providers();
+                            std::string label = fallback.empty() ? "Choose Camera..." : fallback + " (texture)";
+                            if (sources.enabledCount == 1U) {
+                                label = sources.main ? "Main camera (not live)" : "Camera: " + m_editor.GetEntityDisplayLabel(sources.live);
+                            } else if (sources.enabledCount > 1U) {
+                                label = "Choose one camera";
+                            } else if (sources.disabled != Scene::kInvalidEntity) {
+                                label = fallback.empty() ? "Camera disabled" : fallback + " (camera off)";
+                            }
+                            if (button->text() != label) {
+                                button->setText(label);
+                            }
                         }
                     };
-                    const std::string tip = "The picture for the graph's \"" + slotName +
-                                            "\" slot. Empty: a Scene Capture whose Texture Slot is \"" + slotName + "\" shows its view here.";
-                    add(slotName.c_str(), pick, tip.c_str());
+                    state->sync(nullptr);
+                    m_rows.push_back(std::move(state));
+
+                    pick->onClick = [this, edit, slotName, weak, current, providers] {
+                        const auto button = weak.lock();
+                        if (!button || !m_editor.IsAuthoringCommandAllowed()) {
+                            return;
+                        }
+                        const auto outliner = m_editor.GetEntityReferenceCandidates();
+                        const auto& em = m_editor.m_services->GetEntityManager();
+                        const auto sources = providers();
+                        const auto cannotUse = [slotName](const Scene::IEntityManager& entities, Scene::Entity camera) -> std::string {
+                            if (!entities.HasComponent<Scene::WorldTransformComponent>(camera) ||
+                                !entities.HasComponent<Scene::CameraComponent>(camera)) {
+                                return "No camera transform";
+                            }
+                            const auto& lens = entities.GetComponent<Scene::CameraComponent>(camera);
+                            if (lens.current) {
+                                return "Main camera";
+                            }
+                            if (lens.projection != Scene::CameraProjectionMode::Perspective) {
+                                return "Perspective needed";
+                            }
+                            if (entities.HasComponent<Scene::SceneCaptureComponent>(camera)) {
+                                const auto& old = entities.GetComponent<Scene::SceneCaptureComponent>(camera);
+                                if (old.enabled && old.slotName != slotName) {
+                                    return "Already feeds " + old.slotName;
+                                }
+                            }
+                            return {};
+                        };
+                        const auto setSource = [this, slotName, cannotUse](Scene::Entity chosen) {
+                            if (!m_editor.IsAuthoringCommandAllowed()) {
+                                return;
+                            }
+                            const auto outlinerNow = m_editor.GetEntityReferenceCandidates();
+                            const auto& entities = m_editor.m_services->GetEntityManager();
+                            const bool choosing = chosen != Scene::kInvalidEntity;
+                            if (choosing && (std::find(outlinerNow.begin(), outlinerNow.end(), chosen) == outlinerNow.end() ||
+                                             !cannotUse(entities, chosen).empty())) {
+                                m_editor.m_contentStatusMessage = "That camera is no longer available for " + slotName + ".";
+                                return;
+                            }
+                            const Entry* metadata = Scene::GetSceneComponentMetadataRegistry().FindType("component.scene_capture");
+                            std::vector<std::pair<Scene::Entity, Scene::SceneCaptureComponent>> changes;
+                            for (const Scene::Entity entity : outlinerNow) {
+                                if (!entities.HasComponent<Scene::SceneCaptureComponent>(entity)) {
+                                    continue;
+                                }
+                                const auto& old = entities.GetComponent<Scene::SceneCaptureComponent>(entity);
+                                if (entity != chosen && old.enabled && old.slotName == slotName) {
+                                    auto& disabled = changes.emplace_back(entity, old).second;
+                                    disabled.enabled = false;
+                                }
+                            }
+                            if (choosing) {
+                                if (entities.HasComponent<Scene::SceneCaptureComponent>(chosen)) {
+                                    const auto& old = entities.GetComponent<Scene::SceneCaptureComponent>(chosen);
+                                    if (!old.enabled || old.slotName != slotName) {
+                                        auto& capture = changes.emplace_back(chosen, old).second;
+                                        capture.enabled = true;
+                                        capture.slotName = slotName;
+                                    }
+                                } else {
+                                    // Live feeds cost another render. Start with a square,
+                                    // modest resolution, editable on Scene Capture later.
+                                    changes.emplace_back(chosen, Scene::SceneCaptureComponent{true, slotName, 256U, 256U, false});
+                                }
+                            }
+                            if (changes.empty()) {
+                                return;
+                            }
+                            std::vector<Editor::ComponentValueEdit> edits;
+                            for (const auto& [entity, capture] : changes) {
+                                edits.push_back({entity, metadata, &capture, true});
+                            }
+                            // Changing which camera owns a slot is one scene edit and
+                            // does not rewrite the shared material or its thumbnail.
+                            if (m_editor.SetDocumentComponentValues(edits)) {
+                                m_editor.m_contentStatusMessage = choosing
+                                    ? "Camera set for " + slotName + ". Save the active document."
+                                    : "Live camera disabled for " + slotName + ". Save the active document.";
+                            } else {
+                                m_editor.m_contentStatusMessage = "Could not assign the camera for " + slotName + ".";
+                            }
+                        };
+
+                        std::vector<prism::MenuItem> items;
+                        std::vector<prism::MenuItem> cameras;
+                        std::vector<Scene::Entity> available;
+                        for (const Scene::Entity camera : outliner) {
+                            if (!em.HasComponent<Scene::CameraComponent>(camera)) {
+                                continue;
+                            }
+                            const std::string problem = cannotUse(em, camera);
+                            std::string label = m_editor.GetEntityDisplayLabel(camera);
+                            if (problem.empty()) {
+                                available.push_back(camera);
+                                bool checked = false;
+                                if (em.HasComponent<Scene::SceneCaptureComponent>(camera)) {
+                                    const auto& capture = em.GetComponent<Scene::SceneCaptureComponent>(camera);
+                                    checked = capture.enabled && capture.slotName == slotName;
+                                    if (!capture.enabled && capture.slotName == slotName) {
+                                        label += " (disabled)";
+                                    }
+                                }
+                                cameras.push_back(prism::MenuItem::Check(std::move(label), checked,
+                                                                        [setSource, camera] { setSource(camera); }));
+                            } else {
+                                cameras.push_back(prism::MenuItem::Item(label + " (" + problem + ")", {}).disabled());
+                            }
+                        }
+                        Scene::SceneCaptureComponent request{};
+                        request.slotName = slotName;
+                        // Auto-pick on an explicit click only if there is just one compatible
+                        // camera and neither a live source nor a fallback to replace.
+                        if (Scene::IsSceneCaptureComponentValid(request) && sources.enabledCount == 0U && available.size() == 1U &&
+                            current == Asset::AssetGuid{}) {
+                            setSource(available.front());
+                            return;
+                        }
+                        if (!Scene::IsSceneCaptureComponentValid(request)) {
+                            items.push_back(prism::MenuItem::Header("Camera slot name must be 1–64 bytes"));
+                        } else {
+                            items.push_back(prism::MenuItem::Header(cameras.empty() ? "Add a Camera3D to the Outliner"
+                                                                                 : "Cameras in the Outliner"));
+                            items.insert(items.end(), std::make_move_iterator(cameras.begin()), std::make_move_iterator(cameras.end()));
+                            if (sources.enabledCount != 0U) {
+                                items.push_back(prism::MenuItem::Item("Disable live camera", [setSource] { setSource(Scene::kInvalidEntity); }));
+                            }
+                        }
+                        items.push_back(prism::MenuItem::Sep());
+                        items.push_back(prism::MenuItem::Item("Fallback texture...", [this, edit, slotName, weak, current] {
+                            PickerActions actions;
+                            actions.current = PathOfGuid(current);
+                            actions.empty = [this, edit, slotName] {
+                                edit([&](Material& m) { m.graphTextures.erase(slotName); });
+                                m_rebuildRequested = true;
+                            };
+                            actions.file = [this, edit, slotName](const std::filesystem::path& absolute) {
+                                const Asset::AssetGuid guid = PublishPicked(absolute);
+                                if (guid == Asset::AssetGuid{}) {
+                                    m_editor.m_contentStatusMessage = "Could not read " + absolute.filename().string() + " as a texture.";
+                                    return;
+                                }
+                                edit([&](Material& m) { m.graphTextures[slotName] = guid; });
+                                m_rebuildRequested = true;
+                            };
+                            if (auto anchor = weak.lock()) {
+                                ShowPicker(PickerSpecFor({".texture", ".png"}), std::move(actions), anchor->rect());
+                            }
+                        }));
+                        prism::showMenu(std::move(items), button->rect(), prism::PopupPlacement::Below);
+                    };
+                    add(slotName.c_str(), pick,
+                        "Choose a Camera3D for this slot in the current document. Other materials using this slot share "
+                        "the live picture. The fallback texture is used when no live picture is available.");
                 }
             }
         }

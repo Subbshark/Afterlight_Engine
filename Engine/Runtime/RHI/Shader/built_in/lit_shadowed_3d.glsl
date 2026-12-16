@@ -1410,8 +1410,8 @@ vec3 AeGraphBitangent(vec3 geometricNormal, vec3 tangent) {
 /// A graph's Normal output is tangent space against that frame: (0, 0, 1) is the surface as it
 /// already stands, and a zero vector leaves the surface alone rather than blacking it out.
 vec3 AeGraphNormal(vec3 geometricNormal, vec3 tangentSpaceNormal) {
-    const vec3 tangent = AeGraphTangent(geometricNormal);
-    const vec3 worldNormal = mat3(tangent, AeGraphBitangent(geometricNormal, tangent), geometricNormal) * tangentSpaceNormal;
+    vec3 tangent = AeGraphTangent(geometricNormal);
+    vec3 worldNormal = mat3(tangent, AeGraphBitangent(geometricNormal, tangent), geometricNormal) * tangentSpaceNormal;
     return dot(worldNormal, worldNormal) > kBrdfEpsilon * kBrdfEpsilon ? SafeNormalize(worldNormal) : geometricNormal;
 }
 #endif
@@ -1429,7 +1429,13 @@ void main() {
     vec3 albedo = albedoSample.rgb * uAlbedoColor;
     float materialAlpha = uAlphaSource == 0 ? clamp(albedoSample.a * uAlbedoAlpha, 0.0, 1.0) : 1.0;
     float surfaceOpacity = clamp(uSurfaceOpacity, 0.0, 1.0) * materialAlpha;
+    // Viewport debug mode still shows plain albedo. A material's unshaded flag
+    // suppresses lighting, not evaluation of its assigned surface graph.
+#if defined(AE_MATERIAL_GRAPH)
+    if (uShadingMode == 1) {
+#else
     if (uShadingMode == 1 || uUnshaded != 0) {
+#endif
         FragColor = ComposeOutput(albedo, surfaceOpacity, 0.0);
         return;
     }
@@ -1468,8 +1474,8 @@ void main() {
     aeObjectVertex = vObjectPosition;
     {
         // The view direction in the surface's own frame (tangent, bitangent, normal), the way a lens or parallax effect reads it.
-        const vec3 aeTangentFrame = AeGraphTangent(geometricNormal);
-        const vec3 aeBitangentFrame = AeGraphBitangent(geometricNormal, aeTangentFrame);
+        vec3 aeTangentFrame = AeGraphTangent(geometricNormal);
+        vec3 aeBitangentFrame = AeGraphBitangent(geometricNormal, aeTangentFrame);
         aeTangentView = vec3(dot(viewDirection, aeTangentFrame), dot(viewDirection, -aeBitangentFrame), dot(viewDirection, geometricNormal));
     }
     AeMaterialSurface aeGraph = EvaluateMaterialGraph(vTexCoord, normal, viewDirection, vWorldPosition, uGraphTime);
@@ -1484,11 +1490,11 @@ void main() {
         discard;
     }
 #endif
-#if AE_GRAPH_UNLIT
     // Unlit: the graph's colour and glow as they are, with no light on them (a lens showing a picture).
-    FragColor = ComposeOutput(albedo + aeGraph.emissive, surfaceOpacity, 0.0);
-    return;
-#endif
+    if (AE_GRAPH_UNLIT != 0 || uUnshaded != 0) {
+        FragColor = ComposeOutput(albedo + aeGraph.emissive, surfaceOpacity, 0.0);
+        return;
+    }
 #if defined(AE_GRAPH_WRITES_NORMAL)
     normal = AeGraphNormal(geometricNormal, aeGraph.normal);
     if (!gl_FrontFacing) {
@@ -1583,7 +1589,13 @@ void main() {
     // no way to be translucent.
     float materialAlpha = uAlphaSource == 0 ? clamp(albedoSample.a * uAlbedoAlpha, 0.0, 1.0) : 1.0;
     float surfaceOpacity = clamp(uSurfaceOpacity, 0.0, 1.0) * materialAlpha;
+    // Viewport debug mode still shows plain albedo. A material's unshaded flag
+    // suppresses lighting, not evaluation of its assigned surface graph.
+#if defined(AE_MATERIAL_GRAPH)
+    if (uShadingMode == 1) {
+#else
     if (uShadingMode == 1 || uUnshaded != 0) {
+#endif
         FragColor = ComposeOutput(albedo, surfaceOpacity, 0.0);
         return;
     }
@@ -1629,8 +1641,8 @@ void main() {
     aeObjectVertex = vObjectPosition;
     {
         // The view direction in the surface's own frame (tangent, bitangent, normal), the way a lens or parallax effect reads it.
-        const vec3 aeTangentFrame = AeGraphTangent(geometricNormal);
-        const vec3 aeBitangentFrame = AeGraphBitangent(geometricNormal, aeTangentFrame);
+        vec3 aeTangentFrame = AeGraphTangent(geometricNormal);
+        vec3 aeBitangentFrame = AeGraphBitangent(geometricNormal, aeTangentFrame);
         aeTangentView = vec3(dot(viewDirection, aeTangentFrame), dot(viewDirection, -aeBitangentFrame), dot(viewDirection, geometricNormal));
     }
     AeMaterialSurface aeGraph = EvaluateMaterialGraph(vTexCoord, normal, viewDirection, vWorldPosition, uGraphTime);
@@ -1644,11 +1656,11 @@ void main() {
         discard;
     }
 #endif
-#if AE_GRAPH_UNLIT
     // Unlit: the graph's colour and glow as they are, with no light on them (a lens showing a picture).
-    FragColor = ComposeOutput(albedo + aeGraph.emissive, surfaceOpacity, 0.0);
-    return;
-#endif
+    if (AE_GRAPH_UNLIT != 0 || uUnshaded != 0) {
+        FragColor = ComposeOutput(albedo + aeGraph.emissive, surfaceOpacity, 0.0);
+        return;
+    }
     roughness = ApplyGeometricSpecularAA(geometricNormal, normal, aeGraph.roughness);
 #if defined(AE_GRAPH_WRITES_NORMAL)
     normal = AeGraphNormal(geometricNormal, aeGraph.normal);

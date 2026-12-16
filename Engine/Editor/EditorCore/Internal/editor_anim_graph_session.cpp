@@ -151,10 +151,9 @@ bool Editor::EditAnimationGraph(const Scene::Entity tree,
         m_animGraph.status = problem.empty() ? std::string{"That change could not be recorded."} : problem;
         return false;
     }
-    // Structural edits may invalidate runtime state. A preview-position edit only changes values
-    // on existing Blend Space nodes/parameters, so releasing its handle must not rewind the clips.
+    // Keep upstream Blend Space preview edits and MotionRig settings edits from rewinding the clips.
     if (playback == GraphEditPlayback::Reset) {
-        component.nodeStates.clear();
+        UpdateAnimationGraphPlaybackAfterEdit(original, component);
     }
     const EditorSelectionSnapshot selection = CaptureSelectionSnapshot();
     const bool dirtyBefore = m_sceneDirty;
@@ -419,7 +418,12 @@ void Editor::StepAnimationGraphPreview(const double deltaSeconds) {
                                            : std::clamp(static_cast<float>(deltaSeconds), 0.0F, 0.1F) * view.previewRate;
     view.previewStepOnce = false;
     if (frame > 0.0F) {
-        static_cast<void>(Scene::StepSkeletalAnimationGraph(live, clipFor, frame * driver.speedScale, skeleton, mixer));
+        const Scene::AnimationSceneGripTargetResolver resolvePrimitive = [this, &entityManager, target = resolved.skeleton](const Scene::Entity prop, const bool preferMesh) {
+            return Scene::ResolveAnimationSceneGripTarget(entityManager, target, prop, preferMesh,
+                m_services->GetAssetManager(), m_services->GetAssetDatabase());
+        };
+        static_cast<void>(Scene::StepSkeletalAnimationGraph(live, clipFor, frame * driver.speedScale, skeleton, mixer,
+                                                              Scene::kInvalidEntity, resolvePrimitive));
         view.previewClock += static_cast<double>(frame);
         RecordAnimationGraphPreview(live);
     }

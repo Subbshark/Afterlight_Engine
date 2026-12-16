@@ -1,10 +1,13 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #pragma once
 
+#include "animation_external_node.h"
 #include "editor.h"
 
 #include "animation_graph_component.h"
 #include "animation_graph_editing.h"
+#include "../editor_animation_target_guide.h"
+#include "trs.h"
 
 #include "prism/BlueprintGraph.h"
 #include "prism/Widget.h"
@@ -73,6 +76,14 @@ public:
     /// the preview log), shown in the Details column while the graph page is up.
     [[nodiscard]] prism::Ref<prism::Widget> Side() const { return m_sidePanel; }
 
+    /// Editable fixed target for the selected Look At or MotionRig node.
+    [[nodiscard]] std::vector<EditorLookAtMarker> LookAtMarkers() const;
+    bool SelectLookAtMarker(std::uint32_t node);
+    [[nodiscard]] std::optional<Math::Vector3> RigTargetWorld(std::optional<EditorAnimationTargetGuide>& guide) const;
+    bool BeginRigTargetDrag();
+    bool MoveRigTarget(const Math::Vector3& worldDelta);
+    void EndRigTargetDrag(bool commit);
+
 private:
     using Node = Scene::AnimationGraphNode;
     using Graph = Scene::AnimationGraphComponent;
@@ -93,6 +104,8 @@ private:
     [[nodiscard]] static float BodyHeight(const Node& node);
     [[nodiscard]] static std::string Summary(const Node& node);
     [[nodiscard]] prism::Ref<prism::Widget> BuildBody(const Node& node);
+    [[nodiscard]] prism::Ref<prism::Widget> BuildExternalSceneTarget(
+        const Node& node, Scene::AnimationExternalPresentation::Target kind);
     [[nodiscard]] std::vector<std::string> ParameterNames(std::initializer_list<Scene::AnimationParameterType> types) const;
     [[nodiscard]] std::vector<Asset::AssetGuid> ClipChoices() const;
     /// The MontageSequencers whose montages reach this graph: the linked one, else every one in the
@@ -115,6 +128,21 @@ private:
     void LiveParameter(std::size_t index, float value, int axis = -1,
                        LivePlayback playback = LivePlayback::Hold);
     void CommitLive();
+
+    struct RigTarget final {
+        std::uint32_t node = 0;
+        Math::Trs frame;
+        Math::Vector3 offset;
+        std::optional<Math::Vector3> aimAxis;
+        float aimDistance = 0.0F;
+        bool lookAt = false;
+        std::array<std::string,3> offsetKeys;
+        std::string distanceKey;
+    };
+    [[nodiscard]] std::optional<RigTarget> SelectedRigTarget(std::optional<EditorAnimationTargetGuide>* guide = nullptr) const;
+    void RefreshHeldRigPose(const Graph& graph);
+    std::optional<RigTarget> m_rigDrag;
+    bool m_graphShown = false;
 
     // ---- the side panel ---------------------------------------------------------------------------
     void RebuildSide(const Graph& graph);

@@ -78,6 +78,89 @@ class ViewportDepthGlesTest(unittest.TestCase):
         self.assertTrue(ok.value, log.value)
         return program
 
+    def test_unshaded_material_graph_reaches_mesh_on_gles30(self):
+        gl = self.gl
+        version = function(gl, "glGetString", STRING, UINT)(0x1F02)
+        if not version or not version.startswith(b"OpenGL ES 3.0 "):
+            self.skipTest(f"Strict GLES 3.0 required; got {version!r}")
+        source = (BUILTINS / "lit_shadowed_3d.glsl").read_text(encoding="utf-8")
+        embedded = (BUILTINS.parent / "Internal/built_in_shaders.cpp").read_text(encoding="utf-8")
+        match = re.search(r'kLitShadowed3DSource[^\n]*R"GLSLSRC\((.*?)\)GLSLSRC"', embedded, re.S)
+        self.assertIsNotNone(match)
+        self.assertEqual(source, match[1], "Android's embedded shader must match the checked-in source")
+        graph = """
+#define AE_GRAPH_BLEND_MODE 0
+#define AE_GRAPH_UNLIT 0
+uniform float uGraphTime;
+vec3 aeCameraPosition, aeObjectPosition, aeObjectVertex, aeTangentView;
+struct AeMaterialSurface {vec3 baseColor; vec3 emissive; float metallic; float roughness; float ambientOcclusion; float opacity;};
+AeMaterialSurface EvaluateMaterialGraph(vec2 uv, vec3 n, vec3 v, vec3 w, float t) {
+    return AeMaterialSurface(vec3(.25,.75,.5), vec3(0), 0., .5, 1., .5);
+}
+"""
+        self.assertIn("// AE_MATERIAL_GRAPH_DECLARATIONS", source)
+        source = source.replace("// AE_MATERIAL_GRAPH_DECLARATIONS", graph)
+        positions = (FLOAT * 9)(-1, -1, 0, 3, -1, 0, -1, 3, 0)
+        buffer, texture = UINT(), UINT()
+        gl.glGenBuffers(1, c.byref(buffer))
+        self.addCleanup(gl.glDeleteBuffers, 1, c.byref(buffer))
+        gl.glBindBuffer(0x8892, buffer)
+        gl.glBufferData(0x8892, c.c_ssize_t(c.sizeof(positions)), positions, 0x88E4)
+        gl.glVertexAttribPointer(0, 3, 0x1406, 0, 0, None)
+        gl.glEnableVertexAttribArray(0)
+        gl.glVertexAttrib3f(1, FLOAT(0), FLOAT(0), FLOAT(1))
+        gl.glVertexAttrib4f(3, FLOAT(1), FLOAT(0), FLOAT(0), FLOAT(1))
+        gl.glGenTextures(1, c.byref(texture))
+        self.addCleanup(gl.glDeleteTextures, 1, c.byref(texture))
+        gl.glBindTexture(0x0DE1, texture)
+        for param in (0x2800, 0x2801):
+            gl.glTexParameteri(0x0DE1, param, 0x2600)
+        white = (c.c_ubyte * 4)(255, 255, 255, 255)
+        gl.glTexImage2D(0x0DE1, 0, 0x8058, 1, 1, 0, 0x1908, 0x1401, white)
+        gl.glViewport(0, 0, 1, 1)
+        gl.glDisable(0x0BD0)  # GL_DITHER
+        identity = (FLOAT * 16)(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)
+
+        for profile in ("AE_COMPATIBILITY", "AE_MOBILE_PROFILE"):
+            with self.subTest(profile=profile):
+                defs = {"AE_MOBILE": 1, profile: 1, "AE_MATERIAL_GRAPH": 1}
+                program = self.compile_program(rewrite_for_dialect(source, "vert", "gles3", defs),
+                                               rewrite_for_dialect(source, "frag", "gles3", defs))
+                self.addCleanup(gl.glDeleteProgram, program)
+                gl.glUseProgram(program)
+                uniform = lambda name: gl.glGetUniformLocation(program, name.encode())
+                count = INT()
+                gl.glGetProgramiv(program, 0x8B86, c.byref(count))  # GL_ACTIVE_UNIFORMS
+                unit = 0
+                for index in range(count.value):
+                    name, size, kind = c.create_string_buffer(128), INT(), UINT()
+                    gl.glGetActiveUniform(program, index, len(name), None, c.byref(size), c.byref(kind), name)
+                    if kind.value not in (0x8B5E, 0x8B60, 0x8B62, 0x8DC1, 0x8DC4, 0x8DC5, 0x8DCA, 0x8DD2):
+                        continue
+                    # Reserve distinct texture units so inactive branches with mixed sampler types
+                    # cannot make a legal draw fail program validation.
+                    for slot in range(unit, unit + size.value):
+                        gl.glActiveTexture(0x84C0 + slot)
+                        gl.glBindTexture(0x0DE1, texture)
+                    gl.glUniform1iv(gl.glGetUniformLocation(program, name.value), size.value,
+                                    ints(*range(unit, unit + size.value)))
+                    unit += size.value
+                for matrix in ("uModel", "uNormalMatrix", "uViewProjection"):
+                    gl.glUniformMatrix4fv(uniform(matrix), 1, 0, identity)
+                gl.glUniform3f(uniform("uAlbedoColor"), FLOAT(1), FLOAT(1), FLOAT(1))
+                for scalar in ("uSurfaceOpacity", "uAlbedoAlpha"):
+                    gl.glUniform1f(uniform(scalar), FLOAT(1))
+                gl.glUniform1i(uniform("uUnshaded"), 1)
+                for mode, expected in ((0, (64, 191, 128, 128)), (1, (255, 255, 255, 255))):
+                    gl.glUniform1i(uniform("uShadingMode"), mode)
+                    gl.glClear(0x4000)
+                    gl.glDrawArrays(4, 0, 3)
+                    rgba = (c.c_ubyte * 4)()
+                    gl.glReadPixels(0, 0, 1, 1, 0x1908, 0x1401, rgba)
+                    self.assertEqual(gl.glGetError(), 0)
+                    for observed, target in zip(rgba, expected):
+                        self.assertAlmostEqual(observed, target, delta=1)
+
     def test_tone_mapping_keeps_vfx_coverage_without_opaque_depth(self):
         gl = self.gl
         source = (BUILTINS / "fullscreen_quad.glsl").read_text(encoding="utf-8")
