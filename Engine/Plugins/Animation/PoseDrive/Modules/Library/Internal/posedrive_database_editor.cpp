@@ -1777,6 +1777,92 @@ void DatabaseEditor::EditRequirements(std::vector<std::size_t> clips) {
                    520.0F);
 }
 
+void DatabaseEditor::EditMotionRules(std::vector<std::size_t> clips) {
+    const auto& all=m_document.Clips();
+    std::erase_if(clips,[&](std::size_t i){return i>=all.size();});
+    if (clips.empty()) return;
+    std::vector<AssetId> guids;
+    guids.reserve(clips.size());
+    for (const auto i : clips) guids.push_back(all[i].clip);
+    int firstPhase=0;
+    std::string firstSpeed,firstEntry,firstAngle;
+    for (const auto& text : all[clips.front()].requirements) {
+        const auto eq=text.find('=');
+        if (eq==std::string::npos) continue;
+        const auto condition=ParseRequirement(text);
+        if (!condition.problem.empty()) continue;
+        const auto& c=condition.condition;
+        if (c.parameter=="motion.phase" && c.min==c.max && c.min>=4.F && c.min<=6.F)
+            firstPhase=static_cast<int>(c.min)-3;
+        else if (c.parameter=="motion.speed") firstSpeed=text.substr(eq+1);
+        else if (c.parameter=="motion.entry") firstEntry=text.substr(eq+1);
+        else if (c.parameter=="motion.angle") firstAngle=text.substr(eq+1);
+    }
+    const auto phase=ae::Combo({"None / locomotion","Movement start","Movement stop","Moving pivot"},firstPhase);
+    const auto speed=ae::TextInput(firstSpeed,"Optional min..max m/s");
+    const auto entry=ae::TextInput(firstEntry,"Optional start..end, e.g. 0..0.12");
+    const auto angle=ae::TextInput(firstAngle,"Signed degrees, e.g. -180..-60");
+    auto content=ae::VBox(6.0);
+    content.Padding(8.0);
+    content.Add(Dim("Motion Matching searches compatible frames from these clips. No slot is needed in the graph."));
+    content.Add(ae::Label("Motion phase")); content.Add(phase);
+    content.Add(ae::Label("Speed band")); content.Add(speed);
+    content.Add(ae::Label("Searchable entry window (clip seconds)")); content.Add(entry);
+    content.Add(ae::Label("Pivot angle (− left, + right)")); content.Add(angle);
+    ae::ShowDialog("Motion Matching · Motion Rule",content,{{"Cancel",false,{}},
+        {"Apply",true,Guard(weak_from_this(),[guids,phase,speed,entry,angle](DatabaseEditor& self) {
+            const auto choice=phase.SelectedIndex();
+            if (choice<0 || choice>3) return;
+            const auto selected=choice==0 ? 0 : choice+3;
+            std::vector<std::string> rules;
+            if (selected) rules.emplace_back("motion.phase="+std::to_string(selected));
+            const auto band=[&](const char* key,const std::string& value) {
+                auto text=std::string(key)+"="+value;
+                auto parsed=ParseRequirement(text);
+                if (!parsed.problem.empty() || parsed.condition.min<0.F ||
+                    parsed.condition.max<=parsed.condition.min) return false;
+                rules.push_back(std::move(text));
+                return true;
+            };
+            if ((selected && !speed.GetText().empty() && !band("motion.speed",speed.GetText())) ||
+                (selected && !entry.GetText().empty() && !band("motion.entry",entry.GetText()))) {
+                self.SetStatus("Use an increasing nonnegative min..max band in the units shown.",true);
+                return;
+            }
+            if (selected==6) {
+                const std::string text="motion.angle="+angle.GetText();
+                const auto span=ParseRequirement(text);
+                if (!span.problem.empty() || span.condition.min< -180.F || span.condition.max>180.F ||
+                    span.condition.max<=span.condition.min) {
+                    self.SetStatus("Use a signed pivot range, for example -180..-60 or 60..180.",true);
+                    return;
+                }
+                rules.push_back(text);
+            }
+            std::vector<std::pair<AssetId,std::vector<std::string>>> edits;
+            const auto& current=self.m_document.Clips();
+            for (const auto guid : guids) {
+                const auto it=std::ranges::find(current,guid,&DocumentClip::clip);
+                if (it==current.end()) { self.SetStatus("Selected clips changed; reopen the rule.",true); return; }
+                auto next=it->requirements;
+                std::erase_if(next,[](const std::string& text){
+                    const auto parsed=ParseRequirement(text);
+                    const auto& key=parsed.condition.parameter;
+                    return parsed.problem.empty() && (key=="motion.phase" || key=="motion.impact" || key=="motion.speed" || key=="motion.entry" || key=="motion.angle" || key=="motion.intent");
+                });
+                next.insert(next.end(),rules.begin(),rules.end());
+                if (next.size()>kMaximumRuleRequirements) {
+                    self.SetStatus("A clip has too many requirements to add this motion rule.",true);
+                    return;
+                }
+                edits.emplace_back(guid,std::move(next));
+            }
+            for (auto& [clip,next] : edits) (void)self.m_document.SetClipRequirements(clip,std::move(next));
+            self.Changed();
+            self.SetStatus("Motion rule applied. Save + Build to refresh Motion Matching.");
+        })}},460.F);
+}
+
 void DatabaseEditor::EditSpeeds(std::vector<std::size_t> clips) {
     const auto& all = m_document.Clips();
     std::erase_if(clips, [&all](const std::size_t i) { return i >= all.size(); });
@@ -1848,6 +1934,7 @@ void DatabaseEditor::ShowClipMenu(const float x, const float y, const bool ancho
         items.push_back(ae::MenuItem::Item("No mirrored copy", apply([](PoseDatabaseDocument& d, const DocumentClip& c) { (void)d.SetClipMirrored(c.clip, false); })));
         items.push_back(ae::MenuItem::Item("Speeds...", Guard(weak, [picked](DatabaseEditor& self) { self.EditSpeeds(picked); })));
         items.push_back(ae::MenuItem::Item("Needs...", Guard(weak, [picked](DatabaseEditor& self) { self.EditRequirements(picked); })));
+        items.push_back(ae::MenuItem::Item("Motion Rule…", Guard(weak, [picked](DatabaseEditor& self) { self.EditMotionRules(picked); })));
         items.push_back(ae::MenuItem::Sep());
         items.push_back(ae::MenuItem::Item("Tags...", Guard(weak, [picked](DatabaseEditor& self) { self.EditTags(picked); })));
     }

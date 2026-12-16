@@ -19,7 +19,7 @@ pub mod quant;
 pub mod search;
 
 /// The version of this C interface. It goes up when a function is removed or changes meaning (2: database format 2 with a search index, and the search functions; 5: the feature block carries a second joint; 6: the clip view carries joint orientations; 7: the feature block carries a parameter; 8: the clip view carries per-sample signals).
-pub const ABI_VERSION: u32 = 9;
+pub const ABI_VERSION: u32 = 10;
 
 /// The function finished.
 pub const PD_OK: i32 = 0;

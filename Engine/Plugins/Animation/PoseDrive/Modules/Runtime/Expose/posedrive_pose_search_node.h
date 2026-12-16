@@ -100,6 +100,7 @@ namespace AE::PoseDrive {
 // instance's `LastDecision()`.
 
 inline constexpr std::string_view kPoseSearchNodeType = "posedrive.pose_search";
+inline constexpr std::string_view kMotionMatchingNodeType = "posedrive.motion_matching";
 
 /// Why the node did what it did on its last search.
 enum class PoseSearchReason : std::uint8_t {

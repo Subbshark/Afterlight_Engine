@@ -112,12 +112,24 @@ TEST(PoseDriveBuilderTest, ALoopingClipKeepsEverySample) {
     EXPECT_EQ(result.samples, 90U);
     EXPECT_EQ(result.droppedSamples, 0U);
     EXPECT_TRUE(database.Clips()[0].looping);
+    EXPECT_NEAR(database.Dimension(5U).mean,1.F,1.e-4F);
+    EXPECT_NEAR(database.Dimension(7U).mean,.2F,1.e-4F);
+    std::vector<float> seam(database.Dimensions());
+    ASSERT_TRUE(database.ReadRow(database.SampleCount()-1U,seam));
+    const auto velocity=database.Dimension(5U);
+    EXPECT_NEAR(velocity.mean+seam[5U]*velocity.std/velocity.weight,1.F,1.e-4F);
+    const auto lookAhead=database.Dimension(7U);
+    EXPECT_NEAR(lookAhead.mean+seam[7U]*lookAhead.std/lookAhead.weight,.2F,1.e-4F);
 }
 
 TEST(PoseDriveBuilderTest, FeaturesAreInTheRootFrameWhateverTheHeading) {
     SKIP_WITHOUT_RUST();
     const AnimationClipAsset ahead = MakeWalkClip("ahead", false);
-    const AnimationClipAsset turned = MakeWalkClip("turned", true);
+    auto turned = MakeWalkClip("turned", true);
+    // Rotate the root travel as well as the bone's facing. An unchanged
+    // world-space path under a rotated root is a strafe, not the same gait.
+    auto& endpoint=turned.bones.front().samples.back().pose.position;
+    endpoint = Math::RotateVector(YawQuarterTurn(),endpoint);
     PoseDatabase a;
     PoseDatabase b;
     ASSERT_TRUE(Build(WalkSchema(), {BuildClip{&ahead, true, 0U, {}}}, a).IsOk());
