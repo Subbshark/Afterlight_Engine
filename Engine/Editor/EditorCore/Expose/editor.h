@@ -113,6 +113,7 @@
 #include "blueprint_value.h"
 
 namespace AE::Asset {
+struct MaterialAsset;
 struct AnimationClipAsset;
 class AssetImportQueue;
 } // namespace AE::Asset
@@ -3063,6 +3064,7 @@ private:
     /// value. A file that cannot be loaded as a material returns an empty thumbnail; callers
     /// can show the generic icon.
     [[nodiscard]] ThumbnailTexture GetMaterialThumbnail(const std::filesystem::path& relativePath);
+    [[nodiscard]] std::uint64_t GetMaterialThumbnailRevision(const std::filesystem::path& relativePath) const;
     void ClearMaterialThumbnailCache() noexcept;
     /// Drops every material's cached preview without touching GL now (textures are retired and freed
     /// with the rest at shutdown), for a change that can affect more than one material at once - a
@@ -3072,6 +3074,14 @@ private:
     /// the edit. `absolutePath` is the material file the Inspector wrote; it is matched against the
     /// project content root and ignored when outside it.
     void InvalidateMaterialThumbnailCache(const std::filesystem::path& absolutePath);
+    /// Commits one graph uniform override and announces the material reload without
+    /// refreshing static thumbnails when no other on-disk changes occurred.
+    bool SetMaterialGraphParameter(const std::filesystem::path& absolutePath, const std::string& name,
+                                   const std::array<float, 4>& value);
+    /// Saves a single material-file change. The callback returns false for no change.
+    bool CommitInspectorMaterialEdit(const std::filesystem::path& absolutePath,
+                                     const std::function<bool(Asset::MaterialAsset&)>& change,
+                                     bool thumbnailNeutral = false);
     /// Refreshes the read-only project index after the engine-owned watcher observes a new
     /// filesystem baseline. It never schedules imports or mutates project files.
     void RefreshProjectFileIndex();
@@ -3407,13 +3417,16 @@ private:
     /// Content-derived thumbnail textures for Asset Table material entries, rendered on demand
     /// by m_materialThumbnailRenderer. Same caching contract as m_textureThumbnailCache, plus
     /// targeted invalidation when the Inspector saves a material (InvalidateMaterialThumbnailCache).
-    std::map<std::string, std::uintptr_t> m_materialThumbnailCache;
+    struct MaterialThumbnailEntry final {
+        std::uintptr_t texture = 0U;
+        std::uint64_t revision = 0U;
+    };
+    std::map<std::string, MaterialThumbnailEntry> m_materialThumbnailCache;
     std::map<std::string, EditorLoadRequestId> m_materialThumbnailRequests;
     std::map<std::string, std::chrono::steady_clock::time_point> m_materialThumbnailLastRequest;
-    /// Bumped whenever a material thumbnail is invalidated or cleared so tiles re-read updated pixels.
+    /// Bumped when material previews change so the listing repaints; each entry versions its own pixels.
     std::uint64_t m_materialThumbnailGeneration = 0U;
-    /// Material thumbnails invalidated during this frame. The Inspector saves a material on every
-    /// edit - including every frame of a slider drag - so its preview is dropped from
+    /// Material thumbnails invalidated during this frame. The edited preview is dropped from
     /// m_materialThumbnailCache immediately but the GL texture is only freed at the start of the
     /// next Asset Table pass, so a card still drawn this frame keeps its texture.
     std::vector<std::uintptr_t> m_retiredMaterialThumbnailTextures;

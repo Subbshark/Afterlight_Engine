@@ -189,7 +189,7 @@ void AssetThumbnail::refresh() {
     switch (m_kind) {
         case Kind::Material:
             texture = m_editor.GetMaterialThumbnail(m_relative);
-            generation = m_editor.m_materialThumbnailGeneration;
+            generation = m_editor.GetMaterialThumbnailRevision(m_relative);
             break;
         case Kind::Mesh:
             texture = m_editor.GetMeshThumbnail(m_relative);
