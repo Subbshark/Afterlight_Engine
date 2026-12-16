@@ -3,10 +3,22 @@
 
 #include "character_controller_component.h"
 #include "player_3d.h"
+#include "gameplay_input.h"
 
 #include "editor_fit_width.h"
 
 #include "blueprint_nodes.h"
+#include "Input/blueprint_input_events.h"
+#include "Level/blueprint_level_nodes.h"
+#include "level_blueprint_component.h"
+#include "interaction_area_3d.h"
+#include "scene_root.h"
+#include "blueprint_graph_lowering.h"
+#include "blueprint_object_host.h"
+#include "asset_guid.h"
+#include "input_map_document.h"
+#include "input_names.h"
+#include "ae_file_envelope.h"
 #include "widget_blueprint_asset.h"
 #include "i_entity_manager.h"
 #include "i_file_system.h"
@@ -95,6 +107,14 @@ using Role = Asset::BlueprintNodeRole;
     node.category = CategoryOf(type);
     node.tooltip = type.tooltip;
     node.typeKey = type.key;
+    // Bind world and input glyphs to the catalogue key, not the display label (which can change).
+    using Icon = prism::Icon;
+    if (type.key == Asset::kLevelReferenceNode) node.icon = Icon::Cube;
+    else if (type.key == Asset::kLevelInteractNode) node.icon = Icon::NodeToggle;
+    else if (type.key == "event_level_start") node.icon = Icon::NodeFlag;
+    else if (type.key == "event_timer" || type.key == "set_timer" || type.key == "clear_timer") node.icon = Icon::NodeTimer;
+    else if (type.key == "set_variable") node.icon = Icon::NodeSlider;
+    else if (const auto* input = Asset::FindBlueprintInputNode(type.key)) node.icon = input->keyboard ? Icon::NodeInput : Icon::EventGraph;
     if (type.role == Role::GetVariable) {
         node.title = variable;
         node.style = prism::BlueprintNodeStyle::Compact;
@@ -212,6 +232,7 @@ struct EditorBlueprintPanel::PendingOpen final {
     std::mutex mutex;
     Asset::BlueprintAsset blueprint;
     bool succeeded = false;
+    bool widgetGraph = false;
     bool cancelled = false;
     std::string error;
     std::atomic_bool finished{false};
@@ -270,7 +291,9 @@ prism::Ref<prism::Widget> EditorBlueprintPanel::Build() {
         }
     }
     const bool keepDirty = m_dirty;
+    const auto pinStyle = m_graph ? m_graph->pinStyle() : prism::BlueprintPinStyle::Classic;
     m_graph = prism::make<prism::BlueprintGraph>();
+    m_graph->setPinStyle(pinStyle);
     // PRISM's whole blueprint design: its toolbar, minimap, comment boxes, watermark, shortcuts and
     // its own undo. The host owns the file and the compiler.
     prism::BlueprintGraph::Features features;
@@ -283,7 +306,8 @@ prism::Ref<prism::Widget> EditorBlueprintPanel::Build() {
     features.comments = true;
     m_graph->setFeatures(features);
     m_graph->setPreset(prism::BlueprintGraphPreset::EventBlueprint);   // not PRISM's demo Widget Blueprint
-    m_graph->setWatermark("Blueprint Class", "Gameplay graph", prism::Icon::BlueprintClass);
+    m_graph->setWatermark(m_levelGraph ? "Level Blueprint" : "Blueprint Class", "Event Graph",
+                          m_levelGraph ? prism::Icon::Blueprint : prism::Icon::BlueprintClass);
     m_graph->clear();
     m_graph->setNodeLibrary(Library());
     // A widget pin lists the widget's own widgets of the kind the node acts on.
@@ -293,10 +317,30 @@ prism::Ref<prism::Widget> EditorBlueprintPanel::Build() {
             pin < static_cast<int>(node.inputs.size()) && node.inputs[static_cast<std::size_t>(pin)].name == "Parameter") {
             return animParametersProvider();
         }
-        if (pin != WidgetPinOf(node)) {
-            return {};
+        if (pin != WidgetPinOf(node)) return {};
+        const std::string key = NodeKey(node);
+        if (Asset::FindBlueprintInputNode(key)) return InputEventChoices(key);
+        return WidgetChoices(key);
+    };
+    m_graph->canConnectHook = [this](int, int, int to, int, std::string* why) {
+        const auto* node = m_graph->findNode(to);
+        if (!node) return true;
+        if (NodeKey(*node) == Asset::kLevelReferenceNode) {
+            if (why) *why = "Choose the object in the Outliner";
+            return false;
         }
-        return WidgetChoices(NodeKey(node));
+        if (m_levelGraph && NodeKey(*node) == "event_timer") {
+            if (why) *why = "Choose a timer name on the event node";
+            return false;
+        }
+        if (!Asset::FindBlueprintInputNode(NodeKey(*node))) return true;
+        if (why) *why = "Choose an Action or Key on the event node";
+        return false;
+    };
+    m_graph->onSpawn = [this](const prism::BlueprintNodeSpec& spec, const prism::Vec2 world) {
+        if (m_levelGraph && spec.name == "Add Reference to Selected Object") return SpawnLevelReference(world);
+        if (m_levelGraph && spec.name == Asset::kAddLevelInteractLabel) return SpawnLevelReference(world, true);
+        return m_graph->spawnNode(spec, world);
     };
     m_graph->onSelectionChanged = [this](const std::vector<int>&) { m_sideDirty = true; };
     m_graph->onSaveRequested = [this] { static_cast<void>(Save()); };
@@ -311,11 +355,12 @@ prism::Ref<prism::Widget> EditorBlueprintPanel::Build() {
         if (!m_loading) {
             m_dirty = true;
             m_sideDirty = true;
+            if (m_levelGraph) static_cast<void>(ApplyLevelEdits());
         }
     };
 
     if (keep) {
-        if (Asset::IsWidgetBlueprintPath(m_path)) {
+        if (m_widgetGraph) {
             m_graph->setWatermark("Widget Blueprint", "UI graph", prism::Icon::BlueprintClass);
         }
         LoadIntoGraph(*keep);
@@ -334,12 +379,13 @@ std::vector<prism::BlueprintNodeSpec> EditorBlueprintPanel::Library() const {
     // Only what belongs in this graph: a widget's controls in a widget's graph, an object's
     // movement and physics in an object's, and nothing the object lacks the component for.
     const Asset::BlueprintGraphKind graphKind =
-        Asset::IsWidgetBlueprintPath(m_path) ? Asset::BlueprintGraphKind::Widget : Asset::BlueprintGraphKind::Object;
+        m_widgetGraph ? Asset::BlueprintGraphKind::Widget : Asset::BlueprintGraphKind::Object;
     for (const Asset::BlueprintNodeType& type : Asset::GetBlueprintNodeTypes()) {
         if (type.role == Role::GetVariable || type.role == Role::SetVariable) {
             continue;
         }
-        if (!Asset::IsBlueprintNodeForGraph(type, graphKind) || (!type.needs.empty() && hasComponent && !hasComponent(type.needs))) {
+        if (m_levelGraph ? !Asset::IsLevelBlueprintNode(type.key) :
+            (!Asset::IsBlueprintNodeForGraph(type, graphKind) || (!type.needs.empty() && hasComponent && !hasComponent(type.needs)))) {
             continue;
         }
         prism::BlueprintNodeSpec spec;
@@ -457,8 +503,11 @@ Asset::BlueprintAsset EditorBlueprintPanel::FromGraph() const {
         } else {
             continue;   // not one of the engine's (a reroute knot): not saved
         }
-        for (const prism::BlueprintPin& pin : n.inputs) {
-            node.inputValues.push_back(pin.defaultValue);
+        if (node.type == Asset::kLevelReferenceNode || node.type == Asset::kLevelInteractNode) {
+            node.variable = n.hostBinding;
+            node.inputValues.push_back(n.subtitle);
+        } else {
+            for (const prism::BlueprintPin& pin : n.inputs) node.inputValues.push_back(pin.defaultValue);
         }
         kept.insert(n.id);
         out.nodes.push_back(std::move(node));
@@ -507,6 +556,17 @@ void EditorBlueprintPanel::LoadIntoGraph(const Asset::BlueprintAsset& blueprint)
                 shown.inputs[i].defaultValue = node.inputValues[i];
             }
         }
+        if (m_levelGraph && (node.type == Asset::kLevelReferenceNode || node.type == Asset::kLevelInteractNode)) {
+            const auto& em = m_editor.m_services->GetEntityManager();
+            const auto target = Scene::ResolveLevelBlueprintReference(em, m_target, node.variable);
+            const bool interaction = node.type == Asset::kLevelInteractNode;
+            const bool missing = target == Scene::kInvalidEntity ||
+                (interaction && !em.HasComponent<Scene::InteractionArea3DComponent>(target));
+            shown.hostBinding = node.variable;
+            shown.title = interaction ? (missing ? "On Interact (Missing Area)" : "On Interact")
+                                      : (missing ? "Missing Object" : "Level Object");
+            shown.subtitle = node.inputValues.empty() ? "Object reference" : node.inputValues.front();
+        }
         m_graph->addNode(shown);
     }
     for (const Asset::BlueprintWire& wire : blueprint.wires) {
@@ -534,6 +594,7 @@ void EditorBlueprintPanel::LoadIntoGraph(const Asset::BlueprintAsset& blueprint)
 }
 
 std::string EditorBlueprintPanel::ParentKind() const {
+    if (m_levelGraph) return std::string(Asset::kLevelBlueprintKind);
     const Scene::IEntityManager& em = m_editor.m_services->GetEntityManager();
     if (m_target == Scene::kInvalidEntity || !em.IsAlive(m_target)) {
         return "Object3D";
@@ -557,6 +618,109 @@ std::string EditorBlueprintPanel::ProjectPath(const std::filesystem::path& absol
     const std::filesystem::path content = m_editor.m_services->GetProjectFileIndex().GetSnapshot().contentRoot;
     const std::filesystem::path relative = absolute.lexically_relative(content.parent_path());
     return relative.empty() || *relative.begin() == ".." ? absolute.filename().generic_string() : relative.generic_string();
+}
+
+bool EditorBlueprintPanel::OpenLevel(const Scene::Entity root, const bool create) {
+    auto& em = m_editor.m_services->GetEntityManager();
+    if (!m_editor.IsAuthoringCommandAllowed() || !em.IsAlive(root) ||
+        !em.HasComponent<Scene::SceneRootComponent>(root)) return false;
+    if (m_levelGraph && m_target == root) return true;
+    Asset::BlueprintAsset graph;
+    if (!em.HasComponent<Scene::LevelBlueprintComponent>(root)) {
+        if (!create) return false;
+        graph.parentKind = Asset::kLevelBlueprintKind;
+        Asset::BlueprintNode start;
+        start.id = 1;
+        start.type = "event_level_start";
+        graph.nodes.push_back(std::move(start));
+        em.AddComponent<Scene::LevelBlueprintComponent>(root,
+            Scene::LevelBlueprintComponent{Asset::SerializeBlueprintAsset(graph), {}});
+        m_editor.m_sceneDirty = true;
+    } else {
+        auto decoded = Asset::ParseBlueprintAsset(em.GetComponent<Scene::LevelBlueprintComponent>(root).graph);
+        if (!decoded || decoded->parentKind != Asset::kLevelBlueprintKind) {
+            prism::Application::get().notify("This Level Blueprint could not be opened", prism::ToastLevel::Error);
+            return false;
+        }
+        graph = std::move(*decoded);
+    }
+    Close();
+    m_levelGraph = true;
+    m_target = root;
+    if (m_graph) {
+        m_graph->setWatermark("Level Blueprint", "Event Graph", prism::Icon::Blueprint);
+        LoadIntoGraph(graph);
+    } else {
+        m_loadedDocument = std::move(graph);
+    }
+    return true;
+}
+
+bool EditorBlueprintPanel::ApplyLevelEdits() {
+    auto& em = m_editor.m_services->GetEntityManager();
+    if (!m_levelGraph || !m_graph || !m_editor.IsAuthoringCommandAllowed() ||
+        m_target != m_editor.GetDocumentSceneRoot() || !em.IsAlive(m_target) ||
+        !em.HasComponent<Scene::LevelBlueprintComponent>(m_target)) return false;
+    auto& level = em.GetComponent<Scene::LevelBlueprintComponent>(m_target);
+    auto graph = FromGraph();
+    if (!Asset::IsBlueprintAssetValid(graph)) return false;
+    auto payload = Asset::SerializeBlueprintAsset(graph);
+    if (payload.empty() || payload.size() > Scene::kMaximumLevelBlueprintGraphBytes) return false;
+    if (level.graph != payload) {
+        level.graph = std::move(payload);
+        m_editor.m_sceneDirty = true;
+    }
+    return true;
+}
+
+int EditorBlueprintPanel::SpawnLevelReference(const prism::Vec2 world, const bool interaction) {
+    auto& em = m_editor.m_services->GetEntityManager();
+    if (!m_levelGraph || !m_graph || !m_editor.IsAuthoringCommandAllowed() ||
+        !em.IsAlive(m_target) || m_target != m_editor.GetDocumentSceneRoot() ||
+        !em.HasComponent<Scene::LevelBlueprintComponent>(m_target)) return -1;
+    const Scene::Entity target = m_editor.GetSelectedEntity();
+    if (m_editor.m_selectedEntities.size() != 1U || !Scene::CanReferenceLevelBlueprintObject(em, m_target, target)) {
+        prism::Application::get().notify("Select one object in the level Outliner first", prism::ToastLevel::Info);
+        return -1;
+    }
+    if (interaction && !em.HasComponent<Scene::InteractionArea3DComponent>(target)) {
+        prism::Application::get().notify("Select an Interaction Area in the Outliner for On Interact", prism::ToastLevel::Info);
+        return -1;
+    }
+    const auto* type = Asset::FindBlueprintNodeType(interaction ? Asset::kLevelInteractNode : Asset::kLevelReferenceNode);
+    if (!type) return -1;
+    auto& refs = em.GetComponent<Scene::LevelBlueprintComponent>(m_target).references;
+    const auto existing = std::ranges::find_if(refs, [&](const auto& ref) { return ref.target == target; });
+    std::string id;
+    if (existing != refs.end()) {
+        id = existing->id;
+    } else {
+        if (refs.size() >= Scene::kMaximumLevelBlueprintReferences) {
+            prism::Application::get().notify("This level has reached its reference limit", prism::ToastLevel::Warning);
+            return -1;
+        }
+        do { id = std::to_string(Asset::GenerateAssetGuid().value); }
+        while (std::ranges::any_of(refs, [&](const auto& ref) { return ref.id == id; }));
+        refs.push_back({id, target});
+        m_editor.m_sceneDirty = true;
+    }
+    prism::BlueprintNode n = MakeNode(*type, Asset::BlueprintAsset{}, {});
+    const std::string label = m_editor.GetEntityDisplayLabel(target);
+    n.title = interaction ? "On Interact" : "Level Object";
+    n.subtitle = label;
+    n.hostBinding = id;
+    prism::BlueprintNodeSpec nodeSpec;
+    nodeSpec.make = [n] { return n; };
+    return m_graph->spawnNode(nodeSpec, world);
+}
+
+void EditorBlueprintPanel::ShowPinStyleMenu(prism::Rect anchor) {
+    if (m_graph) m_graph->showPinStyleMenu(anchor);
+}
+
+void EditorBlueprintPanel::AddLevelReferenceAtCenter() {
+    if (!m_graph) return;
+    if (SpawnLevelReference(m_graph->screenToWorld(m_graph->rect().center())) >= 0) m_graph->commit("Add Level Reference");
 }
 
 bool EditorBlueprintPanel::Open(const std::string& path, const Scene::Entity target) {
@@ -616,7 +780,10 @@ bool EditorBlueprintPanel::Open(const std::string& path, const Scene::Entity tar
 
             Asset::BlueprintAsset loaded;
             bool loadedOk = false;
-            if (Asset::IsWidgetBlueprintPath(path)) {
+            const auto header = Asset::ReadAeFileHeader(real);
+            const bool widgetGraph = Asset::IsWidgetBlueprintPath(path) && header &&
+                header->assetType == Asset::AssetKind::Prefab;
+            if (widgetGraph) {
                 if (std::optional<Asset::BlueprintAsset> graph = Asset::LoadWidgetBlueprintGraph(real)) {
                     loaded = std::move(*graph);
                     loadedOk = true;
@@ -631,10 +798,11 @@ bool EditorBlueprintPanel::Open(const std::string& path, const Scene::Entity tar
             {
                 std::lock_guard lock(pending->mutex);
                 pending->succeeded = loadedOk;
+                pending->widgetGraph = widgetGraph;
                 if (loadedOk) {
                     pending->blueprint = std::move(loaded);
                 } else {
-                    pending->error = Asset::IsWidgetBlueprintPath(path)
+                    pending->error = widgetGraph
                         ? "The Widget Blueprint file is missing, invalid, or unsupported."
                         : "The Blueprint file is missing, invalid, or unsupported.";
                 }
@@ -692,6 +860,8 @@ void EditorBlueprintPanel::Close() {
     m_pendingOpen.reset();
     m_loadedDocument.reset();
     m_path.clear();
+    m_widgetGraph = false;
+    m_levelGraph = false;
     m_target = Scene::kInvalidEntity;
     m_dirty = false;
     if (m_graph) {
@@ -710,6 +880,13 @@ std::optional<Asset::BlueprintAsset> EditorBlueprintPanel::UnsavedFor(const std:
 }
 
 bool EditorBlueprintPanel::Save() {
+    if (m_levelGraph) {
+        const bool saved = ApplyLevelEdits() && m_editor.SaveScene();
+        if (saved) m_dirty = false;
+        prism::Application::get().notify(saved ? "Saved Level Blueprint with the level" : "Save the level first",
+                                        saved ? prism::ToastLevel::Success : prism::ToastLevel::Warning);
+        return saved;
+    }
     if (!IsOpen()) {
         return false;
     }
@@ -717,7 +894,7 @@ bool EditorBlueprintPanel::Save() {
     if (real.empty()) {
         real = m_path;
     }
-    const bool saved = Asset::IsWidgetBlueprintPath(m_path) ? Asset::SaveWidgetBlueprintGraph(real, FromGraph())
+    const bool saved = m_widgetGraph ? Asset::SaveWidgetBlueprintGraph(real, FromGraph())
                                                                 : Asset::SaveBlueprintAsset(FromGraph(), real);
     if (!saved) {
         if (prism::Application::exists()) {
@@ -737,6 +914,43 @@ void EditorBlueprintPanel::Compile() {
     if (!IsOpen() || !m_graph) {
         return;
     }
+    if (m_levelGraph) {
+        prism::BlueprintCompileReport report;
+        auto& em = m_editor.m_services->GetEntityManager();
+        if (!ApplyLevelEdits()) return;
+        Core::BlueprintObjectHost host(em, nullptr, m_target);
+        const auto graph = FromGraph();
+        const auto compiled = Asset::CompileBlueprintGraph(graph, "LevelBlueprint", Asset::kLevelBlueprintKind, host);
+        for (const auto& [id, msg] : compiled.problems) {
+            report.nodeIssues[static_cast<int>(id)] = msg;
+            report.messages.push_back(msg);
+            ++report.errors;
+        }
+        for (const auto& diagnostic : compiled.result.diagnostics) {
+            report.nodeIssues[static_cast<int>(diagnostic.at.line)] = diagnostic.message;
+            report.messages.push_back(diagnostic.message);
+            ++report.errors;
+        }
+        bool missing = false;
+        for (const auto& node : graph.nodes) {
+            if (node.type != Asset::kLevelReferenceNode && node.type != Asset::kLevelInteractNode) continue;
+            const auto target = Scene::ResolveLevelBlueprintReference(em, m_target, node.variable);
+            const bool interaction = node.type == Asset::kLevelInteractNode;
+            if (target == Scene::kInvalidEntity || (interaction && !em.HasComponent<Scene::InteractionArea3DComponent>(target))) {
+                report.nodeIssues[static_cast<int>(node.id)] = interaction
+                    ? "Missing Interaction Area. Select the area and add a new On Interact event."
+                    : "Missing object reference. Select the object and add a new reference.";
+                report.messages.push_back(report.nodeIssues[static_cast<int>(node.id)]);
+                ++report.warnings;
+                missing = true;
+            }
+        }
+        prism::Application::get().notify(report.errors ? "Level Blueprint compile failed" :
+            missing ? "Compiled with unresolved object references" : "Level Blueprint compiled",
+            report.errors ? prism::ToastLevel::Error : missing ? prism::ToastLevel::Warning : prism::ToastLevel::Success);
+        m_graph->setCompileResult(std::move(report));
+        return;
+    }
     static_cast<void>(m_editor.CompileEntityEditor());
     prism::BlueprintCompileReport report;
     if (m_editor.m_entityEditSession.has_value()) {
@@ -750,6 +964,18 @@ void EditorBlueprintPanel::Compile() {
                 report.nodeIssues[static_cast<int>(problem.blueprintNode)] = problem.message;
             }
         }
+    }
+    // Button action names are local to this project. Renamed/deleted actions shouldn't silently pass Compile.
+    const auto actions = InputEventChoices("input_on_action_pressed");
+    for (const prism::BlueprintNode& node : m_graph->nodes()) {
+        const auto* event = Asset::FindBlueprintInputNode(NodeKey(node));
+        if (!event || event->keyboard || node.inputs.empty() || !m_graph->isPinConnected(node.id, 0, false)) continue;
+        const std::string& name = node.inputs.front().defaultValue;
+        if (std::find(actions.begin(), actions.end(), name) != actions.end() || report.nodeIssues.contains(node.id)) continue;
+        const std::string message = node.title + ": select a Button action from Project Input Settings";
+        ++report.errors;
+        report.messages.push_back(message);
+        report.nodeIssues[node.id] = message;
     }
     // A widget node names a widget the widget has.
     if (widgetsProvider) {
@@ -787,18 +1013,25 @@ void EditorBlueprintPanel::SelectNode(const std::uint32_t node) {
 }
 
 void EditorBlueprintPanel::Refresh() {
+    if (m_levelGraph && (m_target != m_editor.GetDocumentSceneRoot() ||
+        !m_editor.m_services->GetEntityManager().IsAlive(m_target))) {
+        Close();
+        return;
+    }
     // The scheduler publishes completion callbacks on the editor thread. Consume the owned
     // document here so graph/UI mutation never occurs on a worker.
     if (m_pendingOpen && m_pendingOpen->finished.load(std::memory_order_acquire)) {
         const std::shared_ptr<PendingOpen> completed = m_pendingOpen;
         Asset::BlueprintAsset loaded;
         bool succeeded = false;
+        bool widgetGraph = false;
         bool cancelled = false;
         std::string error;
         {
             std::lock_guard lock(completed->mutex);
             loaded = std::move(completed->blueprint);
             succeeded = completed->succeeded;
+            widgetGraph = completed->widgetGraph;
             cancelled = completed->cancelled;
             error = completed->error;
         }
@@ -811,12 +1044,13 @@ void EditorBlueprintPanel::Refresh() {
                     "The Blueprint finished loading, but the current document has unsaved changes. Save it before switching.";
             } else {
                 m_path = completed->path;
+                m_widgetGraph = widgetGraph;
                 m_target = completed->target;
                 if (m_graph) {
-                    if (Asset::IsWidgetBlueprintPath(m_path)) {
+                    if (m_widgetGraph) {
                         m_graph->setWatermark("Widget Blueprint", "UI graph", prism::Icon::BlueprintClass);
                     } else {
-                        m_graph->setWatermark("Blueprint Class", "Gameplay graph", prism::Icon::BlueprintClass);
+                        m_graph->setWatermark("Blueprint Class", "Event Graph", prism::Icon::BlueprintClass);
                     }
                     LoadIntoGraph(loaded);
                 } else {
@@ -869,6 +1103,31 @@ void EditorBlueprintPanel::Refresh() {
     }
 }
 
+std::vector<std::string> EditorBlueprintPanel::InputEventChoices(const std::string_view key) const {
+    const auto* event = Asset::FindBlueprintInputNode(key);
+    if (!event) return {};
+    std::vector<std::string> values;
+    if (event->keyboard) {
+        for (int i = 1; i < static_cast<int>(Input::KeyCode::Count); ++i) {
+            const auto name = Input::GetKeyName(static_cast<Input::KeyCode>(i));
+            if (!name.empty()) values.emplace_back(name);
+        }
+    } else {
+        const auto& project = m_editor.m_services->GetInputMap().GetActions();
+        for (const auto& action : project) {
+            if (action.type == Input::InputActionType::Button) values.push_back(action.name);
+        }
+        for (const auto& action : Gameplay::MakeDefaultGameplayActions()) {
+            if (action.type == Input::InputActionType::Button &&
+                std::none_of(project.begin(), project.end(), [&](const auto& configured) { return configured.name == action.name; }) &&
+                m_editor.m_services->GetInputSystem().HasAction(action.name)) {
+                values.push_back(action.name);
+            }
+        }
+    }
+    return values;
+}
+
 void EditorBlueprintPanel::AddNodeDetails(prism::PropertyGrid& grid, const prism::BlueprintNode& node) {
     const std::string key = NodeKey(node);
     const Asset::BlueprintNodeType* const type = key.empty() ? nullptr : Asset::FindBlueprintNodeType(key);
@@ -914,7 +1173,8 @@ void EditorBlueprintPanel::AddNodeDetails(prism::PropertyGrid& grid, const prism
         prism::Ref<prism::Widget> editor;
         std::vector<std::string> choices = i == widgetPin ? WidgetChoices(key) : std::vector<std::string>{};
         if (choices.empty() && i == widgetPin) {
-            choices = FixedChoicesFor(key);
+            choices = InputEventChoices(key);
+            if (choices.empty()) choices = FixedChoicesFor(key);
         }
         if (!choices.empty()) {
             std::vector<std::string> items = choices;
@@ -993,12 +1253,12 @@ void EditorBlueprintPanel::RebuildSide() {
             AddNodeDetails(*grid, *node);
         }
     }
-    const int classCat = grid->addCategory("Class");
+    const int classCat = grid->addCategory(m_levelGraph ? "Level Blueprint" : "Class");
     const Scene::IEntityManager& em = m_editor.m_services->GetEntityManager();
     const std::string target = IsOpen() && em.IsAlive(m_target) ? m_editor.GetEntityDisplayLabel(m_target) : std::string("None");
     m_shownTargetAlive = IsOpen() && em.IsAlive(m_target);
     grid->addRow(classCat, "Target", prism::make<prism::Label>(target + "  (" + ParentKind() + ")"), "The object this Blueprint drives");
-    auto file = prism::make<prism::Label>(IsOpen() ? m_path : std::string("None"));
+    auto file = prism::make<prism::Label>(m_levelGraph ? "Stored in this level" : IsOpen() ? m_path : std::string("None"));
     file->setColor(prism::ThemeColor(&prism::Theme::textDim));
     grid->addRow(classCat, "File", file, m_path);
 
@@ -1050,7 +1310,7 @@ void EditorBlueprintPanel::RebuildSide() {
             };
             row->add(field, prism::Slot{1.0F, {}, prism::HAlign::Fill, prism::VAlign::Center});
             row->add(value, prism::Slot{1.0F, {}, prism::HAlign::Fill, prism::VAlign::Center});
-            row->add(exposed, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Center});
+            if (!m_levelGraph) row->add(exposed, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Center});
             row->add(remove, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Center});
             grid->addRow(varsCat, TypeName(variable.type), row);
         }
@@ -1092,6 +1352,12 @@ void EditorBlueprintPanel::RebuildSide() {
             prism::MenuItem::Item("Float Array", addArray(T::FloatArray), "", prism::Icon::ParamFloat),
             prism::MenuItem::Item("String Array", addArray(T::StringArray), "", prism::Icon::Script),
         };
+        if (m_levelGraph) {
+            // Keep per-Play state small; external object references use authored Level Object nodes.
+            std::erase_if(items, [](const prism::MenuItem& item) {
+                return item.separator || item.label == "Object" || item.label.ends_with(" Array");
+            });
+        }
         if (auto b = weakAdd.lock()) {
             prism::showMenu(std::move(items), b->rect(), prism::PopupPlacement::Below);
         }

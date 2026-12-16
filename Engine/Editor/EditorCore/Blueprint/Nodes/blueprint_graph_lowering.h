@@ -11,6 +11,7 @@
 #include "blueprint_ast.h"
 #include "blueprint_compiler.h"
 #include "blueprint_nodes.h"
+#include "Input/blueprint_input_events.h"
 
 namespace AE::Asset {
 
@@ -21,6 +22,7 @@ struct BlueprintLowering final {
     Blueprint::File file;
     /// (node id, what is wrong): an unknown node, exec wires that lead back into themselves, an event wired into.
     std::vector<std::pair<std::uint32_t, std::string>> problems;
+    std::vector<BlueprintInputSubscription> inputSubscriptions;
 };
 
 [[nodiscard]] BlueprintLowering LowerBlueprintGraph(const BlueprintAsset& blueprint, std::string_view objectName,
@@ -30,6 +32,7 @@ struct BlueprintLowering final {
 struct BlueprintCompilation final {
     Blueprint::CompileResult result;
     std::vector<std::pair<std::uint32_t, std::string>> problems;
+    std::vector<BlueprintInputSubscription> inputSubscriptions;
 
     [[nodiscard]] bool IsSuccess() const noexcept { return result.IsSuccess() && problems.empty(); }
 };

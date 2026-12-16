@@ -59,7 +59,8 @@ namespace {
 }
 
 [[nodiscard]] std::optional<Asset::BlueprintAsset> DecodeGraphScript(const std::string_view path, const std::vector<std::byte>& bytes) {
-    return Asset::IsWidgetBlueprintPath(path) ? Asset::ReadWidgetBlueprintGraph(bytes) : Asset::DecodeBlueprintAsset(bytes);
+    if (auto graph = Asset::DecodeBlueprintAsset(bytes)) return graph;
+    return Asset::IsWidgetBlueprintPath(path) ? Asset::ReadWidgetBlueprintGraph(bytes) : std::nullopt;
 }
 
 

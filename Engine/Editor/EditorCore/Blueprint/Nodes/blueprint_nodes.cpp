@@ -18,6 +18,8 @@
 #include "blueprint_game_nodes.h"
 #include "blueprint_gameplay_nodes.h"
 #include "blueprint_input_nodes.h"
+#include "Input/blueprint_input_events.h"
+#include "Level/blueprint_level_nodes.h"
 #include "blueprint_math_nodes.h"
 #include "blueprint_networking_nodes.h"
 #include "blueprint_node_builder.h"
@@ -52,7 +54,7 @@ void AssignScopes(std::vector<BlueprintNodeType>& all) {
                    (c == "Events" && n.event != "ready" && n.event != "tick")) {
             n.graphs = object;
         }
-        if (c == "Character" || n.key == "is_grounded") {
+        if (c == "Character" || n.key == "is_grounded" || n.event == kPlayerJumpEvent) {
             n.needs = "CharacterController";
         } else if (n.key.starts_with("ragdoll_")) {
             n.needs = "Ragdoll3D";
@@ -130,6 +132,8 @@ void RegisterNetworkingCatalogueNodes(std::vector<BlueprintNodeType>& out) {
     Blueprint::Nodes::RegisterPluginBlueprintNodes(all);
     Blueprint::Nodes::RegisterRagdollBlueprintNodes(all);
     Blueprint::Nodes::RegisterInputBlueprintNodes(all);
+    Blueprint::Nodes::RegisterInputEventBlueprintNodes(all);
+    Blueprint::Nodes::RegisterLevelBlueprintNodes(all);
     Blueprint::Nodes::RegisterCharacterBlueprintNodes(all);
     Blueprint::Nodes::RegisterRenderingBlueprintNodes(all);
     Blueprint::Nodes::RegisterAudioBlueprintNodes(all);

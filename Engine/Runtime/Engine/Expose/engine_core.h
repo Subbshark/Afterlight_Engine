@@ -646,10 +646,13 @@ private:
     /// Takes off a Stage what must not act from it: cameras, scripts, bodies, suns, environments.
     void StripWidgetStage(Scene::Entity stage);
     /// Compiles each object's text script once, drops the
+    void SyncLevelBlueprints(double gameDelta);
     void SyncBlueprints(bool simulationPaused);
     /// Reconciles script components with instances in m_blueprints so event receivers are ready
     /// before any physics or animation step evaluates.
     void ReconcileBlueprintInstances();
+    void RouteBlueprintJump();
+    void RouteBlueprintInputEvents();
     /// What a script slot runs: a Blueprint graph (.aebp, or a widget's .aewbp), compiled straight from the graph.
     /// `hash` identifies the file's bytes, so a changed or reappearing file is noticed.
     struct ScriptFile final {
@@ -1080,8 +1083,23 @@ private:
         std::unique_ptr<BlueprintObjectHost> host;
         std::unique_ptr<Blueprint::BlueprintInstance> instance;
         bool readyRaised = false;
+        bool jumpGraphValid = false;
+        struct InputEvent final {
+            std::string_view event;
+            std::string selector;
+            std::optional<Input::KeyCode> key;
+            bool released;
+        };
+        std::vector<InputEvent> inputEvents;
     };
     std::unordered_map<Scene::Entity, BlueprintSlot> m_blueprints;
+    struct LiveLevelBlueprint final {
+        std::unique_ptr<BlueprintObjectHost> host;
+        std::unique_ptr<Blueprint::BlueprintInstance> instance;
+    };
+    std::unordered_map<Scene::Entity, LiveLevelBlueprint> m_liveLevelBlueprints;
+    /// The validated gameplay edge for this frame only, never carried into a later level.
+    std::optional<std::pair<Scene::Entity, Scene::Entity>> m_levelInteraction;
     /// What every script reaches beyond its object (filled in by FillScriptServices).
     ScriptServices m_scriptServices;
     /// Script messages waiting for the end of this frame's handlers: target, name, payload.
