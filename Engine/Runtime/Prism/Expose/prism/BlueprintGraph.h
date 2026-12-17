@@ -39,6 +39,8 @@ enum class BlueprintPinType {
 };
 
 enum class BlueprintPinKind { Input, Output };
+// View-only: never part of a Blueprint asset or its edit history.
+enum class BlueprintPinStyle { Classic, Directional };
 
 struct BlueprintPin {
   std::string name;
@@ -95,6 +97,8 @@ struct BlueprintNode {
   // What the host's own node this is (its catalogue key), kept through renames, undo and paste:
   // the title is only what it is called on screen.
   std::string typeKey;
+  // Opaque host binding, preserved in undo / copy / paste and never editable as a graph pin.
+  std::string hostBinding;
   // Host-only presentation: reserve room for both the name and glyph at overview zoom.
   bool keepOverviewTitle = false;
   // Host presentation only: hide the settings body, not the node or its pins.
@@ -196,6 +200,9 @@ public:
   /// The watermark's title, caption and glyph in place of the preset's (an empty title restores it).
   void setWatermark(std::string title, std::string caption, Icon icon);
   const Features& features() const { return m_features; }
+  BlueprintPinStyle pinStyle() const { return m_pinStyle; }
+  void setPinStyle(BlueprintPinStyle style) { if (m_pinStyle != style) { m_pinStyle = style; invalidate(); } }
+  void showPinStyleMenu(Rect anchor);
   // The nodes the palette offers; empty uses the global blueprintNodeLibrary().
   void setNodeLibrary(std::vector<BlueprintNodeSpec> library) { m_library = std::move(library); }
   const std::vector<BlueprintNodeSpec>& nodeLibrary() const;
@@ -386,6 +393,8 @@ private:
   // hit testing
   struct PinHit { int node = -1, pin = -1; bool input = false; explicit operator bool() const { return node >= 0; } };
   PinHit pinAt(Vec2 screen) const;
+  Rect pinLabelRect(const BlueprintNode& node, int pin, bool input) const;
+  PinHit pinLabelAt(const BlueprintNode* node, Vec2 screen) const;
   const BlueprintNode* nodeAt(Vec2 screen) const;
   int wireAt(Vec2 screen) const;
   BlueprintComment* commentTitleAt(Vec2 screen);
@@ -472,10 +481,13 @@ private:
   std::string m_wireWhy;
   // hover
   PinHit m_hoverPin;
+  PinHit m_hoverPinLabel;
   int m_hoverNode = -1, m_hoverWire = -1;
   mutable std::string m_tipCache;
   int m_toolbarHover = -1;
   // view helpers
+  std::vector<MenuItem> pinStyleMenuItems();
+  BlueprintPinStyle m_pinStyle = BlueprintPinStyle::Classic;
   bool m_showMinimap = true;
   Rect m_minimapRect;
   struct Btn { Rect r; std::string id; std::string tip; };

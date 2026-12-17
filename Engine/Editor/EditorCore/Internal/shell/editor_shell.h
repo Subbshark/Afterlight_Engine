@@ -107,6 +107,9 @@ private:
     [[nodiscard]] prism::Ref<prism::Widget> BuildToolbarRow();
     [[nodiscard]] prism::Ref<prism::Widget> BuildOutliner();
     [[nodiscard]] prism::Ref<prism::Widget> BuildViewport();
+    [[nodiscard]] prism::Ref<prism::Widget> BuildLevelBlueprintPage();
+    void ShowLevelBlueprint();
+    void ShowLevelViewport();
     [[nodiscard]] prism::Ref<prism::Widget> BuildDetails();
     [[nodiscard]] prism::Ref<prism::Widget> BuildDock();
     void ShowDockPanel(int index);
@@ -190,6 +193,7 @@ private:
     EditorDockPanels m_dockPanels;
     EditorIcons m_icons;
     EditorViewToolbar m_viewToolbar;
+    EditorBlueprintPanel m_levelBlueprint;
     prism::Ref<EditorLoadingScreen> m_loadingScreen;
     std::string m_projectName;
     bool m_startupCovered = false;
@@ -229,6 +233,9 @@ private:
     std::shared_ptr<prism::Button> m_addButton;
     std::shared_ptr<prism::Button> m_filterButton;
     std::shared_ptr<prism::EngineView> m_viewport;
+    std::shared_ptr<prism::StackSwitcher> m_centerPages;
+    std::shared_ptr<prism::StackSwitcher> m_levelBlueprintPages;
+    std::shared_ptr<prism::Button> m_levelBlueprintButton;
     std::shared_ptr<EditorViewportGizmos> m_gizmos;
     std::shared_ptr<CameraScreen> m_cameraScreen;
     std::shared_ptr<prism::ComboBox> m_selectionMode;
@@ -249,7 +256,8 @@ private:
     std::shared_ptr<prism::TabView> m_bottomTabs;
     std::array<std::shared_ptr<prism::Widget>, 5> m_dockPanelsByIndex;
     int m_lastBottomPanel = 0;
-    std::shared_ptr<prism::Widget> m_viewportNameTab;
+    std::shared_ptr<DocumentTab> m_viewportNameTab;
+    std::shared_ptr<DocumentTab> m_levelBlueprintTab;
     std::shared_ptr<prism::Widget> m_outlinerColumn;
     std::shared_ptr<prism::Widget> m_detailsColumn;
     // The side dock areas; utility panels also have their own bottom dock area.

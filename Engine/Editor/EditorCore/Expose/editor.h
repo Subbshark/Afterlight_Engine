@@ -1918,6 +1918,13 @@ public:
 
     [[nodiscard]] EditorState GetState() const noexcept;
     [[nodiscard]] Scene::Entity GetSelectedEntity() const noexcept;
+    /// Single-property Prefab Overrides command. A rendered row identifies its exact selection
+    /// and source version; the host revalidates both before recording an ordinary history entry.
+    enum class PrefabLightField : std::uint8_t { Intensity, Color };
+    [[nodiscard]] bool CanResetPrefabLight(Scene::Entity expectedEntity) const;
+    [[nodiscard]] bool ResetPrefabLight(Scene::Entity expectedEntity, Asset::AssetGuid expectedSource,
+                                        std::uint64_t expectedFingerprint, PrefabLightField field);
+
 
     [[nodiscard]] Scene::Entity GetPreviewCamera() const noexcept;
     void SetPreviewCamera(Scene::Entity entity);
@@ -2347,6 +2354,7 @@ private:
         bool capturedEmptyDocument = false;
         bool dirtyBefore = false;
         EditorSelectionPaths selectionBefore;
+        Scene::Entity editorPlayCapsule = Scene::kInvalidEntity;
     };
 
     /// Play-entry spawn semantics. Called once by EnterPlayMode() after the document snapshot

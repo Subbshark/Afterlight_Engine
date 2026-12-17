@@ -47,6 +47,9 @@ public:
 
     /// Opens `path` (project-relative, as a Script slot stores it) for `target`.
     bool Open(const std::string& path, Scene::Entity target);
+    bool OpenLevel(Scene::Entity root, bool create);
+    void AddLevelReferenceAtCenter();
+    void ShowPinStyleMenu(prism::Rect anchor);
     void Close();
     /// Cancels a queued document switch without closing the currently open graph.
     bool CancelPendingOpen(const std::string& path);
@@ -57,7 +60,7 @@ public:
     /// Selects and frames a node (a Compile Results row).
     void SelectNode(std::uint32_t node);
 
-    [[nodiscard]] bool IsOpen() const noexcept { return !m_path.empty(); }
+    [[nodiscard]] bool IsOpen() const noexcept { return m_levelGraph || !m_path.empty(); }
     [[nodiscard]] const std::string& Path() const noexcept { return m_path; }
     [[nodiscard]] Scene::Entity Target() const noexcept { return m_target; }
     [[nodiscard]] bool Dirty() const noexcept { return m_dirty; }
@@ -85,6 +88,8 @@ private:
     [[nodiscard]] static std::string NodeKey(const prism::BlueprintNode& node);
     /// The widgets a UI node of `key` can act on, by name (empty: not a UI node, or no widgets).
     [[nodiscard]] std::vector<std::string> WidgetChoices(const std::string& key) const;
+    /// Selection values for a Key or Action input event.
+    [[nodiscard]] std::vector<std::string> InputEventChoices(std::string_view key) const;
     /// The picked node's section of Details: what it is, and an editor for each input.
     void AddNodeDetails(prism::PropertyGrid& grid, const prism::BlueprintNode& node);
     [[nodiscard]] Asset::BlueprintAsset FromGraph() const;
@@ -92,12 +97,16 @@ private:
     [[nodiscard]] std::vector<prism::BlueprintNodeSpec> Library() const;
     void RebuildSide();
     [[nodiscard]] std::string ParentKind() const;
+    bool ApplyLevelEdits();
+    int SpawnLevelReference(prism::Vec2 world, bool interaction = false);
 
     Editor& m_editor;
     std::shared_ptr<prism::BlueprintGraph> m_graph;
     std::shared_ptr<prism::ScrollBox> m_side;
     std::shared_ptr<prism::Widget> m_sidePanel;
     std::string m_path;
+    bool m_widgetGraph = false;
+    bool m_levelGraph = false;
     Scene::Entity m_target = Scene::kInvalidEntity;
     bool m_dirty = false;
     bool m_loading = false;

@@ -67,6 +67,7 @@
 #include "scene_object_type.h"
 #include "scene_folder.h"
 #include "scene_root.h"
+#include "level_blueprint_component.h"
 #include "hierarchy_component.h"
 #include "light_component.h"
 #include "light_emitter_component.h"
@@ -1224,6 +1225,12 @@ template <typename VectorT>
 
 [[nodiscard]] nlohmann::json ToJson(const OutlinerViewport3DComponent&) {
     return nlohmann::json::object();
+}
+
+[[nodiscard]] nlohmann::json ToJson(const LevelBlueprintComponent& value) {
+    auto refs = nlohmann::json::array();
+    for (const auto& ref : value.references) refs.push_back({{"id", ref.id}, {"targetLocalId", -1}});
+    return {{"graph", value.graph}, {"references", std::move(refs)}};
 }
 
 [[nodiscard]] nlohmann::json ToJson(const SceneRootComponent&) {
@@ -3322,6 +3329,18 @@ void ReadColliderPayload(const nlohmann::json& json, ColliderComponent& collider
                           // older scene files continue to load without error.
                           return OutlinerViewport3DComponent{};
                       }, IsOutlinerViewport3DComponentValid));
+        table.emplace("LevelBlueprintComponent",
+            MakeRegistration<LevelBlueprintComponent>([](const nlohmann::json& json) {
+                LevelBlueprintComponent out;
+                out.graph = json.at("graph").get<std::string>();
+                const auto& refs = json.at("references");
+                if (!refs.is_array() || refs.size() > kMaximumLevelBlueprintReferences) {
+                    throw std::runtime_error("Invalid Level Blueprint references");
+                }
+                for (const auto& ref : refs) out.references.push_back({ref.at("id").get<std::string>(), kInvalidEntity});
+                if (!IsLevelBlueprintComponentValid(out)) throw std::runtime_error("Invalid Level Blueprint");
+                return out;
+            }, IsLevelBlueprintComponentValid));
         table.emplace("SceneRootComponent",
                     MakeRegistration<SceneRootComponent>([](const nlohmann::json&) {
                         return SceneRootComponent{};
@@ -3903,6 +3922,15 @@ void EntityRefsToLocalIds(nlohmann::json& value, const std::unordered_map<Entity
                 return std::nullopt;
             }
             componentsJson[*name] = registration.toJson(entityManager, entity);
+            if (type == std::type_index(typeid(LevelBlueprintComponent))) {
+                const auto& refs = entityManager.GetComponent<LevelBlueprintComponent>(entity).references;
+                for (std::size_t i = 0; i < refs.size(); ++i) {
+                    const auto local = entityToLocalId.find(refs[i].target);
+                    if (local != entityToLocalId.end() && CanReferenceLevelBlueprintObject(entityManager, entity, refs[i].target)) {
+                        componentsJson[*name]["references"][i]["targetLocalId"] = local->second;
+                    }
+                }
+            }
             // Animation targets and bone attachments are entity references: remapped to file-local
             // ids like the visibility parent, and dropped when the target is outside what is being
             // saved.
@@ -4579,6 +4607,18 @@ void RollbackRestoredEntities(IEntityManager& entityManager, std::vector<Entity>
                     throw std::runtime_error("unknown scene component: " + componentName);
                 }
                 registrationIt->second.fromJson(entityManager, entity, componentJson);
+                if (canonicalName == "LevelBlueprintComponent" && entityManager.HasComponent<LevelBlueprintComponent>(entity)) {
+                    auto& refs = entityManager.GetComponent<LevelBlueprintComponent>(entity).references;
+                    const auto& payload = componentJson.at("references");
+                    for (std::size_t i = 0; i < refs.size(); ++i) {
+                        const auto id = payload[i].value("targetLocalId", std::int64_t{-1});
+                        if (id >= 0 && static_cast<std::uint64_t>(id) <= std::numeric_limits<std::uint32_t>::max()) {
+                            if (const auto found = localIdToEntity.find(static_cast<std::uint32_t>(id)); found != localIdToEntity.end()) {
+                                refs[i].target = found->second;
+                            }
+                        }
+                    }
+                }
                 hasTransform = hasTransform || canonicalName == "TransformComponent";
                 if (canonicalName == "PlayerComponent" && entityManager.HasComponent<PlayerComponent>(entity)) {
                     // A camera root the file does not contain stays unset (look then drives the player's own camera).

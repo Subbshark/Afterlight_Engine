@@ -1,6 +1,11 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 
 #include "blueprint_object_host.h"
+#include "blueprint_nodes.h"
+#include "Input/blueprint_input_events.h"
+#include "Level/blueprint_level_nodes.h"
+#include "level_blueprint_component.h"
+#include "scene_root.h"
 
 #include <algorithm>
 #include <cmath>
@@ -31,6 +36,7 @@
 #include "ui_tween_component.h"
 #include "ui_view_3d_component.h"
 #include "character_controller_component.h"
+#include "player_3d.h"
 #include "light_component.h"
 #include "name_component.h"
 #include "rigid_3d_component.h"
@@ -219,6 +225,7 @@ inline constexpr std::uint32_t kMaxStagedRpcCalls = 16U;
         {"timers.active", {{"s"}, "b"}},
         {"timers.remaining", {{"s"}, "f"}},
         {"world.self", {{}, "o"}},
+        {"level.reference", {{"s"}, "o"}},
         {"world.spawn", {{"s", "v", "v"}, "o"}},
         {"world.destroy", {{"o"}, "b"}},
         {"world.destroy_self", {{}, "b"}},
@@ -863,10 +870,27 @@ std::optional<HostFunction> BlueprintObjectHost::DescribeFunction(const std::str
     if (name == "relay.poll") {
         return HostFunction{{}, Type::Str()};
     }
+    if (name == "level.reference" && !m_entityManager.HasComponent<Scene::LevelBlueprintComponent>(m_entity)) return std::nullopt;
     return DescribeWorldFunction(name);
 }
 
 std::optional<std::vector<Type>> BlueprintObjectHost::DescribeEvent(const std::string_view event) const {
+    if (event == Asset::kLevelStartEvent || Asset::IsLevelInteractHandler(event)) {
+        if (!m_entityManager.HasComponent<Scene::SceneRootComponent>(m_entity) ||
+            !m_entityManager.HasComponent<Scene::LevelBlueprintComponent>(m_entity)) return std::nullopt;
+        if (event == Asset::kLevelStartEvent) return std::vector<Type>{};
+        return std::vector<Type>{Type::Object("Object3D"), Type::Object("Object3D")};
+    }
+    if (event == Asset::kPlayerJumpEvent) {
+        // Character graphs can be reused; the running engine delivers this only
+        // to its currently possessed Player3D.
+        if (!m_entityManager.HasComponent<Scene::CharacterControllerComponent>(m_entity)) return std::nullopt;
+        return std::vector<Type>{};
+    }
+    if (Asset::IsBlueprintInputEvent(event)) {
+        if (!m_entityManager.HasComponent<Scene::PlayerComponent>(m_entity)) return std::nullopt;
+        return std::vector<Type>{Type::Str()};
+    }
     if (event == "ready") {
         return std::vector<Type>{};
     }
@@ -1368,7 +1392,7 @@ Value BlueprintObjectHost::CallFunction(const std::string_view name, const std::
     if (name.starts_with("character.") || name.starts_with("transform.") || name.starts_with("math.")) {
         return GameplayCall(name, args);
     }
-    if (name.starts_with("events.") || name.starts_with("timers.") || name.starts_with("world.") || name.starts_with("object.") ||
+    if (name == "level.reference" || name.starts_with("events.") || name.starts_with("timers.") || name.starts_with("world.") || name.starts_with("object.") ||
         name.starts_with("trace.") || name.starts_with("plugin.") || name.starts_with("game.") || name.starts_with("save.") || name.starts_with("camera.") ||
         name.starts_with("particles.") || name.starts_with("render.") || name.starts_with("sequencer.") || name.starts_with("ai.") ||
         name.starts_with("effect.") || name == "audio.play_at" || name == "audio.play_2d") {
@@ -2414,6 +2438,10 @@ Scene::Entity BlueprintObjectHost::EntityOf(const Value& value) const {
     return m_entityManager.IsAlive(entity) ? entity : Scene::kInvalidEntity;
 }
 
+Blueprint::Value BlueprintObjectHost::ObjectValue(const Scene::Entity entity) const {
+    return Blueprint::Value{m_entityManager.IsAlive(entity) ? ObjectRef{PackEntity(entity)} : ObjectRef{}};
+}
+
 std::vector<std::string> BlueprintObjectHost::AdvanceTimers(const double dt) {
     std::vector<std::string> fired;
     if (!(dt > 0.0) || !std::isfinite(dt)) {
@@ -2625,6 +2653,10 @@ Value BlueprintObjectHost::WorldCall(const std::string_view name, const std::spa
         if (!std::isfinite(seconds) || seconds < 0.0 || text(0U).empty() || text(0U) == kLifeSpanTimer) {
             return Value{false};
         }
+        if (entities.HasComponent<Scene::LevelBlueprintComponent>(m_entity) &&
+            (text(0U).size() > 128U || (m_timers.size() >= 128U && !m_timers.contains(text(0U))))) {
+            return Value{false};
+        }
         m_timers[text(0U)] = Timer{seconds, seconds, std::get<bool>(args[2])};
         return Value{true};
     }
@@ -2640,6 +2672,9 @@ Value BlueprintObjectHost::WorldCall(const std::string_view name, const std::spa
     }
 
     // ---- the world
+    if (name == "level.reference") {
+        return object(Scene::ResolveLevelBlueprintReference(entities, m_entity, text(0U)));
+    }
     if (name == "world.self") {
         return object(m_entity);
     }
@@ -2651,8 +2686,14 @@ Value BlueprintObjectHost::WorldCall(const std::string_view name, const std::spa
     }
     if (name == "world.destroy" || name == "world.destroy_self") {
         const Scene::Entity target = name == "world.destroy" ? EntityOf(args[0]) : m_entity;
-        if (services == nullptr || !services->destroy || target == Scene::kInvalidEntity) {
-            return Value{false};
+        if (services == nullptr || !services->destroy || !entities.IsAlive(target) ||
+            entities.HasComponent<Scene::SceneRootComponent>(target) ||
+            entities.HasComponent<Scene::LevelBlueprintComponent>(target)) return Value{false};
+        if (entities.HasComponent<Scene::LevelBlueprintComponent>(m_entity)) {
+            const auto& refs = entities.GetComponent<Scene::LevelBlueprintComponent>(m_entity).references;
+            if (!std::ranges::any_of(refs, [&](const auto& ref) {
+                return ref.target == target && Scene::ResolveLevelBlueprintReference(entities, m_entity, ref.id) == target;
+            })) return Value{false};
         }
         services->destroy(target);
         return Value{true};
