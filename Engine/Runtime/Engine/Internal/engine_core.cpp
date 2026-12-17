@@ -704,6 +704,12 @@ void EngineCore::Init() {
     // FileSystem seventeenth: needs AssetBundle, since its bundle-backed
     // mounts read entries through IAssetBundle.
     m_fileSystem = std::make_unique<Asset::FileSystem>(*m_assetBundle);
+    if (!m_config.userDataDirectoryPath.empty()) {
+        // A packaged game can run from read-only content. Do not use the asset
+        // mounts for saves, even as a fallback when a slot is absent.
+        m_blueprintSaveFileSystem = std::make_unique<Asset::FileSystem>(*m_assetBundle);
+        m_blueprintSaveFileSystem->MountDirectory("Saved", m_config.userDataDirectoryPath / "saves" / "blueprint", 0);
+    }
 
     Window::WindowDesc windowDesc;
     windowDesc.title = Window::FormatWindowTitle(
@@ -1908,6 +1914,7 @@ void EngineCore::Shutdown() {
     // (and, for the real backend, terminate GLFW) now.
     m_windowManager.reset();
 
+    m_blueprintSaveFileSystem.reset();
     m_fileSystem.reset();
     m_assetBundle.reset();
     m_assetImportQueue.reset();

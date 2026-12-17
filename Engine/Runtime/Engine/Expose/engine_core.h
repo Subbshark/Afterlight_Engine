@@ -1013,6 +1013,7 @@ private:
     std::unique_ptr<Asset::IAssetImportQueue> m_assetImportQueue;
     std::unique_ptr<Asset::IAssetBundle> m_assetBundle;
     std::unique_ptr<Asset::IFileSystem> m_fileSystem;
+    std::unique_ptr<Asset::IFileSystem> m_blueprintSaveFileSystem;
     std::unique_ptr<Window::IWindowManager> m_windowManager;
     std::unique_ptr<Render::IRenderDevice> m_renderDevice;
     std::unique_ptr<Render::Shader::IShaderManager> m_shaderManager;

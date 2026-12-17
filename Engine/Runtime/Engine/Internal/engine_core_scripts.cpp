@@ -1544,7 +1544,10 @@ void EngineCore::FillScriptServices() {
         player.playRequested = true;
         return true;
     };
-    s.saveSlot = [this](const std::string& slot) {
+    const auto blueprintSaveFiles = [this]() -> Asset::IFileSystem& {
+        return m_blueprintSaveFileSystem ? *m_blueprintSaveFileSystem : *m_fileSystem;
+    };
+    s.saveSlot = [this, blueprintSaveFiles](const std::string& slot) {
         const std::string path = SaveSlotPath(slot);
         if (path.empty()) {
             return false;
@@ -1552,11 +1555,11 @@ void EngineCore::FillScriptServices() {
         const std::string text = EncodeGameData(m_scriptServices.gameData);
         std::vector<std::byte> bytes(text.size());
         std::memcpy(bytes.data(), text.data(), text.size());
-        return m_fileSystem->WriteFile(path, bytes);
+        return blueprintSaveFiles().WriteFile(path, bytes);
     };
-    s.loadSlot = [this](const std::string& slot) {
+    s.loadSlot = [this, blueprintSaveFiles](const std::string& slot) {
         const std::string path = SaveSlotPath(slot);
-        const std::optional<std::vector<std::byte>> bytes = path.empty() ? std::nullopt : m_fileSystem->ReadFile(path);
+        const std::optional<std::vector<std::byte>> bytes = path.empty() ? std::nullopt : blueprintSaveFiles().ReadFile(path);
         if (!bytes.has_value()) {
             return false;
         }
@@ -1568,13 +1571,13 @@ void EngineCore::FillScriptServices() {
         m_scriptServices.gameData = std::move(*data);
         return true;
     };
-    s.slotExists = [this](const std::string& slot) {
+    s.slotExists = [blueprintSaveFiles](const std::string& slot) {
         const std::string path = SaveSlotPath(slot);
-        return !path.empty() && m_fileSystem->HasFile(path);
+        return !path.empty() && blueprintSaveFiles().HasFile(path);
     };
-    s.deleteSlot = [this](const std::string& slot) {
+    s.deleteSlot = [blueprintSaveFiles](const std::string& slot) {
         const std::string path = SaveSlotPath(slot);
-        const std::filesystem::path real = path.empty() ? std::filesystem::path{} : m_fileSystem->ResolveRealPath(path);
+        const std::filesystem::path real = path.empty() ? std::filesystem::path{} : blueprintSaveFiles().ResolveRealPath(path);
         std::error_code error;
         return !real.empty() && std::filesystem::remove(real, error);
     };

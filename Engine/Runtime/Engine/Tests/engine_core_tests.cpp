@@ -6596,6 +6596,53 @@ TEST(EngineCoreTest, VfxRuntime_ParticleEmitterWithSystemAssetPathSpawnsInVfxWor
     engine.Shutdown();
 }
 
+TEST(EngineCoreTest, BlueprintSavesStayInUserDataAcrossPackageReplacement) {
+    const std::filesystem::path scratch = AE::Tests::MakeTestCaseDirectory("blueprint-save-upgrade");
+    const auto userData = scratch / "profile";
+    const auto firstPackage = scratch / "game-v1";
+    const auto secondPackage = scratch / "game-v2";
+    const auto shippedSave = secondPackage / "Saved" / "Relay.aesave";
+    const auto userSave = userData / "saves" / "blueprint" / "Relay.aesave";
+    std::filesystem::create_directories(firstPackage);
+    std::filesystem::create_directories(shippedSave.parent_path());
+    std::ofstream(shippedSave) << "AESAVE 1\ncheckpoint\tshipped\n";
+
+    EngineConfig config = MakeTestConfig();
+    config.userDataDirectoryPath = userData;
+    config.saveDirectoryPath = userData / "saves";
+    config.projectRootDirectory = firstPackage;
+    {
+        EngineCore game(config);
+        game.Init();
+        ASSERT_TRUE(game.Load());
+        game.TickFrame();
+        ScriptServices& script = game.GetScriptServices();
+        ASSERT_TRUE(script.saveSlot);
+        script.gameData["checkpoint"] = "player";
+        ASSERT_TRUE(script.saveSlot("Relay"));
+        EXPECT_TRUE(std::filesystem::is_regular_file(userSave));
+        EXPECT_FALSE(std::filesystem::exists(firstPackage / "Saved"));
+        game.Shutdown();
+    }
+
+    ASSERT_GT(std::filesystem::remove_all(firstPackage), 0U);
+    config.projectRootDirectory = secondPackage;
+    EngineCore upgraded(config);
+    upgraded.Init();
+    ASSERT_TRUE(upgraded.Load());
+    upgraded.TickFrame();
+    ScriptServices& script = upgraded.GetScriptServices();
+    ASSERT_TRUE(script.slotExists && script.loadSlot && script.deleteSlot);
+    EXPECT_TRUE(script.slotExists("Relay"));
+    ASSERT_TRUE(script.loadSlot("Relay"));
+    EXPECT_EQ(script.gameData.at("checkpoint"), "player");
+    ASSERT_TRUE(script.deleteSlot("Relay"));
+    EXPECT_FALSE(script.slotExists("Relay"));
+    EXPECT_FALSE(script.loadSlot("Relay"));
+    EXPECT_TRUE(std::filesystem::is_regular_file(shippedSave));
+    upgraded.Shutdown();
+}
+
 TEST(EngineCoreTest, VfxRuntime_EffectsAScriptStartsFollowTheirObjectAndEndWithTheGameAndTheLevel) {
     const std::filesystem::path scratchDir = AE::Tests::MakeTestCaseDirectory("engine_vfx_script_effects");
     Asset::ParticleSystemAsset sparks = VFX::CreateParticleTemplate(VFX::ParticleTemplateKind::Sparks);
