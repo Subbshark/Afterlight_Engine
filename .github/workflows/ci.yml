@@ -236,11 +236,14 @@ jobs:
 
       - name: Test
         env:
-          GTEST_FILTER: ${{ github.event.inputs.gtest_filter }}
+          AE_CI_GTEST_FILTER: ${{ github.event.inputs.gtest_filter }}
         run: |
           set -o pipefail
           status=0
-          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a ./.aebt/bin/Linux/${{ matrix.mode }}/AETests ${GTEST_FILTER:+--gtest_filter="$GTEST_FILTER"} 2>&1 | tee test-output.txt || status=$?
+          LIBGL_ALWAYS_SOFTWARE=1 python3 Engine/Tools/ci/run_gtest.py --filter "$AE_CI_GTEST_FILTER" \
+            --require-suite EditorPackageGameTest --require-suite DesktopGamePackagerTest \
+            --require-suite AssetCookerTest --require-suite MacGamePackagerTest \
+            -- xvfb-run -a ./.aebt/bin/Linux/${{ matrix.mode }}/AETests 2>&1 | tee test-output.txt || status=$?
           if [ "$status" -eq 0 ]; then
             exit 0
           fi
@@ -311,6 +314,7 @@ jobs:
           python3 -m unittest discover -s Engine/Tools -p 'test_package_engine.py'
           python3 -m unittest discover -s Engine/Tools -p 'test_stage_export_template.py'
           python3 -m unittest discover -s Engine/Tools/ios -p 'test_*.py'
+          python3 -m unittest discover -s Engine/Tools/android -p 'test_export_apk.py'
           python3 -m unittest discover -s Engine/Tools -p 'test_shared_names.py'
           python3 -m unittest discover -s Engine/Tools -p 'test_aebt.py'
           python3 -m unittest discover -s Engine/Tools -p 'test_compile_shaders.py'
