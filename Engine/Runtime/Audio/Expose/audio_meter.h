@@ -5,6 +5,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <atomic>
+#include <cstdint>
+#include <optional>
 
 namespace AE::Audio {
 
@@ -40,6 +43,80 @@ struct AudioMeterReading final {
 };
 
 inline constexpr AudioMeterReading kSilentAudioMeter{};
+
+/// Max absolute stereo sample before and after the final output guard, and the lowest
+/// gain applied to a nonzero sample. This is not an oversampled or hardware measurement.
+struct MasterOutputMeterReading final {
+    float inputPeak = 0.0F;
+    float outputPeak = 0.0F;
+    float minimumGain = 1.0F;
+
+    bool operator==(const MasterOutputMeterReading&) const noexcept = default;
+};
+
+/// Hold even a one-sample transient long enough for a non-real-time display to see it.
+class MasterOutputMeterHold final {
+public:
+    [[nodiscard]] MasterOutputMeterReading Advance(const MasterOutputMeterReading block,
+                                                     const float blockSeconds) noexcept {
+        return {Hold(m_input, block.inputPeak, blockSeconds),
+                Hold(m_output, block.outputPeak, blockSeconds),
+                Hold(m_gain, block.minimumGain, blockSeconds, false)};
+    }
+
+private:
+    struct Peak {
+        float value = 0.0F;
+        float holdSeconds = 0.0F;
+    };
+
+    static float Hold(Peak& peak, const float value, const float blockSeconds,
+                      const bool holdMaximum = true) noexcept {
+        if ((holdMaximum ? value >= peak.value : value <= peak.value) || peak.holdSeconds <= blockSeconds) {
+            peak = {value, 0.35F};
+        } else {
+            peak.holdSeconds -= blockSeconds;
+        }
+        return peak.value;
+    }
+
+    Peak m_input, m_output;
+    Peak m_gain{1.0F, 0.0F};
+};
+
+/// One audio writer and any number of readers. Sequence protects all three fields as a unit.
+/// Sequential consistency keeps the protocol valid on ARM as well as x86. The callback never
+/// waits for readers; a contended read returns unavailable rather than a torn measurement.
+class MasterOutputMeterMailbox final {
+public:
+    void Publish(const MasterOutputMeterReading reading) noexcept {
+        m_sequence.fetch_add(1U);
+        m_input.store(reading.inputPeak);
+        m_output.store(reading.outputPeak);
+        m_minimumGain.store(reading.minimumGain);
+        m_published.store(true);
+        m_sequence.fetch_add(1U);
+    }
+
+    [[nodiscard]] std::optional<MasterOutputMeterReading> Read() const noexcept {
+        for (int attempt = 0; attempt < 3; ++attempt) {
+            const auto before = m_sequence.load();
+            if ((before & 1U) != 0U) continue;
+            if (!m_published.load()) return std::nullopt;
+            const MasterOutputMeterReading reading{m_input.load(), m_output.load(), m_minimumGain.load()};
+            if (before == m_sequence.load()) return reading;
+        }
+        return std::nullopt;
+    }
+
+private:
+    static_assert(std::atomic<float>::is_always_lock_free);
+    static_assert(std::atomic<std::uint32_t>::is_always_lock_free);
+    static_assert(std::atomic<bool>::is_always_lock_free);
+    std::atomic<std::uint32_t> m_sequence{0U};
+    std::atomic<float> m_input{0.0F}, m_output{0.0F}, m_minimumGain{1.0F};
+    std::atomic<bool> m_published{false};
+};
 
 /// Linear amplitude to dBFS, floored at kAudioMeterFloorDb so a silent bus reads "-inf dB" on a
 /// panel rather than the -inf the logarithm actually returns. Non-finite input is silence, never a

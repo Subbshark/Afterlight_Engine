@@ -150,7 +150,7 @@ TEST(EngineSettingsLayeringTest, WindowSettingsExposeExpectedPortableDefaults) {
     const auto toneMappingMethod = settings.GetValue(Id::kToneMappingMethod);
     ASSERT_TRUE(toneMappingMethod.has_value());
     EXPECT_EQ(std::get<std::int64_t>(*toneMappingMethod),
-              static_cast<std::int64_t>(ToneMappingMethod::SoftFilmic));
+              static_cast<std::int64_t>(ToneMappingMethod::Aces));
     const auto sharpeningAmount = settings.GetValue(Id::kSharpeningAmount);
     ASSERT_TRUE(sharpeningAmount.has_value());
     EXPECT_DOUBLE_EQ(std::get<double>(*sharpeningAmount), 0.0);
@@ -311,7 +311,7 @@ TEST(EngineSettingsLayeringTest, WindowSettingsApplyTypedPoliciesAndRespectPlatf
     project.SetInt(Id::kToneMappingMethod,
                       static_cast<std::int64_t>(ToneMappingMethod::LinearClamp));
     platform.SetInt(Id::kToneMappingMethod,
-                       static_cast<std::int64_t>(ToneMappingMethod::Aces));
+                       static_cast<std::int64_t>(ToneMappingMethod::SoftFilmic));
     project.SetDouble(Id::kSharpeningAmount, 0.25);
     platform.SetDouble(Id::kSharpeningAmount, 0.5);
     project.SetBool(Id::kDitheringEnabled, false);
@@ -366,7 +366,7 @@ TEST(EngineSettingsLayeringTest, WindowSettingsApplyTypedPoliciesAndRespectPlatf
     ASSERT_TRUE(platform.RemoveKey(Id::kSpatialUpscalingMethod));
     ApplyEngineSettings(settings, config);
     EXPECT_EQ(config.spatialUpscalingMethod, SpatialUpscalingMethod::Nearest);
-    EXPECT_EQ(config.toneMappingMethod, ToneMappingMethod::Aces);
+    EXPECT_EQ(config.toneMappingMethod, ToneMappingMethod::SoftFilmic);
     EXPECT_FLOAT_EQ(config.sharpeningAmount, 0.5F);
     EXPECT_TRUE(config.ditheringEnabled);
     EXPECT_FLOAT_EQ(config.shadowCascadeSplitLambda, 0.75F);

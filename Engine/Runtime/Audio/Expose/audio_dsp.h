@@ -7,6 +7,8 @@
 #include <cstdint>
 #include <vector>
 
+#include "audio_meter.h"
+
 namespace AE::Audio {
 
 /// Fixed insert-slot count per mixer bus. Slots run in ascending index order, which is the order the
@@ -16,6 +18,22 @@ inline constexpr std::size_t kMaximumAudioBusInserts = 4U;
 inline constexpr float kDefaultAudioSampleRate = 48000.0F;
 inline constexpr float kMinimumAudioSampleRate = 8000.0F;
 inline constexpr float kMaximumAudioSampleRate = 384000.0F;
+
+/// Final sample-peak protection after all voices are summed. Applies one gain to both
+/// stereo channels; adds no lookahead latency and leaves a normal mix unchanged.
+class StereoOutputPeakGuard final {
+public:
+    static constexpr float kCeiling = 0.98F;
+
+    /// Call before starting the audio thread. No allocation or lock is needed by Process().
+    void Configure(float sampleRateHz) noexcept;
+    MasterOutputMeterReading Process(float* interleavedStereo, std::size_t frameCount) noexcept;
+
+private:
+    float m_gain = 1.0F;
+    float m_releaseStep = 0.0F;
+};
+
 
 inline constexpr float kMinimumAudioFilterFrequencyHz = 10.0F;
 /// Biquads are only well behaved strictly below Nyquist, and every design formula stays accurate at

@@ -1,7 +1,10 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "editor_anim_graph_panel.h"
 #include "editor_fit_width.h"
+#include "editor_layout_store.h"
+#include "hierarchy_component.h"
 #include "editor_external_quick_setup.h"
+#include "editor_animation_target_rotation.h"
 
 #include "editor_blend_space_view.h"
 #include "editor_chrome.h"
@@ -45,6 +48,13 @@ namespace AE::Editor {
 namespace {
 
 using Kind = Scene::AnimationGraphNodeKind;
+
+bool IsPoseSetting(const Scene::AnimationGraphNode& node) {
+    if (node.kind == Kind::TwoBoneIK || node.kind == Kind::ModifyBone || node.kind == Kind::LookAt) return true;
+    if (node.kind != Kind::External) return false;
+    const auto type = Scene::AnimationExternalNodes().Find(node.externalType);
+    return type && type->IsPoseModifier();
+}
 
 // Keep legacy bone ops loadable and editable, but lead new authoring to Look At.
 constexpr std::array<Kind, 16> kAddableKinds{Kind::Clip,       Kind::Blend2,      Kind::BlendSpace1D, Kind::BlendSpace2D,
@@ -404,9 +414,11 @@ prism::BlueprintNode EditorAnimGraphPanel::MakeNode(const Node& node) const {
         out.kind = prism::BlueprintPinKind::Output;
         n.outputs.push_back(std::move(out));
     }
-    n.bodyH = BodyHeight(node);
+    n.bodyH = BodyHeight(node, &n.settingsFoldable);
     n.bodyW = n.bodyH > 0.0F ? (node.kind == Kind::External ? 300.0F : 232.0F) : 0.0F;
     n.bodySummary = Summary(node);
+    if (n.settingsFoldable && (n.bodySummary.empty() || n.bodySummary == node.externalType))
+        n.bodySummary = "Settings hidden";
     return n;
 }
 
@@ -455,6 +467,64 @@ std::vector<prism::BlueprintNodeSpec> EditorAnimGraphPanel::NodeLibrary() const 
     return library;
 }
 
+std::string EditorAnimGraphPanel::FoldGraphKey() const {
+    // Never put presentation flags in a scene/node or its undo history.
+    const bool entity = m_editor.IsEntityDocumentActive();
+    const auto path = entity ? m_editor.GetEntityEditorAssetPath() : m_editor.GetActiveScenePath();
+    if (path.empty()) return {};
+    auto& em = m_editor.m_services->GetEntityManager();
+    auto& scene = m_editor.m_services->GetSceneGraph();
+    const auto root = entity ? m_editor.GetEntityEditorRoot() : Scene::kInvalidEntity;
+    if (entity && root == Scene::kInvalidEntity) return {};
+    std::vector<std::string> segments;
+    auto owner = m_view.tree;
+    constexpr std::size_t kMaxFoldPathDepth = 128U;
+    while (owner != root) {
+        if (owner == Scene::kInvalidEntity || !em.IsAlive(owner) ||
+            !em.HasComponent<Scene::HierarchyComponent>(owner) || segments.size() >= kMaxFoldPathDepth) return {};
+        const auto parent = em.GetComponent<Scene::HierarchyComponent>(owner).parent;
+        const std::string name = NameOf(em, owner, "Object");
+        std::size_t ordinal=0;
+        const auto children=scene.GetChildren(em,parent);
+        for (const auto sibling : children) {
+            if (sibling==owner) break;
+            if (NameOf(em,sibling,"Object")==name) ++ordinal;
+        }
+        segments.push_back("/"+std::to_string(name.size())+":"+name+"#"+std::to_string(ordinal));
+        owner=parent;
+    }
+    const auto utf8=path.lexically_normal().generic_u8string();
+    std::string key="animGraph.settingsFold/"+std::to_string(utf8.size())+":"+
+        std::string(utf8.begin(),utf8.end());
+    for (auto at=segments.rbegin();at!=segments.rend();++at) key+=*at;
+    return key;
+}
+
+std::string EditorAnimGraphPanel::FoldNodeKey(const std::string_view graphKey,const Node& node) {
+    // A node's display name can be changed freely without losing its view preference.
+    return std::string(graphKey)+"/"+std::to_string(node.id)+
+        "/"+std::to_string(static_cast<unsigned>(node.kind))+"/"+node.externalType;
+}
+
+bool EditorAnimGraphPanel::FoldSettings(const std::string& action,const std::vector<int>& ids) {
+    if (action!="Toggle Settings" && action!="Collapse Settings" && action!="Expand Settings") return false;
+    const Graph* graph=GraphPtr();
+    if (!m_graph || !graph || m_liveBefore.has_value()) return true;
+    const std::string key=FoldGraphKey();
+    std::vector<std::pair<std::string,bool>> changed;
+    for (const int id : ids) {
+        if (id<=0) continue;
+        const auto model=std::ranges::find(graph->nodes,static_cast<std::uint32_t>(id),&Node::id);
+        const auto* displayed=m_graph->findNode(id);
+        if (model==graph->nodes.end() || !displayed || !displayed->settingsFoldable) continue;
+        const bool collapse=action=="Toggle Settings" ? !displayed->settingsCollapsed : action=="Collapse Settings";
+        if (m_graph->setNodeSettingsCollapsed(id,collapse) && !key.empty())
+            changed.emplace_back(FoldNodeKey(key,*model),collapse);
+    }
+    if (!changed.empty()) EditorLayoutStore::Instance().SetBools(changed);
+    return true;
+}
+
 void EditorAnimGraphPanel::RebuildGraph(const Graph& graph) {
     if (!m_graph) {
         return;
@@ -465,10 +535,21 @@ void EditorAnimGraphPanel::RebuildGraph(const Graph& graph) {
     const std::vector<std::uint32_t> shown = AnimationGraphScopeNodes(graph.nodes, scope);
     const auto inScope = [&shown](const std::uint32_t id) { return std::ranges::find(shown, id) != shown.end(); };
     std::erase_if(m_axisLive, [](const AxisLive& live) { return !live.side; });
+    const auto key = FoldGraphKey();
+    // An unsaved graph still keeps its current folds during an in-place refresh.
+    std::vector<int> transient;
+    if (key.empty() && m_shownTree == m_view.tree)
+        for (const auto& old : m_graph->nodes())
+            if (old.settingsCollapsed) transient.push_back(old.id);
     m_graph->clear();
     for (const Node& node : graph.nodes) {
         if (inScope(node.id)) {
-            m_graph->addNode(MakeNode(node));
+            auto view=MakeNode(node);
+            if (view.settingsFoldable) {
+                view.settingsCollapsed = key.empty() ? std::ranges::find(transient,view.id)!=transient.end() :
+                    EditorLayoutStore::Instance().GetBool(FoldNodeKey(key,node),false);
+            }
+            m_graph->addNode(std::move(view));
         }
     }
     // A state's graph ends in its result: the pose the state plays.
@@ -677,6 +758,11 @@ int EditorAnimGraphPanel::Spawn(const prism::BlueprintNodeSpec& spec, const pris
         return -1;
     }
     m_rebuilding = true;
+    const auto key = FoldGraphKey();
+    if (!key.empty()) {
+        const auto fold = FoldNodeKey(key,*node);
+        if (EditorLayoutStore::Instance().GetBool(fold,false)) EditorLayoutStore::Instance().SetBool(fold,false);
+    }
     m_graph->addNode(MakeNode(*node));
     if (BodyHeight(*node) > 0.0F) {
         m_graph->setNodeBody(static_cast<int>(added), BuildBody(*node));
@@ -723,8 +809,10 @@ void EditorAnimGraphPanel::LiveNode(const std::uint32_t id, const std::function<
         return;
     }
     if (auto node = std::ranges::find(graph->nodes, id, &Node::id); node != graph->nodes.end()) {
-        BeginLiveEdit(*graph, playback);
+        const bool poseSetting = IsPoseSetting(*node);
+        BeginLiveEdit(*graph, poseSetting ? LivePlayback::KeepPlaying : playback);
         change(*node);
+        if (poseSetting) RefreshHeldRigPose(*graph);
     }
 }
 
@@ -882,7 +970,7 @@ std::optional<EditorAnimGraphPanel::RigTarget> EditorAnimGraphPanel::SelectedRig
             !Math::TryInverseTransformDirection(trs, Math::Vector3{1, 0, 0}, inverseCheck)) {
             return std::nullopt;
         }
-        return RigTarget{node->id, trs, node->target, std::nullopt, 0.0F, true, {}, {}};
+        return RigTarget{node->id, trs, node->target, std::nullopt, 0.0F, true, {}, {}, std::nullopt, true};
     }
     const auto posed = [&](std::string_view name) -> std::optional<Scene::ObjectWorldFrame> {
         std::uint32_t index=0;
@@ -904,13 +992,34 @@ std::optional<EditorAnimGraphPanel::RigTarget> EditorAnimGraphPanel::SelectedRig
         for (std::size_t i=0;i<visual.points.size();++i)
             if (const auto bone=posed(spec->measureBones[i])) visual.points[i]=bone->position;
     }
+    std::optional<RigRotation> rotation;
+    if (spec->rotation) {
+        const auto& authored = *spec->rotation;
+        const auto rotationFrame = authored.frameBone.empty()
+            ? std::optional<Scene::ObjectWorldFrame>{frame} : posed(authored.frameBone);
+        const auto pivot = posed(authored.pivotBone);
+        Math::Quaternion unitFrame;
+        if (rotationFrame && pivot && Math::TryNormalize(rotationFrame->rotation, unitFrame)) {
+            rotation = RigRotation{authored.keys, authored.rotation, unitFrame, pivot->position,
+                                   authored.frameBone, authored.pivotBone};
+            if (guide) {
+                (**guide).rotationPivot = rotation->pivot;
+                (**guide).rotationOnly = !spec->canTranslate;
+                if ((**guide).label.empty()) (**guide).label = "Animation Target Rotation";
+            }
+        }
+    }
+    if (!spec->canTranslate) {
+        if (!rotation) return std::nullopt;
+        return RigTarget{node->id, {}, {}, std::nullopt, 0.0F, false, {}, {}, std::move(rotation), false};
+    }
     if (!spec->frameBone.empty()) {
         const auto anchor=posed(spec->frameBone);
         if (!anchor) return std::nullopt;
         frame=*anchor;
     }
     RigTarget target{node->id,{frame.position,frame.rotation,frame.scale},
-        spec->offset,std::nullopt,spec->aimDistance,false,spec->offsetKeys,spec->distanceKey};
+        spec->offset, std::nullopt, spec->aimDistance, false, spec->offsetKeys, spec->distanceKey, std::move(rotation), true};
     if (aiming) {
         const float length=Math::Length(spec->aimAxis);
         if (!std::isfinite(length) || length<=1.e-6F) return std::nullopt;
@@ -929,18 +1038,19 @@ std::optional<Math::Vector3> EditorAnimGraphPanel::RigTargetWorld(
         std::optional<EditorAnimationTargetGuide>& guide) const {
     guide.reset();
     if (const auto target = SelectedRigTarget(&guide)) {
-        return Math::TransformPoint(target->frame, target->offset);
+        if (target->canTranslate) return Math::TransformPoint(target->frame, target->offset);
+        if (target->rotation) return target->rotation->pivot;
     }
     return std::nullopt;
 }
 
-bool EditorAnimGraphPanel::BeginRigTargetDrag() {
+bool EditorAnimGraphPanel::BeginRigTargetDrag(const bool rotate) {
     if (m_liveBefore || m_rigDrag) {
         return false;
     }
     const Graph* graph = GraphPtr();
     const auto target = SelectedRigTarget();
-    if (!graph || !target) {
+    if (!graph || !target || (rotate ? !target->rotation : !target->canTranslate)) {
         return false;
     }
     m_rigDrag = target;
@@ -950,7 +1060,8 @@ bool EditorAnimGraphPanel::BeginRigTargetDrag() {
 
 bool EditorAnimGraphPanel::MoveRigTarget(const Math::Vector3& worldDelta) {
     const auto current = SelectedRigTarget();
-    if (!m_rigDrag || !current || current->node != m_rigDrag->node || m_view.tree != m_liveTree) {
+    if (!m_rigDrag || !current || !current->canTranslate || !m_rigDrag->canTranslate ||
+        current->node != m_rigDrag->node || m_view.tree != m_liveTree) {
         EndRigTargetDrag(false);
         return false;
     }
@@ -997,15 +1108,11 @@ bool EditorAnimGraphPanel::MoveRigTarget(const Math::Vector3& worldDelta) {
             set(current->offsetKeys[2], value.z);
         }
     }, LivePlayback::KeepPlaying);
-    if (const Graph* graph = GraphPtr()) {
-        RefreshHeldRigPose(*graph);
-    }
     return true;
 }
 
 void EditorAnimGraphPanel::RefreshHeldRigPose(const Graph& graph) {
-    if (!m_editor.m_animGraph.previewing || !m_editor.m_animGraph.previewPaused ||
-        graph.nodeStates.size() != graph.nodes.size()) {
+    if (!m_editor.m_animGraph.previewing || !m_editor.m_animGraph.previewPaused) {
         return;
     }
     auto& em = m_editor.m_services->GetEntityManager();
@@ -1026,8 +1133,25 @@ void EditorAnimGraphPanel::RefreshHeldRigPose(const Graph& graph) {
         return Scene::ResolveAnimationSceneGripTarget(em, target, prop, preferMesh,
             m_editor.m_services->GetAssetManager(), m_editor.m_services->GetAssetDatabase());
     };
-    static_cast<void>(Scene::StepSkeletalAnimationGraph(probe, clips, 0.0F, skeleton, mixer,
-                                                          Scene::kInvalidEntity, resolvePrimitive));
+    static_cast<void>(Scene::StepSkeletalAnimationGraphPreview(probe, clips, 0.0F, skeleton, mixer, resolvePrimitive));
+}
+
+bool EditorAnimGraphPanel::RotateRigTarget(const int worldAxis, const float radians) {
+    const auto current = SelectedRigTarget();
+    if (!m_rigDrag || !current || m_view.tree != m_liveTree || current->node != m_rigDrag->node ||
+        !m_rigDrag->rotation || !current->rotation) {
+        return false;
+    }
+    const auto& before = *m_rigDrag->rotation;
+    const auto& now = *current->rotation;
+    if (before.keys != now.keys || before.frameBone != now.frameBone || before.pivotBone != now.pivotBone) return false;
+    const auto rotation = ApplyWorldRotationToRigTarget(before.frame, before.rotation, worldAxis, radians);
+    if (!rotation) return false;
+    if (*rotation == now.rotation) return true;
+    LiveNode(current->node, [&](Node& node) {
+        WriteRigRotationSettings(node, before.keys, *rotation);
+    });
+    return true;
 }
 
 void EditorAnimGraphPanel::EndRigTargetDrag(const bool commit) {
@@ -1095,21 +1219,9 @@ void EditorAnimGraphPanel::Refresh(const double deltaSeconds, const bool shown) 
     }
     SyncFocus();
     if (!m_liveBefore.has_value()) {
-        if (m_editor.m_animGraph.previewPaused && m_shownTree == m_view.tree && m_shown) {
-            if (const auto target = SelectedRigTarget()) {
-                const auto past = std::ranges::find(m_shown->nodes, target->node, &Node::id);
-                const auto now = std::ranges::find(graph->nodes, target->node, &Node::id);
-                if (past != m_shown->nodes.end() && now != graph->nodes.end()) {
-                    const bool changed = target->lookAt
-                        ? now->target.x != past->target.x || now->target.y != past->target.y || now->target.z != past->target.z
-                        : now->externalParameters != past->externalParameters;
-                    if (changed) {
-                        RefreshHeldRigPose(*graph);
-                    }
-                }
-            }
-        }
-        if (m_shownTree != m_view.tree || !m_shown.has_value() || !m_shown->HasSameSettings(*graph) || !(m_shownScope == Scope())) {
+        const bool settingsChanged = m_shownTree != m_view.tree || !m_shown || !m_shown->HasSameSettings(*graph);
+        if (settingsChanged) RefreshHeldRigPose(*graph);
+        if (settingsChanged || !(m_shownScope == Scope())) {
             RebuildGraph(*graph);
             m_sideDirty = true;
         }
@@ -1144,7 +1256,7 @@ void EditorAnimGraphPanel::RefreshLiveValues(const Graph& graph) {
             problem = state.status;
         }
         if (problem.empty() && m_editor.ResolveActiveSequencerForGraph(m_view.tree) == Scene::kInvalidEntity) {
-            problem = "No AnimationSequencer: add one to the entity (the graph plays its animations)";
+            problem = "No AnimationSequencer: optional for IK preview, required for clip playback";
         }
         if (problem.empty() && m_view.skeleton == Scene::kInvalidEntity) {
             problem = "No skeleton to preview on: add a Skeleton3D to the entity";
@@ -1754,6 +1866,7 @@ void EditorAnimGraphPanel::RenameNode(const std::uint32_t id, const std::string&
 }
 
 bool EditorAnimGraphPanel::NodeAction(const std::string& action, const std::vector<int>& ids) {
+    if (FoldSettings(action,ids)) return true;
     const Graph* graph = GraphPtr();
     if (graph == nullptr) {
         return true;

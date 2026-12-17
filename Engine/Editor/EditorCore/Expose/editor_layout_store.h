@@ -3,6 +3,8 @@
 
 #include <filesystem>
 #include <optional>
+#include <span>
+#include <utility>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -47,6 +49,8 @@ public:
 
     [[nodiscard]] bool GetBool(std::string_view key, bool fallback) const;
     void SetBool(std::string_view key, bool value);
+    /// Stores several independent toggle changes with a single atomic flush.
+    void SetBools(std::span<const std::pair<std::string, bool>> values);
 
     [[nodiscard]] int GetInt(std::string_view key, int fallback) const;
     void SetInt(std::string_view key, int value);

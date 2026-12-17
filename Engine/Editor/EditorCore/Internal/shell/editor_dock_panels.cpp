@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "editor_dock_panels.h"
+#include "editor_dock_toolbar.h"
 
 #include "developer_console.h"
 #include "editor_tooling_services.h"
@@ -110,8 +111,6 @@ private:
     return label;
 }
 
-constexpr prism::Slot kCentreSlot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Center};
-
 /// The console's command line: Enter runs it, Up / Down walk the history, Tab completes.
 class ConsoleInput final : public prism::TextInput {
 public:
@@ -154,8 +153,7 @@ void EditorDockPanels::AttachLog() {
 
 prism::Ref<prism::Widget> EditorDockPanels::BuildOutputLog() {
     m_log = prism::make<prism::LogView>();
-    auto row = prism::hbox(4.0F);
-    row->setPadding(prism::Margin(6.0F, 2.0F, 6.0F, 2.0F));
+    auto row = prism::make<DockToolbar>();
     const auto levelToggle = [this](const prism::Icon icon, std::string tip, const prism::LogLevel level) {
         auto button = BarButton(icon, std::move(tip));
         button->setCheckable(true);
@@ -170,9 +168,9 @@ prism::Ref<prism::Widget> EditorDockPanels::BuildOutputLog() {
     m_logInfo = levelToggle(prism::Icon::Info, "Show messages", prism::LogLevel::Info);
     m_logWarnings = levelToggle(prism::Icon::Warning, "Show warnings", prism::LogLevel::Warning);
     m_logErrors = levelToggle(prism::Icon::Error, "Show errors", prism::LogLevel::Error);
-    row->add(m_logInfo, kCentreSlot);
-    row->add(m_logWarnings, kCentreSlot);
-    row->add(m_logErrors, kCentreSlot);
+    row->AddAction(m_logInfo);
+    row->AddAction(m_logWarnings);
+    row->AddAction(m_logErrors);
     auto search = prism::makeSearchField("Search the log");
     search->setLeadingIcon(prism::Icon::Search);
     search->setClearable(true);
@@ -181,9 +179,9 @@ prism::Ref<prism::Widget> EditorDockPanels::BuildOutputLog() {
             m_log->setTextFilter(text);
         }
     };
-    row->add(search, prism::Slot{1.0F, {}, prism::HAlign::Fill, prism::VAlign::Center});
+    row->SetInput(search);
     m_logCounts = DimLabel("0 messages");
-    row->add(m_logCounts, kCentreSlot);
+    row->SetInfo(m_logCounts);
     auto copy = BarButton(prism::Icon::Copy, "Copy the shown lines");
     copy->onClick = [this] {
         if (m_log && prism::Application::exists()) {
@@ -197,8 +195,8 @@ prism::Ref<prism::Widget> EditorDockPanels::BuildOutputLog() {
             UpdateLogCounts();
         }
     };
-    row->add(copy, kCentreSlot);
-    row->add(clear, kCentreSlot);
+    row->AddAction(copy);
+    row->AddAction(clear);
 
     m_log->onCountsChanged = [this] { UpdateLogCounts(); };
     m_log->onSourceClick = [this](const std::string& file, const int line) {
@@ -270,10 +268,9 @@ prism::Ref<prism::Widget> EditorDockPanels::BuildConsole() {
         static_cast<void>(m_editor.m_developerConsole.Clear());
         RefreshConsole();
     };
-    auto row = prism::hbox(4.0F);
-    row->setPadding(prism::Margin(6.0F, 3.0F, 6.0F, 3.0F));
-    row->add(m_consoleInput, prism::Slot{1.0F, {}, prism::HAlign::Fill, prism::VAlign::Center});
-    row->add(clear, kCentreSlot);
+    auto row = prism::make<DockToolbar>();
+    row->AddAction(clear);
+    row->SetInput(m_consoleInput);
 
     auto page = prism::vbox();
     page->add(m_consoleOutput, prism::Slot{1.0F});
@@ -377,12 +374,9 @@ prism::Ref<prism::Widget> EditorDockPanels::BuildProfiler() {
     };
     m_profilerStatus = DimLabel();
     m_profilerSummary = DimLabel();
-    auto row = prism::hbox(6.0F);
-    row->setPadding(prism::Margin(6.0F, 2.0F, 6.0F, 2.0F));
-    row->add(m_captureButton, kCentreSlot);
-    row->add(m_profilerStatus, kCentreSlot);
-    row->add(prism::make<prism::Spacer>(), prism::Slot{1.0F});
-    row->add(m_profilerSummary, kCentreSlot);
+    auto row = prism::make<DockToolbar>();
+    row->AddAction(m_captureButton);
+    row->SetInfo(m_profilerSummary);
 
     const auto table = [](std::initializer_list<std::pair<const char*, float>> columns) {
         auto t = prism::make<prism::TableView>();
@@ -391,8 +385,10 @@ prism::Ref<prism::Widget> EditorDockPanels::BuildProfiler() {
             column.id = title;
             column.title = title;
             column.width = width;
+            column.minWidth = 67.0F;
             t->addColumn(column);
         }
+        t->setFitColumns(true);
         return t;
     };
     // Frame: the renderer's last-frame diagnostics, by section; concerning rows in amber.
@@ -447,6 +443,7 @@ prism::Ref<prism::Widget> EditorDockPanels::BuildProfiler() {
     m_timeline = prism::make<prism::Profiler>();
     m_timeline->setTargetMs(1000.0F / 60.0F);
     m_profilerTabs = prism::make<prism::TabView>();
+    m_profilerTabs->setAdaptiveStrip(true);
     m_profilerTabs->addTab("Timeline", prism::Icon::ProfTimeline, m_timeline);
     m_profilerTabs->addTab("Frame", prism::Icon::ProfFrame, m_frameTable);
     m_profilerTabs->addTab("Spans", prism::Icon::ProfSpans, m_spanTable);
@@ -457,7 +454,8 @@ prism::Ref<prism::Widget> EditorDockPanels::BuildProfiler() {
         RefreshProfiler();
     };
 
-    auto runtime = prism::hbox();
+    auto runtime = prism::vbox(1.0F);
+    runtime->add(m_profilerStatus);
     runtime->setPadding(prism::Margin(8.0F, 2.0F, 8.0F, 3.0F));
     runtime->add(m_profilerRuntime, prism::Slot{1.0F, {}, prism::HAlign::Left, prism::VAlign::Center});
 
@@ -548,6 +546,7 @@ void EditorDockPanels::FeedTimeline(const bool shown, const float gpuMs) {
         m_editor.m_services->GetRenderer3D().GetLastFrameDiagnostics();
     prism::ProfileFrame frame;
     frame.cpuMs = frameMs;
+    frame.cpuMsIsFrameInterval = true;
     // Only the host timer describes this editor shell frame. A renderer's
     // last pass/surface timing is not interchangeable with its total.
     frame.gpuMs = std::isfinite(gpuMs) && gpuMs > 0.0F && gpuMs <= 1000.0F ? gpuMs : -1.0F;
@@ -637,11 +636,10 @@ prism::Ref<prism::Widget> EditorDockPanels::BuildSearch() {
         }
     };
 
-    auto row = prism::hbox(4.0F);
-    row->setPadding(prism::Margin(6.0F, 3.0F, 6.0F, 3.0F));
-    row->add(queryInput, prism::Slot{1.0F, {}, prism::HAlign::Fill, prism::VAlign::Center});
-    row->add(searchBtn, kCentreSlot);
-    row->add(status, kCentreSlot);
+    auto row = prism::make<DockToolbar>();
+    row->AddAction(searchBtn);
+    row->SetInput(queryInput);
+    row->SetInfo(status);
 
     auto page = prism::vbox();
     page->add(Bar(row));

@@ -816,8 +816,12 @@ bool BlueprintGraph::onMouseDown(const MouseEvent& e) {
 
   if (const BlueprintNode* hit = nodeAt(e.pos)) {
     int id = hit->id;
+    if (hit->settingsFoldable && settingsFoldRect(*hit).contains(e.pos)) {
+      if (e.clicks < 2) hostAction("Toggle Settings", {id});
+      return true;
+    }
     // Its settings, drawn scaled while zoomed: the view comes back to 100% around them to edit.
-    if (std::fabs(m_zoom - 1.f) >= 0.02f && hit->bodyH > 0 && m_bodies.count(id) && bodyScreenRect(*hit).contains(e.pos)) {
+    if (std::fabs(m_zoom - 1.f) >= 0.02f && !hit->settingsCollapsed && hit->bodyH > 0 && m_bodies.count(id) && bodyScreenRect(*hit).contains(e.pos)) {
       select(id);
       zoomAt(e.pos, 1.f / m_zoom);
       notifySelection();
@@ -1106,6 +1110,10 @@ const std::string& BlueprintGraph::tooltipAt(Vec2 p) const {
     return m_tipCache;
   }
   if (const BlueprintNode* n = nodeAt(p)) {
+    if (n->settingsFoldable && settingsFoldRect(*n).contains(p)) {
+      m_tipCache = n->settingsCollapsed ? "Expand settings" : "Collapse settings";
+      return m_tipCache;
+    }
     if (m_compiled) { auto it = m_report.nodeIssues.find(n->id); if (it != m_report.nodeIssues.end()) { m_tipCache = it->second; return m_tipCache; } }
     m_tipCache = n->title.empty() ? "Reroute" : n->title;
     if (!n->tooltip.empty()) m_tipCache += "\n" + n->tooltip;
@@ -1175,6 +1183,16 @@ void BlueprintGraph::showNodeMenu(int nodeId, Vec2 p) {
       for (auto& m : extra) items.push_back(std::move(m));
     }
   }
+  const auto canFold = [&](bool collapsed) {
+    return std::ranges::any_of(ids, [&](int id) {
+      const auto* node = findNode(id);
+      return node && node->settingsFoldable && node->settingsCollapsed != collapsed;
+    });
+  };
+  if (canFold(true)) items.push_back(MenuItem::Item(many ? "Collapse Selected" : "Collapse Settings",
+      [this, ids] { hostAction("Collapse Settings", ids); }, "", Icon::ChevronRight));
+  if (canFold(false)) items.push_back(MenuItem::Item(many ? "Expand Selected" : "Expand Settings",
+      [this, ids] { hostAction("Expand Settings", ids); }, "", Icon::ChevronDown));
   items.push_back(MenuItem::Sep());
   const Vec2 world = screenToWorld(p);
   items.push_back(MenuItem::Item("Delete", [this, ids] {

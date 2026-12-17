@@ -488,9 +488,9 @@ void EngineCore::Init() {
     case ToneMappingMethod::SoftFilmic:
         break;
     default:
-        AE_WARNING("EngineCore: invalid tone-mapping method {}; using SoftFilmic",
+        AE_WARNING("EngineCore: invalid tone-mapping method {}; using ACES",
                     static_cast<std::uint32_t>(m_config.toneMappingMethod));
-        m_config.toneMappingMethod = ToneMappingMethod::SoftFilmic;
+        m_config.toneMappingMethod = EngineConfig{}.toneMappingMethod;
         break;
     }
     switch (m_config.postProcessAAMethod) {
@@ -1059,7 +1059,8 @@ void EngineCore::Init() {
     }
 
     // AudioSystem thirtieth: needs AudioDevice (it pushes computed gain/position through it).
-    m_audioSystem = std::make_unique<Audio::AudioSystem>(*m_audioDevice);
+    m_audioSystem = std::make_unique<Audio::AudioSystem>(
+        *m_audioDevice, m_config.projectRootDirectory, m_config.projectContentRoot);
     // Bus filters and reverb delays are built for the project's rate; without this they would assume
     // the 48 kHz default and every cutoff would be off by the ratio between the two.
     static_cast<void>(m_audioSystem->SetMixerSampleRate(
@@ -1606,7 +1607,11 @@ void EngineCore::LateUpdate() {
             m_audioSystem->SetListenerPosition(listenerPose.position);
             m_audioSystem->SetListenerOrientation(listenerPose.forward, listenerPose.up);
         }
-        m_audioSourceSystem->Sync(*m_entityManager, *m_audioSystem);
+        if (!m_config.sceneAudioRequiresPlaySession || m_transientSimulationSessionActive) {
+            m_audioSourceSystem->Sync(*m_entityManager, *m_audioSystem);
+        } else {
+            m_audioSourceSystem->Clear(*m_audioSystem);
+        }
         m_audioSystem->Update(static_cast<float>(m_frameStats.deltaTimeSeconds));
     }
 

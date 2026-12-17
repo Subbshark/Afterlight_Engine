@@ -70,6 +70,7 @@ public:
   bool hasDynamic() const;                     // any split-created area or floating window alive
   void dissolve(TabView& fallback);            // return every dynamic page to `fallback`, close windows, collapse splits
   int floatingCount() const;
+  std::function<void()> onActiveTabChanged;     // selected page changed in any attached or spawned view
   std::function<void()> onChanged;             // structure or membership changed (e.g. save the layout)
 
   // Direct entry points (also used by the drag handlers).

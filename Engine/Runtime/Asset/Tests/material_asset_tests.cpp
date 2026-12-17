@@ -60,6 +60,7 @@ TEST(MaterialAssetTest, TheGraphsNamedValuesAndTexturesSurviveASaveAndALoad) {
     const std::filesystem::path path = "ae_material_asset_tests_graph_values.astd";
     std::filesystem::remove(path);
     MaterialAsset original;
+    original.kind = MaterialKind::Shader;
     original.shaderGraph = AssetGuid{77};
     original.graphParameters["scope_radius"] = {0.025F, 0.0F, 0.0F, 0.0F};
     original.graphParameters["coating_tint"] = {0.3F, 0.48F, 0.85F, 0.0F};

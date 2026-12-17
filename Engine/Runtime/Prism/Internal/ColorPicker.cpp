@@ -166,11 +166,16 @@ void ColorPicker::addRecent(Color c) {
 }
 const std::vector<Color>& ColorPicker::recent() { return g_recent; }
 
-ColorPicker::ColorPicker(Color initialColor) : m_color(initialColor), m_initialColor(initialColor) {
+ColorPicker::ColorPicker(Color initialColor, ColorPickerChannels channels) : m_color(initialColor), m_initialColor(initialColor), m_channels(channels) {
+  if (m_channels == ColorPickerChannels::RgbOnly) {
+    initialColor.a = 255;
+    m_color = m_initialColor = initialColor;
+  }
   m_rgb = {float(initialColor.r) / 255.f, float(initialColor.g) / 255.f, float(initialColor.b) / 255.f};
   m_hsv = HsvColor::fromRgb(initialColor);
 
   for (int i = 0; i < kCh; i++) {
+    if (!channelVisible(ColorChannel(i))) continue;
     auto f = make<TextInput>("", "");
     f->setCentered(true);
     f->setFont(FontRole::Small);
@@ -222,6 +227,10 @@ ColorPicker::~ColorPicker() {
     m_hex->onCommit = nullptr;
     m_hex->onChanged = nullptr;
   }
+}
+
+bool ColorPicker::channelVisible(ColorChannel ch) const {
+  return m_channels == ColorPickerChannels::All || (ch != ColorChannel::I && ch != ColorChannel::A);
 }
 
 Color ColorPicker::rebuild() const {
@@ -278,6 +287,7 @@ void ColorPicker::commit(bool notify) {
 }
 
 void ColorPicker::setColor(Color c, bool notify) {
+  if (!channelVisible(ColorChannel::A)) c.a = 255;
   m_rgb = {float(c.r) / 255.f, float(c.g) / 255.f, float(c.b) / 255.f};
   rgbChanged();
   m_hsv.a = float(c.a) / 255.f;
@@ -291,6 +301,7 @@ void ColorPicker::setColor(Color c, bool notify) {
 }
 
 void ColorPicker::setIntensity(float i, bool notify) {
+  if (!channelVisible(ColorChannel::I)) return;
   m_intensity = std::clamp(i, 0.0f, kMaxI);
   syncFields();
   invalidate();
@@ -360,6 +371,7 @@ float ColorPicker::channel(ColorChannel ch) const {
 }
 
 void ColorPicker::setChannel(ColorChannel ch, float v, bool notify) {
+  if (!channelVisible(ch)) return;
   switch (ch) {
     case ColorChannel::R: case ColorChannel::G: case ColorChannel::B: case ColorChannel::A:
       setNorm(ch, m_isLinear ? v : v / 255.0f); break;
@@ -420,7 +432,7 @@ void ColorPicker::arrange(Rect full) {
   m_strip = Rect{m_plane.right() + 8.0f, bodyY, 14.0f, S};
   m_alphaStrip = Rect{m_strip.right() + 6.0f, bodyY, 14.0f, S};
 
-  float colX = m_alphaStrip.right() + 16.0f;
+  float colX = (channelVisible(ColorChannel::A) ? m_alphaStrip.right() : m_strip.right()) + 16.0f;
   float colW = std::max(120.0f, r.right() - pad - colX);
   float hexW = 82.0f;
   m_preview = Rect{colX, bodyY, colW - hexW - 6.0f, 26.0f};
@@ -430,11 +442,13 @@ void ColorPicker::arrange(Rect full) {
 
   float rowsTop = bodyY + m_preview.h + 8.0f;
   float avail = bodyY + bodyH - rowsTop;
-  float rh = std::clamp((avail - 12.0f) / 8.0f, 16.0f, 22.0f);
+  const float rowCount = channelVisible(ColorChannel::A) ? 8.0f : 6.0f;
+  float rh = std::clamp((avail - 12.0f) / rowCount, 16.0f, 22.0f);
   float y = rowsTop;
   float fieldW = 52.0f;
   for (int i = 0; i < kCh; i++) {
     Row& row = m_rows[size_t(i)];
+    if (!row.field) continue;
     row.label = Rect{colX, y, 14.0f, rh};
     row.field->arrange(Rect{colX + colW - fieldW, y + 1.0f, fieldW, rh - 2.0f});
     row.track = Rect{colX + 20.0f, y + rh * 0.5f - 5.0f, std::max(40.0f, colW - 20.0f - fieldW - 8.0f), 10.0f};
@@ -452,6 +466,37 @@ void ColorPicker::arrange(Rect full) {
   if (m_showRecent)
     for (size_t i = 0; i < g_recent.size() && i < 16; i++)
       m_swatchHits.push_back({Rect{gx + float(i) * (sw + gap), sy + 18.0f, sw, sh}, g_recent[i]});
+}
+
+void ColorPicker::paintWheel(Canvas& c, float value) {
+  constexpr int side = 176;
+  constexpr float radius = side * 0.5f;
+  // Hue and saturation depend only on the source pixel, not on the selection.
+  static const auto unitWheel = [] {
+    std::vector<uint32_t> pixels(side * side);
+    for (int y = 0; y < side; ++y) {
+      for (int x = 0; x < side; ++x) {
+        const float dx = x + 0.5f - radius, dy = y + 0.5f - radius;
+        const float distance = std::hypot(dx, dy);
+        if (distance >= radius + 0.5f) continue;
+        float rgb[3];
+        hsvToRgbF(std::atan2(dy, dx) * (180.0f / kPi), distance / radius, 1.0f, rgb);
+        pixels[y * side + x] = rgbF(rgb, std::clamp(radius + 0.5f - distance, 0.0f, 1.0f)).argb();
+      }
+    }
+    return pixels;
+  }();
+  const int valueByte = int(std::lround(value * 255.0f));
+  if (m_wheelValue != valueByte) {
+    m_wheelPixels.resize(unitWheel.size());
+    const auto scale = [valueByte](uint32_t channel) { return (channel * uint32_t(valueByte) + 127u) / 255u; };
+    std::transform(unitWheel.begin(), unitWheel.end(), m_wheelPixels.begin(), [&](uint32_t pixel) {
+      return (pixel & 0xff000000u) | (scale((pixel >> 16) & 255u) << 16) |
+             (scale((pixel >> 8) & 255u) << 8) | scale(pixel & 255u);
+    });
+    m_wheelValue = valueByte;
+  }
+  c.blitBlend(m_wheelPixels.data(), side, side, side, m_plane);
 }
 
 // ---------------------------------------------------------------- paint
@@ -473,28 +518,16 @@ void ColorPicker::paint(Canvas& c) {
   const float h = m_hsv.h, s = m_hsv.s, v = m_hsv.v;
   Vec2 reticle;
   if (m_mode == ColorPickerMode::Square) {
-    int S = int(m_plane.h);
-    for (int y = 0; y < S; y += 2) {
-      float vv = 1.0f - (float(y) + 1.0f) / float(S);
-      c.gradientH(Rect{m_plane.x, m_plane.y + float(y), m_plane.w, std::min(2.0f, float(S - y))},
-                  hsvColor(h, 0.0f, vv), hsvColor(h, 1.0f, vv));
-    }
+    // HSV = horizontal saturation at full value, multiplied by vertical value.
+    // Two continuous gradients avoid the coarse strips and fractional-DPI seams.
+    c.gradientH(m_plane, Color(255, 255, 255), hsvColor(h, 1, 1));
+    c.gradientV(m_plane, Color(0, 0, 0, 0), Color(0, 0, 0));
     reticle = Vec2(m_plane.x + s * m_plane.w, m_plane.y + (1.0f - v) * m_plane.h);
     c.strokeRect(m_plane, t.border);
   } else {
     Vec2 C = m_plane.center();
     float R = m_plane.w * 0.5f;
-    const int rings = 14, sectors = 72;
-    for (int ri = 0; ri < rings; ri++) {
-      float r0 = R * float(ri) / float(rings), r1 = R * float(ri + 1) / float(rings);
-      float sat = (float(ri) + 0.5f) / float(rings);
-      for (int si = 0; si < sectors; si++) {
-        float a0 = 2 * kPi * float(si) / float(sectors), a1 = 2 * kPi * (float(si) + 1.04f) / float(sectors);
-        Vec2 q[4] = {C + Vec2(std::cos(a0), std::sin(a0)) * r0, C + Vec2(std::cos(a0), std::sin(a0)) * r1,
-                     C + Vec2(std::cos(a1), std::sin(a1)) * r1, C + Vec2(std::cos(a1), std::sin(a1)) * r0};
-        c.fillPolygon(std::span<const Vec2>(q, 4), hsvColor((a0 + a1) * 0.5f * 180.0f / kPi, sat, v), false);
-      }
-    }
+    paintWheel(c, v);
     c.strokeCircle(C, R, t.border, 1.0f);
     float a = h * kPi / 180.0f;
     reticle = C + Vec2(std::cos(a), std::sin(a)) * (s * R);
@@ -505,12 +538,16 @@ void ColorPicker::paint(Canvas& c) {
 
   // ---- strip (hue in Square mode, value in Wheel mode)
   {
-    const int seg = 36;
-    for (int i = 0; i < seg; i++) {
-      float n0 = float(i) / seg, n1 = float(i + 1) / seg;
-      Rect sr{m_strip.x, m_strip.y + n0 * m_strip.h, m_strip.w, std::ceil(m_strip.h / seg) + 0.5f};
-      if (m_mode == ColorPickerMode::Square) c.gradientV(sr, hsvColor(n0 * 360.0f, 1, 1), hsvColor(n1 * 360.0f, 1, 1));
-      else c.gradientV(sr, hsvColor(h, s, 1.0f - n0), hsvColor(h, s, 1.0f - n1));
+    if (m_mode == ColorPickerMode::Square) {
+      // RGB is piecewise linear in hue; segment boundaries are shared.
+      for (int i = 0; i < 6; ++i) {
+        const float y0 = m_strip.y + m_strip.h * (float(i) / 6.0f);
+        const float y1 = m_strip.y + m_strip.h * (float(i + 1) / 6.0f);
+        c.gradientV({m_strip.x, y0, m_strip.w, y1 - y0},
+                    hsvColor(i * 60.0f, 1, 1), hsvColor((i + 1) * 60.0f, 1, 1));
+      }
+    } else {
+      c.gradientV(m_strip, hsvColor(h, s, 1), Color(0, 0, 0));
     }
     c.strokeRect(m_strip, t.border);
     float pos = m_mode == ColorPickerMode::Square ? h / 360.0f : 1.0f - v;
@@ -519,10 +556,10 @@ void ColorPicker::paint(Canvas& c) {
     c.fillRect(mk, Color(255, 255, 255)); c.strokeRect(mk, Color(0, 0, 0, 200));
   }
   // ---- alpha strip
-  checker(c, m_alphaStrip, 5.0f);
-  c.gradientV(m_alphaStrip, rgbF(m_rgb.data(), 1.0f), rgbF(m_rgb.data(), 0.0f));
-  c.strokeRect(m_alphaStrip, t.border);
-  {
+  if (channelVisible(ColorChannel::A)) {
+    checker(c, m_alphaStrip, 5.0f);
+    c.gradientV(m_alphaStrip, rgbF(m_rgb.data(), 1.0f), rgbF(m_rgb.data(), 0.0f));
+    c.strokeRect(m_alphaStrip, t.border);
     float y = m_alphaStrip.y + (1.0f - m_hsv.a) * m_alphaStrip.h;
     Rect mk{m_alphaStrip.x - 2.0f, y - 2.0f, m_alphaStrip.w + 4.0f, 4.0f};
     c.fillRect(mk, Color(255, 255, 255)); c.strokeRect(mk, Color(0, 0, 0, 200));
@@ -546,6 +583,7 @@ void ColorPicker::paint(Canvas& c) {
   // ---- channel rows
   for (int i = 0; i < kCh; i++) {
     const Row& row = m_rows[size_t(i)];
+    if (!row.field) continue;
     Color lc = i == 0 ? Color(235, 105, 100) : i == 1 ? Color(110, 205, 120) : i == 2 ? Color(105, 150, 240) : t.textDim;
     c.textIn(*t.small, row.label, kLabels[i], lc, HAlign::Left);
     ColorChannel ch = ColorChannel(i);
@@ -555,10 +593,8 @@ void ColorPicker::paint(Canvas& c) {
     const int seg = 24;
     for (int k = 0; k < seg; k++) {
       float n0 = float(k) / seg, n1 = float(k + 1) / seg;
-      Rect sr{row.track.x + n0 * row.track.w, row.track.y, std::ceil(row.track.w / seg) + 0.5f, row.track.h};
-      if (ch == ColorChannel::A) { // alpha ramp
-        c.gradientH(sr, trackColor(ch, n0), trackColor(ch, n1));
-      } else c.gradientH(sr, trackColor(ch, n0), trackColor(ch, n1));
+      const float x0 = row.track.x + n0 * row.track.w, x1 = row.track.x + n1 * row.track.w;
+      c.gradientH({x0, row.track.y, x1 - x0, row.track.h}, trackColor(ch, n0), trackColor(ch, n1));
     }
     c.strokeRoundRect(row.track, 2.0f, t.border, 1.0f);
     if (ch == ColorChannel::I) {   // tick at 1.0 = LDR white point
@@ -583,7 +619,7 @@ void ColorPicker::paint(Canvas& c) {
 Widget* ColorPicker::hitTest(Vec2 p) {
   if (!m_visible || !m_rect.contains(p)) return nullptr;
   if (Widget* w = m_hex->hitTest(p)) return w;
-  for (auto& row : m_rows) if (Widget* w = row.field->hitTest(p)) return w;
+  for (auto& row : m_rows) if (row.field) if (Widget* w = row.field->hitTest(p)) return w;
   return this;
 }
 
@@ -631,8 +667,9 @@ bool ColorPicker::onMouseDown(const MouseEvent& e) {
   Rect sh = m_strip, ah = m_alphaStrip;
   sh.x -= 3; sh.w += 6; ah.x -= 3; ah.w += 6;
   if (sh.contains(e.pos)) { m_drag = Drag::Strip; dragTo(e.pos); return true; }
-  if (ah.contains(e.pos)) { m_drag = Drag::Alpha; dragTo(e.pos); return true; }
+  if (channelVisible(ColorChannel::A) && ah.contains(e.pos)) { m_drag = Drag::Alpha; dragTo(e.pos); return true; }
   for (int i = 0; i < kCh; i++) {
+    if (!m_rows[size_t(i)].field) continue;
     Rect hit = m_rows[size_t(i)].track; hit.x -= 4; hit.w += 8; hit.y -= 4; hit.h += 8;
     if (hit.contains(e.pos)) { m_drag = Drag::Track; m_dragCh = i; dragTo(e.pos); return true; }
   }
@@ -655,7 +692,8 @@ namespace {
 
 } // namespace
 
-void showColorPickerWindow(Color initialColor, Callback<Color> onApply, Callback<> onCancel, Callback<Color> onLiveChange) {
+void showColorPickerWindow(Color initialColor, Callback<Color> onApply, Callback<> onCancel, Callback<Color> onLiveChange,
+                           ColorPickerChannels channels) {
   auto root = make<Border>();
   root->setBackground(&Theme::panel);
   root->setBorder(&Theme::borderStrong, Margin(1));
@@ -670,7 +708,7 @@ void showColorPickerWindow(Color initialColor, Callback<Color> onApply, Callback
 
   col->add(makeWindowTitleBar("Color Picker", Icon::Material, false, root.get(), close));
 
-  auto picker = make<ColorPicker>(initialColor);
+  auto picker = make<ColorPicker>(initialColor, channels);
   ColorPicker* pk = picker.get();
   if (onLiveChange) picker->onColorChanged = onLiveChange;
   auto body = make<Border>();

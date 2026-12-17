@@ -66,6 +66,7 @@ struct SampledClip final {
     /// The series of the schema's marker and curve blocks (`signalCount` per sample); empty when it has none.
     std::uint32_t signalCount = 0U;
     std::vector<float> signals;
+    float cycleTranslation[3]{};
 
     [[nodiscard]] Native::ClipSamples View(bool looping) const noexcept;
 };

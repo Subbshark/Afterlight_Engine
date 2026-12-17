@@ -109,4 +109,89 @@ Android is an opt-in plugin target on the same Android ABI matrix as Afterlight:
 
 PoseDrive is disabled by default. A project must explicitly enable it in the Plugins window; it is not loaded merely because its library is present.
 
+### Movement Start distance (opt-in)
+
+Use a non-looping **in-place forward start** in the pose database. Pose Search
+chooses the clip as usual. Use distinct clip IDs for start and stop. The optional **Movement Start distance** field then
+drives that clip's playback rate without resetting its clock, fade, or events:
+
+`clip ID; forward distance parameter; max play rate; source seconds:metres pairs`
+
+For example, `jog_start@12345; StartTravel; 3; 0:0, 0.25:0.3, 0.75:1.2`.
+Use the exact built clip ID and your own measured profile. Both seconds and
+distance must increase starting at zero. End the profile at the authored
+handoff, no later than the last sampled clip frame. The max rate is explicit
+(0.01–16), and zero movement can hold the animation. A shorter path goes
+through the same frames more slowly, rather than replaying the start event.
+
+- Bind a script-sourced Float to cumulative actual forward **metres** since
+  the start request. Sample the grounded controller's post-movement world
+  displacement, projected onto the start direction. Do not use input speed,
+  raw acceleration, or total distance since the level loaded. Reset it at each
+  start, and set it negative for teleport, airborne, turn or rejected starts.
+- Use the normal PoseDrive transition/requirements to choose the jog;
+  put Stride Warp downstream to manage moving strides. This setting does not
+  add transitions or change actor or capsule motion.
+- Missing, decreasing or invalid input releases to normal playback; no
+  backward seek is issued. The setting is inactive for a different or looping
+  clip. Older Graph hosts retain ordinary playback. A supported Host advertises the
+  optional rate-only request on each size-gated Graph step; existing requests
+  and the Graph service version are unchanged.
+
 Pose Search opens a separate desktop window. On Android it uses an editor page on the existing app surface, not a second Activity. **File > Close Pose Search** returns to the previous view and prompts before discarding unsaved changes. Opening a database asset itself still opens the Database editor.
+
+### Movement Stop distance entry (opt-in)
+
+Pose Search still chooses the clip. For a grounded, non-looping **in-place**
+stop, the optional **Movement Stop entry** field picks a better **entry frame**
+from the controller's predicted metres remaining. It does not move the controller.
+
+Use `clip ID; distance parameter; seconds:metres pairs`, for example
+`jog_stop; StopDistance; 0:1.8, 0.5:0.6, 1:0`.
+
+- Use the exact authored clip ID in the database, not its display label.
+  Use an in-place clip; the project owns controller motion.
+- Set the script-sourced Float when requesting a grounded stop. Leave it
+  absent or set it negative for airborne or invalid predictions.
+- Author increasing source clip seconds and strictly decreasing remaining
+  metres. Put zero at the intended final plant, no later than the last
+  sampled database frame. The example is not a per-rig default.
+
+While unconfigured, when the chosen clip doesn't match, or for out-of-range
+and missing inputs, PoseDrive uses its ordinary chosen entry. It does not
+force distance zero, select another clip, seek on every tick, or adjust
+playback after entry. The host retains its existing rules for blends and
+events; clip events earlier than the chosen entry are not replayed. Put
+mandatory gameplay triggers outside any portion that the stop can skip.
+Use Foot Plant after pose modifiers where contact correction is needed.
+
+### Movement Pivot (opt-in)
+
+Pivot chooses a left or right cut while the character is grounded and already
+moving. It is not Turn in Place, an airborne turn, or a 180° reversal. Include
+authored non-looping, in-place left and right cuts in the database alongside
+ordinary locomotion. Use different clips for each direction and do not reuse a
+Movement Start or Movement Stop clip as a pivot.
+
+Set **Movement Pivot** to:
+
+`current; desired; grounded; left clip; right clip; release seconds; min speed; enter angle; rearm angle; max angle`
+
+Example: `ActualVelocity; DesiredVelocity; Grounded; CutLeft@123; CutRight@456; 0.42; 0.8; 60; 35; 120`.
+
+- Supply measured current and requested velocities as Vector3s in the same
+  frame (+X right, +Z forward), in metres per second. Y is ignored. Supply the
+  controller's Grounded number/switch. The selector does not create these inputs.
+- Use the actual database clip IDs. The release time needs to fit inside both
+  sampled takes and should match the authored push-off. Configured pivot clips
+  are excluded from ordinary searches; selection stops issuing requests once
+  the cut begins, so the existing host owns its playback clock.
+- During the cut, a short stop in measured speed does not throw the animation
+  away. Loss of ground, missing movement intent or stale clip time lets
+  ordinary Pose Search resume. Real and requested motion must realign inside
+  the rearm angle before another cut can trigger. If no ordinary clip is
+  eligible, the host's existing non-looping playback completes on its own.
+- This selector does not modify character trajectory, physics, root motion,
+  clip speed continuity or foot contact. No Movement Start, Movement Stop,
+  Terrain Foot IK, Foot Plant or new Graph API is required. Those features can
+  be integrated separately; combine them only after testing the same fixture.

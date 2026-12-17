@@ -35,8 +35,12 @@ std::vector<SearchField> Build() {
         Number("neighborhood", "Neighborhood", "How close in time to the playing pose counts as the same place in the clip (seconds).", 0.0, 10.0, 0.01, 0.2),
         Number("minimumImprovement", "Min improvement", "How much better a new pose must be than the playing one to switch to it (0 to 1).", 0.0, 1.0, 0.01, 0.1),
         Number("minimumSwitch", "Min switch time", "The least time between two switches (seconds).", 0.0, 10.0, 0.01, 0.2),
+        Parameter("start.distance", "Movement Start distance", "Clip ID; actual forward metres graph parameter; maximum rate; increasing seconds:metres pairs from 0:0. Leave empty to disable."),
         Number("blend", "Blend", "How long the change to a new pose takes (seconds).", 0.0, 5.0, 0.01, 0.2),
         Number("playbackSpeed", "Playback speed", "How fast the chosen clip plays.", 0.01, 16.0, 0.01, 1.0),
+        // Optional Movement Stop start-time adjustment; selection and movement stay unchanged.
+        Parameter("stop.entry", "Movement Stop entry", "Clip ID; Float graph parameter for remaining metres; seconds:metres pairs ending at zero. Leave empty to disable."),
+        Parameter("pivot.motion", "Movement Pivot", "Current velocity; desired velocity; grounded; left clip ID; right clip ID; release seconds; minimum speed; enter angle; rearm angle; max angle. Empty disables."),
         // Which poses may be used.
         Parameter("requireTags", "Need all tags", "Tags (comma separated) every pose must have."),
         Parameter("requireAnyTags", "Need any tag", "Tags (comma separated) of which a pose must have at least one."),

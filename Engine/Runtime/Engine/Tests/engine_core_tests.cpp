@@ -51,6 +51,7 @@
 #include "data_table_importer.h"
 #include "data_table.h"
 #include "i_audio_system.h"
+#include "i_audio_source_system.h"
 #include "log_sink.h"
 #include "logger.h"
 #include "i_input_system.h"
@@ -3717,6 +3718,42 @@ TEST(EngineCoreTest, CheckpointManager_AutoSavesAfterConfiguredInterval_TickFram
     std::filesystem::remove_all(config.saveDirectoryPath);
 }
 
+TEST(EngineCoreTest, EditorSceneAudioStartsOnPlayStopsAndRestartsOnReplay) {
+    EngineConfig config = MakeTestConfig();
+    config.sceneAudioRequiresPlaySession = true;
+    EngineCore engine(config);
+    engine.Init();
+    ASSERT_TRUE(engine.Load());
+    EngineServices& services = engine.GetServices();
+    auto& entities = services.GetEntityManager();
+    const Scene::Entity emitter = entities.CreateEntity();
+    services.GetSceneGraph().AttachTransform(entities, emitter, Scene::TransformComponent{});
+    Scene::AudioSourceComponent source{};
+    source.playOnAwake = true;
+    entities.AddComponent<Scene::AudioSourceComponent>(emitter, source);
+    const auto playing = [&] {
+        return services.GetAudioSourceSystem().IsEntityPlaying(emitter, services.GetAudioSystem());
+    };
+
+    ASSERT_TRUE(engine.SetSimulationExecutionMode(SimulationExecutionMode::Paused));
+    engine.TickFrame();
+    EXPECT_FALSE(playing());
+
+    for (int session = 0; session < 2; ++session) {
+        ASSERT_TRUE(engine.SetTransientSimulationSessionActive(true));
+        ASSERT_TRUE(engine.SetSimulationExecutionMode(SimulationExecutionMode::Running));
+        engine.TickFrame();
+        EXPECT_TRUE(playing());
+        ASSERT_TRUE(engine.SetSimulationExecutionMode(SimulationExecutionMode::Paused));
+        engine.TickFrame();
+        EXPECT_TRUE(playing()) << "Pausing an active session must not destroy its scene audio";
+        ASSERT_TRUE(engine.SetTransientSimulationSessionActive(false));
+        engine.TickFrame();
+        EXPECT_FALSE(playing());
+    }
+    engine.Shutdown();
+}
+
 TEST(EngineCoreTest, SimulationControl_PausesStepsQueuesOneStepAndSuppressesTransientCheckpoints) {
     EngineConfig config = MakeTestConfig();
     config.saveDirectoryPath = "ae_engine_core_tests_transient_saves";
@@ -3999,6 +4036,7 @@ TEST(EngineCoreTest, WindowedMode_AGraphMaterialDrawsOnABasicMeshInTheGraphsOwnC
     ASSERT_TRUE(engine.Load());
     EngineServices& services = engine.GetServices();
     Asset::MaterialAsset material;
+    material.kind = Asset::MaterialKind::Shader;
     material.shaderGraph = services.GetAssetDatabase().Register(graphPath);
     ASSERT_NE(material.shaderGraph, Asset::kInvalidAssetGuid);
     material.graphParameters["tint"] = {0.90F, 0.05F, 0.05F, 1.0F};   // the material's own value for the graph's tint: red, not the graph's green
@@ -4299,6 +4337,7 @@ LINK 56 0 57 4
     ASSERT_TRUE(engine.Load());
     EngineServices& services = engine.GetServices();
     Asset::MaterialAsset material;
+    material.kind = Asset::MaterialKind::Shader;
     material.shaderGraph = services.GetAssetDatabase().Register(graphPath);
     material.emissiveTexture = services.GetAssetDatabase().Register(reticlePath);   // the graph reads the reticle from its Emissive slot
     ASSERT_TRUE(Asset::SaveMaterialAsset(material, materialPath));

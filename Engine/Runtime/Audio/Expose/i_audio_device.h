@@ -97,6 +97,11 @@ public:
         return kSilentAudioMeter;
     }
 
+    /// Actual final mix; unavailable if no backend exposes the reading.
+    [[nodiscard]] virtual std::optional<MasterOutputMeterReading> ReadMasterOutputMeter() const noexcept {
+        return std::nullopt;
+    }
+
     // --- Optional microphone / audio capture (voice chat). ---
     [[nodiscard]] virtual bool StartCapture(std::uint32_t sampleRateHz, std::uint32_t channels) {
         static_cast<void>(sampleRateHz);

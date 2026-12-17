@@ -59,6 +59,8 @@ void BuildKeyHasher::AddClip(const BuildClip& clip, const SampledClip& sampled, 
     Value(clip.clip->Duration());
     Value(sampled.sampleCount);
     Value(sampled.jointCount);
+    // The unwrapped seam changes the stored feature rows.
+    for (const float displacement : sampled.cycleTranslation) Value(displacement);
     // Every vector carries its length first, so "no orientations" and "some orientations" cannot read alike.
     for (const std::vector<float>* values : {&sampled.rootPosition, &sampled.rootForward, &sampled.jointPosition, &sampled.jointRotation, &sampled.signals}) {
         const std::uint64_t count = values->size();

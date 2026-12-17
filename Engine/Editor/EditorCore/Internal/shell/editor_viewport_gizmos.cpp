@@ -5,6 +5,7 @@
 
 #include "scene_object_type.h"
 #include "quaternion.h"
+#include "scalar.h"
 #include "light_component.h"
 #include "directional_light_3d.h"
 #include "camera_component.h"
@@ -474,6 +475,7 @@ void EditorViewportGizmos::Sync() {
     m_gizmo.hotColor.a = alphaByte;
     const auto& state = m_editor.m_viewportOverlayState;
     using Mode = Editor::ViewportGizmoMode;
+    const auto preSyncMode = m_gizmo.mode;
     switch (state.gizmoMode) {
         case Mode::Move: m_gizmo.mode = prism::GizmoMode::Move; break;
         case Mode::Rotate: m_gizmo.mode = prism::GizmoMode::Rotate; break;
@@ -489,10 +491,21 @@ void EditorViewportGizmos::Sync() {
     }
     m_gizmo.setCamera(m_camera);
     if (m_rigTarget && m_dragging != Drag::Transform) {
-        m_gizmo.mode = prism::GizmoMode::Move;
-        // Translation-only: the drag solver retains its press origin and axis, while
-        // the visible handles follow the target that the graph is evaluating now.
-        const auto& p = *m_rigTarget;
+        const bool canRotate = m_rigGuide && m_rigGuide->rotationPivot.has_value();
+        const bool rotationOnly = canRotate && m_rigGuide->rotationOnly;
+        if (m_dragging == Drag::RigTarget) {
+            m_gizmo.mode = preSyncMode;
+        } else if (canRotate && (rotationOnly || state.gizmoMode == Mode::Rotate)) {
+            m_gizmo.mode = prism::GizmoMode::Rotate;
+        } else if (canRotate && state.gizmoMode == Mode::Universal) {
+            m_gizmo.mode = prism::GizmoMode::Universal;
+        } else {
+            m_gizmo.mode = prism::GizmoMode::Move;
+        }
+        // The rotate-only tool is centered on the actual wrist, even when the requested
+        // position is clamped. Universal keeps move and rotate on the same target pivot.
+        const auto& p = canRotate && m_gizmo.mode == prism::GizmoMode::Rotate
+            ? *m_rigGuide->rotationPivot : *m_rigTarget;
         m_gizmo.setTarget(prism::Mat4::translation(prism::Vec3{p.x, p.y, p.z}));
     } else if (state.gizmoPivotValid && m_dragging != Drag::Transform) {
         m_gizmo.setTarget(prism::Mat4::translation(V3(state.gizmoPivot)));
@@ -687,6 +700,10 @@ void EditorViewportGizmos::Sync() {
     const bool rigGuide = m_rigGuide.has_value();
     mix(&rigGuide, sizeof(rigGuide));
     if (m_rigGuide) {
+        const bool rotationPivot = m_rigGuide->rotationPivot.has_value();
+        mix(&rotationPivot, sizeof(rotationPivot));
+        if (rotationPivot) mixPoint(*m_rigGuide->rotationPivot);
+        mix(&m_rigGuide->rotationOnly, sizeof(m_rigGuide->rotationOnly));
         for (const auto& p:m_rigGuide->points) {
             const bool present=p.has_value();
             mix(&present,sizeof(present));
@@ -865,7 +882,7 @@ bool EditorViewportGizmos::onMouseDown(const prism::MouseEvent& e) {
         const int id = m_gizmo.hit(e.pos);
         if (id >= 0 && m_gizmo.begin(id, e.pos)) {
             if (m_rigTarget && m_animGraphPanel) {
-                if (!m_animGraphPanel->BeginRigTargetDrag()) {
+                if (!m_animGraphPanel->BeginRigTargetDrag(m_gizmo.activeOp() == prism::GizmoOp::Rotate)) {
                     m_gizmo.end();
                     return false;
                 }
@@ -928,10 +945,12 @@ bool EditorViewportGizmos::onMouseMove(const prism::MouseEvent& e) {
     }
     if (m_dragging == Drag::RigTarget) {
         const auto d = m_gizmo.drag(e.pos, (e.mods & prism::ModShift) != 0);
-        if (d.op == prism::GizmoOp::Move && m_animGraphPanel &&
-            !m_animGraphPanel->MoveRigTarget(Math::Vector3{d.translate.x, d.translate.y, d.translate.z})) {
-            EndRigDrag(false);
-        }
+        const bool applied = m_animGraphPanel &&
+            (d.op == prism::GizmoOp::Rotate
+                ? m_animGraphPanel->RotateRigTarget(d.axis, Math::DegToRad(d.angleDeg))
+                : d.op == prism::GizmoOp::Move &&
+                    m_animGraphPanel->MoveRigTarget({d.translate.x, d.translate.y, d.translate.z}));
+        if (!applied) EndRigDrag(false);
         invalidate();
         return true;
     }

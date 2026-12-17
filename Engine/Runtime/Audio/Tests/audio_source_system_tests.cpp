@@ -105,6 +105,51 @@ TEST_F(AudioSourceSystemTest, PlayOnAwakeEntity_CreatesAndPlaysSourceOnFirstSync
     EXPECT_TRUE(AnyRecordedPlayCall());
 }
 
+TEST_F(AudioSourceSystemTest, PlayOnAwakeAppliesTheAuthoredPositionBeforeTheFirstPlay) {
+    Scene::AudioSourceComponent audioSource;
+    audioSource.playOnAwake = true;
+    const Scene::Entity entity = MakeAudioEntity(audioSource);
+    auto local = entityManager.GetComponent<Scene::TransformComponent>(entity);
+    local.localPosition = Math::Vector3{3.0F, 0.0F, 0.0F};
+    sceneGraph.SetLocalTransform(entityManager, entity, local);
+    sceneGraph.Update(entityManager);
+
+    audioSourceSystem.Sync(entityManager, audioSystem);
+
+    const auto& calls = device.GetRecordedCalls();
+    ASSERT_EQ(calls.size(), 2U);
+    const auto* params = std::get_if<SetVoiceParamsCall>(&calls[0]);
+    const auto* play = std::get_if<PlayVoiceCall>(&calls[1]);
+    ASSERT_NE(params, nullptr);
+    ASSERT_NE(play, nullptr);
+    EXPECT_EQ(params->voice, play->voice);
+    EXPECT_FLOAT_EQ(params->params.position.x, 3.0F);
+    EXPECT_FLOAT_EQ(params->params.pan, 1.0F);
+}
+
+TEST_F(AudioSourceSystemTest, ClearingSceneVoicesAllowsReplayWithoutStoppingOtherOwners) {
+    Scene::AudioSourceComponent audioSource;
+    audioSource.playOnAwake = true;
+    const Scene::Entity entity = MakeAudioEntity(audioSource);
+    const VoiceHandle unrelated = audioSystem.CreateSource(AudioSourceDesc{});
+    ASSERT_NE(unrelated, kInvalidVoiceHandle);
+    ASSERT_TRUE(audioSystem.Play(unrelated));
+    audioSourceSystem.Sync(entityManager, audioSystem);
+    EXPECT_TRUE(audioSourceSystem.IsEntityPlaying(entity, audioSystem));
+    ASSERT_EQ(device.GetLiveVoiceCount(), 2U);
+
+    audioSourceSystem.Clear(audioSystem);
+    audioSourceSystem.Clear(audioSystem);
+    EXPECT_FALSE(audioSourceSystem.IsEntityPlaying(entity, audioSystem));
+    EXPECT_EQ(device.GetLiveVoiceCount(), 1U);
+    EXPECT_EQ(audioSystem.GetSourceState(unrelated), VoicePlaybackState::Playing);
+
+    device.ClearRecordedCalls();
+    audioSourceSystem.Sync(entityManager, audioSystem);
+    EXPECT_TRUE(AnyRecordedPlayCall());
+    EXPECT_EQ(device.GetLiveVoiceCount(), 2U);
+}
+
 TEST_F(AudioSourceSystemTest, AuthoredMixerGroup_RoutesAndReroutesWithoutReplacingVoice) {
     ASSERT_TRUE(audioSystem.RegisterMixerGroup("SFX"));
     ASSERT_TRUE(audioSystem.RegisterMixerGroup("Music"));

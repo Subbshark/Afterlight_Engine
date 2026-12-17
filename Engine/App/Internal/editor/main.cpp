@@ -418,6 +418,7 @@ int AE::App::RunEditor(const int argc, char** argv, const EditorPlatform& platfo
 #endif
     config.enableConsoleLogging = !options.bridgeStdio;
     config.headless = options.headless;
+    config.sceneAudioRequiresPlaySession = true;
     config.windowBorderless = !options.decorated;
     config.commandLineArgs = std::vector<std::string>(argv + 1, argv + argc);
     // The editor never needs more than the display shows: as many frames as the monitor refreshes

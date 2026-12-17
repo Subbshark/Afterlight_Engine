@@ -64,6 +64,68 @@ TEST(PluginGraphPoseService, CommitsRotationsAndRetainsSafeShellAfterUnload) {
     EXPECT_FLOAT_EQ(pose[0].rotation.z, 0);
     EXPECT_EQ(instance->Clone(), nullptr);
 }
+// Match the legacy layout exactly, including trailing padding on desktop ABIs.
+struct LegacyStep final {
+    uint32_t structSize;
+    float deltaSeconds;
+    uint64_t playingClip;
+    double playingTimeSeconds;
+    int32_t playing;
+    uint32_t graphNodeId;
+    uint32_t ownerIndex;
+    uint32_t ownerGeneration;
+    int32_t isLive;
+};
+struct LegacyPlayback final {
+    uint32_t structSize;
+    uint64_t clip;
+    double timeSeconds;
+    float speed;
+    int32_t loop;
+    float fadeSeconds;
+};
+static_assert(offsetof(AeGraphStep, playbackCapabilities) >= sizeof(LegacyStep));
+static_assert(offsetof(AeGraphPlayback, flags) >= sizeof(LegacyPlayback));
+
+TEST(PluginGraphPoseService, PlaybackRateFlagUsesSizeGateAndRejectsUnknownFlags) {
+    Plugins::PluginHostContext host("test.graph_rate", {AE_CAPABILITY_RUNTIME_GRAPH}, nullptr, nullptr);
+    const auto* service = GraphServiceTable();
+    auto descriptor = Descriptor();
+    descriptor.typeName = "test.graph_rate";
+    descriptor.modifyPose = nullptr;
+    std::uint32_t mode = 0;
+    descriptor.user = &mode;
+    descriptor.step = [](void* user, void*, const AeGraphStepContext*, const AeGraphStep* step, AeGraphPlayback* out) -> int32_t {
+        EXPECT_GE(step->structSize, offsetof(AeGraphStep, playbackCapabilities) + sizeof(step->playbackCapabilities));
+        EXPECT_EQ(step->playbackCapabilities, AE_GRAPH_PLAYBACK_RATE_ONLY);
+        const auto mode = *static_cast<const std::uint32_t*>(user);
+        out->clip = 8;
+        out->speed = 0.5F;
+        if (mode == 0) out->structSize = sizeof(LegacyPlayback);
+        out->flags = mode == 2 ? 8U : AE_GRAPH_PLAYBACK_RATE_ONLY;
+        return 1;
+    };
+    ASSERT_EQ(service->registerNodeType(host.Host(), &descriptor), AE_OK);
+    Scene::AnimationGraphNode node;
+    ASSERT_TRUE(Scene::InitializeAnimationExternalNode(node, descriptor.typeName));
+    const auto type = Scene::AnimationExternalNodes().Find(descriptor.typeName);
+    auto instance = type->Create(node);
+    ASSERT_NE(instance, nullptr);
+    const std::vector<Scene::AnimationParameter> parameters;
+    const Scene::AnimationExternalContext context{node, parameters};
+    const auto old = instance->Step(context);
+    ASSERT_TRUE(old);
+    EXPECT_FALSE(old->rateOnly);
+    mode = 1;
+    const auto now = instance->Step(context);
+    ASSERT_TRUE(now);
+    EXPECT_TRUE(now->rateOnly);
+    EXPECT_FLOAT_EQ(now->speed, 0.5F);
+    mode = 2;
+    EXPECT_FALSE(instance->Step(context));
+    host.RunUnload();
+}
+
 TEST(PluginGraphPoseService, InvalidLaterBoneRejectsEntireOutput) {
     Plugins::PluginHostContext host("test.pose", {AE_CAPABILITY_RUNTIME_GRAPH}, nullptr, nullptr);
     auto descriptor = Descriptor();

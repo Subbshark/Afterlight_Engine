@@ -72,30 +72,37 @@ vec3 ReconstructViewPosition(vec2 uv, float depthSample) {
     return viewPos.xyz / max(abs(viewPos.w), 1.0e-6);
 }
 
+// Point-sampled depth belongs to a texel center, not an arbitrary projected UV.
+ivec2 DepthPixel(vec2 uv, ivec2 size) {
+    return clamp(ivec2(floor(uv * vec2(size))), ivec2(0), size - 1);
+}
+
+vec2 DepthUv(ivec2 pixel, ivec2 size) {
+    return (vec2(pixel) + 0.5) / vec2(size);
+}
+
 // Reconstructs a clean view-space normal from 4-neighbor minimum-difference depth taps.
 // Avoids screen-space derivative UB after early returns and prevents dark halos across depth edges.
-vec3 ReconstructViewNormal(vec2 uv, vec3 centerViewPos) {
-    vec2 texel = 1.0 / max(vec2(textureSize(uDepthTexture, 0)), vec2(1.0));
-    vec2 halfTexel = texel * 0.5;
-    vec2 uvL = clamp(uv - vec2(texel.x, 0.0), halfTexel, vec2(1.0) - halfTexel);
-    vec2 uvR = clamp(uv + vec2(texel.x, 0.0), halfTexel, vec2(1.0) - halfTexel);
-    vec2 uvD = clamp(uv - vec2(0.0, texel.y), halfTexel, vec2(1.0) - halfTexel);
-    vec2 uvU = clamp(uv + vec2(0.0, texel.y), halfTexel, vec2(1.0) - halfTexel);
+vec3 ReconstructViewNormal(ivec2 pixel, ivec2 size, vec3 centerViewPos) {
+    ivec2 pixelL = max(pixel - ivec2(1, 0), ivec2(0));
+    ivec2 pixelR = min(pixel + ivec2(1, 0), size - 1);
+    ivec2 pixelD = max(pixel - ivec2(0, 1), ivec2(0));
+    ivec2 pixelU = min(pixel + ivec2(0, 1), size - 1);
 
-    float dL = texture(uDepthTexture, uvL).r;
-    float dR = texture(uDepthTexture, uvR).r;
-    float dD = texture(uDepthTexture, uvD).r;
-    float dU = texture(uDepthTexture, uvU).r;
+    float dL = texelFetch(uDepthTexture, pixelL, 0).r;
+    float dR = texelFetch(uDepthTexture, pixelR, 0).r;
+    float dD = texelFetch(uDepthTexture, pixelD, 0).r;
+    float dU = texelFetch(uDepthTexture, pixelU, 0).r;
 
-    vec3 pL = dL < 0.999999 ? ReconstructViewPosition(uvL, dL) : centerViewPos;
-    vec3 pR = dR < 0.999999 ? ReconstructViewPosition(uvR, dR) : centerViewPos;
-    vec3 pD = dD < 0.999999 ? ReconstructViewPosition(uvD, dD) : centerViewPos;
-    vec3 pU = dU < 0.999999 ? ReconstructViewPosition(uvU, dU) : centerViewPos;
+    vec3 pL = dL < 0.999999 ? ReconstructViewPosition(DepthUv(pixelL, size), dL) : centerViewPos;
+    vec3 pR = dR < 0.999999 ? ReconstructViewPosition(DepthUv(pixelR, size), dR) : centerViewPos;
+    vec3 pD = dD < 0.999999 ? ReconstructViewPosition(DepthUv(pixelD, size), dD) : centerViewPos;
+    vec3 pU = dU < 0.999999 ? ReconstructViewPosition(DepthUv(pixelU, size), dU) : centerViewPos;
 
-    bool validL = dL < 0.999999;
-    bool validR = dR < 0.999999;
-    bool validD = dD < 0.999999;
-    bool validU = dU < 0.999999;
+    bool validL = dL < 0.999999 && any(notEqual(pixelL, pixel));
+    bool validR = dR < 0.999999 && any(notEqual(pixelR, pixel));
+    bool validD = dD < 0.999999 && any(notEqual(pixelD, pixel));
+    bool validU = dU < 0.999999 && any(notEqual(pixelU, pixel));
 
     vec3 dPdx;
     if (validR && validL) {
@@ -156,13 +163,15 @@ void BuildOrthonormalBasis(vec3 n, out vec3 b1, out vec3 b2) {
 }
 
 void main() {
-    float centerDepth = texture(uDepthTexture, vTexCoord).r;
+    ivec2 depthSize = textureSize(uDepthTexture, 0);
+    ivec2 centerPixel = DepthPixel(vTexCoord, depthSize);
+    float centerDepth = texelFetch(uDepthTexture, centerPixel, 0).r;
     if (centerDepth >= 0.999999) {
         FragColor = vec4(1.0, 1.0, 1.0, 1.0); // Background/far plane: never occluded.
         return;
     }
-    vec3 centerViewPos = ReconstructViewPosition(vTexCoord, centerDepth);
-    vec3 viewNormal = ReconstructViewNormal(vTexCoord, centerViewPos);
+    vec3 centerViewPos = ReconstructViewPosition(DepthUv(centerPixel, depthSize), centerDepth);
+    vec3 viewNormal = ReconstructViewNormal(centerPixel, depthSize, centerViewPos);
 
     vec3 basisT;
     vec3 basisB;
@@ -197,12 +206,13 @@ void main() {
             continue;
         }
 
-        float sampledDepth = texture(uDepthTexture, sampleUv).r;
+        ivec2 samplePixel = DepthPixel(sampleUv, depthSize);
+        float sampledDepth = texelFetch(uDepthTexture, samplePixel, 0).r;
         if (sampledDepth >= 0.999999) {
             ++validSamples;
             continue;
         }
-        vec3 sampledViewPos = ReconstructViewPosition(sampleUv, sampledDepth);
+        vec3 sampledViewPos = ReconstructViewPosition(DepthUv(samplePixel, depthSize), sampledDepth);
 
         float depthDelta = abs(centerViewPos.z - sampledViewPos.z);
         float rangeCheck = 1.0 - smoothstep(safeRadius * 0.65, safeRadius * 1.5, depthDelta);

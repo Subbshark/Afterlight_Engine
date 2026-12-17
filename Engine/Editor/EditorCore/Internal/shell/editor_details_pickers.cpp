@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "asset_type_registry.h"
+#include "ae_file_envelope.h"
 // The Details panel's asset pickers: one menu for every slot that names a file - a mesh, a
 // material, a texture, an animation, a sound - in the same order everywhere:
 //
@@ -20,12 +21,16 @@
 #include "prism/Application.h"
 #include "prism/Menu.h"
 
+#include <array>
+#include <charconv>
 #include <cstddef>
+#include <cstdint>
 #include <algorithm>
 #include <optional>
 #include <cctype>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <set>
 #include <string>
 #include <system_error>
@@ -141,10 +146,6 @@ Asset::AssetGuid EditorDetails::PublishPicked(const std::filesystem::path& absol
         return m_editor.PublishTextureSource(absolute);
     }
     if (Asset::ExpectedAssetKindForPath(absolute) == Asset::AssetKind::Shader) {
-        Asset::MaterialGraphAsset graph;
-        if (!Asset::LoadMaterialGraphAsset(absolute, graph)) {
-            return {};
-        }
         return MaterialForGraph(absolute);
     }
     const Asset::AssetGuid guid = m_editor.m_services->GetAssetDatabase().Register(absolute);
@@ -153,36 +154,97 @@ Asset::AssetGuid EditorDetails::PublishPicked(const std::filesystem::path& absol
 }
 
 Asset::AssetGuid EditorDetails::MaterialForGraph(const std::filesystem::path& graphPath) {
-    Asset::IAssetDatabase& database = m_editor.m_services->GetAssetDatabase();
-    const Asset::AssetGuid graphGuid = database.Register(graphPath);
-    if (graphGuid == Asset::AssetGuid{}) {
+    if (m_editor.m_services == nullptr || !m_editor.IsAuthoringCommandAllowed()) {
         return {};
     }
-    // A material beside the graph that already shows it is reused, so picking the same graph on many objects
-    // shares one material (and its settings) instead of littering the folder.
-    const std::filesystem::path folder = graphPath.parent_path();
+    Asset::MaterialGraphAsset graph;
+    if (!Asset::LoadMaterialGraphAsset(graphPath, graph)) {
+        m_editor.m_contentStatusMessage = "Could not read the selected shader graph.";
+        return {};
+    }
+
+    namespace fs = std::filesystem;
+    const fs::path content = m_editor.m_services->GetProjectFileIndex().GetSnapshot().contentRoot;
     std::error_code error;
-    for (const char* const extension : {".astd"}) {
-        const std::filesystem::path sameName = folder / (graphPath.stem().string() + extension);
-        Asset::MaterialAsset existing{};
-        error.clear();
-        if (std::filesystem::is_regular_file(sameName, error) && Asset::LoadMaterialAsset(sameName, existing) &&
-            existing.shaderGraph == graphGuid) {
-            const Asset::AssetGuid reused = database.Register(sameName);
-            m_editor.RefreshProjectFileIndex();
-            return reused;
+    const fs::path root = fs::canonical(content, error);
+    if (error || !content.is_absolute()) return {};
+    const fs::path resolvedGraph = fs::canonical(graphPath, error);
+    if (error) return {};
+    const fs::path relative = resolvedGraph.lexically_relative(root);
+    const bool inProject = !relative.empty() && !relative.is_absolute() && *relative.begin() != "..";
+    const fs::path folder = inProject ? (content / relative.parent_path()).lexically_normal() : content;
+
+    Asset::IAssetDatabase& database = m_editor.m_services->GetAssetDatabase();
+    const Asset::AssetGuid graphGuid = database.Register(inProject ? (content / relative).lexically_normal()
+                                                                  : resolvedGraph);
+    if (graphGuid == Asset::kInvalidAssetGuid) return {};
+
+    Asset::MaterialAsset material{};
+    material.kind = Asset::MaterialKind::Shader;
+    material.shaderGraph = graphGuid;
+    material.autoGraphMaterial = true;
+    const auto payload = Asset::EncodeMaterialAssetPayload(material);
+    if (payload.empty()) return {};
+
+    // Only reuse a pristine wrapper produced by this action. A user-authored fragment pair,
+    // parameter override, map or other setting makes it a separate, intentional variation.
+    // Look past holes so deleting an unrelated same-name material cannot duplicate a wrapper.
+    const auto matches = [&payload](const fs::path& path) {
+        std::error_code statError;
+        if (!fs::is_regular_file(fs::symlink_status(path, statError))) return false;
+        std::ifstream file(path, std::ios::binary);
+        std::uint64_t size = 0U;
+        const auto header = Asset::ReadAeFileHeader(file, size);
+        if (!header || header->assetType != Asset::AssetKind::Material || size != payload.size()) return false;
+        std::vector<std::byte> existing(payload.size());
+        return file.read(reinterpret_cast<char*>(existing.data()), static_cast<std::streamsize>(size)) &&
+               existing == payload && file.peek() == std::char_traits<char>::eof();
+    };
+    const fs::path stem = graphPath.stem();
+    const auto candidate = [&stem, &folder](const int index) {
+        fs::path name = stem;
+        if (index > 1) name += " " + std::to_string(index);
+        name += ".astd";
+        return folder / name;
+    };
+    constexpr int kMaxNames = 64;
+    std::array<bool, kMaxNames + 1> occupied{};
+    const std::string base = Utf8Generic(stem);
+    const std::string prefix = base + " ";
+    fs::path reusable;
+    int reusableIndex = kMaxNames + 1;
+    for (fs::directory_iterator it(folder, error), end; !error && it != end; it.increment(error)) {
+        const fs::path& path = it->path();
+        if (!HasExtension({".astd"}, path)) continue;
+        const std::string name = Utf8Generic(path.stem());
+        int index = 1;
+        if (name != base) {
+            if (!name.starts_with(prefix)) continue;
+            const char* const digits = name.data() + prefix.size();
+            const char* const endDigits = name.data() + name.size();
+            const auto parsed = std::from_chars(digits, endDigits, index);
+            if (parsed.ec != std::errc{} || parsed.ptr != endDigits || index < 2 || index > kMaxNames) continue;
+        }
+        occupied[static_cast<std::size_t>(index)] = true;
+        if (index < reusableIndex && matches(path)) {
+            reusableIndex = index;
+            reusable = path;
         }
     }
-    const std::filesystem::path path = Editor::MakeUniqueContentPath(folder, graphPath.stem().string(), ".astd");
-    Asset::MaterialAsset material{};
-    material.shaderGraph = graphGuid;
-    if (!Asset::SaveMaterialAsset(material, path)) {
-        m_editor.m_contentStatusMessage = "Could not make a material for " + graphPath.filename().string() + ".";
-        return {};
+    if (!reusable.empty()) return database.Register(reusable);
+    for (int index = 1; !error && index <= kMaxNames; ++index) {
+        if (occupied[static_cast<std::size_t>(index)]) continue;
+        const fs::path path = candidate(index);
+        const auto result = m_editor.CreateProjectAssetExclusive(
+            path, static_cast<std::uint32_t>(Asset::AssetKind::Material), payload);
+        if (result == Editor::ExclusiveAssetCreateResult::Created ||
+            (result == Editor::ExclusiveAssetCreateResult::AlreadyExists && matches(path))) {
+            return database.Register(path);
+        }
+        if (result != Editor::ExclusiveAssetCreateResult::AlreadyExists) break;
     }
-    const Asset::AssetGuid guid = database.Register(path);
-    m_editor.RefreshProjectFileIndex();
-    return guid;
+    m_editor.m_contentStatusMessage = "Could not make a Shader Material for " + graphPath.filename().string() + ".";
+    return {};
 }
 
 std::filesystem::path EditorDetails::PathOfGuid(const Asset::AssetGuid guid) const {

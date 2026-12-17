@@ -58,6 +58,7 @@ int g_heldMods = 0;
 int g_stickyMods = 0;
 bool g_mouseReleaseCancelled = false;
 std::vector<AE::Window::AndroidTouchContact> g_touchContacts;
+AE::Window::AndroidContactObserver g_contactObserver = nullptr;
 std::function<bool(float, float)> g_touchClaimHook;
 const auto g_start = std::chrono::steady_clock::now();
 /// The GLES library, for entry points eglGetProcAddress does not return.
@@ -214,7 +215,12 @@ int AndroidGlfwStickyMods() {
     return g_stickyMods;
 }
 
-void SetAndroidGlfwTouchContacts(std::vector<AndroidTouchContact> contacts) {
+void SetAndroidGlfwContactObserver(const AndroidContactObserver observer) {
+    g_contactObserver = observer;
+}
+
+void SetAndroidGlfwTouchContacts(std::vector<AndroidTouchContact> contacts, const bool cancelled) {
+    if (g_contactObserver) g_contactObserver(g_touchContacts, contacts, cancelled);
     g_touchContacts = std::move(contacts);
 }
 

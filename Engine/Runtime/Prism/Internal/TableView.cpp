@@ -36,6 +36,7 @@ int naturalCmp(const std::string& a, const std::string& b) {
 } // namespace
 
 int TableView::addColumn(TableColumn c) {
+  if (m_fitColumns) m_columnPreferences.push_back(c.width);
   m_cols.push_back(std::move(c));
   m_order.push_back(int(m_cols.size()) - 1);
   m_headerH = theme().rowH + 2; m_rowH = theme().rowH;
@@ -54,6 +55,7 @@ void TableView::moveColumn(int from, int to) {
 }
 
 void TableView::setColumnWidth(int col, float w) {
+  if (m_fitColumns) setFitColumns(false);
   auto& c = m_cols[size_t(col)];
   w = std::max(w, c.minWidth);
   if (w == c.width) return;
@@ -150,11 +152,38 @@ void TableView::clampScroll() {
   m_scrollY = std::clamp(m_scrollY, 0.f, std::max(0.f, contentHeight() - body().h));
 }
 
+void TableView::setFitColumns(bool fit) {
+  if (m_fitColumns == fit) return;
+  m_fitColumns = fit;
+  m_columnPreferences.clear();
+  if (fit) {
+    m_columnPreferences.reserve(m_cols.size());
+    for (const auto& col : m_cols) m_columnPreferences.push_back(col.width);
+  }
+  relayout();
+}
+
+void TableView::fitColumns() {
+  if (!m_fitColumns || m_cols.empty()) return;
+  float minSum = 0.0f, preferredSum = 0.0f;
+  for (size_t i = 0; i < m_cols.size(); ++i) {
+    minSum += m_cols[i].minWidth;
+    preferredSum += std::max(m_cols[i].minWidth, m_columnPreferences[i]);
+  }
+  const float available = m_rect.w - (vBarNeeded() ? VScrollbar::W : 0.0f);
+  const float range = std::max(1.0f, preferredSum - minSum);
+  const float blend = std::clamp((available - minSum) / range, 0.0f, 1.0f);
+  for (size_t i = 0; i < m_cols.size(); ++i) {
+    auto& col = m_cols[i];
+    col.width = col.minWidth + std::max(0.0f, m_columnPreferences[i] - col.minWidth) * blend;
+  }
+}
+
 void TableView::arrange(Rect r) {
   // Rows and the header follow the theme (and so the Touch density).
   m_headerH = theme().rowH + 2;
   m_rowH = theme().rowH;
-  m_rect = r; m_dirtyRows = true; clampScroll();
+  m_rect = r; m_dirtyRows = true; fitColumns(); clampScroll();
 }
 
 void TableView::ensureVisible(int v) {

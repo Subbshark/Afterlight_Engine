@@ -741,13 +741,14 @@ void PropertyGrid::applyVisibility() {
 
 Vec2 PropertyGrid::measure(Vec2 avail) {
   float w = avail.x, lw = labelW(w), h = 0;
+  const bool stack = stacked(w);
   for (auto& c : m_cats) {
     h += 26;
     if (!c.expanded) continue;
     for (auto& r : c.rows) {
-      Vec2 d = r.editor->measure({w - lw - 16, 1e4f});
-      r.h = std::max(26.f, d.y + 4);
-      if (r.extra) r.extra->measure({lw, r.h});
+      Vec2 d = r.editor->measure({std::max(0.f, w - (stack ? 16.f : lw + 16.f)), 1e4f});
+      r.h = std::max(26.f, d.y + 4) + (stack ? kStackLabelH : 0.f);
+      if (r.extra) r.extra->measure({stack ? w : lw, stack ? kStackLabelH : r.h});
       h += r.h;
     }
   }
@@ -756,24 +757,28 @@ Vec2 PropertyGrid::measure(Vec2 avail) {
 
 void PropertyGrid::arrange(Rect r) {
   m_rect = r;
-  float lw = labelW(r.w), y = r.y;
+  const bool stack = stacked(r.w);
+  float lw = stack ? r.w : labelW(r.w), y = r.y;
   for (auto& c : m_cats) {
     c.header = {r.x, y, r.w, 26};
     y += 26;
     if (!c.expanded) continue;
     for (auto& row : c.rows) {
       row.rect = {r.x, y, r.w, row.h};
-      float ex = r.x + lw + 6, ew = r.right() - ex - 10;
+      float ex = r.x + (stack ? 6.f : lw + 6.f), ew = r.right() - ex - 10;
+      const float labelH = stack ? kStackLabelH : row.h;
+      const float fieldH = stack ? row.h - labelH : row.h;
+      const float fieldY = stack ? y + labelH : y;
       Vec2 d = row.editor->desired();
-      float eh = std::min(row.h - 4, std::max(22.f, d.y));
-      row.editor->arrange({ex, y + std::floor((row.h - eh) * 0.5f), std::max(10.f, ew), eh});
+      float eh = std::min(fieldH - 4, std::max(22.f, d.y));
+      row.editor->arrange({ex, fieldY + std::floor((fieldH - eh) * 0.5f), std::max(10.f, ew), eh});
       if (row.extra) {
         // At the label column's right edge, against the divider before the value.
         const Vec2 xd = row.extra->desired();
         const float xw = std::min(xd.x, std::max(0.f, lw - 30));
         const float xx = r.x + lw - 4 - xw;
-        const float xh = std::min(row.h - 4, std::max(18.f, xd.y));
-        row.extra->arrange({xx, y + std::floor((row.h - xh) * 0.5f), xw, xh});
+        const float xh = std::min(labelH - 4, std::max(18.f, xd.y));
+        row.extra->arrange({xx, y + std::floor((labelH - xh) * 0.5f), xw, xh});
       }
       y += row.h;
     }
@@ -782,7 +787,8 @@ void PropertyGrid::arrange(Rect r) {
 
 void PropertyGrid::paint(Canvas& c) {
   const Theme& t = theme();
-  float lw = labelW(m_rect.w);
+  const bool stack = stacked(m_rect.w);
+  float lw = stack ? m_rect.w : labelW(m_rect.w);
   for (auto& cat : m_cats) {
     c.fillRect(cat.header, t.header);
     c.fillRect({cat.header.x, cat.header.bottom() - 1, cat.header.w, 1}, t.border);
@@ -792,8 +798,8 @@ void PropertyGrid::paint(Canvas& c) {
     for (auto& r : cat.rows) {
       c.fillRect({r.rect.x, r.rect.bottom() - 1, r.rect.w, 1}, Color(255, 255, 255, 7));
       const float extraW = r.extra && r.extra->visible() ? r.extra->rect().w + 8 : 0.f;
-      c.textIn(*t.ui, {r.rect.x + 24, r.rect.y, std::max(10.f, lw - 30 - extraW), r.rect.h}, r.label, t.textDim);
-      c.fillRect({r.rect.x + lw, r.rect.y, 1, r.rect.h}, Color(255, 255, 255, m_dragDiv ? 40 : 10));
+      c.textIn(*t.ui, {r.rect.x + 24, r.rect.y, std::max(10.f, lw - 30 - extraW), stack ? kStackLabelH : r.rect.h}, r.label, t.textDim, HAlign::Left, true);
+      if (!stack) c.fillRect({r.rect.x + lw, r.rect.y, 1, r.rect.h}, Color(255, 255, 255, m_dragDiv ? 40 : 10));
     }
   }
   paintChildren(c);
@@ -802,7 +808,7 @@ void PropertyGrid::paint(Canvas& c) {
 Cursor PropertyGrid::cursor() const {
   float lw = labelW(m_rect.w);
   Vec2 m = Application::get().mousePos();
-  if (m_dragDiv || (std::fabs(m.x - (m_rect.x + lw)) < 4 && m_rect.contains(m))) return Cursor::SizeWE;
+  if (!stacked(m_rect.w) && (m_dragDiv || (std::fabs(m.x - (m_rect.x + lw)) < 4 && m_rect.contains(m)))) return Cursor::SizeWE;
   return Cursor::Arrow;
 }
 
@@ -812,7 +818,7 @@ const std::string& PropertyGrid::tooltipAt(Vec2 p) const {
   for (auto& c : m_cats)
     if (c.expanded)
       for (auto& r : c.rows)
-        if (r.rect.contains(p) && p.x < m_rect.x + lw) return r.tip;
+        if (r.rect.contains(p) && (stacked(m_rect.w) ? p.y < r.rect.y + kStackLabelH : p.x < m_rect.x + lw)) return r.tip;
   return none;
 }
 
@@ -827,12 +833,12 @@ bool PropertyGrid::onMouseDown(const MouseEvent& e) {
       return true;
     }
   }
-  if (std::fabs(e.pos.x - (m_rect.x + lw)) < 4) { m_dragDiv = true; return true; }
+  if (!stacked(m_rect.w) && std::fabs(e.pos.x - (m_rect.x + lw)) < 4) { m_dragDiv = true; return true; }
   return false;
 }
 
 bool PropertyGrid::onMouseMove(const MouseEvent& e) {
-  if (!m_dragDiv) return false;
+  if (!m_dragDiv || stacked(m_rect.w)) return false;
   m_ratio = std::clamp((e.pos.x - m_rect.x) / std::max(1.f, m_rect.w), 0.2f, 0.7f);
   relayout();
   return true;
@@ -861,24 +867,42 @@ void ColorField::paint(Canvas& c) {
 }
 
 bool ColorField::onMouseDown(const MouseEvent& e) {
-  if (e.button != MouseButton::Left) return false;
+  if (e.button != MouseButton::Left || !enabled()) return false;
+  if (m_open) return true;
+  const std::weak_ptr<Widget> weak = weak_from_this();
+  Color initial = m_color;
+  if (m_rgbOnly) initial.a = 255;
   m_open = true;
   invalidate();
   showColorPickerWindow(
-    m_color,
-    [this](Color col) {
-      m_open = false;
-      setColor(col, true);
-      if (onCommit) onCommit();
-      invalidate();
+    initial,
+    [weak, initial](Color col) {
+      if (auto owner = weak.lock()) {
+        auto& field = static_cast<ColorField&>(*owner);
+        field.m_open = false;
+        if (field.onColorPreview) field.onColorPreview(std::nullopt);
+        field.setColor(col, true);
+        if ((!field.m_rgbOnly || col != initial) && field.onCommit) field.onCommit();
+      }
     },
-    [this] {
-      m_open = false;
-      invalidate();
+    [weak] {
+      if (auto owner = weak.lock()) {
+        auto& field = static_cast<ColorField&>(*owner);
+        field.m_open = false;
+        if (field.onColorPreview) field.onColorPreview(std::nullopt);
+        field.invalidate();
+      }
     },
-    [this](Color liveCol) {
-      setColor(liveCol, true);
-    });
+    [weak, initial](Color col) {
+      if (auto owner = weak.lock()) {
+        auto& field = static_cast<ColorField&>(*owner);
+        field.setColor(col, true);
+        if (field.onColorPreview) {
+          field.onColorPreview(col == initial ? std::nullopt : std::make_optional(col));
+        }
+      }
+    },
+    m_rgbOnly ? ColorPickerChannels::RgbOnly : ColorPickerChannels::All);
   return true;
 }
 

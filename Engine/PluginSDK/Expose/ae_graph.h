@@ -51,7 +51,14 @@ typedef struct AeGraphStep {
     uint32_t ownerIndex;
     uint32_t ownerGeneration;
     int32_t isLive;
+    uint32_t reserved; /* separates capability bits from legacy tail padding */
+    uint32_t playbackCapabilities; /* optional; covered by structSize */
 } AeGraphStep;
+
+/* Advertised in AeGraphStep::playbackCapabilities. Set the rate of the same active clip without a seek, restarting
+ * its events, changing loop mode or interrupting its existing fade. A stale
+ * clip id is ignored. A finite nonnegative speed is required; 0 holds. */
+#define AE_GRAPH_PLAYBACK_RATE_ONLY 1u
 
 /* What a type asks the node to play. */
 typedef struct AeGraphPlayback {
@@ -61,6 +68,8 @@ typedef struct AeGraphPlayback {
     float speed;
     int32_t loop;
     float fadeSeconds; /* from what was playing (0 cuts) */
+    uint32_t reserved; /* kept zero; separates the flags from legacy tail padding */
+    uint32_t flags; /* optional, covered by structSize and advertised capabilities */
 } AeGraphPlayback;
 
 /* Borrowed for one modifyPose call. Parents precede children; units are meters.
@@ -132,6 +141,9 @@ typedef struct AeGraphPose {
 /* Pose modifiers may opt to wait until an upstream root warp reached its target.
  * With no upstream warp, the modifier runs normally. */
 #define AE_GRAPH_NODE_WAIT_FOR_ROOT_WARP 2u
+
+/* A pose modifier can use skeleton rest transforms when its input has no pose. */
+#define AE_GRAPH_NODE_ACCEPTS_REST_POSE 16u
 
 /* Optional single-input ground root-motion modifier. A host supplies a
  * non-looping Clip's sampled skeleton-space ground path and observed actor
@@ -272,6 +284,16 @@ typedef struct AeGraphTargetGuide {
     char offsetKeys[3][48], distanceKey[48];
     float offset[3], aimAxis[3], aimDistance, sphereRadius;
 } AeGraphTargetGuide;
+
+/* Optional orientation of an editor gizmo. Values are a quaternion (x,y,z,w)
+ * relative to frameBone, or the skeleton when that name is empty. If no point
+ * guide is supplied, pivotBone places a rotation-only gizmo on that posed bone.
+ * Host owns world-axis interaction, settings writes and undo. */
+typedef struct AeGraphTargetRotation {
+    char frameBone[128], pivotBone[128];
+    char rotationKeys[4][48];
+    float rotation[4];
+} AeGraphTargetRotation;
 
 /* Normalized in-place capsule route. The plugin supplies timing; the host validates
  * and sweeps the result. The lift begins at 0, and descent ends at 1. */
@@ -420,6 +442,9 @@ typedef struct AeGraphNodeType {
     void (*targetGuideLines)(void* user, const AeGraphNodeView* node, AeGraphGuideLines* out);
     /* Optional scene surface preference. Return 1 for mesh triangles, 0 for the collider. */
     int32_t (*preferMeshSurface)(void* user, const AeGraphNodeView* node);
+    /* Optional editor-only rotation handle. Return 1 to offer it.
+     * Appended to keep existing targetGuide buffers and older plugins compatible. */
+    int32_t (*targetGuideRotation)(void* user, const AeGraphNodeView* node, AeGraphTargetRotation* out);
 } AeGraphNodeType;
 
 typedef struct AeGraphService {

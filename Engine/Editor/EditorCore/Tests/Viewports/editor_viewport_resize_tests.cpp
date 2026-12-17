@@ -62,5 +62,118 @@ TEST(ViewportResizeTest, ATinyRectIsNeverZero) {
     EXPECT_GE(plan.renderHeight, 1.0F);
 }
 
+TEST(ViewportResizeTest, LowerResolutionTrialDoesNotReplaceProfileDefaults) {
+    using Profile = Platform::RendererProfile;
+    EXPECT_FLOAT_EQ(ViewportProfileScale(Profile::Compatibility, false), 0.85F);
+    EXPECT_FLOAT_EQ(ViewportProfileScale(Profile::Compatibility, true), 0.82F);
+    EXPECT_FLOAT_EQ(ViewportProfileScale(Profile::Mobile, false), 0.95F);
+    EXPECT_FLOAT_EQ(ViewportProfileScale(Profile::Mobile, true), 0.92F);
+    EXPECT_FLOAT_EQ(ViewportProfileScale(Profile::ForwardPlus, false), 1.0F);
+    EXPECT_FLOAT_EQ(ViewportProfileScale(Profile::ForwardPlus, true), 1.0F);
+}
+
+TEST(ViewportResizeTest, FirstFrameAfterProfileSwitchMapsFarEdgeUsingRoundedTargetSize) {
+    using Profile = Platform::RendererProfile;
+    constexpr float dpi = 1.25F;
+    constexpr Math::Vector2 origin{133.75F, 92.5F};
+    ViewportResizeInput in{981.0F, 497.0F, 1.0F};
+    for (const auto profile : {Profile::Compatibility, Profile::Mobile, Profile::ForwardPlus}) {
+        for (const bool trial : {false, true}) {
+            const Math::Vector2 extent{in.rectWidth * dpi, in.rectHeight * dpi};
+            const float scale = ViewportProfileScale(profile, trial);
+            in.pixelsPerUnit = dpi * scale;
+            const auto plan = PlanViewportResize(in);
+            EditorViewportInput input;
+            input.dpiScale = dpi;
+            input.imageOrigin = origin;
+            input.mousePos = origin + extent * 0.999F;
+            input.mouseDelta = {4.0F, 3.0F};
+            input.pressPos[0] = input.mousePos - input.mouseDelta;
+            input.dragDistance[0] = 5.0F;
+            input.down[0] = true;
+            MapViewportInputToRenderTarget(input, extent, plan, scale);
+            EXPECT_NEAR(input.LocalMouse().x, plan.renderWidth * 0.999F, 0.001F);
+            EXPECT_NEAR(input.LocalMouse().y, plan.renderHeight * 0.999F, 0.001F);
+            const auto drag = input.DragDelta(EditorViewportInput::Button::Left);
+            EXPECT_NEAR(drag.x, input.mouseDelta.x, 0.001F);
+            EXPECT_NEAR(drag.y, input.mouseDelta.y, 0.001F);
+            EXPECT_FLOAT_EQ(input.dragDistance[0], 5.0F * scale);
+            EXPECT_FLOAT_EQ(input.dpiScale, dpi * scale);
+            in.rectWidth -= 17.0F; // resize while switching profiles and trial settings
+            in.lastWidth = plan.renderWidth;
+            in.lastHeight = plan.renderHeight;
+        }
+    }
+}
+
+TEST(ViewportResizeTest, AndroidCapPreservesSmallViewsDesktopAndNonAuthoringProfiles) {
+    using Profile = Platform::RendererProfile;
+    for (const auto profile : {Profile::Mobile, Profile::Compatibility, Profile::ForwardPlus}) {
+        for (const bool trial : {false, true}) {
+            EXPECT_FLOAT_EQ(ResolveViewportRenderScale(profile, trial, {650.0F, 310.0F}, 1.0F, true),
+                            ViewportProfileScale(profile, trial));
+            EXPECT_FLOAT_EQ(ResolveViewportRenderScale(profile, trial, {2200.0F, 1300.0F}, 1.0F, false),
+                            ViewportProfileScale(profile, trial));
+        }
+    }
+    EXPECT_FLOAT_EQ(ResolveViewportRenderScale(Profile::ForwardPlus, true, {2200.0F, 1300.0F}, 1.0F, true),
+                    1.0F);
+}
+
+TEST(ViewportResizeTest, AndroidCapKeepsAspectAndTheLevelTrialWhenBothAreLimited) {
+    using Profile = Platform::RendererProfile;
+    for (const auto profile : {Profile::Mobile, Profile::Compatibility}) {
+        for (const Math::Vector2 extent : {Math::Vector2{2160.0F, 1080.0F}, {1080.0F, 2160.0F}}) {
+            const float scale = ResolveViewportRenderScale(profile, false, extent, 1.0F, true);
+            const auto plan = PlanViewportResize({extent.x, extent.y, scale});
+            EXPECT_LE(plan.renderWidth * plan.renderHeight, kAndroidAuthoringViewportPixelBudget);
+            EXPECT_NEAR(plan.renderWidth / plan.renderHeight, extent.x / extent.y, 0.003F);
+            EXPECT_EQ(plan.shownWidth, extent.x);
+            EXPECT_EQ(plan.shownHeight, extent.y);
+            EXPECT_FALSE(PlanViewportResize(
+                {extent.x, extent.y, scale, plan.renderWidth, plan.renderHeight}).remake);
+            const float trial = ResolveViewportRenderScale(profile, true, extent, 1.0F, true);
+            EXPECT_LT(trial, scale);
+            EXPECT_NEAR(trial / scale,
+                        ViewportProfileScale(profile, true) / ViewportProfileScale(profile, false), 1e-6F);
+        }
+    }
+}
+
+TEST(ViewportResizeTest, AndroidCapPreservesFarEdgePickingAndDragThresholdAtFractionalDpi) {
+    using Profile = Platform::RendererProfile;
+    constexpr float dpi = 1.25F;
+    constexpr Math::Vector2 origin{133.75F, 92.5F};
+    constexpr Math::Vector2 extent{1497.0F * dpi, 817.0F * dpi};
+    const float scale = ResolveViewportRenderScale(Profile::Mobile, false, extent, dpi, true);
+    ASSERT_LT(scale, ViewportProfileScale(Profile::Mobile, false));
+    const auto plan = PlanViewportResize({1497.0F, 817.0F, dpi * scale});
+    EditorViewportInput input;
+    input.dpiScale = dpi;
+    input.imageOrigin = origin;
+    input.mousePos = origin + extent * 0.999F;
+    input.mouseDelta = {4.0F, 3.0F};
+    input.pressPos[0] = input.mousePos - input.mouseDelta;
+    input.dragDistance[0] = 5.0F;
+    input.down[0] = true;
+    MapViewportInputToRenderTarget(input, extent, plan, scale);
+    EXPECT_NEAR(input.LocalMouse().x, plan.renderWidth * 0.999F, 0.001F);
+    EXPECT_NEAR(input.LocalMouse().y, plan.renderHeight * 0.999F, 0.001F);
+    const auto drag = input.DragDelta(EditorViewportInput::Button::Left);
+    EXPECT_NEAR(drag.x, input.mouseDelta.x, 0.001F);
+    EXPECT_NEAR(drag.y, input.mouseDelta.y, 0.001F);
+    EXPECT_NEAR(input.dragDistance[0] / input.dpiScale, 5.0F / dpi, 1e-5F);
+}
+
+TEST(ViewportResizeTest, AndroidCapPreservesInteractionDpiAtMinimumUiZoom) {
+    using Profile = Platform::RendererProfile;
+    constexpr float zoom = 0.4F;
+    const float normal = ResolveViewportRenderScale(Profile::Mobile, false, {2600.0F, 1260.0F}, zoom, true);
+    const float trial = ResolveViewportRenderScale(Profile::Mobile, true, {2600.0F, 1260.0F}, zoom, true);
+    EXPECT_GE(normal * zoom, 0.25F);
+    EXPECT_GE(trial * zoom, 0.25F);
+    EXPECT_LE(trial, normal);
+}
+
 } // namespace
 } // namespace AE::Editor

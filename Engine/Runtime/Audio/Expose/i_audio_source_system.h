@@ -52,6 +52,10 @@ public:
     /// Playing. Unknown entities read as not playing.
     [[nodiscard]] virtual bool IsEntityPlaying(Scene::Entity entity,
                                                   const IAudioSystem& audioSystem) const = 0;
+
+    /// Retires all scene-owned voices and forgets their playback state. AudioSystem voices
+    /// created by other owners (e.g. explicit editor previews) are unaffected.
+    virtual void Clear(IAudioSystem& audioSystem) = 0;
 };
 
 } // namespace AE::Audio
