@@ -1154,6 +1154,31 @@ void EngineCore::ResetScriptGameState() {
     ClearScriptEffects();
 }
 
+void EngineCore::ReleaseStandaloneLevelState() {
+    m_blueprints.clear();
+    m_liveLevelBlueprints.clear();
+    m_levelInteraction.reset();
+    m_pendingScriptEvents.clear();
+    m_pendingScriptDestroys.clear();
+    m_pendingLevel.reset();
+    m_hoveredButtons.clear();
+    m_oneShotSounds.clear();
+    m_cameraShakeTarget = Scene::kInvalidEntity;
+    m_cameraShakeOffset = {};
+    m_cameraShakeRemaining = 0.0;
+    m_uiRuntime.ClearFocus();
+    m_collisionLifecycleTracker.Reset();
+    m_collisionLifecycleReport = {};
+    m_areaOverlapLifecycleTracker.Reset();
+    m_hitboxStrikeLifecycleTracker.Reset();
+    m_possessionLifecycleTracker.Reset();
+    m_pendingLagShots.clear();
+    ClearScriptEffects();
+    if (m_audioSourceSystem != nullptr && m_audioSystem != nullptr) {
+        m_audioSourceSystem->Clear(*m_audioSystem);
+    }
+}
+
 void EngineCore::ClearScriptEffects() {
     if (m_vfxWorld != nullptr) {
         m_effectAttachments.KillAll(*m_vfxWorld);
@@ -1363,6 +1388,9 @@ void EngineCore::FillScriptServices() {
     // Once this frame's scripts are done: the handler may tear the whole level down.
     s.quit = [this] { m_pendingQuit = true; };
     s.openLevel = [this](const std::string& path) {
+        if (m_standaloneLevelRequestHandler) {
+            return m_standaloneLevelRequestHandler(path);
+        }
         if (!m_openLevelHandler || path.empty() || !m_fileSystem->HasFile(path)) {
             return false;
         }

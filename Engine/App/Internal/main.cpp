@@ -40,6 +40,7 @@
 #include "vector2.h"
 #include "vector3.h"
 #include "project_launcher.h"
+#include "logging_macros.h"
 #include "desktop_game_packager.h"
 #if defined(__APPLE__) && TARGET_OS_OSX
 #include "macos_game_packager.h"
@@ -519,6 +520,7 @@ int main(int argc, char** argv) {
             }
         }
 
+        AE::Pack::DesktopLevelTravel travel(*setupResult.setup);
         AE::Core::EngineCore engine(config);
         AE::Platform::CrashReporter crashReporter;
         try {
@@ -557,11 +559,27 @@ int main(int argc, char** argv) {
                 return 1;
             }
 
+            const auto startupName = setupResult.setup->package.startupScenePath.stem().u8string();
+            engine.SetCurrentLevelName(std::string(startupName.begin(), startupName.end()));
+            engine.SetStandaloneLevelRequestHandler([&travel](const std::string& path) { return travel.Request(path); });
+            const auto applyTravel = [&] {
+                if (const auto result = travel.ApplyPending(engine)) {
+                    if (result->IsAccepted()) {
+                        AE_INFO("AE_STANDALONE_LEVEL_LOADED {}", result->message);
+                    } else {
+                        AE_WARNING("AE_STANDALONE_LEVEL_REJECTED {}", result->message);
+                        std::cerr << "ae_runtime: " << result->message << '\n';
+                    }
+                }
+            };
             RunProjectBootSplash(engine, *setupResult.setup);
             if (engine.IsQuitRequested()) {
+                engine.SetStandaloneLevelRequestHandler({});
                 engine.Shutdown();
                 return 0;
             }
+
+            applyTravel();
 
             // A CPU-only build can have a Null window manager even when --headless was not passed;
             // treat either case as headless so a packaged run never waits forever for a close event
@@ -573,16 +591,20 @@ int main(int argc, char** argv) {
             while (!engine.IsQuitRequested() && (!headlessRun || frame < kMaximumHeadlessFrames) &&
                    (frameLimit == 0 || frame < frameLimit)) {
                 engine.TickFrame();
+                applyTravel();
                 ++frame;
                 if (headlessRun) {
                     std::this_thread::sleep_for(std::chrono::milliseconds(16));
                 }
             }
+            engine.SetStandaloneLevelRequestHandler({});
             engine.Shutdown();
             return 0;
         } catch (const std::exception& exception) {
+            engine.SetStandaloneLevelRequestHandler({});
             std::cerr << "ae_runtime: unhandled exception: " << exception.what() << '\n';
         } catch (...) {
+            engine.SetStandaloneLevelRequestHandler({});
             std::cerr << "ae_runtime: unhandled non-standard exception\n";
         }
         if (engine.GetState() == AE::Core::EngineState::Running) {

@@ -7,12 +7,14 @@
 #include <cctype>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <fstream>
 #include <optional>
 #include <system_error>
 #include <utility>
 #include <vector>
 
+#include "ae_file_envelope.h"
 #include "png_metadata.h"
 #include "engine_core.h"
 #include "application_runtime.h"
@@ -23,6 +25,7 @@
 #include "camera_3d.h"
 #include "i_scene_graph.h"
 #include "scene_serializer.h"
+#include "unresolved_components_component.h"
 
 namespace AE::Pack {
 namespace {
@@ -278,6 +281,111 @@ void ApplyProjectAuthoringPaths(Core::EngineConfig& config, const Platform::Edit
 }
 
 } // namespace
+
+DesktopLevelTravel::DesktopLevelTravel(const ProjectRuntimeSetup& setup)
+    : m_contentRoot(setup.contentRoot),
+      m_contentPrefix(setup.package.contentRoot.lexically_normal()) {}
+
+bool DesktopLevelTravel::Request(const std::string_view path) {
+    // Portable project-relative paths only. Neither a VFS shader mount nor a similarly named
+    // file elsewhere in the source tree is eligible for travel.
+    if (m_pending || path.empty() || path.size() > 4096U || path.find('\0') != std::string_view::npos ||
+        path.find(':') != std::string_view::npos || path.find('\\') != std::string_view::npos ||
+        std::any_of(path.begin(), path.end(), [](unsigned char c) { return std::iscntrl(c) != 0; })) {
+        return false;
+    }
+    std::filesystem::path requested;
+    try {
+        requested = std::filesystem::path(std::u8string(path.begin(), path.end()));
+    } catch (const std::filesystem::filesystem_error&) {
+        return false;
+    }
+    if (requested.has_root_path() || requested != requested.lexically_normal() ||
+        std::any_of(requested.begin(), requested.end(),
+                    [](const auto& part) { return part == ".." || part == "."; })) return false;
+
+    // Prefer an exact path under content. Also allow an explicit content-root prefix for
+    // existing graphs authored with the project-relative path convention.
+    std::filesystem::path resolved;
+    if (!ResolveContainedRegularFile(m_contentRoot, m_contentRoot / requested, resolved)) {
+        const auto relative = requested.lexically_relative(m_contentPrefix);
+        if (m_contentPrefix.empty() || m_contentPrefix == "." || relative.empty() || relative == "." ||
+            relative.is_absolute() || *relative.begin() == ".." ||
+            !ResolveContainedRegularFile(m_contentRoot, m_contentRoot / relative, resolved)) {
+            return false;
+        }
+    }
+    const auto inside = resolved.lexically_relative(m_contentRoot);
+    if (inside.empty() || inside == "." || inside.is_absolute() || *inside.begin() == "..") return false;
+    const auto header = Asset::ReadAeFileHeader(resolved);
+    if (!header || header->assetType != Asset::AssetKind::Scene) return false;
+    m_pending = std::move(resolved);
+    return true;
+}
+
+std::optional<ProjectLaunchResult> DesktopLevelTravel::ApplyPending(Core::EngineCore& engine) {
+    if (!m_pending) return std::nullopt;
+    const auto queued = std::move(*m_pending);
+    m_pending.reset();
+    if (engine.IsQuitRequested()) return std::nullopt;
+    std::filesystem::path scenePath;
+    if (!ResolveContainedRegularFile(m_contentRoot, queued, scenePath) || scenePath != queued) {
+        return MakeLaunchResult(ProjectLaunchCode::SceneLoadFailed, "Queued level no longer resolves inside content.");
+    }
+    const auto contents = Asset::ReadAeFile(scenePath);
+    if (!contents || contents->first.assetType != Asset::AssetKind::Scene) {
+        return MakeLaunchResult(ProjectLaunchCode::SceneLoadFailed, "Queued level is not a valid scene envelope.");
+    }
+
+    auto& services = engine.GetServices();
+    auto& entities = services.GetEntityManager();
+    std::vector<Scene::Entity> previous;
+    entities.ForEach<>([&](Scene::Entity id) { previous.push_back(id); });
+    const auto entityLess = [](const Scene::Entity lhs, const Scene::Entity rhs) {
+        return lhs.index < rhs.index || (lhs.index == rhs.index && lhs.generation < rhs.generation);
+    };
+    std::sort(previous.begin(), previous.end(), entityLess);
+    const auto wasPresent = [&](const Scene::Entity id) {
+        return std::binary_search(previous.begin(), previous.end(), id, entityLess);
+    };
+    const auto removeCandidate = [&] {
+        std::vector<Scene::Entity> staged;
+        entities.ForEach<>([&](Scene::Entity id) { if (!wasPresent(id)) staged.push_back(id); });
+        for (const auto id : staged) static_cast<void>(entities.DestroyEntity(id));
+    };
+
+    // The decoder only adds new entities. No old graph, camera or game state is removed
+    // until the whole candidate has survived decode and component resolution.
+    Scene::SceneSerializer serializer;
+    try {
+        const auto loaded = serializer.LoadPayloadFromMemory(entities, contents->second, Scene::SceneAssetType::Scene);
+        bool unresolved = false;
+        entities.ForEach<Scene::UnresolvedComponentsComponent>(
+            [&](Scene::Entity id, const Scene::UnresolvedComponentsComponent&) {
+                unresolved |= !wasPresent(id);
+            });
+        if (loaded.empty() || unresolved) {
+            removeCandidate();
+            return MakeLaunchResult(ProjectLaunchCode::SceneLoadFailed, "Queued level is empty or contains unresolved components.");
+        }
+    } catch (const std::exception& error) {
+        removeCandidate();
+        return MakeLaunchResult(ProjectLaunchCode::SceneLoadFailed, "Queued level decode failed: " + std::string(error.what()));
+    } catch (...) {
+        removeCandidate();
+        return MakeLaunchResult(ProjectLaunchCode::SceneLoadFailed, "Queued level decode failed.");
+    }
+
+    engine.ReleaseStandaloneLevelState();
+    engine.SetActiveCamera(Scene::kInvalidEntity);
+    for (const auto id : previous) static_cast<void>(entities.DestroyEntity(id));
+    services.GetSceneGraph().Update(entities);
+    if (const auto camera = FindPlayCameraEntity(entities)) engine.SetActiveCamera(*camera);
+    const auto name = scenePath.stem().u8string();
+    engine.SetCurrentLevelName(std::string(name.begin(), name.end()));
+    static_cast<void>(engine.SetSimulationExecutionMode(Core::SimulationExecutionMode::Running));
+    return MakeLaunchResult(ProjectLaunchCode::Loaded, "Loaded level: " + scenePath.string());
+}
 
 ProjectRuntimeSetupResult PrepareProjectRuntime(const std::filesystem::path& projectFile,
                                                        Core::EngineConfig& config,

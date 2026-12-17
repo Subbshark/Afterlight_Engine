@@ -466,6 +466,14 @@ public:
     /// Who answers a script's Open Level, after the frame it was asked in: true when the level
     /// file exists and will load. Without one, Open Level answers false.
     void SetOpenLevelHandler(std::function<bool(const std::string& path)> handler) { m_openLevelHandler = std::move(handler); }
+    /// Standalone's handler only validates and queues the request; the host applies it
+    /// after TickFrame returns. This cannot run scene mutation on a Blueprint stack.
+    void SetStandaloneLevelRequestHandler(std::function<bool(const std::string& path)> handler) {
+        m_standaloneLevelRequestHandler = std::move(handler);
+    }
+    /// Call only after a standalone replacement scene has been validated, outside the frame.
+    /// Releases scene-scoped script state and effects but keeps Game Data and the game clock.
+    void ReleaseStandaloneLevelState();
     /// The level the game is playing, as Get Current Level Name answers it.
     void SetCurrentLevelName(std::string name) { m_currentLevelName = std::move(name); }
     /// What scripts share across the game: the game data (Set/Get Game Data) and the clock.
@@ -1122,6 +1130,7 @@ private:
     double m_scriptGameDelta = 0.0;
     std::function<void()> m_quitGameHandler;
     std::function<bool(const std::string&)> m_openLevelHandler;
+    std::function<bool(const std::string&)> m_standaloneLevelRequestHandler;
     std::string m_currentLevelName;
     void FillScriptServices();
     /// Raises queued messages and timers, then removes what scripts destroyed.

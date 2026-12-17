@@ -5,6 +5,7 @@
 #include <array>
 #include <thread>
 #include "asset_cooker.h"
+#include "ae_file_envelope.h"
 #include "asset_database.h"
 #include "asset_handle.h"
 #include "texture_asset.h"
@@ -13,11 +14,13 @@
 #include <iterator>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <vector>
 
 #include <gtest/gtest.h>
 
 #include "Support/test_scratch.h"
+#include "Support/blueprint_test_graph.h"
 
 #include "engine_core.h"
 #include "application_runtime.h"
@@ -27,6 +30,7 @@
 #include "i_entity_manager.h"
 #include "i_scene_graph.h"
 #include "scene_serializer.h"
+#include "script_component.h"
 
 namespace AE::Pack::Tests {
 namespace {
@@ -206,6 +210,109 @@ TEST_F(ProjectLauncherTest, LoadAndActivate_LoadsSceneAndActivatesItsCamera) {
     EXPECT_NE(activeCamera, Scene::kInvalidEntity);
     EXPECT_TRUE(engine.GetServices().GetEntityManager().HasComponent<Scene::CameraComponent>(activeCamera));
     engine.Shutdown();
+}
+
+TEST_F(ProjectLauncherTest, StandaloneBlueprintTravelWaitsForFrameAndPreservesGameData) {
+    Core::EngineCore author(MakeHeadlessConfig(projectRoot));
+    author.Init();
+    ASSERT_TRUE(author.Load());
+    WriteProjectWithCameraScene(author);
+    auto& authoring = author.GetServices();
+    auto& authored = authoring.GetEntityManager();
+    const auto oldCamera = authored.CreateEntity();
+    authoring.GetSceneGraph().AttachTransform(authored, oldCamera, Scene::TransformComponent{});
+    authored.AddComponent<Scene::CameraComponent>(oldCamera);
+    const auto scripted = authored.CreateEntity();
+    authoring.GetSceneGraph().AttachTransform(authored, scripted, Scene::TransformComponent{});
+    authored.AddComponent<Scene::ScriptComponent>(scripted).scriptAssetPath = "content/Travel.acpp";
+    ::AE::Tests::TestGraph graph;
+    const auto ready = graph.Node("event_ready");
+    const auto data = graph.Node("save_set_int", {"", "RelayProof", "73"});
+    const auto next = graph.Node("open_level", {"", "scenes/next.asset"});
+    graph.Chain({ready, data, next});
+    ASSERT_TRUE(graph.Save(projectRoot / "content" / "Travel.acpp"));
+    Scene::SceneSerializer serializer;
+    ASSERT_TRUE(serializer.Save(authored, {oldCamera, scripted},
+        projectRoot / "content/scenes/main.aescene", Scene::SceneAssetType::Scene));
+    const auto newCamera = authored.CreateEntity();
+    Scene::TransformComponent position;
+    position.localPosition = {17.0F, 0.0F, 4.0F};
+    authoring.GetSceneGraph().AttachTransform(authored, newCamera, position);
+    authored.AddComponent<Scene::CameraComponent>(newCamera);
+    ASSERT_TRUE(serializer.Save(authored, {newCamera},
+        projectRoot / "content/scenes/next.asset", Scene::SceneAssetType::Scene));
+    author.Shutdown();
+
+    auto config = MakeHeadlessConfig(projectRoot);
+    const auto setup = PrepareProjectRuntime(projectFile(), config);
+    ASSERT_TRUE(setup.IsReady()) << setup.message;
+    DesktopLevelTravel travel(*setup.setup);
+    Core::EngineCore runtime(config);
+    runtime.Init();
+    ASSERT_TRUE(runtime.Load());
+    ASSERT_TRUE(LoadAndActivateProjectScene(runtime, *setup.setup).IsAccepted());
+    const auto originalCamera = runtime.GetActiveCamera();
+    ASSERT_NE(originalCamera, Scene::kInvalidEntity);
+    runtime.SetCurrentLevelName("main");
+    runtime.SetStandaloneLevelRequestHandler([&](const std::string& path) { return travel.Request(path); });
+
+    for (int frame = 0; frame < 3; ++frame) runtime.TickFrame();
+    EXPECT_EQ(runtime.GetActiveCamera(), originalCamera);
+    const auto moved = travel.ApplyPending(runtime);
+    ASSERT_TRUE(moved.has_value()) << "the actionable Class Blueprint should queue Open Level";
+    ASSERT_TRUE(moved->IsAccepted()) << moved->message;
+    EXPECT_NE(runtime.GetActiveCamera(), originalCamera);
+    auto& entities = runtime.GetServices().GetEntityManager();
+    EXPECT_FALSE(entities.IsAlive(originalCamera));
+    EXPECT_EQ(entities.GetComponent<Scene::TransformComponent>(runtime.GetActiveCamera()).localPosition.x, 17.0F);
+    EXPECT_EQ(runtime.GetScriptServices().gameData.at("RelayProof"), "73");
+    EXPECT_EQ(runtime.GetScriptServices().levelName(), "next");
+
+    EXPECT_FALSE(travel.Request("../outside.asset"));
+    EXPECT_FALSE(travel.Request("C:\\other.asset"));
+    EXPECT_FALSE(travel.Request("scenes/missing.asset"));
+    const auto outside = projectRoot / "outside.asset";
+    std::filesystem::copy_file(projectRoot / "content/scenes/next.asset", outside);
+    std::error_code symlinkError;
+    std::filesystem::create_symlink(outside, projectRoot / "content/scenes/escaped.asset", symlinkError);
+    if (!symlinkError) EXPECT_FALSE(travel.Request("scenes/escaped.asset"));
+    const auto activeCamera = runtime.GetActiveCamera();
+    const auto candidatePath = projectRoot / "content/scenes/corrupt.asset";
+    const std::vector<std::byte> wrongPayload{std::byte{'!'}};
+    ASSERT_TRUE(Asset::WriteAeFile(candidatePath, Asset::AssetKind::Scene, wrongPayload));
+    ASSERT_TRUE(travel.Request("content/scenes/corrupt.asset"));
+    EXPECT_FALSE(travel.Request("scenes/next.asset"));
+    const auto rejected = travel.ApplyPending(runtime);
+    ASSERT_TRUE(rejected.has_value());
+    EXPECT_FALSE(rejected->IsAccepted());
+    EXPECT_EQ(runtime.GetActiveCamera(), activeCamera);
+    EXPECT_TRUE(entities.IsAlive(activeCamera));
+    EXPECT_EQ(runtime.GetScriptServices().gameData.at("RelayProof"), "73");
+    EXPECT_EQ(runtime.GetScriptServices().levelName(), "next");
+    const auto countBeforeRejectedRestore = entities.GetEntityCount();
+    const std::string unresolved =
+        R"({"entities":[{"localId":0,"components":{"NeverRegisteredComponent":{"value":1}}}]})";
+    const auto* unresolvedBytes = reinterpret_cast<const std::byte*>(unresolved.data());
+    ASSERT_TRUE(Asset::WriteAeFile(candidatePath, Asset::AssetKind::Scene,
+                                   {unresolvedBytes, unresolvedBytes + unresolved.size()}));
+    ASSERT_TRUE(travel.Request("scenes/corrupt.asset"));
+    const auto unresolvedRejected = travel.ApplyPending(runtime);
+    ASSERT_TRUE(unresolvedRejected.has_value());
+    EXPECT_FALSE(unresolvedRejected->IsAccepted());
+    EXPECT_EQ(entities.GetEntityCount(), countBeforeRejectedRestore);
+    EXPECT_EQ(runtime.GetActiveCamera(), activeCamera);
+    const std::string duplicate =
+        R"({"entities":[{"localId":0,"components":{"RayCast3DComponent":{},"RayCast3DNodeComponent":{}}}]})";
+    const auto* duplicateBytes = reinterpret_cast<const std::byte*>(duplicate.data());
+    ASSERT_TRUE(Asset::WriteAeFile(candidatePath, Asset::AssetKind::Scene,
+                                   {duplicateBytes, duplicateBytes + duplicate.size()}));
+    ASSERT_TRUE(travel.Request("scenes/corrupt.asset"));
+    const auto duplicateRejected = travel.ApplyPending(runtime);
+    ASSERT_TRUE(duplicateRejected.has_value());
+    EXPECT_FALSE(duplicateRejected->IsAccepted());
+    EXPECT_EQ(runtime.GetActiveCamera(), activeCamera);
+    EXPECT_TRUE(entities.IsAlive(activeCamera));
+    runtime.Shutdown();
 }
 
 TEST_F(ProjectLauncherTest, PrepareRuntime_ResolvesApplicationPolicyBeforeEngineInit) {

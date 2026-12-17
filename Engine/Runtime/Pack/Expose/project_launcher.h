@@ -59,6 +59,20 @@ struct ProjectRuntimeSetupResult final {
     }
 };
 
+/// Standalone scene travel within the already-open project. Own the queue for the lifetime
+/// of the runtime loop. Request may run on a Blueprint stack; ApplyPending may not.
+class DesktopLevelTravel final {
+public:
+    explicit DesktopLevelTravel(const ProjectRuntimeSetup& setup);
+    [[nodiscard]] bool Request(std::string_view path);
+    [[nodiscard]] std::optional<ProjectLaunchResult> ApplyPending(Core::EngineCore& engine);
+
+private:
+    std::filesystem::path m_contentRoot;
+    std::filesystem::path m_contentPrefix;
+    std::optional<std::filesystem::path> m_pending;
+};
+
 /// Directory, relative to the project root, that receives the editor's log for that project.
 inline constexpr std::string_view kProjectEditorLogDirectoryName = "Logs";
 
