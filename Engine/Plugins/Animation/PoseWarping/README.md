@@ -77,3 +77,65 @@ lengths or pulling the foot sideways/up, and preserves animated ankle facing.
 Both legs are committed together; invalid chains or bindings keep the input
 pose. This is **not** a foot lock or terrain interaction; feet can still slide
 against the world. Foot Plant and Slope Warp remain separate work.
+
+## Procedural Lean
+
+Place **Procedural Lean** after **Stride Warp**. Put **Look At** after Lean
+to keep the gaze on target.
+Lean writes two local rotations. It leaves the hips, motion root, legs,
+translations, scale, controller and playback clocks to their existing owners.
+
+### Preview a rig
+
+1. In the Entity Editor, add **Pose Warping → Procedural Lean** and wire its
+   output to **Output**. Use **Map Stance** or pick an upright hips reference,
+   lower spine and descendant chest. The hips are read only. Intermediate
+   joints can have arbitrary axes. Use unique names, parent-first order,
+   positive uniform scales and at most 256 bones.
+2. Turn on **Manual Preview**. On a Host with rest-pose support, the input can be
+   empty. Each evaluation starts from the authored rest pose or the incoming
+   clip. Adjust **Preview X** from −6 to +6 m/s², then try **Preview Z** at
+   −6 for braking. The result updates even when paused.
+3. Adjust **Spine share** for the proportion on the lower joint. The chest
+   gets the remaining rotation. Use **Weight** 0 and 1 to compare.
+   **Turn Manual Preview off before Play.** It is a saved, immediate override
+   of the runtime bindings. The pose callback has no Play/Preview discriminator.
+   On older hosts without rest-pose support, connect a pose.
+
+### Drive Parameter mode
+
+Create a script-sourced Vector3 named `Acceleration`, or specify its name in
+**Acceleration parameter**. In the locomotion driver, sample actual velocity
+after movement in a stable world frame. Difference consecutive planar samples
+over their elapsed seconds, then rotate that acceleration by the inverse of
+the current rig-to-world yaw, including the mesh facing offset. Use the
+unwarped rig frame. Differencing velocities already expressed in a turning
+frame loses the inward acceleration at constant speed.
+
+Send the result in m/s² through **Set Anim Vector**. On the reference rig
++Y is up, +Z is forward and +X is the character's left. Lean tilts toward X
+and Z and ignores finite Y. Negative Z uses **Brake limit**, including when
+accelerating backward. A stationary body facing a wall and a constant velocity
+straight run both settle to neutral. There is no automatic controller sampling.
+
+**Dead zone** removes small per-axis noise. **Strength** scales the tilt from
+`atan2(acceleration, 9.81)` before per-axis limits and a 35° combined cap.
+**Response** and **Recovery** are time constants in Graph seconds. One time
+constant closes about 63% of the gap. Zero is immediate on a running tick.
+A paused parameter evaluation holds its filtered angle.
+
+Bind **Weight parameter** to an optional 0–1 multiplier. Fade to zero before
+leaving supported locomotion. For a teleport, landing, seek or driver change,
+discard the old velocity sample and assert **Reset parameter** for the first
+new tick. Keep it high to bypass during unsupported movement. No contact
+snapshot is requested. A missing or invalid binding, zero effective weight,
+invalid rig, reversed time or a gap over 250 ms clears history and passes the
+input through. A cloned graph starts neutral. Check the node hint for the reason.
+
+### Check a change
+
+Run the MotionRig headless harness on Linux. Its LeanGraphTest cases load the
+shared plugin and exercise the actual Graph and paused Preview entry points.
+Compare turn, reversal, braking and recovery at aligned 30, 60 and 120 Hz samples
+within 1°. Also replay one Player in Level Play with identical input at zero
+and full weight. Check capsule travel, gaze, stance and release on the actual rig.

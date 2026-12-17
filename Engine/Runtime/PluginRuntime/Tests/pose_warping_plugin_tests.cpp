@@ -9,6 +9,7 @@
 #include "scalar.h"
 #include "skeleton_3d.h"
 
+#include <limits>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -250,6 +251,227 @@ TEST_F(PoseWarpingGraphTest, BadMappingsPassThroughAndRetargetedRolesMapWithQuic
     EXPECT_TRUE(host.Unload("ae.posewarping"));
     Step(0.1F);
     EXPECT_TRUE(SamePose());
+}
+
+constexpr const char* kLean = "posewarping.lean";
+
+class LeanGraphTest : public PoseWarpingGraphTest {
+protected:
+    int spine{};
+    void SetUp() override {
+        PoseWarpingGraphTest::SetUp();
+        ASSERT_FALSE(HasFatalFailure());
+        spine = Retarget::FindBone(Retarget::GetHumanoidReference().skeleton, "AE_Spine1_CE");
+        ASSERT_GT(spine, hips);
+        graph.nodes[2] = {};
+        graph.nodes[2].id = 3;
+        ASSERT_TRUE(Scene::InitializeAnimationExternalNode(graph.nodes[2], kLean));
+        graph.nodes[2].inputs = {2};
+        ASSERT_TRUE(Scene::ValidateAnimationExternalNode(graph.nodes[2]).empty());
+        graph.parameters = {{"Acceleration", Scene::AnimationParameterType::Vector3, 0.F, {8,0,0}}};
+    }
+    Math::Vector3 Tilt(int i) const {
+        // Isolate the additive swing from arbitrary incoming joint axes.
+        const auto delta = Math::Multiply(GlobalRotation(skeleton,i), Math::Conjugate(GlobalRotation(unwarped,i)));
+        return Math::RotateVector(delta, {0,1,0});
+    }
+    void CheckUnchangedChannels() const {
+        ASSERT_EQ(skeleton.pose.size(), unwarped.pose.size());
+        for (int i = 0; i < static_cast<int>(skeleton.pose.size()); ++i) {
+            EXPECT_EQ(skeleton.pose[i].position, unwarped.pose[i].position);
+            EXPECT_EQ(skeleton.pose[i].scale, unwarped.pose[i].scale);
+            if (i != spine && i != chest) EXPECT_EQ(skeleton.pose[i].rotation, unwarped.pose[i].rotation);
+        }
+        EXPECT_EQ(graph.nodeStates[1].timeSeconds, control.nodeStates[1].timeSeconds);
+        EXPECT_EQ(graph.rootMotionDelta, control.rootMotionDelta);
+        EXPECT_EQ(graph.firedEvents, control.firedEvents);
+        EXPECT_FALSE(graph.rootWarp.valid);
+    }
+};
+
+TEST_F(LeanGraphTest, RigSpaceSwingIsAdditiveAndBoundedAcrossRotatedParents) {
+    const auto type = Scene::AnimationExternalNodes().Find(kLean);
+    ASSERT_TRUE(type && type->OfferedInPalette() && type->IsPoseModifier() && type->AcceptsRestPose());
+    EXPECT_FALSE(type->IsRootWarp());
+    EXPECT_EQ(type->Presentation().displayName, "Procedural Lean");
+    Math::Quaternion yaw;
+    ASSERT_TRUE(Math::TryMakeAxisAngle({0,1,0}, 1.1F, yaw));
+    for (const int joint : {hips, spine+1})
+        for (auto& sample : clip.bones[joint].samples)
+            sample.pose.rotation = Math::Multiply(yaw, sample.pose.rotation);
+    clip.events = {{.15,"beat"}};
+    Set("response",0);
+    for (const float sign : {1.F,-1.F}) {
+        graph.parameters[0].vector = {8.F*sign,30.F,0.F};
+        Step(.1F);
+        EXPECT_NEAR(Tilt(chest).x, sign*std::sin(Math::DegToRad(14.F)), 1.e-5F);
+        EXPECT_NEAR(Tilt(spine).x, sign*std::sin(Math::DegToRad(5.6F)), 1.e-5F);
+        EXPECT_NEAR(Tilt(chest).z, 0.F, 1.e-5F);
+        CheckUnchangedChannels();
+        graph.parameters[0].vector = {0.F,0.F,15.F*sign};
+        Step(.1F);
+        EXPECT_NEAR(Tilt(chest).z, std::sin(Math::DegToRad(sign > 0.F ? 10.F : -8.F)), 1.e-5F);
+        CheckUnchangedChannels();
+    }
+    Set("spine_share", 0.F);
+    Set("weight", .5F);
+    Step(.1F);
+    EXPECT_EQ(skeleton.pose[spine].rotation, unwarped.pose[spine].rotation);
+    EXPECT_NEAR(Tilt(chest).z, std::sin(Math::DegToRad(-4.F)), 1.e-5F);
+    Set("spine_share", 1.F);
+    Step(.1F);
+    EXPECT_EQ(skeleton.pose[chest].rotation, unwarped.pose[chest].rotation);
+    EXPECT_NEAR(Tilt(chest).z, std::sin(Math::DegToRad(-4.F)), 1.e-5F);
+}
+
+TEST_F(LeanGraphTest, LiveTuningDoesNotRestartClipAndDiagonalLeanHasATotalLimit) {
+    Set("response",0);
+    Set("strength",2);
+    Set("side_limit",35);
+    Set("forward_limit",35);
+    graph.parameters[0].vector = {10,0,10};
+    Step(.1F);
+    EXPECT_NEAR(Tilt(chest).y,std::cos(Math::DegToRad(35.F)),1.e-5F);
+    EXPECT_NEAR(Tilt(chest).x,Tilt(chest).z,1.e-5F);
+    Set("manual_preview",1);
+    Set("preview_x",-6);
+    Step(.1F);
+    EXPECT_LT(Tilt(chest).x,-.5F);
+    CheckUnchangedChannels();
+    Set("weight",0);
+    Step(.1F);
+    EXPECT_TRUE(SamePose());
+    CheckUnchangedChannels();
+    EXPECT_NEAR(graph.nodeStates[1].timeSeconds,.3,1.e-5);
+}
+
+TEST_F(LeanGraphTest, ManualPreviewRebuildsTheAuthoredRestPoseWithoutAnInputClip) {
+    graph.nodes[2].inputs = {0};
+    graph.parameters.clear();
+    Set("manual_preview",1);
+    Set("preview_x",9);
+    ASSERT_TRUE(Scene::StepSkeletalAnimationGraphPreview(control, {}, 0.F, unwarped));
+    for (int i = 0; i < 20; ++i) {
+        ASSERT_TRUE(Scene::StepSkeletalAnimationGraphPreview(graph, {}, 0.F, skeleton));
+        EXPECT_NEAR(Tilt(chest).x, std::sin(Math::DegToRad(14.F)), 1.e-5F);
+    }
+    Set("preview_x",-9);
+    ASSERT_TRUE(Scene::StepSkeletalAnimationGraphPreview(graph, {}, 0.F, skeleton));
+    EXPECT_NEAR(Tilt(chest).x, -std::sin(Math::DegToRad(14.F)), 1.e-5F);
+    Set("weight",0);
+    ASSERT_TRUE(Scene::StepSkeletalAnimationGraphPreview(graph, {}, 0.F, skeleton));
+    EXPECT_TRUE(SamePose());
+    EXPECT_EQ(graph.rootMotionDelta,Math::Vector3{});
+    EXPECT_TRUE(graph.firedEvents.empty());
+}
+
+TEST_F(LeanGraphTest, InvalidBindingsResetZeroWeightAndGapsDiscardPreviousImpulse) {
+    graph.parameters.push_back({"Amount",Scene::AnimationParameterType::Float,1.F});
+    graph.parameters.push_back({"Reset",Scene::AnimationParameterType::Bool,0.F});
+    Set("weight_parameter",0,"Amount");
+    Set("reset_parameter",0,"Reset");
+    const auto warm = [&] {
+        graph.parameters[0].vector = {8,0,0};
+        Step(.1F);
+        EXPECT_GT(Tilt(chest).x,.12F);
+    };
+    const auto neutral = [&] {
+        graph.parameters[0].vector = {.1F,20,-.1F};
+        Step(.01F);
+        EXPECT_TRUE(SamePose());
+    };
+    for (int i = 0; i < 7; ++i) {
+        warm();
+        const auto good = graph.parameters;
+        switch (i) {
+        case 0: graph.parameters[0].vector.y = std::numeric_limits<float>::infinity(); break;
+        case 1: graph.parameters[0].vector.x = std::numeric_limits<float>::quiet_NaN(); break;
+        case 2: graph.parameters[0].type = Scene::AnimationParameterType::Float; break;
+        case 3: graph.parameters[0].name = "Other"; break;
+        case 4: graph.parameters[1].value = 0.F; break;
+        case 5: graph.parameters[1].value = 2.F; break;
+        case 6: graph.parameters[2].value = 1.F; break;
+        }
+        Step(.01F);
+        EXPECT_TRUE(SamePose()) << i;
+        graph.parameters = good;
+        neutral();
+    }
+    warm();
+    Step(.3F);
+    EXPECT_TRUE(SamePose());
+    neutral();
+    warm();
+    const auto held = Tilt(chest);
+    graph.parameters[0].vector = {};
+    Step(0.F);
+    EXPECT_LT(Math::Length(Tilt(chest)-held),1.e-5F);
+    auto other = graph;
+    ASSERT_TRUE(Scene::StepSkeletalAnimationGraph(other,[&](Asset::AssetGuid){return &clip;},.01F,skeleton,mixer));
+    EXPECT_EQ(skeleton.pose[chest].rotation, unwarped.pose[chest].rotation);
+    Step(.01F);
+    EXPECT_GT(Tilt(chest).x,.1F);
+}
+
+TEST_F(LeanGraphTest, RetargetedStanceAndBadHierarchyAreAllOrNothing) {
+    const auto type = Scene::AnimationExternalNodes().Find(kLean);
+    ASSERT_TRUE(type);
+    std::vector<Scene::AnimationSetupBone> bones;
+    for (std::size_t i = 0; i < skeleton.bones.size(); ++i) {
+        auto& bone = skeleton.bones[i];
+        bone.name = clip.bones[i].bone = "custom_" + std::to_string(i);
+        bones.push_back({bone.name, bone.parentIndex, {}, {}});
+    }
+    unwarped = skeleton;
+    const auto plan = type->QuickSetup({bones,[](std::string_view role) {
+        return Retarget::FindBone(Retarget::GetHumanoidReference().skeleton,std::string(role));
+    }}, Scene::AnimationSetupAction::Stance);
+    ASSERT_EQ(plan.values.size(),3U);
+    for (const auto& v : plan.values) Set(v.name.c_str(),0.F,v.text);
+    Step(.1F);
+    EXPECT_GT(Tilt(chest).x,.12F);
+    CheckUnchangedChannels();
+    Set("spine",0.F,bones[thigh].name);
+    Step(.1F);
+    EXPECT_TRUE(SamePose());
+    EXPECT_NE(Scene::ExplainAnimationExternalNode(graph,3).find("Bypassed"),std::string::npos);
+    const int shin = Retarget::FindBone(Retarget::GetHumanoidReference().skeleton, "AE_Shin_LE");
+    ASSERT_GT(shin,thigh);
+    Set("chest",0.F,bones[shin].name); // a connected leg chain is still not a torso
+    Step(.1F);
+    EXPECT_TRUE(SamePose());
+    Set("chest",0.F,bones[chest].name);
+    Set("spine",0.F,bones[spine].name);
+    for (auto& sample : clip.bones[spine].samples) sample.pose.scale.y *= 1.3F;
+    Step(.1F);
+    EXPECT_TRUE(SamePose());
+}
+
+TEST_F(LeanGraphTest, TurnReversalBrakeAndRecoveryAgreeAtCommonSampleTimes) {
+    const auto initial = graph;
+    std::array<Math::Vector3,60> reference{};
+    float maxDifference = 0.F;
+    for (const int hz : {30,60,120}) {
+        graph = initial;
+        for (int frame = 0; frame < 60; ++frame) {
+            const Math::Vector3 acceleration = frame < 10 ? Math::Vector3{6,0,0} :
+                frame < 20 ? Math::Vector3{-6,0,0} : frame < 30 ? Math::Vector3{0,0,-8} : Math::Vector3{};
+            ASSERT_TRUE(Scene::SetAnimationGraphVectorParameter(graph,"Acceleration",acceleration));
+            for (int i = 0; i < hz/30; ++i) Step(1.F/hz);
+            const auto up = Tilt(chest);
+            if (hz == 30) reference[frame] = up;
+            else {
+                const float chord = Math::Length(up-reference[frame]);
+                maxDifference = std::max(maxDifference, 2.F*std::asin(.5F*chord)*57.29578F);
+            }
+            if (frame == 9) EXPECT_GT(up.x,.2F);
+            if (frame == 19) EXPECT_LT(up.x,-.2F);
+            if (frame == 29) EXPECT_LT(up.z,-.12F);
+            if (frame == 59) EXPECT_LT(std::abs(up.z),.001F);
+        }
+    }
+    EXPECT_LT(maxDifference,1.F);
+    RecordProperty("max_tilt_delta_degrees",std::to_string(maxDifference));
 }
 
 constexpr const char* kStrideNode = "posewarping.stride";
