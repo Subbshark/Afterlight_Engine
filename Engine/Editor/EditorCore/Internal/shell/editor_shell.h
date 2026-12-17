@@ -237,13 +237,14 @@ private:
     std::shared_ptr<prism::EngineView> m_viewport;
     std::shared_ptr<prism::StackSwitcher> m_centerPages;
     std::shared_ptr<prism::StackSwitcher> m_levelBlueprintPages;
-    std::shared_ptr<prism::Button> m_levelBlueprintButton;
     std::shared_ptr<EditorViewportGizmos> m_gizmos;
     std::shared_ptr<CameraScreen> m_cameraScreen;
     std::shared_ptr<prism::ComboBox> m_selectionMode;
     std::shared_ptr<prism::Button> m_playButton;
     std::shared_ptr<prism::Button> m_pauseButton;
+    std::shared_ptr<prism::Button> m_stepButton;
     std::shared_ptr<prism::Button> m_stopButton;
+    std::shared_ptr<prism::Button> m_restartButton;
     std::shared_ptr<prism::PropertyGrid> m_details;
     std::shared_ptr<prism::TextInput> m_detailsSearch;
     std::shared_ptr<prism::Label> m_detailsTitle;

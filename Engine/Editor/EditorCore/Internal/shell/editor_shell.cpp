@@ -30,6 +30,7 @@
 #include "terrain_3d.h"
 
 #include "prism/Containers.h"
+#include "prism/Canvas.h"
 #include "prism/Controls.h"
 #include "editor_viewport_resize.h"
 #include "prism/EngineView.h"
@@ -69,6 +70,78 @@ namespace AE::Editor {
 namespace {
 
 using SceneObjectKind = Scene::Objects::SceneObjectKind;
+
+// This is only the first Level command row. The denser viewport-gizmo row keeps its existing
+// icon scale. All input behavior (including keyboard, accessibility and focus) stays on Button.
+class LevelCommandButton final : public prism::Button {
+public:
+    enum class Mark { Browse, Save, Play, Pause, Step, Stop, Restart };
+
+    LevelCommandButton(Mark mark, std::string tooltip) : Button({}, prism::Icon::None, prism::ButtonStyle::Flat),
+                                                         m_mark(mark) {
+        setTooltip(std::move(tooltip));
+    }
+
+    prism::Vec2 measure(prism::Vec2) override { return m_desired = constrain({39.0F, 36.0F}); }
+
+    void paint(prism::Canvas& c) override {
+        const auto r = rect();
+        const auto& t = prism::theme();
+        const auto ink = !enabled() ? t.textDisabled : hovered() || focused() ? t.textBright : t.text;
+        const auto mid = r.center();
+        const float x = std::floor(mid.x - 14.0F);
+        const float y = std::floor(mid.y - 14.0F);
+        const auto p = [x, y](float px, float py) { return prism::Vec2{x + px, y + py}; };
+        const auto line = [&](float x0, float y0, float x1, float y1) {
+            c.line(p(x0, y0), p(x1, y1), ink, 1.65F);
+        };
+        c.pushClip(r);
+        switch (m_mark) {
+        case Mark::Browse:
+            c.polyline(std::array{p(3, 20), p(3, 7), p(13, 7), p(16, 10), p(24, 10)}, ink, 1.65F);
+            c.polyline(std::array{p(17, 20), p(3, 20), p(9, 13), p(23, 13)}, ink, 1.65F);
+            c.strokeCircle(p(22, 18), 4.3F, ink, 1.35F);
+            line(25, 21, 28, 24);
+            break;
+        case Mark::Save:
+            c.polyline(std::array{p(5, 4), p(19, 4), p(23, 8), p(23, 23), p(5, 23)}, ink, 1.65F, true);
+            c.polyline(std::array{p(9, 4), p(9, 10), p(17, 10), p(17, 4)}, ink, 1.65F);
+            c.polyline(std::array{p(9, 23), p(9, 14), p(19, 14), p(19, 23)}, ink, 1.65F);
+            line(13, 17, 16, 17);
+            break;
+        case Mark::Play:
+            c.fillPolygon(std::array{p(4, 0), p(26, 14), p(4, 28)}, ink);
+            break;
+        case Mark::Pause:
+            c.fillRect({x + 3, y, 8, 28}, ink);
+            c.fillRect({x + 17, y, 8, 28}, ink);
+            break;
+        case Mark::Step:
+            c.fillPolygon(std::array{p(0, 1), p(19, 14), p(0, 27)}, ink);
+            c.fillRect({x + 22, y + 1, 6, 26}, ink);
+            break;
+        case Mark::Stop:
+            c.fillRect({x, y, 28, 28}, ink);
+            break;
+        case Mark::Restart: {
+            // Open arrow, not a solid button plate. Use the same centre and height as Play.
+            std::array<prism::Vec2, 25> arc{};
+            for (std::size_t i = 0; i < arc.size(); ++i) {
+                const float a = (23.0F + 292.0F * static_cast<float>(i) / 24.0F) * 0.01745329252F;
+                arc[i] = p(14.0F + 10.0F * std::cos(a), 15.0F + 10.0F * std::sin(a));
+            }
+            c.polyline(arc, ink, 2.3F);
+            c.polyline(std::array{p(22, 1), p(22, 9), p(14, 9)}, ink, 2.3F);
+            break;
+        }
+        }
+        prism::drawFocusRing(c, *this, r.deflated(prism::Margin(2.0F)));
+        c.popClip();
+    }
+
+private:
+    Mark m_mark;
+};
 
 struct UtilityPanel { const char* label; prism::Icon icon; };
 constexpr std::array<UtilityPanel, 5> kUtilityPanels{{
@@ -609,6 +682,7 @@ private:
 
 prism::Ref<prism::Widget> EditorShell::BuildTitleBar() {
     auto viewportTab = prism::make<DocumentTab>();
+    viewportTab->setNominalWidth(160.0F);
     viewportTab->onClick = [this] {
         if (m_centerPages && m_centerPages->activeIndex() == 1) {
             ShowLevelViewport();
@@ -622,6 +696,7 @@ prism::Ref<prism::Widget> EditorShell::BuildTitleBar() {
     m_viewportNameTab = viewportTab;
 
     m_levelBlueprintTab = prism::make<DocumentTab>();
+    m_levelBlueprintTab->setNominalWidth(146.0F);
     m_levelBlueprintTab->setName("Level Blueprint");
     m_levelBlueprintTab->setFallbackIcon(prism::Icon::Blueprint);
     m_levelBlueprintTab->setActive(false);
@@ -746,15 +821,15 @@ prism::Ref<prism::Widget> EditorShell::BuildTitleBar() {
 }
 
 prism::Ref<prism::Widget> EditorShell::BuildToolbarRow() {
-    // Sub row 1 (moved up cleanly into row 2 on Android): open folder, save, mode | blueprint | Play/Pause/Stop | status.
-    const bool singleSurface = m_host.App().platform().singleSurface();
-    auto row = prism::hbox(3.0F);
+    // First command row only: the gizmos and viewport settings below stay compact.
+    using Mark = LevelCommandButton::Mark;
+    auto row = prism::hbox(4.0F);
     row->setPadding(prism::Margin(5.0F, 1.0F, 5.0F, 1.0F));
 
-    auto openFolder = ToolButton(prism::Icon::FolderOpen, "Open folder (Asset Table)");
+    auto openFolder = prism::make<LevelCommandButton>(Mark::Browse, "Browse assets (Asset Table)");
     openFolder->onClick = [this] { ShowDockPanel(0); };
     row->add(openFolder, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Center});
-    auto save = ToolButton(prism::Icon::Save, "Save all (Ctrl+Shift+S)");
+    auto save = prism::make<LevelCommandButton>(Mark::Save, "Save all (Ctrl+Shift+S)");
     save->onClick = [this] { static_cast<void>(m_editor.RunEditorCommand("file.saveAll")); };
     row->add(save, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Center});
 
@@ -766,15 +841,11 @@ prism::Ref<prism::Widget> EditorShell::BuildToolbarRow() {
         m_editor.m_viewportOverlayState.gizmoMode = kModes[static_cast<std::size_t>(std::clamp(index, 0, 3))];
     };
     auto modeBox = prism::make<prism::SizeBox>();
-    (void)singleSurface;
-    modeBox->setWidthOverride(136.0F);
+    modeBox->setWidthOverride(144.0F);
+    modeBox->setHeightOverride(34.0F);
     modeBox->setContent(m_selectionMode);
     row->add(modeBox, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Center});
     row->add(HSeparator());
-
-    m_levelBlueprintButton = ToolButton(prism::Icon::Blueprint, "Open Level Blueprint");
-    m_levelBlueprintButton->onClick = [this] { ShowLevelBlueprint(); };
-    row->add(m_levelBlueprintButton, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Center});
 
     m_terrainBrushButton = prism::make<prism::Button>("Terrain", prism::Icon::Globe, prism::ButtonStyle::Toolbar);
     m_terrainBrushButton->setTooltip("Terrain Brush settings (Raise / Lower / Flatten / Smooth / Paint Splat)");
@@ -783,7 +854,7 @@ prism::Ref<prism::Widget> EditorShell::BuildToolbarRow() {
     row->add(HSeparator());
 
     row->add(prism::make<prism::Spacer>(), prism::Slot{1.0F});
-    m_playButton = ToolButton(prism::Icon::Play, "Play");
+    m_playButton = prism::make<LevelCommandButton>(Mark::Play, "Play / Resume");
     m_playButton->onClick = [this] {
         if (m_editor.GetPlayModeState() == EditorPlayModeState::Paused) {
             static_cast<void>(m_editor.ResumePlayMode());
@@ -791,13 +862,19 @@ prism::Ref<prism::Widget> EditorShell::BuildToolbarRow() {
             static_cast<void>(m_editor.EnterPlayMode());
         }
     };
-    m_pauseButton = ToolButton(prism::Icon::Pause, "Pause");
+    m_pauseButton = prism::make<LevelCommandButton>(Mark::Pause, "Pause");
     m_pauseButton->onClick = [this] { static_cast<void>(m_editor.PausePlayMode()); };
-    m_stopButton = ToolButton(prism::Icon::Stop, "Stop");
+    m_stepButton = prism::make<LevelCommandButton>(Mark::Step, "Step one simulation tick while paused (F10)");
+    m_stepButton->onClick = [this] { static_cast<void>(m_editor.StepPlayMode()); };
+    m_stopButton = prism::make<LevelCommandButton>(Mark::Stop, "Stop");
     m_stopButton->onClick = [this] { static_cast<void>(m_editor.StopPlayMode()); };
-    row->add(m_playButton, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Center});
-    row->add(m_pauseButton, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Center});
-    row->add(m_stopButton, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Center});
+    m_restartButton = prism::make<LevelCommandButton>(Mark::Restart, "Restart from the pre-Play level");
+    m_restartButton->onClick = [this] {
+        if (m_editor.StopPlayMode()) static_cast<void>(m_editor.EnterPlayMode());
+    };
+    for (const auto& button : {m_playButton, m_pauseButton, m_stepButton, m_stopButton, m_restartButton}) {
+        row->add(button, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Center});
+    }
     row->add(prism::make<prism::Spacer>(), prism::Slot{1.0F});
     m_statusLabel = prism::make<prism::Label>("", prism::FontRole::Small);
     m_statusLabel->setColor(prism::ThemeColor(&prism::Theme::textDim));
@@ -845,14 +922,7 @@ prism::Ref<prism::Widget> EditorShell::BuildToolbarRow() {
         prism::showMenu(std::move(items), m_rendererProfileButton->rect(), prism::PopupPlacement::Below);
     };
     row->add(m_rendererProfileButton, prism::Slot{0.0F, {}, prism::HAlign::Right, prism::VAlign::Center});
-    auto sized = prism::make<prism::SizeBox>();
-    sized->setHeightOverride(prism::theme().toolbarH);
-    sized->setContent(row);
-
-    auto border = prism::make<prism::Border>();
-    border->setBackground(prism::ThemeColor(&prism::Theme::header));
-    border->setChild(sized);
-    return border;
+    return row;
 }
 
 void EditorShell::ShowTerrainBrushMenu() {
@@ -1933,7 +2003,7 @@ void EditorShell::RefreshDetails() {
 
 void EditorShell::RefreshToolbar() {
     const EditorPlayModeState play = m_editor.GetPlayModeState();
-    if (m_levelBlueprintButton) m_levelBlueprintButton->setEnabled(play == EditorPlayModeState::Edit);
+    if (m_levelBlueprintTab) m_levelBlueprintTab->setEnabled(play == EditorPlayModeState::Edit);
     if (m_centerPages && m_centerPages->activeIndex() == 1) {
         if (play != EditorPlayModeState::Edit) {
             ShowLevelViewport();
@@ -1945,12 +2015,11 @@ void EditorShell::RefreshToolbar() {
             }
         }
     }
-    if (m_playButton) {
-        m_playButton->setChecked(play == EditorPlayModeState::Playing);
-    }
-    if (m_pauseButton) {
-        m_pauseButton->setChecked(play == EditorPlayModeState::Paused);
-    }
+    if (m_playButton) m_playButton->setEnabled(play != EditorPlayModeState::Playing);
+    if (m_pauseButton) m_pauseButton->setEnabled(play == EditorPlayModeState::Playing);
+    if (m_stepButton) m_stepButton->setEnabled(play == EditorPlayModeState::Paused);
+    if (m_stopButton) m_stopButton->setEnabled(play != EditorPlayModeState::Edit);
+    if (m_restartButton) m_restartButton->setEnabled(play != EditorPlayModeState::Edit);
     m_viewToolbar.Refresh();
     using Mode = Editor::ViewportGizmoMode;
     int mode = 0;
