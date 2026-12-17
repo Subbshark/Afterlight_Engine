@@ -27,6 +27,8 @@ TEST(EditorLayoutStoreTest, RoundTripsSplittersPanelsAndWindowBoundsAndResetsCle
 
     store.SetSplitterSizes("level.columns", {280.0F, 720.0F, 360.0F});
     store.SetBool("level.dockVisible", false);
+    const std::vector<std::pair<std::string,bool>> bulk{{"animGraph/A/2",true},{"animGraph/A/4",false}};
+    store.SetBools(bulk);
     store.SetInt("level.dockTab", 2);
     SavedWindowBounds b;
     b.width = 1100;
@@ -50,6 +52,9 @@ TEST(EditorLayoutStoreTest, RoundTripsSplittersPanelsAndWindowBoundsAndResetsCle
     EXPECT_FLOAT_EQ(sizes[0], 280.0F);
     EXPECT_FLOAT_EQ(sizes[2], 360.0F);
     EXPECT_FALSE(store.GetBool("level.dockVisible", true));
+    EXPECT_TRUE(store.GetBool("animGraph/A/2", false));
+    EXPECT_FALSE(store.GetBool("animGraph/A/4", true));
+    EXPECT_FALSE(store.GetBool("animGraph/B/2", false));
     EXPECT_EQ(store.GetInt("level.dockTab", 0), 2);
     const auto loadedBounds = store.GetWindowBounds("Entity Editor");
     ASSERT_TRUE(loadedBounds.has_value());

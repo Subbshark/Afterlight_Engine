@@ -1,0 +1,15 @@
+{
+  "id": "ae.posewarping",
+  "displayName": "Pose Warping",
+  "version": "0.1.0",
+  "description": "Warp locomotion pose direction and stride without changing gameplay movement or root motion.",
+  "category": "Animation",
+  "author": "Westward Studio",
+  "libraries": {
+    "linux": "libPoseWarpingLibrary.so",
+    "windows": "PoseWarpingLibrary.dll",
+    "android": "libPoseWarpingLibrary.so"
+  },
+  "experimental": true,
+  "enabledByDefault": false
+}

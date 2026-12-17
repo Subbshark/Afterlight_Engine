@@ -143,6 +143,7 @@ Native::ClipSamples SampledClip::View(const bool looping) const noexcept {
     view.jointRotation = jointRotation;
     view.signalCount = signalCount;
     view.signals = signals;
+    std::copy_n(cycleTranslation, 3U, view.cycleTranslation);
     return view;
 }
 
@@ -192,6 +193,28 @@ SampleOutcome SampleClip(const PoseClip& clip, const PoseSchema& schema, const C
                 q = Math::Quaternion{q.x / magnitude, q.y / magnitude, q.z / magnitude, q.w / magnitude};
                 out.jointRotation.insert(out.jointRotation.end(), {q.x, q.y, q.z, q.w});
             }
+        }
+    }
+    // A root-motion gait can close its pose but finish metres away. Give
+    // the feature extractor the exact travel per cycle, not a backward
+    // teleport from the last sample to the first. For loops that change
+    // their heading at the seam, a translation alone is not sufficient.
+    if (looping && count > 1U) {
+        if (!PoseSkeleton(clip, clip.Duration(), false, local, world)) {
+            return {false, "The looping clip's endpoint could not be sampled."};
+        }
+        const WorldBone& endpoint = world[rig.rootBone];
+        const auto forward = Math::RotateVector(endpoint.rotation, schema.forwardAxis);
+        if (!Math::IsFinite(endpoint.position) || !Math::IsFinite(forward)) {
+            return {false, "The looping clip's endpoint is not finite."};
+        }
+        const float length = std::hypot(forward.x, forward.z);
+        constexpr float kSameLoopHeading = 0.995F;
+        if (length >= kMinimumForwardLength &&
+            forward.x * out.rootForward[0] + forward.z * out.rootForward[1] >= length * kSameLoopHeading) {
+            out.cycleTranslation[0] = endpoint.position.x - out.rootPosition[0];
+            out.cycleTranslation[1] = endpoint.position.y - out.rootPosition[1];
+            out.cycleTranslation[2] = endpoint.position.z - out.rootPosition[2];
         }
     }
     out.signalCount = static_cast<std::uint32_t>(compiled.signals.size());

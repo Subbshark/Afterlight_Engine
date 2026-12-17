@@ -72,6 +72,7 @@ struct AnimationExternalPlayback final {
     bool loop = true;
     /// How long to fade from what was playing (0 cuts).
     float fadeSeconds = 0.2F;
+    bool rateOnly = false;
 };
 
 /// One setting a type offers an author, so the editor can show a control for it instead of a bare name. A type that
@@ -205,12 +206,19 @@ struct AnimationGuideLine final {
     float minimumLength{};
     std::string label;
 };
+struct AnimationTargetRotation final {
+    std::string frameBone, pivotBone;
+    std::array<std::string, 4> keys;
+    Math::Quaternion rotation;
+};
 struct AnimationTargetGuide final {
     std::string label, frameBone, distanceKey;
     std::array<std::string,3> measureBones, offsetKeys;
     Math::Vector3 offset{}, aimAxis{};
     float aimDistance{}, sphereRadius{};
     std::vector<AnimationGuideLine> lines;
+    std::optional<AnimationTargetRotation> rotation;
+    bool canTranslate = true;
 };
 
 struct AnimationOverlayCommand final {
@@ -288,6 +296,7 @@ public:
         return {};
     }
     [[nodiscard]] virtual bool OfferedInPalette() const noexcept { return true; }
+    [[nodiscard]] virtual bool AcceptsRestPose() const noexcept { return false; }
 };
 
 /// The types plugins have registered. Thread-safe.

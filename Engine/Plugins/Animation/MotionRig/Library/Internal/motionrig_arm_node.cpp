@@ -76,7 +76,8 @@ uint32_t Validate(void *mode, const AeGraphNodeView *node, char *out, uint32_t c
                           !std::isfinite(std::hypot(s.aimAxis[0], s.aimAxis[1], s.aimAxis[2])) ||
                           std::hypot(s.aimAxis[0], s.aimAxis[1], s.aimAxis[2]) <= 1.0e-6F))
             return Copy("Head Aim needs a nonzero local forward axis and a nonnegative distance.", out, capacity);
-        AeGraphPose empty{sizeof(AeGraphPose), 0, nullptr, nullptr, nullptr, nullptr};
+        AeGraphPose empty{};
+        empty.structSize = sizeof(empty);
         if (ApplyArm(empty, s) == SolveStatus::InvalidSettings || s.weight < 0 || s.weight > 1)
             return Copy("Check finite transforms, weight (0..1), elbow limits, and nonnegative clearance radii.", out, capacity);
         return 0;
@@ -197,6 +198,24 @@ int32_t ArmGuide(void* mode,const AeGraphNodeView* node,AeGraphTargetGuide* out)
         return 1;
     } catch (...) { return 0; }
 }
+int32_t HandRotationGuide(void*, const AeGraphNodeView* node, AeGraphTargetRotation* out) {
+    try {
+        if (!out || Number(node, "orient_hand", 1) < 0.5F) return 0;
+        const auto anchor = Text(node, "anchor", "head");
+        const auto hand = Text(node, "hand", "hand_l");
+        if (anchor.empty() || hand.empty()) return 0;
+        *out = {};
+        Copy(anchor.c_str(), out->frameBone, sizeof(out->frameBone));
+        Copy(hand.c_str(), out->pivotBone, sizeof(out->pivotBone));
+        constexpr const char* keys[]{"rotation_x", "rotation_y", "rotation_z", "rotation_w"};
+        for (std::size_t i = 0; i < 4; ++i) {
+            Copy(keys[i], out->rotationKeys[i], sizeof(out->rotationKeys[i]));
+            out->rotation[i] = Number(node, keys[i], i == 3 ? 1.F : 0.F);
+        }
+        return 1;
+    } catch (...) { return 0; }
+}
+
 void ArmGuideLines(void* mode,const AeGraphNodeView* node,AeGraphGuideLines* out) {
     if (!out) return;
     const bool aiming=mode!=nullptr && Number(node,"head_aim",0)>=.5F;
@@ -231,10 +250,12 @@ AeGraphNodeType MakeArmNode(bool anchored) {
     type.explain = Explain;
     type.describe = Describe;
     type.modifyPose = Modify;
+    type.flags |= AE_GRAPH_NODE_ACCEPTS_REST_POSE;
     type.quickSetupActions = AE_GRAPH_SETUP_LEFT | AE_GRAPH_SETUP_RIGHT;
     type.quickSetup = SetupArm;
     type.targetGuide = ArmGuide;
     type.targetGuideLines = ArmGuideLines;
+    if (anchored) type.targetGuideRotation = HandRotationGuide;
     return type;
 }
 } // namespace AE::MotionRig::Nodes
