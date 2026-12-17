@@ -55,7 +55,8 @@ def verify(archive: Path, workload: Path, scratch: Path) -> None:
     platform = "windows" if windows else "linux"
     suffix = ".exe" if windows else ""
     if windows:
-        windows_dir = Path(env["SystemRoot"])
+        # Windows os.environ is case-insensitive; its plain dict copy is not.
+        windows_dir = Path(os.environ["SystemRoot"])
         env["PATH"] = os.pathsep.join(map(str, (windows_dir / "System32", windows_dir)))
     for variable in ("LD_LIBRARY_PATH", "LD_PRELOAD", "AE_PLUGIN_PATH"):
         env.pop(variable, None)
