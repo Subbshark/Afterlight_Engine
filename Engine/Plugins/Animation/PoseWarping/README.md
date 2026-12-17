@@ -46,3 +46,34 @@ the opt-in plugin only uses the public Graph SDK. Ambiguous bones, unsupported
 nonuniform/negative scales on the mapped chain, and bad parameter bindings
 preserve the input pose. Actual terrain contact and planted-foot locks belong
 in a later pass, after Orientation Warp.
+
+## Stride Warp
+
+**Stride Warp** changes how far the feet reach along the travel direction while
+leaving the animation clock, actor speed, capsule and root motion untouched.
+The graph still needs a walk/run blend or a suitable source clip when desired
+speed is far from the authored speed.
+
+1. Connect `Walk Clip → Stride Warp → Output`. Select **Map Stance** to bind
+   the weighted humanoid thigh, shin and foot on both sides, or pick those
+   six bones yourself. Each thigh must be below the motion root, each shin
+   its direct child and each foot a direct child of that shin.
+2. In Preview, try **Stride scale** at 0.7, 1 and 1.4 on the same clip. A
+   value of 1 is neutral. **Travel heading** is 0 along +Z and +90 toward +X
+   in skeleton space. **Weight** 0 gives the unchanged pose for comparison.
+3. For runtime, create a Float with source **Character Speed** and bind it.
+   Enter the clip's authored speed (m/s) at its actual play rate. The node
+   divides character speed by clip speed, bounds the result and blends to
+   neutral when standing still. Change **Minimum scale**, **Maximum scale**,
+   **Stride blend rate** or **Idle speed** to suit the gait.
+4. If direction changes in play, optionally bind a Float with source
+   **Character Direction** and set **Facing heading** as for Orientation
+   Warp. To use both nodes, connect `Clip → Orientation Warp → Stride Warp →
+   Output`, then add any future Foot Plant pass after the warps.
+
+The leg solve uses animated knee planes where available. It adjusts each ankle
+target along the travel axis, clamps to the leg's reach without changing bone
+lengths or pulling the foot sideways/up, and preserves animated ankle facing.
+Both legs are committed together; invalid chains or bindings keep the input
+pose. This is **not** a foot lock or terrain interaction; feet can still slide
+against the world. Foot Plant and Slope Warp remain separate work.
