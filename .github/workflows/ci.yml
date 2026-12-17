@@ -394,12 +394,10 @@ jobs:
           .aebt/bin/Linux/Release/ae_asset_workload --create-fixture "${RUNNER_TEMP}/cook-src"
           "${extract}/ae_pack" --project "${RUNNER_TEMP}/cook-src/sample.aeproject" \
             --runtime "${extract}/ae_runtime" --output "${RUNNER_TEMP}/cooked"
-          "${extract}/ae_pack" --project "${RUNNER_TEMP}/cook-src/sample.aeproject" \
-            --runtime "${extract}/ae_runtime" --output "${RUNNER_TEMP}/desktop-game" --desktop-game
           rm -rf "${RUNNER_TEMP}/cook-src"
           "${RUNNER_TEMP}/cooked/ae_runtime" --headless --project "${RUNNER_TEMP}/cooked/sample.aeproject" --frames 3
-          mv "${RUNNER_TEMP}/desktop-game" "${RUNNER_TEMP}/relocated desktop game"
-          (cd "${RUNNER_TEMP}"; "./relocated desktop game/Play-sample" --headless --frames 3)
+          python3 Engine/Tools/ci/verify_desktop_export.py --package "${pkg}" \
+            --workload .aebt/bin/Linux/Release/ae_asset_workload
       - name: Hand the release files to the publish job or PR package job
         if: success()
         uses: actions/upload-artifact@v4
@@ -409,8 +407,8 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # Built as an actual Windows application; the staged editor is started once with a cooked project
-  # so the DLLs beside it are proven to be the ones it needs. A cold MinGW build takes about an hour;
+  # Build and smoke-test the actual Windows engine archive, including standalone game export.
+  # A cold MinGW build takes about an hour;
   # with the compiler cache warm it is minutes.
   release-windows:
     name: Release / Windows
@@ -475,61 +473,9 @@ jobs:
         with:
           path: .ccache
           key: ccache-windows-release-${{ github.sha }}
-      - name: Package editor and runtime DLLs
-        shell: msys2 {0}
-        run: |
-          set -euo pipefail
-          mkdir -p package/AfterlightEngine-Editor/Content/Viewport
-          cp .aebt/bin/Windows/Release/ae_editor.exe package/AfterlightEngine-Editor/
-          cp .aebt/bin/Windows/Release/ae_runtime.exe package/AfterlightEngine-Editor/
-          cp .aebt/bin/Windows/Release/ae_pack.exe package/AfterlightEngine-Editor/
-          cp .aebt/bin/Windows/Release/ae_asset_workload.exe package/AfterlightEngine-Editor/
-          cp -r .aebt/bin/Windows/Release/prism_assets package/AfterlightEngine-Editor/
-          cp -r Engine/Runtime/RHI/Shader/built_in package/AfterlightEngine-Editor/shaders
-          python - <<'PY'
-          import pathlib
-          import re
-          import shutil
-          import subprocess
-          destination = pathlib.Path('package/AfterlightEngine-Editor')
-          pending = list(destination.glob('*.exe'))
-          copied = set()
-          while pending:
-              binary = pending.pop()
-              imports = subprocess.check_output(['objdump', '-p', str(binary)], text=True)
-              for name in re.findall(r'DLL Name:\s*(\S+)', imports):
-                  key = name.lower()
-                  source = pathlib.Path(shutil.which('g++')).parent / name
-                  if key in copied or not source.is_file():
-                      continue
-                  copied.add(key)
-                  target = destination / name
-                  shutil.copy2(source, target)
-                  pending.append(target)
-          PY
-          printf '@echo off\r\nstart "" /D "%%~dp0" "%%~dp0ae_editor.exe"\r\n' > package/AfterlightEngine-Editor/Start-Editor.bat
       - name: PRISM UI tests
         shell: msys2 {0}
         run: ./.aebt/bin/Windows/Release/ae_prism_tests.exe Engine/Runtime/Prism/assets
-      - name: Verify executable starts
-        shell: msys2 {0}
-        run: |
-          set -euo pipefail
-          cd package/AfterlightEngine-Editor
-          objdump -p ./ae_editor.exe > /tmp/editor-pe.txt
-          grep -q 'Subsystem.*Windows GUI' /tmp/editor-pe.txt
-          objdump -p ./ae_runtime.exe > /tmp/runtime-pe.txt
-          grep -q 'Subsystem.*Windows GUI' /tmp/runtime-pe.txt
-          objdump -p ./ae_pack.exe > /tmp/pack-pe.txt
-          grep -q 'Subsystem.*Windows CUI' /tmp/pack-pe.txt
-          ./ae_editor.exe --bridge-stdio < /dev/null
-          ./ae_asset_workload.exe --create-fixture ../cook-source
-          ./ae_pack.exe --project ../cook-source/sample.aeproject --runtime ./ae_runtime.exe --output ../cooked --cook windows
-          ./ae_pack.exe --project ../cook-source/sample.aeproject --runtime ./ae_runtime.exe --output ../desktop-game --desktop-game
-          mv ../cook-source ../source-unavailable
-          ../cooked/ae_runtime.exe --headless --project ../cooked/sample.aeproject --frames 3
-          mv ../desktop-game "../relocated desktop game"
-          (cd ..; "./relocated desktop game/Play-sample.exe" --headless --frames 3)
       - name: Package the engine
         shell: msys2 {0}
         run: |
@@ -538,6 +484,21 @@ jobs:
           tag="${GITHUB_REF_NAME}"
           [ "${GITHUB_REF_TYPE}" = "tag" ] || tag="v$("$bin/ae_editor.exe" --version | tr -d '\r')-beta"
           python Engine/Tools/package_engine.py --bin "$bin" --target windows --tag "${tag}" --output dist
+      - name: Verify standalone export from the distributed Windows archive
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          bin=.aebt/bin/Windows/Release
+          pe_dir=$(mktemp -d)
+          for pair in ae_editor:GUI ae_runtime:GUI ae_pack:CUI; do
+            exe=${pair%:*}
+            subsystem=${pair#*:}
+            objdump -p "$bin/$exe.exe" > "${pe_dir}/$exe-pe.txt"
+            grep -q "Subsystem.*Windows $subsystem" "${pe_dir}/$exe-pe.txt"
+          done
+          python Engine/Tools/ci/verify_desktop_export.py \
+            --package dist/afterlight-engine-*-windows.aepackage \
+            --workload "$bin/ae_asset_workload.exe"
       - name: Hand the release files to the publish job or PR package job
         if: success()
         uses: actions/upload-artifact@v4

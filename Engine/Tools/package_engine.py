@@ -258,12 +258,12 @@ def built_version(program: Path) -> str:
 
 
 def copy_windows_dlls(stage: Path) -> None:
-    """Copies every non-system DLL the executables import, found beside the compiler."""
+    """Copies non-system dependencies of the executables and plugins found beside the compiler."""
     compiler = shutil.which("g++")
     if compiler is None:
         raise PackagingError("g++ is needed to locate the DLLs a Windows package carries")
     library_dir = Path(compiler).parent
-    pending = list(stage.glob("*.exe"))
+    pending = [*stage.glob("*.exe"), *(stage / PLUGINS_DIRECTORY).rglob("*.dll")]
     copied: set[str] = set()
     while pending:
         binary = pending.pop()

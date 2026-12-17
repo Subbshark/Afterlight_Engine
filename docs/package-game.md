@@ -25,3 +25,18 @@ Keep other packer modes separate: `--cook` selects an asset-cooking profile, not
 another target runtime. To smoke-test an exported game, move the entire output,
 make the source unavailable and launch the game from the moved folder. A
 headless run confirms startup and dependency resolution, not visual correctness.
+
+## Windows release acceptance
+
+CI verifies the checksum of the exact distributed engine archive, starts its
+editor and packer with only the system directories on PATH, and runs the
+export from a separate working directory with the original source and engine
+paths unavailable. The fixture verifies a runtime plugin actually loads and
+that removing the launch descriptor makes the game fail rather than fall back.
+
+This headless check is not a manual Windows desktop test. On a clean Windows
+machine, extract the verified archive to a versioned test folder. In the editor
+export a disposable project with a non-default saved startup level. Close the
+editor, move the exported folder away from the source and installed engine,
+then start the game-named .exe from Explorer. Check the intended level renders
+and input works; confirm the project source was unchanged.

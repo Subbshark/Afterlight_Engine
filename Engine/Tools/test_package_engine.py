@@ -8,6 +8,7 @@ import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import package_engine
 
@@ -59,6 +60,37 @@ class PackageEngineTest(unittest.TestCase):
             self.assertTrue(all(m.isfile() or m.isdir() for m in members.values()))
             checksum = archive.with_name(archive.name + ".sha256").read_text().split()[0]
             self.assertEqual(checksum, hashlib.sha256(archive.read_bytes()).hexdigest())
+
+    def test_windows_copies_transitive_plugin_dependencies(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            stage = root / "engine"
+            plugin = stage / "Plugins" / "Example"
+            plugin.mkdir(parents=True)
+            compiler = root / "compiler"
+            compiler.mkdir()
+            exe = stage / "ae_runtime.exe"
+            exe.touch()
+            plugin_dll = plugin / "Example.dll"
+            plugin_dll.touch()
+            for name in ("runtime.dll", "plugin-dependency.dll", "transitive.dll"):
+                (compiler / name).write_text(name)
+            imports = {
+                exe.name: "DLL Name: KERNEL32.dll\nDLL Name: runtime.dll\n",
+                plugin_dll.name: "DLL Name: plugin-dependency.dll\n",
+                "plugin-dependency.dll": "DLL Name: transitive.dll\n",
+            }
+
+            def objdump(command, *, text):
+                self.assertTrue(text)
+                self.assertEqual(command[:2], ["objdump", "-p"])
+                return imports.get(Path(command[2]).name, "")
+
+            with mock.patch.object(package_engine.shutil, "which", return_value=str(compiler / "g++")), \
+                    mock.patch.object(package_engine.subprocess, "check_output", side_effect=objdump):
+                package_engine.copy_windows_dlls(stage)
+            self.assertEqual({item.name for item in stage.glob("*.dll")},
+                             {"runtime.dll", "plugin-dependency.dll", "transitive.dll"})
 
     def test_android_package_is_the_editor_library(self) -> None:
         with tempfile.TemporaryDirectory() as scratch:
