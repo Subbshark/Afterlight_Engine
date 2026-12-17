@@ -2099,7 +2099,7 @@ static void testBlueprintEmbedded(Application& app) {
   BlueprintNode clip = mkPose("Clip", 0);
   clip.id = 10; clip.pos = {60, 60}; clip.icon = Icon::NodeClip;
   BlueprintNode blend = mkPose("Blend2", 2);
-  blend.id = 11; blend.pos = {400, 60}; blend.bodyH = 40; blend.bodyW = 200; blend.bodySummary = "weight 0.5";
+  blend.id = 11; blend.pos = {400, 60}; blend.bodyH = 40; blend.bodyW = 200; blend.bodySummary = "weight 0.5"; blend.settingsFoldable = true;
   g->addNode(clip);
   g->addNode(blend);
   bool clicked = false;
@@ -2129,6 +2129,36 @@ static void testBlueprintEmbedded(Application& app) {
   CHECK(g->wireCount() == 1);
   CHECK(!commits.empty() && commits.back() == "Connect pins");
   CHECK(!g->canUndo());                                               // the host owns undo
+
+  // The chevron is an editor view action. It leaves the scene wiring,
+  // pin coordinates, selection and the settings widget itself intact.
+  int folds=0;
+  g->onNodeAction=[&](const std::string& action,const std::vector<int>& nodes) {
+    if (action!="Toggle Settings" || nodes!=std::vector<int>{11}) return false;
+    ++folds;
+    return g->setNodeSettingsCollapsed(11,!g->findNode(11)->settingsCollapsed);
+  };
+  const Vec2 oldIn=g->pinScreenPos(11,0,true), oldOut=g->pinScreenPos(11,0,false);
+  const float expanded=g->findNode(11)->size.y;
+  const auto lastEdit=commits.size();
+  const auto beforeSelection=g->selectedIds();
+  const Vec2 foldAt=g->worldToScreen(g->findNode(11)->pos)+Vec2{g->findNode(11)->size.x-13.f,10.f};
+  const auto clickFold=[&] {
+    app.hostMouseMove(foldAt);
+    app.hostMouseButton(foldAt,MouseButton::Left,true);
+    app.hostMouseButton(foldAt,MouseButton::Left,false);
+    app.tick();app.render();
+  };
+  clickFold();
+  CHECK(folds==1 && g->findNode(11)->settingsCollapsed && g->findNode(11)->size.y<expanded);
+  CHECK(!button->visible() && g->hitTest(bc)!=button.get());
+  CHECK(g->pinScreenPos(11,0,true).x==oldIn.x && g->pinScreenPos(11,0,true).y==oldIn.y);
+  CHECK(g->pinScreenPos(11,0,false).x==oldOut.x && g->pinScreenPos(11,0,false).y==oldOut.y);
+  CHECK(g->wireCount()==1 && g->selectedIds()==beforeSelection && commits.size()==lastEdit);
+  // Re-expansion preserves user controls; the setting does not get recreated.
+  CHECK(g->setNodeSettingsCollapsed(11,false));
+  app.tick();app.render();
+  CHECK(button->visible() && g->findNode(11)->size.y==expanded && commits.size()==lastEdit);
 
   // selection reaches the host
   Vec2 head = g->worldToScreen(g->findNode(10)->pos) + Vec2{30, 12};
@@ -2226,10 +2256,23 @@ static void testBlueprintOverviewTitle() {
   CHECK(before != nullptr && overview != nullptr);
   if (!before || !overview) return;
   CHECK(overview->size.x > before->size.x);
-  const float width = bp::textWidth(wide.title, bp::kOverviewTitlePx, bp::Weight::Medium);
+  CHECK(bp::nodeTitleWeight(wide) == bp::Weight::Regular);
+  BlueprintNode nonAnim = plain;
+  nonAnim.category = BlueprintNodeCategory::Function;
+  CHECK(bp::nodeTitleWeight(nonAnim) == bp::Weight::Medium);
+  const float width = bp::textWidth(wide.title, bp::kOverviewTitlePx, bp::nodeTitleWeight(wide));
   const float required = width + bp::kOverviewIconPx + bp::kOverviewGapPx + 2 * bp::kOverviewSidePx;
   CHECK(overview->size.x * BlueprintGraph::kMinimumZoom >= required);
   CHECK(overview->size.y == before->size.y);
+  wide.id = 83;
+  wide.settingsFoldable = true;
+  graph->addNode(wide);
+  const auto* foldable = graph->findNode(wide.id);
+  CHECK(foldable != nullptr);
+  if (foldable) {
+    const float chevron = std::max(bp::kHeaderTall * BlueprintGraph::kMinimumZoom, 16.f);
+    CHECK(foldable->size.x * BlueprintGraph::kMinimumZoom >= required + chevron);
+  }
 }
 
 static void testBlueprintGraphTypes(Application& app) {

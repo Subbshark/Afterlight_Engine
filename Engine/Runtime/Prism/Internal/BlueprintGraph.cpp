@@ -623,6 +623,7 @@ const std::vector<BlueprintNodeSpec>& BlueprintGraph::nodeLibrary() const { retu
 void BlueprintGraph::setNodeBody(int nodeId, Ref<Widget> body) {
   if (auto it = m_bodies.find(nodeId); it != m_bodies.end()) { removeChild(it->second.get()); m_bodies.erase(it); }
   if (!body) { invalidate(); return; }
+  if (const auto* node=findNode(nodeId); node && node->settingsCollapsed) body->setVisible(false);
   addChild(body);
   m_bodies[nodeId] = std::move(body);
   invalidate();
@@ -632,9 +633,34 @@ void BlueprintGraph::clearNodeBodies() {
   m_bodies.clear();
   invalidate();
 }
+bool BlueprintGraph::setNodeSettingsCollapsed(int nodeId, bool collapsed) {
+  auto* node = nodeById(nodeId);
+  if (!node || !node->settingsFoldable || node->settingsCollapsed == collapsed) return false;
+  node->settingsCollapsed = collapsed;
+  if (auto body = m_bodies.find(nodeId); body != m_bodies.end()) {
+    // A hidden control should not receive clicks between this edit and the next paint.
+    body->second->setVisible(false);
+  }
+  layoutNode(*node);
+  invalidate();
+  return true;
+}
+
+float BlueprintGraph::visibleBodyHeight(const BlueprintNode& n) {
+  return n.settingsCollapsed ? (n.bodySummary.empty() ? 0.f : bp::kRowH + bp::kBodyPad) : n.bodyH;
+}
+
+Rect BlueprintGraph::settingsFoldRect(const BlueprintNode& n) const {
+  if (!n.settingsFoldable || n.style != BlueprintNodeStyle::Header) return {};
+  const Rect r = nodeScreenRect(n);
+  const float h = (n.subtitle.empty() ? bp::kHeaderShort : bp::kHeaderTall) * m_zoom;
+  const float w = std::min(r.w * 0.35f, std::max(h, 16.f));
+  return {r.right() - w - 4.f * m_zoom, r.y, w, h};
+}
+
 Rect BlueprintGraph::bodyScreenRect(const BlueprintNode& n) const {
   Rect r = nodeScreenRect(n);
-  float h = n.bodyH * m_zoom;
+  float h = visibleBodyHeight(n) * m_zoom;
   return {r.x + 8 * m_zoom, r.bottom() - h, r.w - 16 * m_zoom, h - 6 * m_zoom};
 }
 int BlueprintGraph::selectedCount() const { return int(std::count_if(m_nodes.begin(), m_nodes.end(), [](auto& n) { return n.selected; })); }
@@ -675,12 +701,15 @@ void BlueprintGraph::layoutNode(BlueprintNode& n) const {
   for (auto& p : n.outputs) rightW = std::max(rightW, kPinX + kPinR + 7 + (p.hideLabel ? 0.f : textWidth(p.name, kLabelPx, Weight::Regular)));
   float w;
   if (header) {
-    float titleW = kPinX + 18 + textWidth(n.title, kTitlePx, Weight::Medium) + 22;
+    const Weight titleWeight = nodeTitleWeight(n);
+    float titleW = kPinX + 18 + textWidth(n.title, kTitlePx, titleWeight) + 22;
     float subW = kPinX + 18 + textWidth(n.subtitle, kSubPx, Weight::Regular) + 16;
-    w = std::max({leftW + rightW + 26.f, titleW, subW, 120.f});
+    w = std::max({leftW + rightW + 26.f, titleW, subW, 120.f}) + (n.settingsFoldable ? kHeaderTall : 0.f);
     if (n.keepOverviewTitle) {
-      const float textPx = textWidth(n.title, kOverviewTitlePx, Weight::Medium);
-      const float reservePx = 2 * kOverviewSidePx + kOverviewIconPx + kOverviewGapPx + 1.f;
+      const float textPx = textWidth(n.title, kOverviewTitlePx, titleWeight);
+      const float headerPx = (n.subtitle.empty() ? kHeaderShort : kHeaderTall) * kMinimumZoom;
+      const float foldPx = n.settingsFoldable ? std::max(headerPx, 16.f) : 0.f;
+      const float reservePx = 2 * kOverviewSidePx + kOverviewIconPx + kOverviewGapPx + 1.f + foldPx;
       w = std::max(w, (textPx + reservePx) / kMinimumZoom);
     }
   } else {
@@ -689,7 +718,7 @@ void BlueprintGraph::layoutNode(BlueprintNode& n) const {
   }
   int rows = int(std::max(n.inputs.size(), n.outputs.size()));
   w = std::max(w, n.bodyW);
-  n.size = {std::ceil(w), std::ceil(headerH + kBodyPad * 2 + std::max(1, rows) * kRowH + n.bodyH)};
+  n.size = {std::ceil(w), std::ceil(headerH + kBodyPad * 2 + std::max(1, rows) * kRowH + visibleBodyHeight(n))};
   n.colL = leftW;
   n.colR = rightW;
 }
