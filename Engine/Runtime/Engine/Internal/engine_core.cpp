@@ -629,7 +629,9 @@ void EngineCore::Init() {
     // Load() call logs its outcome (missing/malformed/success) the same
     // way ConfigManager's does below.
     auto assetDatabase = std::make_unique<Asset::AssetDatabase>();
-    if (!m_config.cookedAssetPaths && !m_config.projectRootDirectory.empty() &&
+    // A .aeproject launch supplies an absolute owner for the catalog. The default "." is
+    // only a VFS mount; leave standalone tools and legacy content-relative records unbound.
+    if (!m_config.cookedAssetPaths && m_config.projectRootDirectory.is_absolute() &&
         !assetDatabase->BindAuthoringRoot(m_config.projectRootDirectory)) {
         AE_WARNING("AssetDatabase: could not bind authoring project root {}",
                    m_config.projectRootDirectory.string());
