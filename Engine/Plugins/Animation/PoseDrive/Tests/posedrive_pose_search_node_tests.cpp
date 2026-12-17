@@ -9,6 +9,7 @@
 #include "../Modules/Runtime/Internal/posedrive_stop_distance.h"
 #include "posedrive_test_clip.h"
 #include "../Modules/Library/Internal/posedrive_live_trace.h"
+#include "../Modules/Runtime/Internal/posedrive_start_distance.h"
 
 #include <algorithm>
 #include <map>
@@ -379,7 +380,7 @@ NodeSetting FieldSetting(const SearchField& field, const double number) {
 TEST_F(PoseSearchNodeTest, EveryFieldTheEditorOffersIsASettingTheNodeAcceptsAtItsWholeRange) {
     Load();
     const std::vector<SearchField>& fields = PoseSearchFields();
-    EXPECT_LE(fields.size(), 40U) << "leaves room under the node's 64 settings for bind.* and category.*";
+    EXPECT_LE(fields.size(), 41U) << "leaves room under the node's 64 settings for bind.* and category.*";
     std::set<std::string_view> names;
     const auto problem = [&](NodeSetting extra) {
         std::vector<NodeSetting> settings = Standard();
@@ -1435,6 +1436,89 @@ TEST_F(RouterNodeTest, AChangeOfRouteHasToHoldBeforeItIsFollowed) {
     Step();
     EXPECT_EQ(Node().DatabaseName(), "run_set");
     EXPECT_EQ(playingClip, kFastGuid);
+}
+
+TEST(PoseDriveStartDistanceTest, UsesCumulativeDistanceForSameClipRateAndRecoversAtHandoff) {
+    SKIP_WITHOUT_RUST();
+    Fixture fixture;
+    fixture.database = std::make_shared<PoseDatabase>();
+    const std::vector<BuildClip> clips{
+        BuildClip{fixture.slow.get(), true, 1U, {}},
+        BuildClip{fixture.fast.get(), false, 2U, {}}};
+    BuildOptions options;
+    options.quantization = Native::Quantization::Float32;
+    options.index = IndexChoice::VpTree;
+    ASSERT_TRUE(BuildPoseDatabase(fixture.schema, clips, options, *fixture.database).IsOk());
+    auto library = std::make_shared<PoseDatabaseLibrary>();
+    ASSERT_TRUE(library->Add("moves", fixture.database, fixture.bindings).IsOk());
+    auto configured = Standard();
+    configured.push_back(Text("start.distance", "fast; metres; 3; 0:0, 0.25:0.3, 0.75:1.2"));
+    for (const bool supports : {false, true}) {
+        auto node = CreatePoseSearchNode(configured, library, SearchSettings{});
+        ASSERT_TRUE(node);
+        StepInput in;
+        in.supportsRateOnly = supports;
+        in.deltaSeconds = 0.1F;
+        in.playing = true;
+        in.playingClip = kSlowGuid;
+        in.vectorParameter = [](const std::string&, Math::Vector3& out) { out = {0, 0, 2}; return true; };
+        double distance = 0.0;
+        in.numberParameter = [&](const std::string&, double& out) { out = distance; return true; };
+        auto result = node->Step(in);
+        ASSERT_TRUE(result);
+        EXPECT_EQ(result->clip, kFastGuid);
+        EXPECT_FALSE(result->rateOnly);
+        if (!supports) {
+            EXPECT_FLOAT_EQ(result->speed, 1.0F);
+            continue;
+        }
+        EXPECT_EQ(result->timeSeconds, 0.0);
+        EXPECT_FLOAT_EQ(result->speed, 0.0F);
+        in.playingClip = kFastGuid;
+        result = node->Step(in);
+        ASSERT_TRUE(result && result->rateOnly);
+        EXPECT_FLOAT_EQ(result->speed, 0.0F);  // no physical movement
+        distance = 0.3;
+        result = node->Step(in);
+        ASSERT_TRUE(result && result->rateOnly);
+        EXPECT_FLOAT_EQ(result->speed, 2.5F);
+        in.playingTimeSeconds = 0.25;
+        result = node->Step(in);
+        ASSERT_TRUE(result && result->rateOnly);
+        EXPECT_FLOAT_EQ(result->speed, 0.0F);  // repeated cumulative snapshot
+        auto jumped = node->Clone();
+        distance = 1.2;
+        const auto bounded = jumped->Step(in);
+        ASSERT_TRUE(bounded && bounded->rateOnly);
+        EXPECT_FLOAT_EQ(bounded->speed, 3.0F);
+        auto dropped = node->Clone();
+        distance = -1.0;
+        const auto fallback = dropped->Step(in);
+        ASSERT_TRUE(fallback && fallback->rateOnly);
+        EXPECT_FLOAT_EQ(fallback->speed, 1.0F);
+        distance = 0.75;
+        result = node->Step(in);
+        ASSERT_TRUE(result && result->rateOnly);
+        EXPECT_FLOAT_EQ(result->speed, 2.5F);
+        in.playingTimeSeconds = 0.5;
+        distance = 20;
+        result = node->Step(in);
+        ASSERT_TRUE(result && result->rateOnly);
+        EXPECT_FLOAT_EQ(result->speed, 2.5F);  // clamp to the end of the authored window
+        in.playingTimeSeconds = 0.75;
+        result = node->Step(in);
+        ASSERT_TRUE(result && result->rateOnly);
+        EXPECT_FLOAT_EQ(result->speed, 1.0F);  // normal playrate after handoff
+    }
+}
+
+TEST(PoseDriveStartDistanceTest, ValidatesDistanceCurveAndRate) {
+    const auto settings = StartDistanceSettings::Parse("Run; Moved; 3; 0:0, 0.4:0.3, 1:1.3");
+    ASSERT_TRUE(settings);
+    EXPECT_NEAR(settings->profile.SecondsAt(0.8), 0.7, 1e-6);
+    for (const char* bad : {"Run; Moved; 0; 0:0, 1:1", "Run; Moved; 3; 0:1, 1:2", "Run; Moved; 3; 0:0, 1:0"}) {
+        EXPECT_FALSE(StartDistanceSettings::Parse(bad)) << bad;
+    }
 }
 
 TEST_F(RouterNodeTest, AWalkSprintStopCaptureReplaysThroughFreshRuntimeNodes) {

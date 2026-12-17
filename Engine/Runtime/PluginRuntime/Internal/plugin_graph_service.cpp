@@ -145,6 +145,7 @@ public:
         AeGraphStepContext view{&context.parameters};
         AeGraphStep step{};
         step.structSize = sizeof(step);
+        step.playbackCapabilities = AE_GRAPH_PLAYBACK_RATE_ONLY;
         step.deltaSeconds = context.deltaSeconds;
         step.playingClip = context.playingClip.value;
         step.playingTimeSeconds = context.playingTimeSeconds;
@@ -166,6 +167,10 @@ public:
         playback.speed = out.speed;
         playback.loop = out.loop != 0;
         playback.fadeSeconds = out.fadeSeconds;
+        if (out.structSize >= offsetof(AeGraphPlayback, flags) + sizeof(out.flags)) {
+            if ((out.flags & ~AE_GRAPH_PLAYBACK_RATE_ONLY) != 0U) return std::nullopt;
+            playback.rateOnly = (out.flags & AE_GRAPH_PLAYBACK_RATE_ONLY) != 0U;
+        }
         return playback;
     }
 

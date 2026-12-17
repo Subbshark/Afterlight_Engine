@@ -10,6 +10,7 @@
 #include "posedrive_traversal_search.h"
 #include "posedrive_movement.h"
 #include "posedrive_trajectory.h"
+#include "posedrive_start_distance.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -39,6 +40,7 @@ struct Settings final {
     float minimumSwitch = 0.2F;
     float neighborhood = 0.2F;
     std::uint32_t candidates = 4U;
+    std::optional<StartDistanceSettings> startDistance;
     float blend = 0.2F;
     float playbackSpeed = 1.0F;
     std::optional<StopDistanceEntry> stopEntry;
@@ -129,6 +131,7 @@ struct Settings final {
 /// Settings whose text names a graph parameter or an asset: left empty, the setting is not used (the editor shows every
 /// one of them, empty until the author fills it in).
 [[nodiscard]] bool EmptyMeansUnused(const std::string& name) {
+    if (name == "start.distance") return true;
     static const std::unordered_set<std::string> names{
         "predict.velocity", "predict.current", "predict.facing", "path.position",   "path.target",       "path.heading",
         "probe.position",   "probe.heading",   "history.position", "history.heading", "movement.velocity", "traversal.rules",
@@ -183,6 +186,14 @@ struct Settings final {
         } else if (name == "blend") {
             problem = needFloat(0.0F, 5.0F);
             settings.blend = parameter.value;
+        } else if (name == "start.distance") {
+            problem = needText();
+            if (problem.empty()) {
+                settings.startDistance = StartDistanceSettings::Parse(parameter.text);
+                if (!settings.startDistance) {
+                    problem = "Movement Start needs clip ID; distance parameter; max rate; increasing seconds:metres pairs from 0:0";
+                }
+            }
         } else if (name == "playbackSpeed") {
             problem = needFloat(0.01F, 16.0F);
             settings.playbackSpeed = parameter.value;
@@ -402,6 +413,9 @@ struct Settings final {
     if (std::string problem = ValidateShapeSettings(settings.shape); !problem.empty()) {
         return problem;
     }
+    if (settings.startDistance && (settings.traversalOnly || !settings.traversalRules.empty())) {
+        return "Movement Start distance matching belongs on a locomotion Pose Search node, not a traversal search";
+    }
     if (settings.historyPosition.empty() && !settings.historyHeading.empty()) {
         return "\"history.heading\" needs \"history.position\"";
     }
@@ -587,6 +601,67 @@ public:
     }
 
     [[nodiscard]] std::optional<Playback> Step(const StepInput& context) override {
+        if (!m_settings.startDistance || !context.supportsRateOnly) {
+            m_start = {};
+            return Choose(context);
+        }
+        if (!std::isfinite(context.deltaSeconds) || context.deltaSeconds <= 0.0F) return std::nullopt;
+
+        const auto& setup = *m_settings.startDistance;
+        double distance = -1.0;
+        const bool validDistance = context.numberParameter && context.numberParameter(setup.distance, distance) &&
+                                   std::isfinite(distance) && distance >= 0.0;
+        // A graph may be reset or replaced while the modifier owns a rate.
+        if (m_start.clip != 0U && context.playingClip != m_start.clip) m_start = {};
+        auto selected = Choose(context);
+        if (selected && selected->clip != m_start.clip) {
+            m_start = {};
+            if (!validDistance || selected->loop || (context.playing && context.playingClip == selected->clip) ||
+                m_decision.clipId != setup.clip || !m_entry || m_chosenClip < 0) return selected;
+            const auto index = static_cast<std::size_t>(m_chosenClip);
+            const auto first = m_entry->clipFirstRow[index];
+            const auto end = m_entry->clipEndRow[index];
+            const auto& database = *m_entry->database;
+            const auto& clip = database.Clips()[index];
+            const double lastSample = end > first ? static_cast<double>(database.Sample(end - 1U).time) * clip.speed : 0.0;
+            if (clip.mirrored || setup.profile.EndSeconds() > lastSample + 1e-6) return selected;
+            const double target = setup.profile.SecondsAt(distance);
+            if (target >= setup.profile.EndSeconds()) return selected;
+            m_start = {selected->clip, selected->speed, distance, target};
+            selected->timeSeconds = target;
+            // The initial command samples the selected point exactly. Only the
+            // rate moves on following ticks; notifications are never re-seeked.
+            selected->speed = 0.0F;
+            return selected;
+        }
+        if (m_start.clip == 0U) return selected;
+
+        const auto rate = [&](float speed) { return Playback{m_start.clip, 0.0, speed, false, 0.0F, true}; };
+        const bool discontinuity = context.deltaSeconds > 0.25F || !std::isfinite(context.playingTimeSeconds) ||
+                                   context.playingTimeSeconds + 1e-6 < m_start.lastTime;
+        if (!validDistance || discontinuity || distance + 1e-6 < m_start.lastDistance ||
+            context.playingTimeSeconds + 1e-6 >= setup.profile.EndSeconds()) {
+            auto release = rate(m_start.nominalRate);
+            m_start = {};
+            return release;
+        }
+        m_start.lastTime = context.playingTimeSeconds;
+        m_start.lastDistance = std::max(m_start.lastDistance, distance);
+        const auto target = setup.profile.SecondsAt(m_start.lastDistance);
+        const auto speed = std::clamp((target - context.playingTimeSeconds) / context.deltaSeconds, 0.0, setup.maxRate);
+        return rate(static_cast<float>(speed));
+    }
+
+private:
+    struct StartClock final {
+        ClipGuid clip = 0;
+        float nominalRate = 1.0F;
+        double lastDistance = 0.0;
+        double lastTime = 0.0;
+    };
+    StartClock m_start{};
+
+    [[nodiscard]] std::optional<Playback> Choose(const StepInput& context) {
         ++m_frame;
         if (m_trace) {
             m_trace->requestedDatabase.clear();
@@ -898,6 +973,12 @@ public:
         } else {
             decision.reason = PoseSearchReason::KeepCurrent;
             decision.row = playingRow;
+        }
+        if (take && m_start.clip != 0U &&
+            entry->clipGuids[database.Sample(best->row).clip] == m_start.clip) {
+            decision.row = playingRow;
+            decision.reason = PoseSearchReason::KeepCurrent;
+            take = false;
         }
         if (!take) {
             PublishDecision(std::move(decision), playingRow, best->row, true, query);

@@ -109,6 +109,35 @@ Android is an opt-in plugin target on the same Android ABI matrix as Afterlight:
 
 PoseDrive is disabled by default. A project must explicitly enable it in the Plugins window; it is not loaded merely because its library is present.
 
+### Movement Start distance (opt-in)
+
+Use a non-looping **in-place forward start** in the pose database. Pose Search
+chooses the clip as usual. Use distinct clip IDs for start and stop. The optional **Movement Start distance** field then
+drives that clip's playback rate without resetting its clock, fade, or events:
+
+`clip ID; forward distance parameter; max play rate; source seconds:metres pairs`
+
+For example, `jog_start@12345; StartTravel; 3; 0:0, 0.25:0.3, 0.75:1.2`.
+Use the exact built clip ID and your own measured profile. Both seconds and
+distance must increase starting at zero. End the profile at the authored
+handoff, no later than the last sampled clip frame. The max rate is explicit
+(0.01–16), and zero movement can hold the animation. A shorter path goes
+through the same frames more slowly, rather than replaying the start event.
+
+- Bind a script-sourced Float to cumulative actual forward **metres** since
+  the start request. Sample the grounded controller's post-movement world
+  displacement, projected onto the start direction. Do not use input speed,
+  raw acceleration, or total distance since the level loaded. Reset it at each
+  start, and set it negative for teleport, airborne, turn or rejected starts.
+- Use the normal PoseDrive transition/requirements to choose the jog;
+  put Stride Warp downstream to manage moving strides. This setting does not
+  add transitions or change actor or capsule motion.
+- Missing, decreasing or invalid input releases to normal playback; no
+  backward seek is issued. The setting is inactive for a different or looping
+  clip. Older Graph hosts retain ordinary playback. A supported Host advertises the
+  optional rate-only request on each size-gated Graph step; existing requests
+  and the Graph service version are unchanged.
+
 Pose Search opens a separate desktop window. On Android it uses an editor page on the existing app surface, not a second Activity. **File > Close Pose Search** returns to the previous view and prompts before discarding unsaved changes. Opening a database asset itself still opens the Database editor.
 
 ### Movement Stop distance entry (opt-in)
