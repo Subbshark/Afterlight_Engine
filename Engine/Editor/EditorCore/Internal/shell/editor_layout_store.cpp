@@ -259,6 +259,19 @@ void EditorLayoutStore::SetBool(const std::string_view key, const bool value) {
     SaveToDisk();
 }
 
+void EditorLayoutStore::SetBools(const std::span<const std::pair<std::string, bool>> values) {
+    EnsureLoaded();
+    bool changed = false;
+    for (const auto& [key, value] : values) {
+        const auto found = m_bools.find(key);
+        if (found == m_bools.end() || found->second != value) {
+            m_bools[key] = value;
+            changed = true;
+        }
+    }
+    if (changed) SaveToDisk();
+}
+
 int EditorLayoutStore::GetInt(const std::string_view key, const int fallback) const {
     EnsureLoaded();
     const auto it = m_ints.find(std::string(key));

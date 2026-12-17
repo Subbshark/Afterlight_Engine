@@ -47,7 +47,7 @@ std::uint64_t EntityViewport::Render(const Math::Vector2& availableSize,
                                            const Editor::Editor::ViewportOverlayState& overlayState) {
     const int width = std::max(1, static_cast<int>(availableSize.x));
     const int height = std::max(1, static_cast<int>(availableSize.y));
-    m_surface.ApplyQualityPreset(overlayState.qualityPreset, overlayState);
+    m_surface.ApplyQualityPreset();
     if (!m_surface.PrepareFrame(width, height)) {
         return 0U;
     }
@@ -62,8 +62,9 @@ std::uint64_t EntityViewport::Render(const Math::Vector2& availableSize,
 
     m_surface.ApplyPreviewLighting(overlayState, true);
 
+    const auto materialPreview = overlayState.materialColorPreview.lock();
     const ae::integration::EditorMeshLayerResult meshResult =
-        m_surface.RenderSceneMeshLayer(m_interaction.Camera(), width, height, lookThroughCamera);
+        m_surface.RenderSceneMeshLayer(m_interaction.Camera(), width, height, lookThroughCamera, std::nullopt, materialPreview.get());
 
     const bool wantOverlay = !m_interaction.IsPreviewingCamera();
     m_interaction.UpdateObjectGizmoOverlay(m_surface, overlayState, width, height, lookThroughCamera, wantOverlay);

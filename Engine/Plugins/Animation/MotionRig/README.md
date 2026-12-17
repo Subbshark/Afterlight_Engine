@@ -10,7 +10,11 @@ pose modifiers.
    with the other plugins. Enable MotionRig for the project; it is disabled by default.
 2. Open an animation graph with a preview skeleton. Add **Hand Anchor**
    (registered name `motionrig.hand_anchor`) or **Two-Bone Arm IK** (`motionrig.two_bone_arm_ik`).
-3. Connect an animated pose to the node's input, then its output to the graph output.
+3. Connect the node to **Output**. An animated input is optional for MotionRig: leave
+   the pose input disconnected to test on the skeleton's rest pose, or connect a clip
+   to layer the solver onto that animation. This works in the editor and in a running
+   project without an Animation Sequencer, provided the graph targets the skeleton
+   and MotionRig is enabled. Targets and bone selections are still required.
 4. Choose the upper arm, its direct child forearm, and the forearm's direct child hand
    in the bone pickers. Twist bones between these joints are not supported in this milestone.
 5. For Hand Anchor, choose a head/chest/weapon bone outside the solved arm chain.
@@ -41,7 +45,10 @@ a MotionRig type. The plugin describes its Quick Setup actions and its
 editable rig guides, including measurement endpoints and labels. The editor
 provides a read-only rest-skeleton snapshot, standard humanoid role matching,
 pose transforms, generic projection and undo. A game can load the same library
-without supplying Editor services.
+without supplying Editor services. Its procedural pose modifiers opt into rest-pose
+input through SDK metadata. Unconnected input does not create a clip, playback
+clock, clip event, or root motion. Motion and pose warping that need motion or
+contact data still need a suitable animation.
 
 - `Runtime/Expose`: public settings and solver entry point.
 - `Runtime/Internal`: separate arm, planted-turn, eye-focus and grip solvers.
@@ -70,8 +77,15 @@ MotionRig **Hand Anchor** or **Two Bone Arm IK** node. The viewport draws a labe
 translation gizmo at its fixed hand target. Drag a colored axis or plane to change the
 target; the whole gesture is a single graph undo step. Press **Esc** while dragging to
 cancel. The target is stored in anchor space for Hand Anchor, and in skeleton space
-for Two Bone Arm IK. A target driven by a graph parameter has no editable handle.
-The handle marks the requested target, which can be beyond the solved hand's reach.
+for Two Bone Arm IK. The position handle marks the requested target, which can be
+beyond the solved hand's reach.
+
+With **Orient hand** on, select **Rotate** in the viewport toolbar to rotate a
+**Hand Anchor** at the posed wrist. The rings turn on world axes but store the
+rotation relative to the anchor; they do not change the target offset or Head Aim
+distance. **Universal** offers both controls at the requested target. A graph
+parameter that drives the target position leaves only the wrist rotation editable.
+The rotation drag uses the same live preview, undo and Esc cancellation as moving.
 
 ## Validation and remaining work
 

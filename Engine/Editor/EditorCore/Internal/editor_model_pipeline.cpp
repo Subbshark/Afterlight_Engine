@@ -1148,12 +1148,16 @@ void Editor::SeedObservedContentTree(const Asset::ProjectFileSnapshot& snapshot)
 }
 
 bool Editor::SetMaterialGraphParameter(const std::filesystem::path& absolutePath, const std::string& name,
-                                       const std::array<float, 4>& value) {
-    if (name.empty() || !std::ranges::all_of(value, [](const float v) { return std::isfinite(v); })) {
+                                       const std::array<float, 4>& value, const Asset::AssetGuid expectedGraph) {
+    if (!IsAuthoringCommandAllowed() || name.empty() || !std::ranges::all_of(value, [](const float v) { return std::isfinite(v); })) {
         return false;
     }
-    return CommitInspectorMaterialEdit(absolutePath, [&name, &value](Asset::MaterialAsset& material) {
-        if (material.shaderGraph == Asset::kInvalidAssetGuid) {
+    bool editableGraph = false;
+    const bool committed = CommitInspectorMaterialEdit(absolutePath,
+        [&name, &value, expectedGraph, &editableGraph](Asset::MaterialAsset& material) {
+        editableGraph = Asset::MaterialCanAuthorShaderGraph(material) && Asset::MaterialUsesShaderGraph(material) &&
+                        (expectedGraph == Asset::kInvalidAssetGuid || expectedGraph == material.shaderGraph);
+        if (!editableGraph) {
             return false;
         }
         if (const auto prior = material.graphParameters.find(name);
@@ -1163,6 +1167,7 @@ bool Editor::SetMaterialGraphParameter(const std::filesystem::path& absolutePath
         material.graphParameters.insert_or_assign(name, value);
         return true;
     }, true);
+    return committed && editableGraph;
 }
 
 bool Editor::CommitInspectorMaterialEdit(const std::filesystem::path& absolutePath,

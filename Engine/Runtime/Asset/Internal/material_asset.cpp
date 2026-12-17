@@ -299,6 +299,12 @@ bool LoadMaterialAsset(const std::filesystem::path& path, MaterialAsset& outMate
         if (payload.contains("shaderGraph")) {
             material.shaderGraph = AssetGuid{payload.at("shaderGraph").get<std::uint64_t>()};
         }
+        // Old files had no ownership policy: even Standard and ORM graphs ran when
+        // no complete raw pair took precedence. Keep that result until explicit conversion.
+        const bool eligibleLegacy = material.kind != MaterialKind::Shader &&
+            material.shaderGraph != kInvalidAssetGuid && !MaterialHasRawShaderPair(material);
+        material.legacyShaderGraphBinding = eligibleLegacy && payload.value("legacyShaderGraphBinding", true);
+        material.autoGraphMaterial = payload.value("autoGraphMaterial", false);
         if (payload.contains("graphParameters") && payload.at("graphParameters").is_object()) {
             for (const auto& [name, value] : payload.at("graphParameters").items()) {
                 if (value.is_array() && value.size() == 4U && material.graphParameters.size() < kMaximumMaterialGraphValues) {
@@ -362,10 +368,9 @@ bool LoadMaterialAsset(const std::filesystem::path& path, MaterialAsset& outMate
     return true;
 }
 
-bool SaveMaterialAsset(const MaterialAsset& material, const std::filesystem::path& path) {
+std::vector<std::byte> EncodeMaterialAssetPayload(const MaterialAsset& material) {
     if (!IsMaterialAssetValid(material)) {
-        AE_ERROR("MaterialAsset: rejected non-finite or out-of-range values before writing {}", path.string());
-        return false;
+        return {};
     }
     nlohmann::json payload;
     payload["albedoColor"] = ColorToJson(material.albedoColor);
@@ -516,6 +521,13 @@ bool SaveMaterialAsset(const MaterialAsset& material, const std::filesystem::pat
     }
     if (material.shaderGraph != kInvalidAssetGuid) {
         payload["shaderGraph"] = material.shaderGraph.value;
+        if (material.kind != MaterialKind::Shader) {
+            // Presence, even false, distinguishes a new dormant graph from old active data.
+            payload["legacyShaderGraphBinding"] = material.legacyShaderGraphBinding;
+        }
+    }
+    if (material.autoGraphMaterial) {
+        payload["autoGraphMaterial"] = true;
     }
     if (!material.graphParameters.empty()) {
         nlohmann::json values = nlohmann::json::object();
@@ -561,9 +573,16 @@ bool SaveMaterialAsset(const MaterialAsset& material, const std::filesystem::pat
 
     const std::string payloadText = payload.dump();
     const auto* const payloadBytes = reinterpret_cast<const std::byte*>(payloadText.data());
-    const std::vector<std::byte> payloadBuffer(payloadBytes, payloadBytes + payloadText.size());
+    return {payloadBytes, payloadBytes + payloadText.size()};
+}
 
-    return WriteAeFile(path, AssetKind::Material, payloadBuffer);
+bool SaveMaterialAsset(const MaterialAsset& material, const std::filesystem::path& path) {
+    const auto payload = EncodeMaterialAssetPayload(material);
+    if (payload.empty()) {
+        AE_ERROR("MaterialAsset: rejected non-finite or out-of-range values before writing {}", path.string());
+        return false;
+    }
+    return WriteAeFile(path, AssetKind::Material, payload);
 }
 
 } // namespace AE::Asset

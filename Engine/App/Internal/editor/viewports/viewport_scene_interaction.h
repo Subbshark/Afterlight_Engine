@@ -77,7 +77,6 @@ public:
         m_appliedViewRequestSerial = m_editor.GetViewportViewRequestSerial();
         if (!automaticOrtho) m_editor.SetViewportOrthographic(pose.orthographic);
         m_camera.Settings().fovYRadians = fovY;
-        m_touchMoveVelocity = {};
         RestorePose(pose);
     }
 
@@ -199,6 +198,9 @@ private:
                                                 int width,
                                                 int height,
                                                 bool suppressed);
+    void ResetNavigation();
+    void ResetFlyNavigation();
+    void ApplyNavigationStep(const ae::math::Vec3& step);
     void UpdateTouchControllerCamera(const Editor::Editor::ViewportOverlayState& overlayState);
     void UpdateOrbitPanZoomFromMouse(const Editor::EditorViewportInput& input,
                                         int framebufferHeight,
@@ -227,7 +229,7 @@ private:
 
     bool m_flyArmed = false;
     bool m_flying = false;
-    float m_flySpeed = 6.0F;
+    float m_flySpeedMultiplier = 1.0F;
     ae::math::Vec3 m_flyVelocity{0.0F, 0.0F, 0.0F};
     ae::math::Vec3 m_touchMoveVelocity{0.0F, 0.0F, 0.0F};
 

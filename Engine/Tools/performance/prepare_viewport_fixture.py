@@ -7,8 +7,27 @@ from pathlib import Path
 import re
 
 PROFILES = ('compatibility', 'mobile', 'forward_plus')
-SCENES = ('empty', 'floor-cube')
+SCENES = ('empty', 'one-cube', 'two-cubes', 'floor-cube')
 VERSION = re.compile(r'(\d+)\.(\d+)\.(\d+)(?:\+build\.(\d+))?')
+
+
+def cube(name, position, scale=(1.0, 1.0, 1.0)):
+    return {'kind': 'cube', 'name': name, 'position': position,
+            'rotationDegrees': [0.0, 0.0, 0.0], 'scale': scale}
+
+
+def starter_objects(scene):
+    if scene == 'empty':
+        return []
+    if scene == 'floor-cube':
+        return [cube('Floor', [0.0, -0.1, 0.0], [20.0, 0.2, 20.0]),
+                cube('Cube', [0.0, 0.5, 0.0])]
+    # Hold the reference object, default camera, lighting and material constant. The second
+    # object is another identical small cube, not a floor that fills most of the viewport.
+    objects = [cube('Reference Cube', [-0.8, 0.5, 0.0])]
+    if scene == 'two-cubes':
+        objects.append(cube('Second Cube', [0.8, 0.5, 0.0]))
+    return objects
 
 
 def prepare(root, manifest, profile, scene):
@@ -38,16 +57,9 @@ def prepare(root, manifest, profile, scene):
             'version': '1.0.0', 'buildNumber': 0,
         },
     }
-    # Keep the Level editor's default orbit and preview light in both controls. A flat BoxMesh3D,
-    # rather than a new shader or asset, matches the two-mesh reproduction.
     objects = {
         'format': 'aestarter', 'schemaVersion': 1,
-        'starterObjects': [] if scene == 'empty' else [
-            {'kind': 'cube', 'name': 'Floor', 'position': [0.0, -0.1, 0.0],
-             'rotationDegrees': [0.0, 0.0, 0.0], 'scale': [20.0, 0.2, 20.0]},
-            {'kind': 'cube', 'name': 'Cube', 'position': [0.0, 0.5, 0.0],
-             'rotationDegrees': [0.0, 0.0, 0.0], 'scale': [1.0, 1.0, 1.0]},
-        ],
+        'starterObjects': starter_objects(scene),
     }
     root.mkdir()  # Never overwrite an existing project, even an empty directory.
     (root / 'content').mkdir()

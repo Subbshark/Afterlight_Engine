@@ -112,8 +112,15 @@ private:
     void ShowLevelViewport();
     [[nodiscard]] prism::Ref<prism::Widget> BuildDetails();
     [[nodiscard]] prism::Ref<prism::Widget> BuildDock();
-    [[nodiscard]] prism::Ref<prism::Widget> BuildDockBar();
-    void ShowDockPanel(int index, bool forceVisible);
+    void ShowDockPanel(int index);
+    void SyncLevelPanels();
+    enum class PanelPlacement { Tab, Beside, Below, Floating };
+    void MoveDockPanel(int index, prism::TabView* target, PanelPlacement placement);
+    [[nodiscard]] static prism::TabView* PanelHostFor(prism::Widget* page);
+    [[nodiscard]] prism::TabView* DockPanelHost(int index) const;
+    [[nodiscard]] bool IsDockPanelShown(int index) const;
+    void SetBottomDockVisible(bool visible);
+    void UpdateDockState();
     /// Shows a side column only while it holds a panel (a panel can be docked elsewhere) and the
     /// Window menu has not hidden it.
     void UpdateDockColumns();
@@ -246,15 +253,17 @@ private:
     void ShowTerrainBrushMenu();
     std::shared_ptr<prism::Widget> m_dockArea;
     std::shared_ptr<prism::PanelFrame> m_viewportFrame;
-    std::shared_ptr<prism::StackSwitcher> m_dockPages;
-    std::vector<std::shared_ptr<prism::Button>> m_dockTabs;
+    std::shared_ptr<prism::TabView> m_bottomTabs;
+    std::array<std::shared_ptr<prism::Widget>, 5> m_dockPanelsByIndex;
+    int m_lastBottomPanel = 0;
     std::shared_ptr<DocumentTab> m_viewportNameTab;
     std::shared_ptr<DocumentTab> m_levelBlueprintTab;
     std::shared_ptr<prism::Widget> m_outlinerColumn;
     std::shared_ptr<prism::Widget> m_detailsColumn;
-    // The two permanent dock areas; panels can be dragged between them, split off or floated.
+    // The side dock areas; utility panels also have their own bottom dock area.
     std::shared_ptr<prism::TabView> m_outlinerTabs;
     std::shared_ptr<prism::TabView> m_detailsTabs;
+    std::shared_ptr<prism::Widget> m_inspectorDockPage;
 
     // Outliner tree id <-> entity (TreeView ids are ints; 0 means "no id").
     std::vector<Scene::Entity> m_treeEntities;

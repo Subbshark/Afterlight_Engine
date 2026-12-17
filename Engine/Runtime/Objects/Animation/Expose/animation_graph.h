@@ -80,6 +80,11 @@ using AnimationSceneGripTargetResolver = std::function<std::optional<AnimationSc
                                                 const AnimationDriverComponent& mixer = {}, Entity liveOwner = kInvalidEntity,
                                                 const AnimationSceneGripTargetResolver& resolvePrimitive = {});
 
+/// Editor authoring only: if a pose modifier has no input pose, evaluate it on skeleton rest transforms.
+[[nodiscard]] bool StepSkeletalAnimationGraphPreview(AnimationGraphComponent& tree, const AnimationClipResolver& clips,
+    float deltaSeconds, Skeleton3DComponent& skeleton, const AnimationDriverComponent& mixer = {},
+    const AnimationSceneGripTargetResolver& resolvePrimitive = {});
+
 /// A Blend Space 1D's weight for each of its (rising) points at `at`: the two either side share it
 /// by distance; before the first or past the last, that end takes everything.
 [[nodiscard]] std::vector<float> AnimationBlendSpace1DWeights(const std::vector<float>& points, float at);

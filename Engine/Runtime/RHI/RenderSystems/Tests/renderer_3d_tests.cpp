@@ -5498,30 +5498,34 @@ TEST_F(Renderer3DTest, RenderFrame_AMeshWhoseOwnMaterialCannotBeResolved_IsStill
         << "the built-in path must draw the mesh untextured rather than drop it entirely";
 }
 
-TEST_F(Renderer3DTest, SoftFilmicToneMappingAndSrgbOutputEncodingAreDefaultInFinalComposite) {
+TEST_F(Renderer3DTest, AcesToneMappingAndSrgbOutputEncodingAreDefaultInFinalComposite) {
     const Scene::Entity cameraEntity = MakeCameraEntity();
     WaitUntilShadowProgramReady();
 
-    renderer3D->RenderFrame(entityManager, cameraEntity);
-    const std::vector<RecordedCommand>& commands = renderDevice.GetLastSubmittedCommands();
-    const auto findIntUniform = [&commands](const std::string_view name) -> std::optional<std::int32_t> {
-        for (const RecordedCommand& cmd : commands) {
-            if (const auto* const u = std::get_if<SetUniformIntCommand>(&cmd)) {
-                if (u->name == name) {
-                    return u->value;
+    using Profile = Platform::RendererProfile;
+    for (const auto profile : {Profile::ForwardPlus, Profile::Mobile, Profile::Compatibility}) {
+        SCOPED_TRACE(static_cast<int>(profile));
+        renderer3D->SetRendererProfile(profile);
+        ASSERT_EQ(renderer3D->GetRendererProfileResolution().effective, profile);
+        renderer3D->RenderFrame(entityManager, cameraEntity);
+        const std::vector<RecordedCommand>& commands = renderDevice.GetLastSubmittedCommands();
+        const auto findIntUniform = [&commands](const std::string_view name) -> std::optional<std::int32_t> {
+            for (const RecordedCommand& cmd : commands) {
+                if (const auto* const u = std::get_if<SetUniformIntCommand>(&cmd)) {
+                    if (u->name == name) {
+                        return u->value;
+                    }
                 }
             }
+            return std::nullopt;
+        };
+        EXPECT_EQ(findIntUniform("uToneMappingMethod"), 1);
+        EXPECT_EQ(findIntUniform("uEncodeSrgbOutput"), 1);
+        if (profile == Profile::ForwardPlus) {
+            EXPECT_EQ(findIntUniform("uSsaoCompositeEnabled"), 1);
+            EXPECT_EQ(findIntUniform("uBloomCompositeEnabled"), 1);
         }
-        return std::nullopt;
-    };
-    ASSERT_TRUE(findIntUniform("uToneMappingMethod").has_value());
-    EXPECT_EQ(*findIntUniform("uToneMappingMethod"), 2);
-    ASSERT_TRUE(findIntUniform("uEncodeSrgbOutput").has_value());
-    EXPECT_EQ(*findIntUniform("uEncodeSrgbOutput"), 1);
-    ASSERT_TRUE(findIntUniform("uSsaoCompositeEnabled").has_value());
-    EXPECT_EQ(*findIntUniform("uSsaoCompositeEnabled"), 1);
-    ASSERT_TRUE(findIntUniform("uBloomCompositeEnabled").has_value());
-    EXPECT_EQ(*findIntUniform("uBloomCompositeEnabled"), 1);
+    }
 }
 
 TEST_F(Renderer3DTest, StandaloneSky3DPreservesDefaultPostProcessingPasses) {
@@ -5659,6 +5663,35 @@ TEST_F(Renderer3DTest, SetRendererProfile_MobilePostOverrideWorksWithoutResizing
     EXPECT_FALSE(renderer3D->GetLastFrameDiagnostics().ssaoPassRecorded);
 }
 
+TEST_F(Renderer3DTest, MobileSkipsEmptySunPassesAndRestoresBothCascadesForPrimitives) {
+    renderer3D->SetRendererProfile(Platform::RendererProfile::Mobile);
+    const Scene::Entity camera = MakeCameraEntity();
+    MakeLightEntity(Scene::LightComponent{Math::Color{1.0F, 1.0F, 1.0F}, 3.0F});
+    WaitUntilShadowProgramReady();
+
+    const auto checkFrame = [&](int expectedPasses, std::size_t expectedPrimitives) {
+        renderer3D->RenderFrame(entityManager, camera);
+        const auto& commands = renderDevice.GetLastSubmittedCommands();
+        const auto passes = std::count_if(commands.begin(), commands.end(), [](const RecordedCommand& cmd) {
+            const auto* pass = std::get_if<BeginRenderPassCommand>(&cmd);
+            return pass != nullptr && pass->desc.colorAttachment == kInvalidTextureHandle &&
+                   pass->desc.depthAttachment != kInvalidTextureHandle;
+        });
+        EXPECT_EQ(passes, expectedPasses);
+        const auto& diagnostics = renderer3D->GetLastFrameDiagnostics();
+        EXPECT_TRUE(diagnostics.mainPassRecorded);
+        EXPECT_TRUE(diagnostics.toneMappingPassRecorded);
+        EXPECT_EQ(diagnostics.primitiveItemsExtracted, expectedPrimitives);
+    };
+    checkFrame(0, 0U);
+    const auto left = MakePrimitiveEntity(Math::Vector3{-1.0F, 0.0F, -8.0F}, Scene::PrimitiveMeshComponent{});
+    const auto right = MakePrimitiveEntity(Math::Vector3{1.0F, 0.0F, -8.0F}, Scene::PrimitiveMeshComponent{});
+    checkFrame(2, 2U);
+    entityManager.DestroyEntity(left);
+    entityManager.DestroyEntity(right);
+    checkFrame(0, 0U);
+}
+
 TEST_F(Renderer3DTest, SetRendererProfile_ShadowBudgetFollowsEffectiveProfile) {
     using Profile = Platform::RendererProfile;
     const Scene::Entity camera = MakeCameraEntity();
@@ -5749,6 +5782,39 @@ TEST_F(Renderer3DTest, SetRendererProfile_SwitchesProfilesAndDisablesHeavyPasses
     EXPECT_TRUE(renderer3D->GetLastFrameDiagnostics().toneMappingPassRecorded);
 }
 
+TEST_F(Renderer3DTest, DormantGraphsDoNotCompileOrCountAsFallbacksForStandardAndOrm) {
+    namespace fs = std::filesystem;
+    const fs::path graphDirectory = fs::temp_directory_path() / "ae_renderer3d_dormant_material_graph";
+    fs::remove_all(graphDirectory);
+    ASSERT_TRUE(fs::create_directories(graphDirectory));
+    const fs::path graphPath = graphDirectory / "Surface.ashd";
+    ASSERT_TRUE(Asset::SaveMaterialGraphAsset(Asset::CreateDefaultPbrMaterialGraph(), graphPath));
+    const Asset::AssetGuid graphGuid = assetDatabase.Register(graphPath);
+    assetManager.RegisterLoader<Asset::MaterialAsset>(
+        [graphGuid](const fs::path& path, Asset::MaterialAsset& material) {
+            material.kind = path.filename() == "Orm.astd" ? Asset::MaterialKind::Orm : Asset::MaterialKind::Standard;
+            material.shaderGraph = graphGuid;
+            return true;
+        });
+    const auto standard = assetDatabase.Register(graphDirectory / "Standard.astd");
+    const auto orm = assetDatabase.Register(graphDirectory / "Orm.astd");
+    const auto unused = assetDatabase.Register(graphDirectory / "Unused.asset");
+    for (const auto guid : {standard, orm}) {
+        Scene::PrimitiveMeshComponent component{Scene::PrimitiveMeshKind::Cube, Math::Vector3{0.9F, 0.9F, 0.9F}};
+        component.materialGuid = guid;
+        MakePrimitiveEntity(Math::Vector3{guid == standard ? -0.7F : 0.7F, 0.0F, -10.0F}, component);
+        WaitUntilAssetsReady(unused, guid);
+    }
+    const auto camera = MakeCameraEntity();
+    PrimeMaterialProgram(*renderer3D, camera);
+    renderer3D->RenderFrame(entityManager, camera);
+    const auto diagnostics = renderer3D->GetLastFrameDiagnostics();
+    EXPECT_GE(diagnostics.primitiveDrawCallsRecorded, 1U);
+    EXPECT_EQ(diagnostics.materialsUsingGraph, 0U);
+    EXPECT_EQ(diagnostics.materialGraphFallbacks, 0U);
+    fs::remove_all(graphDirectory);
+}
+
 // A material that assigns a .aematgraph must draw through the graph, and an author saving that
 // graph must see the object change without reassigning the material. Both halves were broken:
 // the material cache tracked the material's shader and texture GUIDs but never the graph's, so a
@@ -5768,6 +5834,7 @@ TEST_F(Renderer3DTest, MaterialGraph_DrivesMaterialAndReloadRedrawsWithoutReassi
         [graphGuid](const std::filesystem::path&, Asset::MaterialAsset& material) {
             // No vertex/fragment shader: the built-in lit program is the material's shader, with
             // the graph's surface function spliced in.
+            material.kind = Asset::MaterialKind::Shader;
             material.shaderGraph = graphGuid;
             material.albedoColor = Math::Color{0.2F, 0.4F, 0.6F};
             return true;
@@ -5835,6 +5902,7 @@ TEST_F(Renderer3DTest, MaterialGraph_UnreadableGraphIsReportedAndStillDraws) {
     const Asset::AssetGuid graphGuid = assetDatabase.Register("renderer3d_missing_graph.aematgraph");
     assetManager.RegisterLoader<Asset::MaterialAsset>(
         [graphGuid](const std::filesystem::path&, Asset::MaterialAsset& material) {
+            material.kind = Asset::MaterialKind::Shader;
             material.shaderGraph = graphGuid;
             return true;
         });
@@ -5886,6 +5954,7 @@ TEST_F(Renderer3DTest, MaterialGraph_WorldOffsetSplicesTheVertexStageAndStillDra
 
     assetManager.RegisterLoader<Asset::MaterialAsset>(
         [graphGuid](const std::filesystem::path&, Asset::MaterialAsset& material) {
+            material.kind = Asset::MaterialKind::Shader;
             material.shaderGraph = graphGuid;
             return true;
         });
@@ -5968,6 +6037,7 @@ TEST_F(Renderer3DTest, MaterialGraph_WorldOffsetDisplacesTheShadowCasterToo) {
 
     assetManager.RegisterLoader<Asset::MaterialAsset>(
         [graphGuid](const std::filesystem::path&, Asset::MaterialAsset& material) {
+            material.kind = Asset::MaterialKind::Shader;
             material.shaderGraph = graphGuid;
             return true;
         });
@@ -6063,6 +6133,7 @@ TEST_F(Renderer3DTest, RenderFrame_MeshSurfaceWithGraphMaterial_DrawsThroughTheG
     // No vertex/fragment shader: the built-in lit program is the shader, with the graph spliced in.
     assetManager.RegisterLoader<Asset::MaterialAsset>(
         [graphGuid](const std::filesystem::path&, Asset::MaterialAsset& material) {
+            material.kind = Asset::MaterialKind::Shader;
             material.shaderGraph = graphGuid;
             material.albedoColor = Math::Color{0.2F, 0.4F, 0.6F};
             return true;

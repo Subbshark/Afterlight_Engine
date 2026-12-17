@@ -53,9 +53,7 @@ private:
         std::string level;
     };
 
-    void SyncPlayInEditorHooks(const Math::Vector2& availableSize,
-                                  const Editor::EditorViewportInput& input,
-                                  float renderScale);
+    void SyncPlayInEditorHooks(const Math::Vector2& uiExtent, const Math::Vector2& uiOrigin);
     void SyncPlayCameraPose();
     void UpdatePlayCapturedCamera(const Editor::EditorViewportInput& input);
 

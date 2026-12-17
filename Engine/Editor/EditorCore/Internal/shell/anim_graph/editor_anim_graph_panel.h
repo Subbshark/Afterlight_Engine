@@ -80,8 +80,9 @@ public:
     [[nodiscard]] std::vector<EditorLookAtMarker> LookAtMarkers() const;
     bool SelectLookAtMarker(std::uint32_t node);
     [[nodiscard]] std::optional<Math::Vector3> RigTargetWorld(std::optional<EditorAnimationTargetGuide>& guide) const;
-    bool BeginRigTargetDrag();
+    bool BeginRigTargetDrag(bool rotate);
     bool MoveRigTarget(const Math::Vector3& worldDelta);
+    bool RotateRigTarget(int worldAxis, float radians);
     void EndRigTargetDrag(bool commit);
 
 private:
@@ -96,12 +97,15 @@ private:
     void RebuildGraph(const Graph& graph);
     [[nodiscard]] prism::BlueprintNode MakeNode(const Node& node) const;
     [[nodiscard]] std::vector<prism::BlueprintNodeSpec> NodeLibrary() const;
+    [[nodiscard]] std::string FoldGraphKey() const;
+    [[nodiscard]] static std::string FoldNodeKey(std::string_view graphKey, const Node& node);
+    bool FoldSettings(const std::string& action, const std::vector<int>& ids);
     /// The graph's own edit (move, wire, unwire, delete) written to the component as one step.
     void ApplyGraphEdit();
     int Spawn(const prism::BlueprintNodeSpec& spec, prism::Vec2 world);
 
     // ---- settings inside the nodes (editor_anim_graph_bodies.cpp) --------------------------
-    [[nodiscard]] static float BodyHeight(const Node& node);
+    [[nodiscard]] static float BodyHeight(const Node& node, bool* hasSettings = nullptr);
     [[nodiscard]] static std::string Summary(const Node& node);
     [[nodiscard]] prism::Ref<prism::Widget> BuildBody(const Node& node);
     [[nodiscard]] prism::Ref<prism::Widget> BuildExternalSceneTarget(
@@ -129,6 +133,12 @@ private:
                        LivePlayback playback = LivePlayback::Hold);
     void CommitLive();
 
+    struct RigRotation final {
+        std::array<std::string, 4> keys;
+        Math::Quaternion rotation, frame;
+        Math::Vector3 pivot;
+        std::string frameBone, pivotBone;
+    };
     struct RigTarget final {
         std::uint32_t node = 0;
         Math::Trs frame;
@@ -138,6 +148,8 @@ private:
         bool lookAt = false;
         std::array<std::string,3> offsetKeys;
         std::string distanceKey;
+        std::optional<RigRotation> rotation;
+        bool canTranslate = true;
     };
     [[nodiscard]] std::optional<RigTarget> SelectedRigTarget(std::optional<EditorAnimationTargetGuide>* guide = nullptr) const;
     void RefreshHeldRigPose(const Graph& graph);

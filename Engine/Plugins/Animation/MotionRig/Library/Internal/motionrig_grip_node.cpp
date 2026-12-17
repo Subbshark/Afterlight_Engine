@@ -232,6 +232,7 @@ AeGraphNodeType MakeGripNode(bool sceneProp) {
     grip.explain = ExplainGrip;
     grip.describe = DescribeGrip;
     grip.modifyPose = ModifyGrip;
+    grip.flags |= AE_GRAPH_NODE_ACCEPTS_REST_POSE;
     grip.targetGuide = GripGuide;
     if (!sceneProp)
         return grip;
@@ -239,7 +240,7 @@ AeGraphNodeType MakeGripNode(bool sceneProp) {
     AeGraphNodeType prop = grip;
     prop.typeName = "motionrig.prop_grip";
     prop.user = &scenePropMode;
-    prop.flags = AE_GRAPH_NODE_WAIT_FOR_ROOT_WARP;
+    prop.flags |= AE_GRAPH_NODE_WAIT_FOR_ROOT_WARP;
     prop.targetGuide = nullptr;
     prop.editorIcon = AE_GRAPH_ICON_COLLIDER;
     prop.sceneTargetKind = AE_GRAPH_SCENE_TARGET_SURFACE;

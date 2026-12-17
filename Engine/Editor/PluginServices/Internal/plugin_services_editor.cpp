@@ -5,6 +5,7 @@
 #include "ae_asset_doctor.h"
 #include "ae_collision_inspector.h"
 #include "editor_collision_inspector_registration.h"
+#include "ae_level_assets.h"
 #include "ae_level_diff.h"
 #include "ae_outliner_search.h"
 #include "ae_prefab_overrides.h"
@@ -20,7 +21,11 @@
 
 namespace AE::PluginServices {
 
+bool RegisterLevelPanelServices(Plugins::PluginServiceRegistry& registry);
+void UnregisterLevelPanelServices(Plugins::PluginServiceRegistry& registry);
+void ClearLevelPanels();
 const AeAssetDoctorService* AssetDoctorServiceTable() noexcept;
+const AeLevelAssetsService* LevelAssetsServiceTable() noexcept;
 void ResetAssetDoctorScan() noexcept;
 const AeLevelDiffService* LevelDiffServiceTable() noexcept;
 void ResetLevelDiff() noexcept;
@@ -147,6 +152,7 @@ const AeRenderDiagnosticsService kRenderDiagnostics{
 
 void BindEditor(Editor::Editor* editor, std::filesystem::path projectRoot) noexcept {
     BindLevelCamera(nullptr, nullptr);
+    if (g_editor != editor) ClearLevelPanels();
     if (editor == nullptr) {
         BindLevelRenderDiagnostics(nullptr, nullptr);
     }
@@ -239,12 +245,17 @@ bool RegisterEditorPluginServices(Plugins::PluginServiceRegistry& registry) {
         registry.Unregister(AE_SERVICE_ASSETS);
         return false;
     }
-    const bool prefabRegistered = registry.Register(AE_SERVICE_PREFAB_OVERRIDES, &kPrefabOverrides,
-                                                     AE_CAPABILITY_EDITOR_PREFAB_OVERRIDES);
+    const bool levelAssetsRegistered = registry.Register(AE_SERVICE_LEVEL_ASSETS, LevelAssetsServiceTable(),
+                                                          AE_CAPABILITY_EDITOR_LEVEL_ASSETS);
+    const bool levelPanelsRegistered = levelAssetsRegistered && RegisterLevelPanelServices(registry);
+    const bool prefabRegistered = levelPanelsRegistered &&
+        registry.Register(AE_SERVICE_PREFAB_OVERRIDES, &kPrefabOverrides, AE_CAPABILITY_EDITOR_PREFAB_OVERRIDES);
     if (!prefabRegistered ||
         !registry.Register(AE_SERVICE_COLLISION_INSPECTOR, &kCollisionInspector,
                            AE_CAPABILITY_EDITOR_COLLISION_INSPECTOR)) {
         if (prefabRegistered) registry.Unregister(AE_SERVICE_PREFAB_OVERRIDES);
+        if (levelPanelsRegistered) UnregisterLevelPanelServices(registry);
+        if (levelAssetsRegistered) registry.Unregister(AE_SERVICE_LEVEL_ASSETS);
         registry.Unregister(AE_SERVICE_OUTLINER_SEARCH);
         registry.Unregister(AE_SERVICE_LEVEL_CAMERA);
         registry.Unregister(AE_SERVICE_LEVEL_DIFF);
@@ -262,6 +273,7 @@ bool RegisterEditorPluginServices(Plugins::PluginServiceRegistry& registry) {
 }
 
 void UnregisterEditorPluginServices(Plugins::PluginServiceRegistry& registry) {
+    UnregisterLevelPanelServices(registry);
     UnregisterPluginWindowHost();
     g_registrationThread = {};
     Editor::PrefabOverridesInspector() = {};
@@ -270,6 +282,7 @@ void UnregisterEditorPluginServices(Plugins::PluginServiceRegistry& registry) {
     registry.Unregister(AE_SERVICE_COLLISION_INSPECTOR);
     Editor::OutlinerSearch() = {};
     registry.Unregister(AE_SERVICE_OUTLINER_SEARCH);
+    registry.Unregister(AE_SERVICE_LEVEL_ASSETS);
     BindLevelCamera(nullptr, nullptr);
     registry.Unregister(AE_SERVICE_LEVEL_CAMERA);
     registry.Unregister(AE_SERVICE_LEVEL_DIFF);

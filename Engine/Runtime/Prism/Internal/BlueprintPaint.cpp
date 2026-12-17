@@ -339,10 +339,12 @@ void BlueprintPaint::node(const BlueprintGraph& g, Canvas& c, const BlueprintNod
     paintCategoryFade(c, {r.x, r.y, r.w, hh}, rad, ch, 0.34f);
     c.fillRect({r.x + 1.f, r.y + hh - 1.f, std::max(0.f, r.w - 2.f), 1.f}, Color(255, 255, 255, 19));
     c.popClip();
+    const Rect fold = g.settingsFoldRect(n);
+    const float foldSpace = n.settingsFoldable ? fold.w : 0.f;
     const bool shortAnimTitle = !labels && n.category == BlueprintNodeCategory::Animation && !n.title.empty();
     const bool keepGlyph = shortAnimTitle && n.keepOverviewTitle;
-    const Font& titleFont = font(kTitlePx, Weight::Medium, shortAnimTitle ? std::max(s, kOverviewTitlePx / kTitlePx) : s);
-    const bool titleNeedsIconSpace = shortAnimTitle && !keepGlyph && titleFont.width(n.title) > r.w - 44 * s;
+    const Font& titleFont = font(kTitlePx, nodeTitleWeight(n), shortAnimTitle ? std::max(s, kOverviewTitlePx / kTitlePx) : s);
+    const bool titleNeedsIconSpace = shortAnimTitle && !keepGlyph && titleFont.width(n.title) > r.w - 44 * s - foldSpace;
     const float iconSize = keepGlyph ? std::max(kOverviewIconPx, 20 * s) : 20 * s;
     const float iconLeft = keepGlyph ? kOverviewSidePx : 9 * s;
     if (!titleNeedsIconSpace)
@@ -353,7 +355,7 @@ void BlueprintPaint::node(const BlueprintGraph& g, Canvas& c, const BlueprintNod
       // can also reserve enough width to retain both the glyph and the full title.
       const float left = keepGlyph ? iconLeft + iconSize + kOverviewGapPx
                                     : titleNeedsIconSpace ? 3.f : 36 * s;
-      const float right = keepGlyph ? kOverviewSidePx : titleNeedsIconSpace ? 3.f : 8 * s;
+      const float right = (keepGlyph ? kOverviewSidePx : titleNeedsIconSpace ? 3.f : 8 * s) + foldSpace;
       c.pushClip({r.x, r.y, r.w, hh});
       c.textIn(titleFont, {r.x + left, r.y, std::max(0.f, r.w - left - right), hh},
                n.title, titleInk, HAlign::Left, true);
@@ -361,13 +363,23 @@ void BlueprintPaint::node(const BlueprintGraph& g, Canvas& c, const BlueprintNod
     } else if (labels) {
       const float tx = r.x + 36 * s;
       if (n.subtitle.empty()) {
-        c.textIn(titleFont, {tx, r.y, r.w - 44 * s, hh}, n.title, titleInk, HAlign::Left, true);
+        c.textIn(titleFont, {tx, r.y, std::max(0.f, r.w - 44 * s - foldSpace), hh}, n.title, titleInk, HAlign::Left, true);
       } else {
         // Title over subtitle, the pair centred in the header like the icon beside it.
         const float titleH = 18 * s, subH = 13 * s, gap = 1 * s;
         const float top = r.y + std::max(0.f, (hh - (titleH + gap + subH)) * 0.5f);
-        c.textIn(titleFont, {tx, top, r.w - 44 * s, titleH}, n.title, titleInk, HAlign::Left, true);
-        c.textIn(font(kSubPx, Weight::Regular, s), {tx, top + titleH + gap, r.w - 44 * s, subH}, n.subtitle, ch.sub, HAlign::Left, true);
+        c.textIn(titleFont, {tx, top, std::max(0.f, r.w - 44 * s - foldSpace), titleH}, n.title, titleInk, HAlign::Left, true);
+        c.textIn(font(kSubPx, Weight::Regular, s), {tx, top + titleH + gap, std::max(0.f, r.w - 44 * s - foldSpace), subH}, n.subtitle, ch.sub, HAlign::Left, true);
+      }
+    }
+    if (n.settingsFoldable) {
+      const float glyphSize = std::min(fold.w, fold.h) * 0.55f;
+      drawIcon(c, n.settingsCollapsed ? Icon::ChevronRight : Icon::ChevronDown,
+               {fold.x + (fold.w - glyphSize) * .5f, fold.y + (fold.h - glyphSize) * .5f, glyphSize, glyphSize},
+               titleInk, std::max(1.f, 1.5f * s));
+      if (n.settingsCollapsed && !n.bodySummary.empty() && s >= 0.32f) {
+        const Rect summary = g.bodyScreenRect(n);
+        c.textIn(font(kLabelPx, Weight::Regular, s), summary, n.bodySummary, ch.sub, HAlign::Left, true);
       }
     }
   } else if (n.style == BlueprintNodeStyle::Compact && !n.title.empty() && labels) {
@@ -659,7 +671,7 @@ void BlueprintGraph::paint(Canvas& c) {
   };
   for (auto& [id, body] : m_bodies) {
     const BlueprintNode* n = findNode(id);
-    if (!n || n->bodyH <= 0) { body->setVisible(false); continue; }
+    if (!n || n->settingsCollapsed || n->bodyH <= 0) { body->setVisible(false); continue; }
     Rect br = bodyScreenRect(*n);
     bool covered = false;
     for (const auto& other : m_nodes)

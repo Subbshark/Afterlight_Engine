@@ -55,9 +55,11 @@ and device thermal information for an on-phone sustained release claim.
 
 ## Comparing the Level viewport on Compatibility, Mobile, and Forward+
 
-Generate the same small, asset-free Level fixture for each renderer. The two-mesh case
-uses the same floor, cube, and default Level camera and preview lighting across profiles.
-The empty control uses the same project settings without either mesh:
+Generate identical asset-free Level fixtures for each renderer. Use `one-cube` → `two-cubes` →
+`one-cube` on the same build and device to test the cost of adding an identical small mesh.
+The reference cube, default camera, preview lighting, and project settings stay fixed.
+Use `floor-cube` separately to test larger screen coverage, and `empty` to establish the
+viewport's idle cost. Do not mistake the cost of filling pixels with a floor for a cost per mesh:
 
 ```sh
 python3 Engine/Tools/performance/prepare_viewport_fixture.py \

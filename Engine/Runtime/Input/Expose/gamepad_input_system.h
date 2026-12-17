@@ -14,6 +14,9 @@ class GamepadInputSystem final : public IGamepadInputSystem {
 public:
     explicit GamepadInputSystem(float deadZone = 0.15F) noexcept;
 
+    /// On-demand, pre-deadzone values from the platform adapter (no second hardware poll).
+    [[nodiscard]] GamepadStateSnapshot GetRawSnapshot(std::size_t gamepadIndex) const;
+
     void SetConnected(std::size_t gamepadIndex, bool connected) override;
     void SetAxisState(std::size_t gamepadIndex, GamepadAxis axis, float value) override;
     void SetButtonState(std::size_t gamepadIndex, GamepadButton button, bool isDown) override;

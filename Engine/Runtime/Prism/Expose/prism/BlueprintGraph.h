@@ -101,6 +101,9 @@ struct BlueprintNode {
   std::string hostBinding;
   // Host-only presentation: reserve room for both the name and glyph at overview zoom.
   bool keepOverviewTitle = false;
+  // Host presentation only: hide the settings body, not the node or its pins.
+  bool settingsFoldable = false;
+  bool settingsCollapsed = false;
 };
 
 struct BlueprintVariable {
@@ -233,6 +236,8 @@ public:
   // A widget drawn and used inside node `nodeId` under its pins (the node's bodyH tall); null removes it.
   void setNodeBody(int nodeId, Ref<Widget> body);
   void clearNodeBodies();
+  // Updates geometry and body hit testing, without committing a graph edit.
+  bool setNodeSettingsCollapsed(int nodeId, bool collapsed);
 
   void setPreset(BlueprintGraphPreset preset);
   BlueprintGraphPreset preset() const { return m_preset; }
@@ -441,6 +446,8 @@ private:
   bool onMouseUpInner(const MouseEvent& e);
   void cancelDrag();   // undoes the drag in progress without committing (a touch gesture took over)
   Rect bodyScreenRect(const BlueprintNode& n) const;
+  Rect settingsFoldRect(const BlueprintNode& n) const;
+  static float visibleBodyHeight(const BlueprintNode& n);
   void paintScaledBody(Canvas& c, const BlueprintNode& n, Widget& body, Rect screen, float zoom);
   BlueprintGraphPreset m_preset = BlueprintGraphPreset::WidgetBlueprint;
   std::vector<BlueprintNode> m_nodes;

@@ -81,6 +81,7 @@ set(AE_SOURCES
     Engine/Runtime/Retarget/Runtime/Internal/retarget_names.cpp
     Engine/Runtime/Retarget/Runtime/Internal/retarget_skeleton.cpp
     Engine/Runtime/Objects/3D/Tests/animation_external_node_tests.cpp
+    Engine/Runtime/Objects/3D/Tests/animation_graph_bone_nodes_tests.cpp
     Engine/Runtime/PluginRuntime/Tests/plugin_graph_pose_service_tests.cpp
     Engine/Runtime/PluginRuntime/Tests/motionrig_plugin_tests.cpp
     Engine/Runtime/PluginRuntime/Tests/motion_warping_plugin_tests.cpp

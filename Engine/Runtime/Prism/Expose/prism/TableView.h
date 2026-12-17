@@ -28,6 +28,9 @@ public:
   const std::vector<int>& columnOrder() const { return m_order; }
   void moveColumn(int from, int toDisplayIndex);       // reorder by data column index
   void setColumnWidth(int col, float w);
+  // Shrink toward column minima using this table's own viewport. Explicit sizing
+  // takes over from automatic fitting, beginning at the displayed widths.
+  void setFitColumns(bool fit);
   void autoFitColumn(int col);                          // fits to the widest visible cell / header
   // -- model
   void setRowCount(int n) { m_rows = n; m_dirtyRows = true; invalidate(); }
@@ -78,6 +81,7 @@ public:
   Cursor cursor() const override;
 private:
   float totalWidth() const;
+  void fitColumns();
   float colX(int displayIdx) const;                     // content-space x of a display column
   int hdrAt(Vec2 p, bool* onEdge = nullptr) const;      // data col under p (header strip), edge = resize grip
   void rebuild() const;
@@ -90,6 +94,8 @@ private:
   void fire();
 
   std::vector<TableColumn> m_cols;
+  std::vector<float> m_columnPreferences;
+  bool m_fitColumns = false;
   std::vector<int> m_order;                             // display -> data column
   int m_rows = 0;
   mutable bool m_dirtyRows = true;

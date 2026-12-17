@@ -185,9 +185,27 @@ void main() {
     // it, so without this it "hit" at the eye itself, behind the near plane, and that depth failed
     // the depth test for the whole view, taking the other axes with it.
     float eyeScale = max(uFadeStart, 1e-6) * 1e-3;
-    axisX *= step(eyeScale, length(axisXClosestPoint - uCameraPos));
-    axisY *= step(eyeScale, length(axisYClosestPoint - uCameraPos));
-    axisZ *= step(eyeScale, length(axisZClosestPoint - uCameraPos));
+    float axisXDist = length(axisXClosestPoint - uCameraPos);
+    float axisYDist = length(axisYClosestPoint - uCameraPos);
+    float axisZDist = length(axisZClosestPoint - uCameraPos);
+    axisX *= step(eyeScale, axisXDist);
+    axisY *= step(eyeScale, axisYDist);
+    axisZ *= step(eyeScale, axisZDist);
+
+    float axisXAlpha = axisX * (1.0 - smoothstep(uFadeStart, uFadeEnd, axisXDist)) * uOpacity;
+    float axisYAlpha = axisY * (1.0 - smoothstep(uFadeStart, uFadeEnd, axisYDist)) * uOpacity;
+    float axisZAlpha = axisZ * (1.0 - smoothstep(uFadeStart, uFadeEnd, axisZDist)) * uOpacity;
+    float groundDist = length(worldPos.xz - ToGridPlane(uCameraPos).xz);
+    float groundFade = 1.0 - smoothstep(uFadeStart, uFadeEnd, groundDist);
+
+    // Calculate the last derivative before any discard. A pixel with no ground or axis
+    // contribution would always be discarded below; skip the four LOD coverage evaluations.
+    vec4 groundClip = uViewProj * vec4(FromGridPlane(worldPos), 1.0);
+    float depthSlope = fwidth((groundClip.z / groundClip.w) * 0.5);
+    if ((groundHitValid == 0.0 || groundFade == 0.0 || uOpacity == 0.0) &&
+        axisXAlpha == 0.0 && axisYAlpha == 0.0 && axisZAlpha == 0.0) {
+        discard;
+    }
 
     // ---- pick the decade of spacing, and how far through it we are --------
     // The upper clamp keeps pow(10, floor(lod)) finite for the stretched
@@ -219,38 +237,30 @@ void main() {
     accum = Over(accum, color2, cov2 * alpha2);
     accum = Over(accum, color3, cov3 * alpha3);
 
-    // ---- horizon fade for the ground-plane grid ------------------------------
-    float groundDist = length(worldPos.xz - ToGridPlane(uCameraPos).xz);
-    float groundFade = 1.0 - smoothstep(uFadeStart, uFadeEnd, groundDist);
     float groundAlpha = accum.a * groundFade * uOpacity;
     groundAlpha *= groundHitValid;
-
-    // ---- axes: each fades by its own distance from the camera --------------
-    // Not by the ground hit: that is unrelated to how far along an axis this pixel is, and for
-    // the Y axis (or any axis seen edge-on) there may be no ground hit at all.
-    float axisXAlpha = axisX * (1.0 - smoothstep(uFadeStart, uFadeEnd, length(axisXClosestPoint - uCameraPos))) * uOpacity;
-    float axisYAlpha = axisY * (1.0 - smoothstep(uFadeStart, uFadeEnd, length(axisYClosestPoint - uCameraPos))) * uOpacity;
-    float axisZAlpha = axisZ * (1.0 - smoothstep(uFadeStart, uFadeEnd, length(axisZClosestPoint - uCameraPos))) * uOpacity;
 
     vec4 finalColor = vec4(accum.rgb, groundAlpha);
     finalColor = Over(finalColor, uAxisColorX, axisXAlpha);
     finalColor = Over(finalColor, uAxisColorZ, axisZAlpha);
     finalColor = Over(finalColor, uAxisColorY, axisYAlpha);
     float finalAlpha = finalColor.a;
-    // How fast the ground's depth changes across a pixel, taken while the whole quad is still live.
-    vec4 groundClip = uViewProj * vec4(FromGridPlane(worldPos), 1.0);
-    float depthSlope = fwidth((groundClip.z / groundClip.w) * 0.5);
     if (finalAlpha < 0.002) discard;   // nothing to show; don't touch depth either
 
     // ---- real depth, so the grid composites with scene geometry -----------
     // Whichever content wins this pixel supplies the depth - the ground hit for the grid, or the
     // closest point on whichever axis line is strongest here.
-    vec3 depthSourcePos = FromGridPlane(worldPos);
+    int axisWinner = 0;
     float strongest = groundAlpha;
-    if (axisXAlpha > strongest) { strongest = axisXAlpha; depthSourcePos = axisXClosestPoint; }
-    if (axisZAlpha > strongest) { strongest = axisZAlpha; depthSourcePos = axisZClosestPoint; }
-    if (axisYAlpha > strongest) { strongest = axisYAlpha; depthSourcePos = axisYClosestPoint; }
-    vec4 clip = uViewProj * vec4(depthSourcePos, 1.0);
+    if (axisXAlpha > strongest) { strongest = axisXAlpha; axisWinner = 1; }
+    if (axisZAlpha > strongest) { strongest = axisZAlpha; axisWinner = 3; }
+    if (axisYAlpha > strongest) { axisWinner = 2; }
+    vec4 clip = groundClip;
+    if (axisWinner != 0) {
+        vec3 axisPoint = axisWinner == 1 ? axisXClosestPoint :
+                         (axisWinner == 2 ? axisYClosestPoint : axisZClosestPoint);
+        clip = uViewProj * vec4(axisPoint, 1.0);
+    }
     // Pushed a hair behind its true depth, so a surface lying on the grid (a floor, a plane, the
     // bottom of a box) always wins instead of flickering against the lines.
     float gridDepth = (clip.z / clip.w) * 0.5 + 0.5;
