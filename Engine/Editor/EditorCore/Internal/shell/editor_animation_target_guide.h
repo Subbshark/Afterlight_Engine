@@ -17,6 +17,8 @@ struct EditorAnimationTargetGuide final {
     std::array<std::optional<Math::Vector3>,3> points;
     std::vector<Scene::AnimationGuideLine> lines;
     std::string label;
+    std::optional<Math::Vector3> rotationPivot;
+    bool rotationOnly = false;
     std::optional<Math::Vector3> sphereRadii; // A sphere in skeleton space, transformed by the preview scale.
 };
 

@@ -10,6 +10,7 @@
 #include "../Modules/Runtime/Internal/posedrive_movement_pivot.h"
 #include "posedrive_test_clip.h"
 #include "../Modules/Library/Internal/posedrive_live_trace.h"
+#include "../Modules/Runtime/Internal/posedrive_start_distance.h"
 
 #include <algorithm>
 #include <map>
@@ -1628,6 +1629,167 @@ TEST_F(RouterNodeTest, AChangeOfRouteHasToHoldBeforeItIsFollowed) {
     Step();
     EXPECT_EQ(Node().DatabaseName(), "run_set");
     EXPECT_EQ(playingClip, kFastGuid);
+}
+
+TEST(PoseDriveStartDistanceTest, UsesCumulativeDistanceForSameClipRateAndRecoversAtHandoff) {
+    SKIP_WITHOUT_RUST();
+    Fixture fixture;
+    fixture.database = std::make_shared<PoseDatabase>();
+    const std::vector<BuildClip> clips{
+        BuildClip{fixture.slow.get(), true, 1U, {}},
+        BuildClip{fixture.fast.get(), false, 2U, {}}};
+    BuildOptions options;
+    options.quantization = Native::Quantization::Float32;
+    options.index = IndexChoice::VpTree;
+    ASSERT_TRUE(BuildPoseDatabase(fixture.schema, clips, options, *fixture.database).IsOk());
+    auto library = std::make_shared<PoseDatabaseLibrary>();
+    ASSERT_TRUE(library->Add("moves", fixture.database, fixture.bindings).IsOk());
+    auto configured = Standard();
+    configured.push_back(Text("start.distance", "fast; metres; 3; 0:0, 0.25:0.3, 0.75:1.2"));
+    for (const bool supports : {false, true}) {
+        auto node = CreatePoseSearchNode(configured, library, SearchSettings{});
+        ASSERT_TRUE(node);
+        StepInput in;
+        in.supportsRateOnly = supports;
+        in.deltaSeconds = 0.1F;
+        in.playing = true;
+        in.playingClip = kSlowGuid;
+        in.vectorParameter = [](const std::string&, Math::Vector3& out) { out = {0, 0, 2}; return true; };
+        double distance = 0.0;
+        in.numberParameter = [&](const std::string&, double& out) { out = distance; return true; };
+        auto result = node->Step(in);
+        ASSERT_TRUE(result);
+        EXPECT_EQ(result->clip, kFastGuid);
+        EXPECT_FALSE(result->rateOnly);
+        if (!supports) {
+            EXPECT_FLOAT_EQ(result->speed, 1.0F);
+            continue;
+        }
+        EXPECT_EQ(result->timeSeconds, 0.0);
+        EXPECT_FLOAT_EQ(result->speed, 0.0F);
+        in.playingClip = kFastGuid;
+        result = node->Step(in);
+        ASSERT_TRUE(result && result->rateOnly);
+        EXPECT_FLOAT_EQ(result->speed, 0.0F);  // no physical movement
+        distance = 0.3;
+        result = node->Step(in);
+        ASSERT_TRUE(result && result->rateOnly);
+        EXPECT_FLOAT_EQ(result->speed, 2.5F);
+        in.playingTimeSeconds = 0.25;
+        result = node->Step(in);
+        ASSERT_TRUE(result && result->rateOnly);
+        EXPECT_FLOAT_EQ(result->speed, 0.0F);  // repeated cumulative snapshot
+        auto jumped = node->Clone();
+        distance = 1.2;
+        const auto bounded = jumped->Step(in);
+        ASSERT_TRUE(bounded && bounded->rateOnly);
+        EXPECT_FLOAT_EQ(bounded->speed, 3.0F);
+        auto dropped = node->Clone();
+        distance = -1.0;
+        const auto fallback = dropped->Step(in);
+        ASSERT_TRUE(fallback && fallback->rateOnly);
+        EXPECT_FLOAT_EQ(fallback->speed, 1.0F);
+        distance = 0.75;
+        result = node->Step(in);
+        ASSERT_TRUE(result && result->rateOnly);
+        EXPECT_FLOAT_EQ(result->speed, 2.5F);
+        in.playingTimeSeconds = 0.5;
+        distance = 20;
+        result = node->Step(in);
+        ASSERT_TRUE(result && result->rateOnly);
+        EXPECT_FLOAT_EQ(result->speed, 2.5F);  // clamp to the end of the authored window
+        in.playingTimeSeconds = 0.75;
+        result = node->Step(in);
+        ASSERT_TRUE(result && result->rateOnly);
+        EXPECT_FLOAT_EQ(result->speed, 1.0F);  // normal playrate after handoff
+    }
+}
+
+TEST(PoseDriveMovementPivotTest, InterruptsStartWithoutApplyingItsRateToPivot) {
+    SKIP_WITHOUT_RUST();
+    auto run = MakeClip("run", .25F);
+    auto start = MakeClip("start", 2.F);
+    auto left = MakeClip("left", 1.F);
+    auto right = MakeClip("right", 1.F);
+    const auto db = std::make_shared<PoseDatabase>();
+    const std::vector<BuildClip> assets{
+        {run.get(), true, 0, {}}, {start.get(), false, 0, {}},
+        {left.get(), false, 0, {}}, {right.get(), false, 0, {}}};
+    ASSERT_TRUE(BuildPoseDatabase(MoveSchema(), assets, BuildOptions{}, *db).IsOk());
+    auto library = std::make_shared<PoseDatabaseLibrary>();
+    ASSERT_TRUE(library->Add("moves", db, std::vector<LibraryClip>{
+        {"run", 10U}, {"start", 13U}, {"left", 11U}, {"right", 12U}
+    }).IsOk());
+    auto settings = Standard();
+    settings.push_back(Text("pivot.motion", "actual; wanted; grounded; left; right; .42; .8; 60; 35; 120"));
+    settings.push_back(Text("start.distance", "start; travelled; 3; 0:0, .25:.3, .75:1.2"));
+    auto node = CreatePoseSearchNode(settings, library, SearchSettings{});
+    ASSERT_TRUE(node);
+    settings.back() = Text("start.distance", "right; travelled; 3; 0:0, .25:.3, .75:1.2");
+    EXPECT_FALSE(CreatePoseSearchNode(settings, library, SearchSettings{}));
+
+    StepInput in;
+    in.supportsRateOnly = true;
+    in.deltaSeconds = .1F;
+    in.playing = true;
+    in.playingClip = 10U;
+    Math::Vector3 wanted{0, 0, 2.F};
+    double distance = 0.0;
+    in.vectorParameter = [&](const std::string& name, Math::Vector3& out) {
+        out = name == "wanted" ? wanted : Math::Vector3{0, 0, 2.F};
+        return true;
+    };
+    in.numberParameter = [&](const std::string& name, double& out) {
+        out = name == "travelled" ? distance : 1.0;
+        return name == "travelled" || name == "grounded";
+    };
+
+    auto result = node->Step(in);
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->clip, 13U);
+    EXPECT_FALSE(result->rateOnly);
+    EXPECT_FLOAT_EQ(result->speed, 0.F);
+    in.playingClip = 13U;
+    distance = .3;
+    result = node->Step(in);
+    ASSERT_TRUE(result && result->rateOnly);
+    EXPECT_EQ(result->clip, 13U);
+    EXPECT_FLOAT_EQ(result->speed, 2.5F);
+
+    wanted = {2.F, 0, 0};
+    in.playingTimeSeconds = .25;
+    result = node->Step(in);
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->clip, 12U);
+    EXPECT_FALSE(result->rateOnly);
+    EXPECT_DOUBLE_EQ(result->timeSeconds, 0.0);
+    EXPECT_FLOAT_EQ(result->speed, 1.F);
+
+    in.playingClip = 12U;
+    in.playingTimeSeconds = .3;
+    distance = .9;
+    EXPECT_FALSE(node->Step(in)) << "no Start rate or seek while the Pivot clock owns the cut";
+
+    // After the cut releases Pose Search may choose Start again. The new
+    // clock uses the newly supplied travel counter, not the old attempt.
+    wanted = {0, 0, 2.F};
+    distance = 0.0;
+    in.playingTimeSeconds = .45;
+    result = node->Step(in);
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->clip, 13U);
+    EXPECT_FALSE(result->rateOnly);
+    EXPECT_DOUBLE_EQ(result->timeSeconds, 0.0);
+    EXPECT_FLOAT_EQ(result->speed, 0.F);
+}
+
+TEST(PoseDriveStartDistanceTest, ValidatesDistanceCurveAndRate) {
+    const auto settings = StartDistanceSettings::Parse("Run; Moved; 3; 0:0, 0.4:0.3, 1:1.3");
+    ASSERT_TRUE(settings);
+    EXPECT_NEAR(settings->profile.SecondsAt(0.8), 0.7, 1e-6);
+    for (const char* bad : {"Run; Moved; 0; 0:0, 1:1", "Run; Moved; 3; 0:1, 1:2", "Run; Moved; 3; 0:0, 1:0"}) {
+        EXPECT_FALSE(StartDistanceSettings::Parse(bad)) << bad;
+    }
 }
 
 TEST_F(RouterNodeTest, AWalkSprintStopCaptureReplaysThroughFreshRuntimeNodes) {

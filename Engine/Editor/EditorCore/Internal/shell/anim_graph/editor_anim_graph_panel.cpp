@@ -4,6 +4,7 @@
 #include "editor_layout_store.h"
 #include "hierarchy_component.h"
 #include "editor_external_quick_setup.h"
+#include "editor_animation_target_rotation.h"
 
 #include "editor_blend_space_view.h"
 #include "editor_chrome.h"
@@ -47,6 +48,13 @@ namespace AE::Editor {
 namespace {
 
 using Kind = Scene::AnimationGraphNodeKind;
+
+bool IsPoseSetting(const Scene::AnimationGraphNode& node) {
+    if (node.kind == Kind::TwoBoneIK || node.kind == Kind::ModifyBone || node.kind == Kind::LookAt) return true;
+    if (node.kind != Kind::External) return false;
+    const auto type = Scene::AnimationExternalNodes().Find(node.externalType);
+    return type && type->IsPoseModifier();
+}
 
 // Keep legacy bone ops loadable and editable, but lead new authoring to Look At.
 constexpr std::array<Kind, 16> kAddableKinds{Kind::Clip,       Kind::Blend2,      Kind::BlendSpace1D, Kind::BlendSpace2D,
@@ -801,8 +809,10 @@ void EditorAnimGraphPanel::LiveNode(const std::uint32_t id, const std::function<
         return;
     }
     if (auto node = std::ranges::find(graph->nodes, id, &Node::id); node != graph->nodes.end()) {
-        BeginLiveEdit(*graph, playback);
+        const bool poseSetting = IsPoseSetting(*node);
+        BeginLiveEdit(*graph, poseSetting ? LivePlayback::KeepPlaying : playback);
         change(*node);
+        if (poseSetting) RefreshHeldRigPose(*graph);
     }
 }
 
@@ -960,7 +970,7 @@ std::optional<EditorAnimGraphPanel::RigTarget> EditorAnimGraphPanel::SelectedRig
             !Math::TryInverseTransformDirection(trs, Math::Vector3{1, 0, 0}, inverseCheck)) {
             return std::nullopt;
         }
-        return RigTarget{node->id, trs, node->target, std::nullopt, 0.0F, true, {}, {}};
+        return RigTarget{node->id, trs, node->target, std::nullopt, 0.0F, true, {}, {}, std::nullopt, true};
     }
     const auto posed = [&](std::string_view name) -> std::optional<Scene::ObjectWorldFrame> {
         std::uint32_t index=0;
@@ -982,13 +992,34 @@ std::optional<EditorAnimGraphPanel::RigTarget> EditorAnimGraphPanel::SelectedRig
         for (std::size_t i=0;i<visual.points.size();++i)
             if (const auto bone=posed(spec->measureBones[i])) visual.points[i]=bone->position;
     }
+    std::optional<RigRotation> rotation;
+    if (spec->rotation) {
+        const auto& authored = *spec->rotation;
+        const auto rotationFrame = authored.frameBone.empty()
+            ? std::optional<Scene::ObjectWorldFrame>{frame} : posed(authored.frameBone);
+        const auto pivot = posed(authored.pivotBone);
+        Math::Quaternion unitFrame;
+        if (rotationFrame && pivot && Math::TryNormalize(rotationFrame->rotation, unitFrame)) {
+            rotation = RigRotation{authored.keys, authored.rotation, unitFrame, pivot->position,
+                                   authored.frameBone, authored.pivotBone};
+            if (guide) {
+                (**guide).rotationPivot = rotation->pivot;
+                (**guide).rotationOnly = !spec->canTranslate;
+                if ((**guide).label.empty()) (**guide).label = "Animation Target Rotation";
+            }
+        }
+    }
+    if (!spec->canTranslate) {
+        if (!rotation) return std::nullopt;
+        return RigTarget{node->id, {}, {}, std::nullopt, 0.0F, false, {}, {}, std::move(rotation), false};
+    }
     if (!spec->frameBone.empty()) {
         const auto anchor=posed(spec->frameBone);
         if (!anchor) return std::nullopt;
         frame=*anchor;
     }
     RigTarget target{node->id,{frame.position,frame.rotation,frame.scale},
-        spec->offset,std::nullopt,spec->aimDistance,false,spec->offsetKeys,spec->distanceKey};
+        spec->offset, std::nullopt, spec->aimDistance, false, spec->offsetKeys, spec->distanceKey, std::move(rotation), true};
     if (aiming) {
         const float length=Math::Length(spec->aimAxis);
         if (!std::isfinite(length) || length<=1.e-6F) return std::nullopt;
@@ -1007,18 +1038,19 @@ std::optional<Math::Vector3> EditorAnimGraphPanel::RigTargetWorld(
         std::optional<EditorAnimationTargetGuide>& guide) const {
     guide.reset();
     if (const auto target = SelectedRigTarget(&guide)) {
-        return Math::TransformPoint(target->frame, target->offset);
+        if (target->canTranslate) return Math::TransformPoint(target->frame, target->offset);
+        if (target->rotation) return target->rotation->pivot;
     }
     return std::nullopt;
 }
 
-bool EditorAnimGraphPanel::BeginRigTargetDrag() {
+bool EditorAnimGraphPanel::BeginRigTargetDrag(const bool rotate) {
     if (m_liveBefore || m_rigDrag) {
         return false;
     }
     const Graph* graph = GraphPtr();
     const auto target = SelectedRigTarget();
-    if (!graph || !target) {
+    if (!graph || !target || (rotate ? !target->rotation : !target->canTranslate)) {
         return false;
     }
     m_rigDrag = target;
@@ -1028,7 +1060,8 @@ bool EditorAnimGraphPanel::BeginRigTargetDrag() {
 
 bool EditorAnimGraphPanel::MoveRigTarget(const Math::Vector3& worldDelta) {
     const auto current = SelectedRigTarget();
-    if (!m_rigDrag || !current || current->node != m_rigDrag->node || m_view.tree != m_liveTree) {
+    if (!m_rigDrag || !current || !current->canTranslate || !m_rigDrag->canTranslate ||
+        current->node != m_rigDrag->node || m_view.tree != m_liveTree) {
         EndRigTargetDrag(false);
         return false;
     }
@@ -1075,15 +1108,11 @@ bool EditorAnimGraphPanel::MoveRigTarget(const Math::Vector3& worldDelta) {
             set(current->offsetKeys[2], value.z);
         }
     }, LivePlayback::KeepPlaying);
-    if (const Graph* graph = GraphPtr()) {
-        RefreshHeldRigPose(*graph);
-    }
     return true;
 }
 
 void EditorAnimGraphPanel::RefreshHeldRigPose(const Graph& graph) {
-    if (!m_editor.m_animGraph.previewing || !m_editor.m_animGraph.previewPaused ||
-        graph.nodeStates.size() != graph.nodes.size()) {
+    if (!m_editor.m_animGraph.previewing || !m_editor.m_animGraph.previewPaused) {
         return;
     }
     auto& em = m_editor.m_services->GetEntityManager();
@@ -1104,8 +1133,25 @@ void EditorAnimGraphPanel::RefreshHeldRigPose(const Graph& graph) {
         return Scene::ResolveAnimationSceneGripTarget(em, target, prop, preferMesh,
             m_editor.m_services->GetAssetManager(), m_editor.m_services->GetAssetDatabase());
     };
-    static_cast<void>(Scene::StepSkeletalAnimationGraph(probe, clips, 0.0F, skeleton, mixer,
-                                                          Scene::kInvalidEntity, resolvePrimitive));
+    static_cast<void>(Scene::StepSkeletalAnimationGraphPreview(probe, clips, 0.0F, skeleton, mixer, resolvePrimitive));
+}
+
+bool EditorAnimGraphPanel::RotateRigTarget(const int worldAxis, const float radians) {
+    const auto current = SelectedRigTarget();
+    if (!m_rigDrag || !current || m_view.tree != m_liveTree || current->node != m_rigDrag->node ||
+        !m_rigDrag->rotation || !current->rotation) {
+        return false;
+    }
+    const auto& before = *m_rigDrag->rotation;
+    const auto& now = *current->rotation;
+    if (before.keys != now.keys || before.frameBone != now.frameBone || before.pivotBone != now.pivotBone) return false;
+    const auto rotation = ApplyWorldRotationToRigTarget(before.frame, before.rotation, worldAxis, radians);
+    if (!rotation) return false;
+    if (*rotation == now.rotation) return true;
+    LiveNode(current->node, [&](Node& node) {
+        WriteRigRotationSettings(node, before.keys, *rotation);
+    });
+    return true;
 }
 
 void EditorAnimGraphPanel::EndRigTargetDrag(const bool commit) {
@@ -1173,21 +1219,9 @@ void EditorAnimGraphPanel::Refresh(const double deltaSeconds, const bool shown) 
     }
     SyncFocus();
     if (!m_liveBefore.has_value()) {
-        if (m_editor.m_animGraph.previewPaused && m_shownTree == m_view.tree && m_shown) {
-            if (const auto target = SelectedRigTarget()) {
-                const auto past = std::ranges::find(m_shown->nodes, target->node, &Node::id);
-                const auto now = std::ranges::find(graph->nodes, target->node, &Node::id);
-                if (past != m_shown->nodes.end() && now != graph->nodes.end()) {
-                    const bool changed = target->lookAt
-                        ? now->target.x != past->target.x || now->target.y != past->target.y || now->target.z != past->target.z
-                        : now->externalParameters != past->externalParameters;
-                    if (changed) {
-                        RefreshHeldRigPose(*graph);
-                    }
-                }
-            }
-        }
-        if (m_shownTree != m_view.tree || !m_shown.has_value() || !m_shown->HasSameSettings(*graph) || !(m_shownScope == Scope())) {
+        const bool settingsChanged = m_shownTree != m_view.tree || !m_shown || !m_shown->HasSameSettings(*graph);
+        if (settingsChanged) RefreshHeldRigPose(*graph);
+        if (settingsChanged || !(m_shownScope == Scope())) {
             RebuildGraph(*graph);
             m_sideDirty = true;
         }
@@ -1222,7 +1256,7 @@ void EditorAnimGraphPanel::RefreshLiveValues(const Graph& graph) {
             problem = state.status;
         }
         if (problem.empty() && m_editor.ResolveActiveSequencerForGraph(m_view.tree) == Scene::kInvalidEntity) {
-            problem = "No AnimationSequencer: add one to the entity (the graph plays its animations)";
+            problem = "No AnimationSequencer: optional for IK preview, required for clip playback";
         }
         if (problem.empty() && m_view.skeleton == Scene::kInvalidEntity) {
             problem = "No skeleton to preview on: add a Skeleton3D to the entity";

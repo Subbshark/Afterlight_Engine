@@ -129,6 +129,29 @@ protected:
 
 } // namespace
 
+TEST_F(AnimationGraphBoneNodesTest, ProceduralIKAndLookAtDoNotRequireAClip) {
+    auto ik = Node(2U, Kind::TwoBoneIK, {0U});
+    ik.bones = {"Shoulder", "Elbow", "Hand"};
+    ik.target = {1.0F, 1.0F, 0.0F};
+    ik.pole = {0.0F, 0.0F, 1.0F};
+    ik.value = 1.0F;
+    AnimationGraphComponent graph;
+    graph.nodes = {Node(1U, Kind::Output, {2U}), ik};
+    ASSERT_TRUE(StepSkeletalAnimationGraph(graph, {}, .1F, skeleton));
+    EXPECT_NEAR(GlobalPositions(skeleton)[2].x, 1.F, 1e-3F);
+    graph.nodes[1].target.x = -.8F;
+    auto held = graph;
+    ASSERT_TRUE(StepSkeletalAnimationGraphPreview(held, {}, 0.F, skeleton));
+    EXPECT_NEAR(GlobalPositions(skeleton)[2].x, -.8F, 1e-3F);
+    graph = RearLookGraph();
+    graph.nodes[1].inputs = {0U};
+    graph.nodes.pop_back();
+    for (int i = 0; i < 10; ++i) ASSERT_TRUE(StepSkeletalAnimationGraph(graph, {}, .05F, skeleton));
+    EXPECT_GT(RearHeadYaw(), 25.F);
+    EXPECT_TRUE(graph.firedEvents.empty());
+    EXPECT_EQ(graph.rootMotionDelta, Math::Vector3{});
+}
+
 TEST_F(AnimationGraphBoneNodesTest, TwoBoneIKPutsTheHandOnAReachableTarget) {
     AnimationGraphNode ik = Node(2U, Kind::TwoBoneIK, {3U});
     ik.bones = {"Shoulder", "Elbow", "Hand"};

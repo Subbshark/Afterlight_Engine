@@ -240,6 +240,7 @@ struct StepInput final {
         raycast;
     /// The graph's number parameter of that name (a switch is 0 or 1), or false when it has none.
     std::function<bool(const std::string& name, double& out)> numberParameter;
+    bool supportsRateOnly = false;
 };
 
 /// What the node asks the graph to play.
@@ -249,6 +250,7 @@ struct Playback final {
     float speed = 1.0F;
     bool loop = false;
     float fadeSeconds = 0.0F;
+    bool rateOnly = false;
 };
 
 /// One node of the type. It decides, the graph plays.
