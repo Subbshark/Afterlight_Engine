@@ -32,11 +32,14 @@ enum class ColorPickerMode {
   Wheel     // hue/saturation disc + value strip
 };
 
+enum class ColorPickerChannels { All, RgbOnly };
+
 enum class ColorChannel { R, G, B, H, S, V, I, A, Count };
 
 class ColorPicker : public Widget {
 public:
-  explicit ColorPicker(Color initialColor = Color(75, 140, 240));
+  explicit ColorPicker(Color initialColor = Color(75, 140, 240),
+                       ColorPickerChannels channels = ColorPickerChannels::All);
   ~ColorPicker() override;
 
   void setColor(Color c, bool notify = true);
@@ -77,6 +80,8 @@ public:
 
 private:
   static constexpr int kCh = int(ColorChannel::Count);
+  bool channelVisible(ColorChannel ch) const;
+  void paintWheel(Canvas& c, float value);
   float norm(ColorChannel ch) const;            // slider position 0..1
   void setNorm(ColorChannel ch, float n);
   std::string text(ColorChannel ch) const;
@@ -95,6 +100,9 @@ private:
   float m_intensity = 1.0f, m_initialIntensity = 1.0f;
   ColorPickerMode m_mode = ColorPickerMode::Square;
   bool m_isLinear = false;
+  ColorPickerChannels m_channels;
+  int m_wheelValue = -1;
+  std::vector<uint32_t> m_wheelPixels;
 
   enum class Drag { None, Plane, Strip, Alpha, Track };
   Drag m_drag = Drag::None;
@@ -115,7 +123,8 @@ private:
 void showColorPickerWindow(Color initialColor,
                            Callback<Color> onApply,
                            Callback<> onCancel = nullptr,
-                           Callback<Color> onLiveChange = nullptr);
+                           Callback<Color> onLiveChange = nullptr,
+                           ColorPickerChannels channels = ColorPickerChannels::All);
 
 struct GradientColorStop {
   float t = 0.0f;

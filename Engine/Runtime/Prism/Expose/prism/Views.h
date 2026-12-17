@@ -8,6 +8,7 @@
 #include <functional>
 #include <span>
 #include <memory>
+#include <optional>
 #include <map>
 #include <set>
 
@@ -200,6 +201,7 @@ public:
   // `labelExtra` sits at the label column's right edge, by the divider (small buttons: reset, a toggle).
   void addRow(int category, std::string label, Ref<Widget> editor, std::string tip, Ref<Widget> labelExtra);
   void clear();
+  void setStackNarrow(bool enabled) { m_stackNarrow = enabled; relayout(); }
   Vec2 measure(Vec2 avail) override;
   void arrange(Rect r) override;
   void paint(Canvas& c) override;
@@ -215,7 +217,10 @@ private:
   void applyVisibility();
   std::vector<Cat> m_cats;
   float m_ratio = 0.40f;
-  bool m_dragDiv = false;
+  static constexpr float kStackBelow = 245.0f;
+  static constexpr float kStackLabelH = 24.0f;
+  bool stacked(float w) const { return m_stackNarrow && w < kStackBelow; }
+  bool m_dragDiv = false, m_stackNarrow = false;
 };
 
 // ------------------------------------------------------------------ Colour
@@ -226,13 +231,16 @@ public:
   void setColor(Color c, bool notify = false) { m_color = c; invalidate(); if (notify && onChange) onChange(c); }
   Callback<Color> onChange;
   Callback<> onCommit;
+  // Staged preview only: nullopt ends the transaction on OK or Cancel.
+  Callback<std::optional<Color>> onColorPreview;
+  void setRgbOnly(bool rgbOnly) { m_rgbOnly = rgbOnly; }
   Vec2 measure(Vec2) override { return m_desired = constrain({90, theme().controlH}); }
   void paint(Canvas& c) override;
   bool onMouseDown(const MouseEvent& e) override;
   void onMouseLeave() override { m_suppress = false; }
 private:
   Color m_color;
-  bool m_open = false, m_suppress = false;
+  bool m_open = false, m_suppress = false, m_rgbOnly = false;
 };
 
 // ------------------------------------------------------------------ Dialog

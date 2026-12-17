@@ -246,6 +246,13 @@ void EditorViewToolbar::ShowPreviewSettings(const prism::Rect anchor) {
     skipAa->onChange = [this](const bool on) { m_editor.m_viewportOverlayState.skipPreviewPostAa = on; };
     grid->addRow(profiling, "Skip FXAA / sharpening", skipAa,
                  "Temporary Level viewport comparison. Does not change MSAA, render scale, or project settings.");
+    auto lowerResolution = prism::make<prism::CheckBox>("", state.trialLowerPreviewResolution);
+    lowerResolution->onChange = [this](const bool on) {
+        m_editor.m_viewportOverlayState.trialLowerPreviewResolution = on;
+    };
+    grid->addRow(profiling, "Lower preview resolution", lowerResolution,
+                 "Session-only Level editor trial: Compatibility 82%, Mobile 92% before the Android cap. "
+                 "Does not change the Game workspace or Forward+.");
 
     auto header = prism::hbox(4.0F);
     header->add(prism::make<prism::Label>("Preview Lighting & Sky", prism::FontRole::Semibold),
@@ -265,6 +272,7 @@ void EditorViewToolbar::ShowPreviewSettings(const prism::Rect anchor) {
         s.previewGroundColor = defaults.previewGroundColor;
         s.previewAmbientEnergy = defaults.previewAmbientEnergy;
         s.skipPreviewPostAa = defaults.skipPreviewPostAa;
+        s.trialLowerPreviewResolution = defaults.trialLowerPreviewResolution;
         prism::Application::get().closeAllPopups();
         ShowPreviewSettings(anchor); // reopen showing the defaults
     };

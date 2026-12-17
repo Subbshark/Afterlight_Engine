@@ -15,10 +15,14 @@ public:
   // outline that brightens while something inside has the keyboard or the pointer is over it.
   void setFramed(bool framed) { m_framed = framed; invalidate(); }
   bool framed() const { return m_framed; }
+  // Docked strips can be much narrower than the OS window: keep every tab reachable.
+  void setAdaptiveStrip(bool adaptive) { m_adaptiveStrip = adaptive; relayout(); }
+  const std::string& tooltipAt(Vec2 p) const override;
   int addTab(std::string title, Icon icon, Ref<Widget> page, bool closable = false);
   Page takeTab(int i);                           // removes tab i and returns it (page stays alive)
   int insertTab(int index, Page p);              // inserts and selects; returns the final index
   int indexOf(const std::string& title) const;   // -1 if absent
+  int indexOf(const Widget* page) const;         // identity survives docking and tab reorder
   std::string titleAt(int i) const { return m_tabs[size_t(i)].title; }
   Rect tabRect(int i) const { return m_tabs[size_t(i)].rect; }
   void setCurrent(int i);
@@ -54,7 +58,8 @@ public:
   Cursor cursor() const override { return m_dragging ? Cursor::SizeAll : Cursor::Arrow; }
 
 private:
-  bool m_framed = false;
+  bool m_framed = false, m_adaptiveStrip = false;
+  float m_stripHeight = 0;
   struct Tab { std::string title; Icon icon; Ref<Widget> page; bool closable; Rect rect; };
   struct DropTarget {
     TabView* view = nullptr;
@@ -65,7 +70,7 @@ private:
   };
   int tabAt(Vec2 p) const;
   DropTarget findDrop(Vec2 p);
-  int insertionIndex(float x) const;
+  int insertionIndex(Vec2 p) const;
   float tabWidth(const Tab& t) const;
   void paintDrag(Canvas& c);
   void endDrag();

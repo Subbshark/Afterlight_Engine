@@ -325,7 +325,7 @@ void HandleTouch(ActivityState& state, const AInputEvent* const event) {
         const std::int32_t prevButtons = touch.mouseButtonMask;
         touch.longPressArmed = false;
         CancelGestureButton(touch);
-        PublishTouchContacts(event, touch, -1, true);
+        Window::SetAndroidGlfwTouchContacts({}, true);
         touch = TouchGesture{};
         touch.mouseButtonMask = prevButtons;
         break;
@@ -732,7 +732,7 @@ void CancelActiveTouches(ActivityState& state) {
         Window::DispatchAndroidGlfwMouseButtonRelease(GLFW_MOUSE_BUTTON_MIDDLE);
     }
     state.touch = TouchGesture{};
-    Window::SetAndroidGlfwTouchContacts({});
+    Window::SetAndroidGlfwTouchContacts({}, true);
 }
 
 void HandleCommand(android_app* const app, const int32_t command) {

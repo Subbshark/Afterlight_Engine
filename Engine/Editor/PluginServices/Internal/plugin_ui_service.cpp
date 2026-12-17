@@ -1434,6 +1434,12 @@ const AeUiService kTable{
 
 } // namespace
 
+prism::Ref<prism::Widget> OwnedWidget(const AeHost* host, const AeWidget handle) {
+    const auto ui = UiOf(host);
+    const auto* entry = ui ? Find(*ui, handle) : nullptr;
+    return entry ? entry->widget : nullptr;
+}
+
 prism::Ref<prism::Widget> WidgetOfHandle(const AeWidget handle) {
     for (const auto& [context, ui] : Uis()) {
         if (const Entry* const entry = Find(*ui, handle)) {

@@ -237,34 +237,29 @@ ViewportSurface::~ViewportSurface() {
     }
 }
 
-ViewportSurface::QualityConfig ViewportSurface::ResolveQualityConfig(const int /*qualityPreset*/) {
-    const Platform::RendererProfile effective =
-        m_services.GetRenderer3D().GetRendererProfileResolution().effective;
+ViewportSurface::QualityConfig ViewportSurface::ResolveQualityConfig(const Platform::RendererProfile effective) {
     switch (effective) {
         case Platform::RendererProfile::Compatibility:
             // Zero MSAA, zero post-AA resolve pass, 512px shadows, 4 lights, RGBA8 color target.
-            return QualityConfig{0.85F, 0, 0, 0.0F, false, 0U, 512U, 2.0F, 0, true, false};
+            return QualityConfig{0, 0, 0.0F, false, 0U, 512U, 2.0F, 0, true, false};
         case Platform::RendererProfile::Mobile:
             // Balanced mobile PBR: 0x MSAA, lightweight FXAA + subtle CAS, 1024px shadows, 8 lights.
-            return QualityConfig{0.95F, 0, 1, 0.22F, false, 0U, 1024U, 4.0F, 1, true, false};
+            return QualityConfig{0, 1, 0.22F, false, 0U, 1024U, 4.0F, 1, true, false};
         case Platform::RendererProfile::ForwardPlus:
         default:
             // Full desktop PBR: native 1.0x, 2x MSAA, FXAA high + CAS, SSAO + Bloom, 2048px shadows.
-            return QualityConfig{1.00F, 2, 2, 0.20F, true, 1U, 2048U, 8.0F, 2, true, true};
+            return QualityConfig{2, 2, 0.20F, true, 1U, 2048U, 8.0F, 2, true, true};
     }
 }
 
-void ViewportSurface::ApplyQualityPreset(const int qualityPreset,
-                                               const Editor::Editor::ViewportOverlayState& overlayState) {
+void ViewportSurface::ApplyQualityPreset() {
     Render::IRenderer3D& renderer = m_services.GetRenderer3D();
     const Platform::RendererProfile effective = renderer.GetRendererProfileResolution().effective;
     const int effectiveIndex = static_cast<int>(effective);
-    const QualityConfig cfg = ResolveQualityConfig(qualityPreset);
-    overlayState.resolvedRenderScale = cfg.renderScale;
-
     if (m_appliedEffectiveProfile == effectiveIndex) {
         return;
     }
+    const QualityConfig cfg = ResolveQualityConfig(effective);
     m_appliedEffectiveProfile = effectiveIndex;
     m_desiredMsaaSamples = cfg.msaaSamples;
     m_fxaaQuality = cfg.fxaaQuality;
@@ -282,8 +277,7 @@ void ViewportSurface::ApplyQualityPreset(const int qualityPreset,
     // Post-composite FXAA + CAS runs once in EndPassAndResolve (or is skipped in Compatibility).
     post.fastApproximateAAEnabled = false;
     post.sharpeningAmount = 0.0F;
-    post.acesToneMappingEnabled = true;
-    post.toneMappingMethod = 2U;
+    // Keep the project tone mapper when changing viewport quality or renderer profile.
     post.ditheringEnabled = effective != Platform::RendererProfile::Compatibility;
     renderer.SetPostProcessSettings(post);
     renderer.SetShadowAtlasTileResolution(cfg.shadowAtlasResolution);
@@ -417,7 +411,16 @@ ae::integration::EditorMeshLayerResult ViewportSurface::RenderSceneMeshLayer(
     const int width,
     const int height,
     const std::optional<Scene::Entity> lookThroughCamera,
-    const std::optional<Math::Vector2> screenUiExtent) {
+    const std::optional<Math::Vector2> screenUiExtent,
+    const Render::MaterialColorPreview* materialColorPreview) {
+    struct PreviewScope final {
+        Render::IRenderer3D& renderer;
+        bool active;
+        ~PreviewScope() { if (active) renderer.SetMaterialColorPreview(nullptr); }
+    };
+    Render::IRenderer3D& renderer = m_services.GetRenderer3D();
+    const PreviewScope previewScope{renderer, materialColorPreview != nullptr};
+    if (previewScope.active) renderer.SetMaterialColorPreview(materialColorPreview);
     m_lastRenderUsedLookThroughCamera =
         lookThroughCamera.has_value() && *lookThroughCamera != Scene::kInvalidEntity;
     return m_meshLayer.Render(camera, static_cast<std::uint32_t>(width),

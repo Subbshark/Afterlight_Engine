@@ -57,6 +57,7 @@ public:
     Renderer3D(const Renderer3D&) = delete;
     Renderer3D& operator=(const Renderer3D&) = delete;
 
+    void SetMaterialColorPreview(const MaterialColorPreview* preview) override;
     void RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity cameraEntity) override;
     [[nodiscard]] bool ResizeTargets(std::uint32_t width, std::uint32_t height) override;
     void SetSceneClearColor(const std::array<float, 4U>& color) noexcept override;

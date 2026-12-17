@@ -965,6 +965,7 @@ public:
 class FakeAudioSourceSystem final : public Audio::IAudioSourceSystem {
 public:
     void Sync(Scene::IEntityManager&, Audio::IAudioSystem&) override { ++syncCallCount; }
+    void Clear(Audio::IAudioSystem&) override {}
     [[nodiscard]] bool PlayEntity(Scene::Entity, Scene::IEntityManager&,
                                      Audio::IAudioSystem&) override {
         return false;

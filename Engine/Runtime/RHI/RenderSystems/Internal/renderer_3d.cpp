@@ -147,12 +147,7 @@ Renderer3D::Renderer3D(IRenderDevice& renderDevice, IRenderSystem& renderSystem,
         }
     }
 
-    Shader::ShaderProgramDesc toneMappingProgramDesc;
-    toneMappingProgramDesc.virtualFilePath = std::string(Shader::BuiltIn::kFullscreenQuadVirtualPath);
-    toneMappingProgramDesc.embeddedFallbackSourceCode = std::string(Shader::BuiltIn::kFullscreenQuadSource);
-    toneMappingProgramDesc.depthTestEnabled = false;
-    toneMappingProgramDesc.depthWriteEnabled = false;
-    toneMappingProgramDesc.debugName = "ToneMapping";
+    const auto toneMappingProgramDesc = Impl::ToneMappingDesc();
     m_impl->toneMappingProgram = shaderManager.CreateProgram(toneMappingProgramDesc);
     {
         // Same source and virtual path, one define: the fog block (god rays, volume march,
@@ -378,8 +373,8 @@ Renderer3D::Renderer3D(IRenderDevice& renderDevice, IRenderSystem& renderSystem,
     defaultLitDesc.cullMode = CullMode::Back;
     defaultLitDesc.debugName = "BuiltInLit default material";
     m_impl->defaultLitStagesDesc = defaultLitDesc;
-    m_impl->EnsureDefaultLitProgramsForProfile(m_impl->rendererProfileResolution.effective);
-    // EnsureDefaultLitProgramsForProfile enables instancing only when SSBOs are supported
+    m_impl->EnsureProgramsForProfile(m_impl->rendererProfileResolution.effective);
+    // EnsureProgramsForProfile enables instancing only when SSBOs are supported
     // and both instanced variants have been created. Keep that capability decision intact.
     m_impl->defaultLitMaterialResources.albedoTexture = m_impl->fallbackWhiteTexture;
     m_impl->defaultLitMaterialResources.normalTexture = m_impl->fallbackNormalTexture;
@@ -919,6 +914,11 @@ PostProcessSettings Renderer3D::GetPostProcessSettings() const noexcept {
     return m_impl->postProcessSettings;
 }
 
+void Renderer3D::SetMaterialColorPreview(const MaterialColorPreview* preview) {
+    m_impl->materialColorPreview = preview;
+    m_impl->previewMaterial.reset();
+}
+
 void Renderer3D::SetPreviewEnvironment(const std::optional<Scene::WorldEnvironmentFrame>& frame) {
     // `hasEnvironment` is deliberately forced here rather than trusted from the caller: the whole
     // point of the preview is that it stands in for the environment the scene does not have, and a
@@ -1123,7 +1123,7 @@ void Renderer3D::SetRendererProfile(const Platform::RendererProfile profile) noe
     }
 
     if (previousEffective != resolved.effective) {
-        m_impl->EnsureDefaultLitProgramsForProfile(resolved.effective);
+        m_impl->EnsureProgramsForProfile(resolved.effective);
         m_impl->materialCache.clear();
     }
     if (SceneColorTargetFormat(m_impl->renderDevice, resolved.effective) != previousColorFormat) {

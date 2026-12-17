@@ -1,0 +1,15 @@
+{
+  "id": "ae.scenebudget",
+  "displayName": "Scene Budget",
+  "version": "0.1.0",
+  "description": "Read-only mesh and texture budget estimates for the saved Level.",
+  "category": "Editor",
+  "libraries": {
+    "windows": "SceneBudgetLibrary.dll",
+    "linux": "libSceneBudgetLibrary.so",
+    "android": "libSceneBudgetLibrary.so"
+  },
+  "editorOnly": true,
+  "experimental": true,
+  "enabledByDefault": false
+}

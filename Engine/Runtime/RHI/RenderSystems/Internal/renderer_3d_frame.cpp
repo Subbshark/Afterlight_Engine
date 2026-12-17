@@ -541,6 +541,7 @@ void Renderer3D::RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity
                 AE_ERROR("Renderer3D: shadow view inputs are non-finite; skipping shadow cascades");
                 shadowsReady = false;
             }
+            bool anyCascadeDraws = false;
             float cascadeNearPlane = camera.nearPlane;
             for (std::size_t cascadeIndex = 0;
                  cascadeIndex < activeCascadeCount && shadowsReady; ++cascadeIndex) {
@@ -585,7 +586,15 @@ void Renderer3D::RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity
             m_impl->shadowQueues[cascadeIndex].SortForDepthOnlyPass();
             m_impl->CollectShadowPrimitiveDraws(entityManager, lightFrustum,
                                                    m_impl->shadowPrimitiveQueues[cascadeIndex]);
+                anyCascadeDraws = anyCascadeDraws || !m_impl->shadowQueues[cascadeIndex].opaqueItems.empty() ||
+                                  !m_impl->shadowPrimitiveQueues[cascadeIndex].empty();
                 cascadeNearPlane = cascadeFarPlane;
+            }
+            // A preview sun can be active in a completely empty viewport. Only skip the whole
+            // set when both caster queues are empty in every light frustum. A caster outside
+            // the camera view can still be visible to the sun. Never leave one stale split.
+            if (effectiveProfile == Platform::RendererProfile::Mobile && !anyCascadeDraws) {
+                shadowsReady = false;
             }
             if (shadowsReady) {
                 cascadeCount = static_cast<std::int32_t>(activeCascadeCount);
@@ -1750,7 +1759,7 @@ void Renderer3D::RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity
                     for (const RenderItem& item : queue.transparentItems) {
                         const MaterialGpuResources* const materialResources =
                             m_impl->ResolveMaterialGpuResources(item.materialHandle);
-                        const Asset::MaterialAsset* const material = item.materialHandle.TryGet();
+                        const Asset::MaterialAsset* const material = m_impl->MaterialForShading(item.materialHandle);
                         if (materialResources == nullptr || material == nullptr) {
                             continue;
                         }
@@ -2714,8 +2723,15 @@ void Renderer3D::RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity
             if (!m_impl->toneMappingProgram->IsValid()) {
                 return;
             }
-            const auto& toneMappingProgram =
-                leanToneMapping ? m_impl->toneMappingLeanProgram : m_impl->toneMappingProgram;
+            // With no auxiliary inputs the Mobile GL shader omits composition for the
+            // centre and all neighbouring samples. Keep the normal FXAA and sharpening code.
+            const bool simpleMobile = leanToneMapping && !capturingProbe &&
+                m_impl->rendererProfileResolution.effective == Platform::RendererProfile::Mobile &&
+                !ssaoActive && !contactShadowActive && !ssrActive && !bloomActive && !froxelFogActive &&
+                m_impl->toneMappingMobileProgram && m_impl->toneMappingMobileProgram->IsValid();
+            const auto& toneMappingProgram = simpleMobile
+                ? m_impl->toneMappingMobileProgram
+                : (leanToneMapping ? m_impl->toneMappingLeanProgram : m_impl->toneMappingProgram);
             m_impl->lastFrameDiagnostics.toneMappingPassRecorded = true;
             const bool fastApproximateAAEnabled =
                 m_impl->postProcessSettings.fastApproximateAAEnabled && !m_impl->probeCaptureViewActive;
@@ -2789,23 +2805,25 @@ void Renderer3D::RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity
                 (m_impl->destinationTextureOverride.has_value() ||
                  !m_impl->renderDevice.IsPresentationSurfaceSrgb());
             toneMappingProgram->SetInt("uEncodeSrgbOutput", encodeSrgbOutput ? 1 : 0);
-            toneMappingProgram->SetInt("uSsaoCompositeEnabled", ssaoActive ? 1 : 0);
-            toneMappingProgram->SetInt("uContactShadowCompositeEnabled", contactShadowActive ? 1 : 0);
-            toneMappingProgram->SetInt("uSsrCompositeEnabled", ssrActive ? 1 : 0);
-            toneMappingProgram->SetInt("uBloomCompositeEnabled", bloomActive ? 1 : 0);
             toneMappingProgram->SetInt("uHasColorGrading",
                                                  hasPostOverride && m_impl->environmentFrame.postProcessingEnabled ? 1 : 0);
             toneMappingProgram->SetInt("uHasLutTexture", m_impl->lutTextureEnabled ? 1 : 0);
             toneMappingProgram->SetInt("uLutTexture",
                                                  static_cast<std::int32_t>(kToneMappingLutTextureSlot));
-            toneMappingProgram->SetInt("uSsaoTexture",
-                                                 static_cast<std::int32_t>(kToneMappingSsaoTextureSlot));
-            toneMappingProgram->SetInt("uContactShadowTexture",
-                                                 static_cast<std::int32_t>(kToneMappingContactShadowTextureSlot));
-            toneMappingProgram->SetInt("uSsrTexture",
-                                                 static_cast<std::int32_t>(kToneMappingSsrTextureSlot));
-            toneMappingProgram->SetInt("uBloomTexture",
-                                                 static_cast<std::int32_t>(kToneMappingBloomTextureSlot));
+            if (!simpleMobile) {
+                toneMappingProgram->SetInt("uSsaoCompositeEnabled", ssaoActive ? 1 : 0);
+                toneMappingProgram->SetInt("uContactShadowCompositeEnabled", contactShadowActive ? 1 : 0);
+                toneMappingProgram->SetInt("uSsrCompositeEnabled", ssrActive ? 1 : 0);
+                toneMappingProgram->SetInt("uBloomCompositeEnabled", bloomActive ? 1 : 0);
+                toneMappingProgram->SetInt("uSsaoTexture",
+                                                     static_cast<std::int32_t>(kToneMappingSsaoTextureSlot));
+                toneMappingProgram->SetInt("uContactShadowTexture",
+                                                     static_cast<std::int32_t>(kToneMappingContactShadowTextureSlot));
+                toneMappingProgram->SetInt("uSsrTexture",
+                                                     static_cast<std::int32_t>(kToneMappingSsrTextureSlot));
+                toneMappingProgram->SetInt("uBloomTexture",
+                                                     static_cast<std::int32_t>(kToneMappingBloomTextureSlot));
+            }
             if (!leanToneMapping) {
                 toneMappingProgram->SetInt("uFroxelFogEnabled", froxelFogActive ? 1 : 0);
                 toneMappingProgram->SetInt(

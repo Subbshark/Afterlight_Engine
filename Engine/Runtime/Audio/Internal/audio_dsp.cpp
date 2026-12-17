@@ -53,6 +53,48 @@ constexpr float kMaximumReverbFeedback = 0.98F;
 
 } // namespace
 
+void StereoOutputPeakGuard::Configure(float sampleRateHz) noexcept {
+    if (!std::isfinite(sampleRateHz) || sampleRateHz < kMinimumAudioSampleRate ||
+        sampleRateHz > kMaximumAudioSampleRate) {
+        sampleRateHz = kDefaultAudioSampleRate;
+    }
+    constexpr float kReleaseSeconds = 0.08F;
+    m_releaseStep = static_cast<float>(-std::expm1(-1.0 / (kReleaseSeconds * sampleRateHz)));
+    m_gain = 1.0F;
+}
+
+MasterOutputMeterReading StereoOutputPeakGuard::Process(float* interleavedStereo,
+                                                         const std::size_t frameCount) noexcept {
+    MasterOutputMeterReading reading;
+    for (std::size_t frame = 0; frame < frameCount; ++frame) {
+        float& left = interleavedStereo[frame * 2U];
+        float& right = interleavedStereo[frame * 2U + 1U];
+        if (!std::isfinite(left)) left = 0.0F;
+        if (!std::isfinite(right)) right = 0.0F;
+        const float peak = std::max(std::abs(left), std::abs(right));
+        const float allowedGain = peak > kCeiling ? kCeiling / peak : 1.0F;
+        if (m_gain < 1.0F) {
+            const float released = m_gain + (1.0F - m_gain) * m_releaseStep;
+            // At high device rates the final release step can round back to the same float.
+            m_gain = released == m_gain || released >= 0.9999F ? 1.0F : released;
+        }
+        // Instant attack bounds this sample as well as the rest of the block.
+        m_gain = std::min(m_gain, allowedGain);
+        reading.inputPeak = std::max(reading.inputPeak, peak);
+        float outputPeak = peak;
+        if (m_gain < 1.0F) {
+            left *= m_gain;
+            right *= m_gain;
+            outputPeak = std::max(std::abs(left), std::abs(right));
+            if (peak > 0.0F) {
+                reading.minimumGain = std::min(reading.minimumGain, m_gain);
+            }
+        }
+        reading.outputPeak = std::max(reading.outputPeak, outputPeak);
+    }
+    return reading;
+}
+
 bool IsAudioInsertDescValid(const AudioInsertDesc& desc) noexcept {
     const AudioInsertParams& params = desc.params;
     switch (desc.kind) {

@@ -67,7 +67,11 @@ void SetAndroidGlfwHardwareInput(bool active);
 [[nodiscard]] bool AndroidGlfwHasHardwareInput();
 
 /// Multi-touch contact stream for the on-screen Android viewport touch controller.
-void SetAndroidGlfwTouchContacts(std::vector<AndroidTouchContact> contacts);
+void SetAndroidGlfwTouchContacts(std::vector<AndroidTouchContact> contacts, bool cancelled = false);
+/// UI-thread observer only. Cannot claim touches or change gesture handling.
+using AndroidContactObserver = void (*)(const std::vector<AndroidTouchContact>& before,
+                                        const std::vector<AndroidTouchContact>& after, bool cancelled);
+void SetAndroidGlfwContactObserver(AndroidContactObserver observer);
 [[nodiscard]] std::vector<AndroidTouchContact> AndroidGlfwTouchContacts();
 /// Registers a hit-test callback (in physical surface pixels) that returns true when a finger
 /// landing at (x, y) belongs to the on-screen viewport touch controller.

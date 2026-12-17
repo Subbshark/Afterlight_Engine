@@ -2,6 +2,7 @@
 
 #include "../Internal/plugin_services_internal.h"
 #include "ae_level_diff.h"
+#include "ae_level_assets.h"
 #include "ae_outliner_search.h"
 #include "editor_outliner_search.h"
 #include "native_plugin_host.h"
@@ -11,6 +12,7 @@
 #include "prism/Menu.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -83,6 +85,32 @@ TEST(PluginWindowsService, LevelCameraIsCapabilityGatedAndUnregistered) {
     EXPECT_EQ(camera->restore(nullptr, &view), AE_ERR_DENIED);
     UnregisterEditorPluginServices(services);
     EXPECT_EQ(services.Find(AE_SERVICE_LEVEL_CAMERA).table, nullptr);
+}
+
+TEST(PluginWindowsService, LevelAssetInspectionIsCapabilityGatedAndUnregistered) {
+    Plugins::PluginServiceRegistry services;
+    ASSERT_TRUE(RegisterEditorPluginServices(services));
+    const auto entry = services.Find(AE_SERVICE_LEVEL_ASSETS);
+    const auto* inspection = static_cast<const AeLevelAssetsService*>(entry.table);
+    EXPECT_NE(inspection, nullptr);
+    EXPECT_EQ(entry.requiredCapability, AE_CAPABILITY_EDITOR_LEVEL_ASSETS);
+    if (inspection != nullptr) {
+        Plugins::PluginHostContext denied("ae.assetdoctor", {AE_CAPABILITY_EDITOR_ASSET_DOCTOR}, &services, nullptr);
+        Plugins::PluginHostContext allowed("ae.scenebudget", {AE_CAPABILITY_EDITOR_LEVEL_ASSETS}, &services, nullptr);
+        std::uint64_t scan = 0;
+        AeLevelAssetReport report{};
+        report.structSize = sizeof(report);
+        EXPECT_EQ(inspection->header.version, 1U);
+        EXPECT_EQ(inspection->begin(denied.Host(), &scan), AE_ERR_DENIED);
+        EXPECT_EQ(inspection->poll(denied.Host(), scan, &report, nullptr, 0U), AE_ERR_DENIED);
+        EXPECT_EQ(inspection->cancel(denied.Host(), scan), AE_ERR_DENIED);
+        EXPECT_EQ(inspection->selectOwner(denied.Host(), scan, 0U), AE_ERR_DENIED);
+        allowed.RunUnload();
+        EXPECT_EQ(inspection->begin(allowed.Host(), &scan), AE_ERR_SHUTTING_DOWN);
+        EXPECT_EQ(scan, 0U);
+    }
+    UnregisterEditorPluginServices(services);
+    EXPECT_EQ(services.Find(AE_SERVICE_LEVEL_ASSETS).table, nullptr);
 }
 
 TEST(PluginWindowsService, RegistersAndUnregistersTheVersionedLevelDiffService) {

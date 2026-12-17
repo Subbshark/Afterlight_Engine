@@ -42,21 +42,63 @@ const ProfileFrame* Profiler::shownFrame() const {
 Vec2 Profiler::measure(Vec2 avail) { return m_desired = constrain(Vec2(avail.x, avail.y)); }
 
 Profiler::Layout Profiler::layout() const {
-  Layout l;
-  bool compact = m_rect.h < 430;              // short docked panel: slimmer cards/graph, no table
-  l.bar = {m_rect.x, m_rect.y, m_rect.w, kBarH};
-  l.cards = {m_rect.x, l.bar.bottom(), m_rect.w, compact ? 40.0f : kCardsH};
-  l.graph = {m_rect.x, l.cards.bottom(), m_rect.w, compact ? 56.0f : kGraphH};
-  float rest = std::max(0.0f, m_rect.bottom() - l.graph.bottom());
-  float tbl = compact ? 0.0f : std::min(rest * 0.38f, 7 * kRow + 22);
-  l.timeline = {m_rect.x, l.graph.bottom(), m_rect.w, rest - tbl};
-  l.table = {m_rect.x, l.timeline.bottom(), m_rect.w, tbl};
+  Layout l{};
+  const Rect r = m_rect;
+  const bool narrow = r.w < 380.0f;
+  const bool compact = r.h < 430.0f || narrow;
+  const float chipH = std::max(22.0f, theme().density == Density::Touch ? theme().minTarget : 22.0f);
+  const float stride = chipH + 8.0f;
+  l.bar = {r.x, r.y, r.w, narrow ? 2.0f * stride : std::max(kBarH, stride)};
+  const float safeWidth = std::max(0.0f, r.w - 16.0f);
+  const float firstWidth = narrow ? std::min(100.0f, std::max(0.0f, (safeWidth - 6.0f) * 0.64f)) : 100.0f;
+  l.record = {r.x + 8, r.y + 4, firstWidth, chipH};
+  l.clear = {l.record.right() + 6, r.y + 4,
+             std::clamp(r.right() - 8.0f - l.record.right() - 6.0f, 0.0f, 56.0f), chipH};
+  const float budgetY = r.y + 4 + (narrow ? stride : 0.0f);
+  const float chipW = std::clamp((safeWidth - 6.0f) / 2.0f, 0.0f, 56.0f);
+  l.fps30 = {r.right() - 8.0f - chipW, budgetY, chipW, chipH};
+  l.fps60 = {l.fps30.x - 6.0f - chipW, budgetY, chipW, chipH};
+  if (!narrow || safeWidth >= 188.0f) {
+    l.budgetLabel = {l.fps60.x - 68.0f, budgetY, 62.0f, chipH};
+  }
+
+  const int cols = std::clamp(static_cast<int>(safeWidth / (narrow ? 83.0f : 88.0f)), 1, 5);
+  const int rows = (5 + cols - 1) / cols;
+  const float remainder = std::max(0.0f, r.bottom() - l.bar.bottom());
+  const float cardH = narrow ? 22.0f : compact ? 36.0f : kCardsH;
+  // Keep a usable chart when the divider is dragged to a very short height.
+  const bool showCards = safeWidth >= 64.0f && remainder >= cardH * float(rows) + 30.0f;
+  const float cardsH = showCards ? cardH * float(rows) : 0.0f;
+  if (showCards) {
+    const float cw = safeWidth / float(cols);
+    for (int i = 0; i < 5; ++i) {
+      l.cards[size_t(i)] = {r.x + 8.0f + float(i % cols) * cw,
+                           l.bar.bottom() + float(i / cols) * cardH + 2.0f, cw - 4.0f, cardH - 4.0f};
+    }
+  }
+  l.graph = {r.x, l.bar.bottom() + cardsH, r.w, std::min(remainder - cardsH, compact ? 56.0f : kGraphH)};
+  const float rest = std::max(0.0f, r.bottom() - l.graph.bottom());
+  const float tbl = compact ? 0.0f : std::min(rest * 0.38f, 7 * kRow + 22);
+  l.timeline = {r.x, l.graph.bottom(), r.w, rest - tbl};
+  l.table = {r.x, l.timeline.bottom(), r.w, tbl};
   return l;
 }
-Rect Profiler::recordRect() const { return {m_rect.x + 8, m_rect.y + 4, 100, 22}; }
-Rect Profiler::clearRect() const { return {m_rect.x + 114, m_rect.y + 4, 56, 22}; }
-Rect Profiler::t60Rect() const { return {m_rect.right() - 128, m_rect.y + 4, 56, 22}; }
-Rect Profiler::t30Rect() const { return {m_rect.right() - 66, m_rect.y + 4, 56, 22}; }
+
+Profiler::Control Profiler::controlAt(const Layout& l, Vec2 p) {
+  if (l.record.w > 0.0f && l.record.contains(p)) return Control::Record;
+  if (l.clear.w > 0.0f && l.clear.contains(p)) return Control::Clear;
+  if (l.fps60.w > 0.0f && l.fps60.contains(p)) return Control::Budget60;
+  if (l.fps30.w > 0.0f && l.fps30.contains(p)) return Control::Budget30;
+  return Control::None;
+}
+
+Rect Profiler::graphPlot(const Layout& l) {
+  return {l.graph.x + 7, l.graph.y + 7, std::max(0.0f, l.graph.w - 14), std::max(0.0f, l.graph.h - 14)};
+}
+Rect Profiler::timelinePlot(Rect r) {
+  const float labelWidth = std::min(kTrackLabelW, r.w * 0.39f);
+  return {r.x + labelWidth, r.y + 18, std::max(0.0f, r.w - labelWidth - 6), std::max(0.0f, r.h - 20)};
+}
 
 Color Profiler::scopeColor(const std::string& n) {
   uint32_t h = 2166136261u;
@@ -68,10 +110,11 @@ Color Profiler::scopeColor(const std::string& n) {
 
 int Profiler::frameAt(Vec2 p) const {
   Layout l = layout();
-  Rect g = l.graph.inflated(-1.0f);
-  if (m_frames.empty() || !g.contains(p)) return -1;
-  float bw = (g.w - 12) / float(kHistory);
-  int idx = int((p.x - (g.right() - 6 - bw * float(m_frames.size()))) / bw);
+  const Rect plot = graphPlot(l);
+  if (m_frames.empty() || plot.w <= 0.0f || plot.h <= 0.0f || !l.graph.contains(p)) return -1;
+  const float bw = plot.w / float(kHistory);
+  const float first = plot.right() - bw * float(m_frames.size());
+  int idx = int((std::clamp(p.x, first, plot.right()) - first) / bw);
   return std::clamp(idx, 0, int(m_frames.size()) - 1);
 }
 
@@ -79,28 +122,36 @@ void Profiler::paint(Canvas& c) {
   const Theme& t = theme();
   Layout l = layout();
   c.fillRect(m_rect, t.panel);
+  c.pushClip(m_rect);
 
   // ---- toolbar
   c.fillRect(l.bar, t.header);
-  c.hline(l.bar.x, l.bar.right(), l.bar.bottom() - 1, t.border);
+  c.hline(l.bar.x, l.bar.right(), std::min(l.bar.bottom(), m_rect.bottom()) - 1, t.border);
   auto chip = [&](Rect r, const char* label, bool on, bool hot, Color tint) {
+    if (r.w < 10.0f) return;
     Vec2 q[4] = {Vec2(r.x + 5, r.y), Vec2(r.right(), r.y), Vec2(r.right() - 5, r.bottom()), Vec2(r.x, r.bottom())};
     c.fillPolygon(std::span<const Vec2>(q, 4), on ? tint.alpha(0.28f) : (hot ? t.controlHover : t.control), false);
     if (on) c.fillRect({r.x + 3, r.bottom() - 2, r.w - 8, 2}, tint);
     c.textIn(*t.semibold, r, label, on ? t.textBright : t.text, HAlign::Center);
   };
-  Rect rr = recordRect();
-  chip(Rect{rr.x, rr.y, rr.w, rr.h}, "", true, m_hot == 1, m_paused ? t.warning : Color(210, 70, 70));
-  if (!m_paused) c.fillCircle(Vec2(rr.x + 14, rr.y + 11), 3.2f, Color(240, 90, 90));
-  c.textIn(*t.semibold, Rect{rr.x + 22, rr.y, rr.w - 24, rr.h}, m_paused ? "Paused" : "Recording", t.textBright, HAlign::Center);
-  chip(clearRect(), "Clear", false, m_hot == 2, t.highlight);
-  c.textIn(*t.ui, Rect{m_rect.right() - 196, m_rect.y, 64, kBarH}, "Budget", t.textDim, HAlign::Right);
-  chip(t60Rect(), "60 fps", std::fabs(m_targetMs - 16.667f) < 0.1f, m_hot == 3, t.highlight);
-  chip(t30Rect(), "30 fps", std::fabs(m_targetMs - 33.333f) < 0.1f, m_hot == 4, t.highlight);
+  const Rect rr = l.record;
+  const bool showDot = !m_paused && rr.w >= 85.0f;
+  chip(rr, showDot ? "" : (m_paused ? "Paused" : (rr.w >= 85.0f ? "Recording" : "Live")),
+       true, m_hot == Control::Record, m_paused ? t.warning : Color(210, 70, 70));
+  if (showDot) {
+    c.fillCircle(Vec2(rr.x + 14, rr.center().y), 3.2f, Color(240, 90, 90));
+    c.textIn(*t.semibold, Rect{rr.x + 22, rr.y, rr.w - 24, rr.h}, "Recording", t.textBright, HAlign::Center);
+  }
+  chip(l.clear, "Clear", false, m_hot == Control::Clear, t.highlight);
+  if (l.budgetLabel.w > 0.0f) c.textIn(*t.ui, l.budgetLabel, "Budget", t.textDim, HAlign::Right);
+  chip(l.fps60, "60 fps", std::fabs(m_targetMs - 16.667f) < 0.1f, m_hot == Control::Budget60, t.highlight);
+  chip(l.fps30, "30 fps", std::fabs(m_targetMs - 33.333f) < 0.1f, m_hot == Control::Budget30, t.highlight);
 
   const ProfileFrame* f = shownFrame();
   if (!f) {
-    c.textIn(*t.ui, Rect{m_rect.x, l.cards.y, m_rect.w, m_rect.h - kBarH}, "No frames captured yet", t.textDim, HAlign::Center);
+    c.textIn(*t.ui, Rect{m_rect.x, l.bar.bottom(), m_rect.w, std::max(0.0f, m_rect.bottom() - l.bar.bottom())},
+             "No frames captured yet", t.textDim, HAlign::Center);
+    c.popClip();
     return;
   }
 
@@ -114,30 +165,42 @@ void Profiler::paint(Canvas& c) {
   Card cards[5] = {
     {f->hasFrameRate ? "FPS (avg 30)" : "Avg CPU (30)",
      f->hasFrameRate ? fmt("%.0f", 1000.0 / std::max(0.01f, avg)) : fmt("%.2f ms", avg), t.textBright},
-    {"CPU frame", fmt("%.2f ms", cpu), okc},
+    {f->cpuMsIsFrameInterval ? "Frame interval" : "CPU frame", fmt("%.2f ms", cpu), okc},
     {"GPU frame", f->gpuMs < 0.0f ? "—" : fmt("%.2f ms", f->gpuMs),
      f->gpuMs < 0.0f ? t.textDim : (f->gpuMs <= m_targetMs ? t.success : t.warning)},
     {"Draw calls", f->drawCalls < 0 ? "—" : fmt("%.0f", f->drawCalls), f->drawCalls < 0 ? t.textDim : t.textBright},
     {"Triangles", f->triangles < 0 ? "—" :
      (f->triangles >= 1000000 ? fmt("%.2f M", f->triangles / 1e6) : fmt("%.1f K", f->triangles / 1e3)),
      f->triangles < 0 ? t.textDim : t.textBright}};
-  float cw = (l.cards.w - 16) / 5.0f;
-  for (int i = 0; i < 5; i++) {
-    Rect r{l.cards.x + 8 + cw * float(i), l.cards.y + 4, cw - 6, l.cards.h - 6};
+  constexpr const char* shortKeys[5] = {"Avg", "CPU", "GPU", "Draws", "Tris"};
+  for (size_t i = 0; i < l.cards.size(); ++i) {
+    const Rect r = l.cards[i];
+    if (r.w <= 0.0f || r.h <= 0.0f) continue;
     c.fillRoundRect(r, 4, t.field);
-    c.fillRect({r.x, r.y + 5, 3, r.h - 10}, cards[i].col);
-    bool tall = r.h > 40;
-    c.textIn(*t.ui, Rect{r.x + 12, r.y + (tall ? 3 : 0), tall ? r.w - 14 : r.w * 0.5f, tall ? 14 : r.h}, cards[i].k, t.textDim);
-    if (tall) c.textIn(*t.semibold, Rect{r.x + 12, r.y + 17, r.w - 14, r.h - 19}, cards[i].v, cards[i].col);
-    else c.textIn(*t.semibold, Rect{r.x + r.w * 0.5f, r.y, r.w * 0.5f - 8, r.h}, cards[i].v, cards[i].col, HAlign::Right);
+    c.fillRect({r.x, r.y + 3, 3, r.h - 6}, cards[i].col);
+    if (r.h > 40.0f) {
+      c.textIn(*t.ui, {r.x + 10, r.y + 3, r.w - 14, 14}, cards[i].k, t.textDim);
+      c.textIn(*t.semibold, {r.x + 10, r.y + 17, r.w - 14, r.h - 19}, cards[i].v, cards[i].col);
+    } else {
+      const char* key = cards[i].k;
+      if (r.w < 150.0f) {
+        key = i == 0 && f->hasFrameRate ? "FPS" :
+              i == 1 && f->cpuMsIsFrameInterval ? "Frame" : shortKeys[i];
+      }
+      const float keyW = std::min(std::ceil(t.small->width(key)) + 4.0f, r.w * 0.46f);
+      c.textIn(*t.small, {r.x + 6, r.y, keyW, r.h}, key, t.textDim);
+      c.textIn(*t.small, {r.x + 6 + keyW, r.y, std::max(0.0f, r.w - keyW - 10), r.h},
+               cards[i].v, cards[i].col, HAlign::Right);
+    }
   }
 
   // ---- frame history graph
-  Rect g = l.graph.inflated(-1.0f);
+  const Rect plot = graphPlot(l);
+  if (plot.w <= 0.0f || plot.h <= 0.0f) { c.popClip(); return; }
+  const Rect g = l.graph.inflated(-1.0f);
   c.fillRect(g, t.field);
   float top = std::max(m_targetMs * 2.0f, 8.0f);
   for (auto& fr : m_frames) top = std::max(top, fr.cpuMs * 1.1f);
-  Rect plot{g.x + 6, g.y + 6, g.w - 12, g.h - 12};
   auto yOf = [&](float ms) { return plot.bottom() - plot.h * std::min(1.0f, ms / top); };
   float bw = plot.w / float(kHistory);
   float x0 = plot.right() - bw * float(m_frames.size());
@@ -156,12 +219,17 @@ void Profiler::paint(Canvas& c) {
   float ty = yOf(m_targetMs);
   for (float x = plot.x; x < plot.right(); x += 8) c.hline(x, std::min(plot.right(), x + 4), ty, t.warning);
   c.textIn(*t.ui, Rect{plot.x + 4, ty - 14, 120, 12}, fmt("budget %.1f ms", m_targetMs), t.warning);
-  c.textIn(*t.ui, Rect{plot.right() - 150, plot.y, 146, 12},
-           f->gpuMs < 0.0f ? "CPU bars    GPU unavailable" : "CPU bars    GPU ticks", t.textDim, HAlign::Right);
+  if (plot.w >= 305.0f) {
+    const char* legend = f->cpuMsIsFrameInterval
+        ? (f->gpuMs < 0.0f ? "Frame interval    GPU unavailable" : "Frame interval    GPU ticks")
+        : (f->gpuMs < 0.0f ? "CPU bars    GPU unavailable" : "CPU bars    GPU ticks");
+    c.textIn(*t.ui, Rect{plot.right() - 195, plot.y, 191, 12}, legend, t.textDim, HAlign::Right);
+  }
   c.hline(g.x, g.right(), g.bottom(), t.border);
 
-  paintTimeline(c, l.timeline, *f);
+  if (l.timeline.h > 20.0f) paintTimeline(c, l.timeline, *f);
   if (l.table.h > 40) paintTable(c, l.table, *f);
+  c.popClip();
 }
 
 void Profiler::paintTimeline(Canvas& c, Rect r, const ProfileFrame& f) {
@@ -171,19 +239,21 @@ void Profiler::paintTimeline(Canvas& c, Rect r, const ProfileFrame& f) {
   float total = std::max(f.cpuMs, std::max(0.0f, f.gpuMs));
   for (auto& s : f.scopes) total = std::max(total, s.startMs + s.durMs);
   total = std::max(total, 1.0f);
-  Rect area{r.x + kTrackLabelW, r.y + 18, r.w - kTrackLabelW - 6, r.h - 20};
+  const Rect area = timelinePlot(r);
+  const float laneLabelW = std::max(0.0f, area.x - r.x - 12.0f);
   float span = total / m_zoom;
   float t0 = std::clamp(m_pan, 0.0f, total - span);
   auto xOf = [&](float ms) { return area.x + (ms - t0) / span * area.w; };
 
   // ruler
   c.fillRect({r.x, r.y, r.w, 17}, t.header);
+  const float ticks = std::clamp(std::floor(area.w / 50.0f), 1.0f, 12.0f);
   float step = 1.0f;
-  while (span / step > 12) step *= (step < 2 ? 2.0f : (step < 5 ? 2.5f : 2.0f));
+  while (span / step > ticks) step *= (step < 2 ? 2.0f : (step < 5 ? 2.5f : 2.0f));
   for (float ms = std::ceil(t0 / step) * step; ms <= t0 + span; ms += step) {
     float x = xOf(ms);
     c.vline(x, r.y + 12, r.bottom(), t.borderSoft);
-    c.textIn(*t.ui, Rect{x + 3, r.y, 50, 14}, fmt("%.1f", ms), t.textDim);
+    c.textIn(*t.ui, Rect{x + 3, r.y, std::clamp(area.right() - x - 1.0f, 0.0f, 48.0f), 14}, fmt("%.1f", ms), t.textDim);
   }
   // budget line
   if (m_targetMs >= t0 && m_targetMs <= t0 + span) {
@@ -200,7 +270,7 @@ void Profiler::paintTimeline(Canvas& c, Rect r, const ProfileFrame& f) {
     Rect lane{r.x, y, r.w, h};
     if (tr % 2 == 0) c.fillRect(lane, Color(255, 255, 255, 5));
     c.fillRect({r.x, y, 3, h}, tr == 2 ? t.info : t.accent);
-    c.textIn(*t.semibold, Rect{r.x + 9, y, kTrackLabelW - 12, h}, names[tr], t.textDim);
+    c.textIn(*t.semibold, Rect{r.x + 9, y, laneLabelW, h}, names[tr], t.textDim);
     for (auto& s : f.scopes) {
       if (std::clamp(s.track, 0, 2) != tr) continue;
       float x1 = xOf(s.startMs), x2 = xOf(s.startMs + s.durMs);
@@ -261,22 +331,28 @@ void Profiler::paintTable(Canvas& c, Rect r, const ProfileFrame& f) {
 
 bool Profiler::onMouseDown(const MouseEvent& e) {
   m_mouse = e.pos;
+  if (!m_rect.contains(e.pos)) return false;
+  const Layout l = layout();
   if (e.button == MouseButton::Left) {
-    if (recordRect().contains(e.pos)) { setPaused(!m_paused); return true; }
-    if (clearRect().contains(e.pos)) { clear(); return true; }
-    if (t60Rect().contains(e.pos)) { setTargetMs(16.667f); return true; }
-    if (t30Rect().contains(e.pos)) { setTargetMs(33.333f); return true; }
+    switch (controlAt(l, e.pos)) {
+      case Control::Record: setPaused(!m_paused); return true;
+      case Control::Clear: clear(); return true;
+      case Control::Budget60: setTargetMs(16.667f); return true;
+      case Control::Budget30: setTargetMs(33.333f); return true;
+      case Control::None: break;
+    }
     int fi = frameAt(e.pos);
     if (fi >= 0) { m_scrub = true; if (e.clicks >= 2) selectFrame(-1); else { selectFrame(fi); m_paused = true; } return true; }
   }
-  if (layout().timeline.contains(e.pos) && (e.button == MouseButton::Middle || e.button == MouseButton::Left)) {
+  if (l.timeline.h > 20.0f && l.timeline.contains(e.pos) && (e.button == MouseButton::Middle || e.button == MouseButton::Left)) {
     m_panning = true; m_panGrabX = e.pos.x; m_panStart = m_pan; return true;
   }
   return false;
 }
 bool Profiler::onMouseMove(const MouseEvent& e) {
   m_mouse = e.pos;
-  int h = recordRect().contains(e.pos) ? 1 : clearRect().contains(e.pos) ? 2 : t60Rect().contains(e.pos) ? 3 : t30Rect().contains(e.pos) ? 4 : 0;
+  const Layout l = layout();
+  const Control h = controlAt(l, e.pos);
   if (h != m_hot) m_hot = h;
   if (m_scrub) { int fi = frameAt(e.pos); if (fi >= 0) selectFrame(fi); }
   if (m_panning) {
@@ -284,7 +360,7 @@ bool Profiler::onMouseMove(const MouseEvent& e) {
     if (f) {
       float total = std::max({f->cpuMs, f->gpuMs, 1.0f});
       for (auto& s : f->scopes) total = std::max(total, s.startMs + s.durMs);
-      float msPerPx = (total / m_zoom) / std::max(1.0f, m_rect.w - kTrackLabelW);
+      float msPerPx = (total / m_zoom) / std::max(1.0f, timelinePlot(l.timeline).w);
       m_pan = std::clamp(m_panStart - (e.pos.x - m_panGrabX) * msPerPx, 0.0f, total - total / m_zoom);
     }
   }
@@ -293,21 +369,23 @@ bool Profiler::onMouseMove(const MouseEvent& e) {
 }
 bool Profiler::onMouseUp(const MouseEvent&) { m_scrub = m_panning = false; return false; }
 bool Profiler::onMouseWheel(const MouseEvent& e) {
-  if (!layout().timeline.contains(e.pos)) return false;
+  const Layout l = layout();
+  if (l.timeline.h <= 20.0f || !l.timeline.contains(e.pos)) return false;
   float old = m_zoom;
   m_zoom = std::clamp(m_zoom * (e.wheel.y > 0 ? 1.25f : 0.8f), 1.0f, 24.0f);
   if (m_zoom == 1.0f) m_pan = 0;
   else if (old != m_zoom) {
     const ProfileFrame* f = shownFrame();
     float total = f ? std::max({f->cpuMs, f->gpuMs, 1.0f}) : 1.0f;
-    float fx = std::clamp((e.pos.x - m_rect.x - kTrackLabelW) / std::max(1.0f, m_rect.w - kTrackLabelW), 0.0f, 1.0f);
+    const Rect plot = timelinePlot(l.timeline);
+    float fx = std::clamp((e.pos.x - plot.x) / std::max(1.0f, plot.w), 0.0f, 1.0f);
     float anchor = m_pan + fx * total / old;
     m_pan = std::clamp(anchor - fx * total / m_zoom, 0.0f, total - total / m_zoom);
   }
   invalidate();
   return true;
 }
-void Profiler::onMouseLeave() { m_hot = 0; m_hoverScope.clear(); m_mouse = {-1, -1}; invalidate(); }
+void Profiler::onMouseLeave() { m_hot = Control::None; m_hoverScope.clear(); m_mouse = {-1, -1}; invalidate(); }
 
 const std::string& Profiler::tooltipAt(Vec2 p) const {
   m_tip.clear();

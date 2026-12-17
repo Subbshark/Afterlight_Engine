@@ -1477,6 +1477,151 @@ static void testDockEdgeSplitting(Application& app) {
   CHECK(splitTitle == "Tab 2");
 }
 
+static void testAdaptiveDockAllocation(Application& app) {
+  SECTION("adaptive_dock_allocation");
+  const Vec2 previous = app.windowSize();
+  auto tabs = make<TabView>();
+  tabs->setAdaptiveStrip(true);
+  std::vector<Ref<Widget>> panels;
+  for (const auto* name : {"Asset Table", "Output Log", "Console", "Profiler", "Search"}) {
+    panels.push_back(make<Spacer>());
+    tabs->addTab(name, Icon::Search, panels.back());
+  }
+  app.hostResize(140, 230);
+  app.setRoot(tabs);
+  app.tick();
+  app.render();
+  CHECK(tabs->tabRect(4).y > tabs->tabRect(0).y);
+  for (int i = 0; i < tabs->count(); ++i) {
+    const Rect tab = tabs->tabRect(i);
+    CHECK(tab.w > 0);
+    CHECK(tab.right() <= tabs->rect().right() + .1f);
+    const Vec2 point = tab.center();
+    app.hostMouseMove(point);
+    app.hostMouseButton(point, MouseButton::Left, true);
+    app.hostMouseButton(point, MouseButton::Left, false);
+    app.tick();
+    CHECK(tabs->current() == i);
+    CHECK(panels[size_t(i)]->rect().y >= tabs->tabRect(4).bottom());
+  }
+  app.hostResize(900, 230);
+  app.tick();
+  CHECK(tabs->tabRect(0).y == tabs->tabRect(4).y);
+  CHECK(tabs->current() == 4);
+
+  auto grid = make<PropertyGrid>();
+  grid->setStackNarrow(true);
+  auto field = make<TextInput>("keep this input");
+  const int category = grid->addCategory("Properties");
+  grid->addRow(category, "An inspector property", field);
+  grid->measure({320, 200});
+  grid->arrange({0, 0, 320, 200});
+  const Rect wide = field->rect();
+  grid->measure({145, 200});
+  grid->arrange({0, 0, 145, 200});
+  CHECK(field->rect().x < wide.x);
+  CHECK(field->rect().y > wide.y);
+  CHECK(field->rect().right() <= 145);
+  CHECK(field->text() == "keep this input");
+
+  auto table = make<TableView>();
+  table->addColumn({.id = "label", .title = "Label", .width = 190, .minWidth = 66});
+  table->addColumn({.id = "value", .title = "Value", .width = 160, .minWidth = 62});
+  table->setFitColumns(true);
+  table->arrange({0, 0, 160, 120});
+  CHECK(table->headerCell(1).right() <= 160.1f);
+  table->arrange({0, 0, 500, 120});
+  CHECK(table->headerCell(0).w == 190);
+  CHECK(table->headerCell(1).w == 160);
+  table->setColumnWidth(0, 240);
+  table->arrange({0, 0, 160, 120});
+  CHECK(table->headerCell(0).w == 240);
+
+  app.setRoot(make<Spacer>());
+  app.hostResize(static_cast<int>(previous.x), static_cast<int>(previous.y));
+}
+
+static void testUtilityPanelDocking(Application& app) {
+  SECTION("utility_panel_docking");
+  DockSpace docks("utility-panels");
+  auto outliner = make<TabView>();
+  auto inspector = make<TabView>();
+  auto bottom = make<TabView>();
+  auto assets = make<Spacer>();
+  auto profiler = make<Spacer>();
+  outliner->addTab("Outliner", Icon::Layers, make<Spacer>());
+  inspector->addTab("Inspector", Icon::Properties, make<Spacer>());
+  bottom->addTab("Asset Table", Icon::AssetBrowser, assets);
+  bottom->addTab("Profiler", Icon::Profiler, profiler);
+  docks.attach(*bottom);
+  docks.attach(*outliner);
+  docks.attach(*inspector);
+  int selectionChanges = 0;
+  docks.onActiveTabChanged = [&] { ++selectionChanges; };
+
+  auto panels = make<Splitter>(Orientation::Horizontal);
+  panels->add(outliner, {.size = 220, .minSize = 100});
+  panels->add(make<Spacer>(), {.minSize = 100, .flex = true});
+  panels->add(inspector, {.size = 240, .minSize = 100});
+  auto bottomGroups = make<Splitter>(Orientation::Horizontal);
+  bottomGroups->add(bottom, {.minSize = 90, .flex = true});
+  auto bottomFrame = make<Border>();
+  bottomFrame->setChild(bottomGroups);
+  auto root = make<Splitter>(Orientation::Vertical);
+  root->add(panels, {.minSize = 180, .flex = true});
+  root->add(bottomFrame, {.size = 190, .minSize = 100});
+  app.setRoot(root);
+  app.tick();
+  app.render();
+
+  const auto drag = [&](TabView& view, const Widget* page, Vec2 destination) {
+    const int index = view.indexOf(page);
+    CHECK(index >= 0);
+    if (index < 0) return;
+    const Vec2 start = view.tabRect(index).center();
+    app.hostMouseMove(start);
+    app.hostMouseButton(start, MouseButton::Left, true);
+    app.hostMouseMove(destination);
+    app.hostMouseButton(destination, MouseButton::Left, false);
+    app.tick();
+    app.render();
+  };
+
+  bottom->setCurrent(bottom->indexOf(profiler.get()));
+  CHECK(selectionChanges == 1);
+  const Rect outlineRect = outliner->rect();
+  drag(*bottom, assets.get(), {outlineRect.center().x, outlineRect.bottom() - 8});
+  CHECK(bottom->indexOf(assets.get()) == -1);
+  CHECK(assets->parent() != nullptr);
+  CHECK(assets->parent() != outliner.get());
+  if (assets->parent()) CHECK(assets->parent()->rect().y >= outliner->rect().bottom());
+
+  const Rect inspectorRect = inspector->rect();
+  drag(*bottom, profiler.get(), {inspectorRect.x + 6, inspectorRect.center().y});
+  CHECK(bottom->indexOf(profiler.get()) == -1);
+  CHECK(profiler->parent() != nullptr);
+  if (profiler->parent()) CHECK(profiler->parent()->rect().right() <= inspector->rect().x);
+  CHECK(selectionChanges == 2);
+
+  auto* const assetHost = dynamic_cast<TabView*>(assets->parent());
+  CHECK(assetHost != nullptr);
+  if (assetHost) {
+    const Vec2 emptyDrop{panels->rect().center().x, panels->rect().y + 35};
+    drag(*assetHost, assets.get(), emptyDrop);
+    CHECK(docks.floatingCount() == 1);
+  }
+  docks.dissolve(*bottom);
+  CHECK(docks.floatingCount() == 0);
+  CHECK(bottom->indexOf(assets.get()) >= 0);
+  CHECK(bottom->indexOf(profiler.get()) >= 0);
+  CHECK(assets->parent() == bottom.get());
+  CHECK(profiler->parent() == bottom.get());
+  CHECK(bottomFrame->parent() == root.get());
+  CHECK(outliner->count() == 1);
+  CHECK(inspector->count() == 1);
+  app.setRoot(make<Spacer>());
+}
+
 static void testLocalization() {
   SECTION("localization_pipeline");
   auto& loc = LocalizationService::get();
@@ -1633,6 +1778,27 @@ static void testColorPicker() {
   p4.onHdrChanged = [&](ColorHdr h) { seen = h; };
   p4.setChannel(ColorChannel::B, 1.0f);
   CHECK(near(seen.b, 2.5f, 0.01f));
+
+  Canvas pickerCanvas;
+  pickerCanvas.resize(500, 320);
+  ColorPicker smooth(Color(255, 0, 0));
+  smooth.arrange(Rect{0.25f, 0.25f, 500, 304});
+  smooth.paint(pickerCanvas);
+  const auto channelAt = [&](int x, int y, int shift) {
+    return int((pickerCanvas.pixels()[y * pickerCanvas.width() + x] >> shift) & 255);
+  };
+  // In the old square every pair of rows shared a color; value now
+  // decreases on every row at this fractional origin.
+  for (int y = 72; y < 88; ++y) {
+    CHECK(channelAt(98, y, 16) > channelAt(98, y + 1, 16));
+  }
+  smooth.setMode(ColorPickerMode::Wheel);
+  smooth.paint(pickerCanvas);
+  // Across the right-hand hue-zero radius, green falls continuously rather
+  // than remaining flat for the width of a ring.
+  for (int x = 120; x < 136; ++x) {
+    CHECK(channelAt(x, 116, 8) > channelAt(x + 1, 116, 8));
+  }
 
   // Recent colours: most recent first, no duplicates
   ColorPicker::addRecent(Color(1, 2, 3));
@@ -3602,6 +3768,52 @@ static void testMenuExtensions(Application& app) {
   (void)app;
 }
 
+static void testNarrowProfilerBudgetControls(Application& app) {
+  SECTION("narrow_profiler_budget_controls");
+  const Vec2 previous = app.windowSize();
+  const auto click = [&](Vec2 pos) {
+    app.hostMouseMove(pos);
+    app.hostMouseButton(pos, MouseButton::Left, true);
+    app.hostMouseButton(pos, MouseButton::Left, false);
+    app.tick();
+  };
+  const PointerKind previousPointer = app.pointerKind();
+  for (const PointerKind pointer : {PointerKind::Mouse, PointerKind::Touch}) {
+    app.setPointerKind(pointer);
+    const float stride = std::max(22.0f, theme().density == Density::Touch ? theme().minTarget : 22.0f) + 8.0f;
+    for (const auto& [w, h] : {std::pair{140, 120}, {205, 216}, {220, 245}, {260, 180}, {300, 180}, {366, 160}, {900, 500}}) {
+      app.hostResize(w, h);
+      auto profiler = make<Profiler>();
+      app.setRoot(profiler);
+      app.tick();
+      for (int i = 0; i < 8; ++i) {
+        ProfileFrame frame;
+        frame.cpuMs = 17.0f;
+        frame.gpuMs = 3.5f;
+        frame.scopes.push_back({"Frame", 0, 0, 0, 17.0f});
+        profiler->pushFrame(std::move(frame));
+      }
+      const float y = stride * (w < 380 ? 1.5f : 0.5f);
+      profiler->setTargetMs(33.333f);
+      app.tick(); app.render();
+      click({float(w) - 98.0f, y});
+      CHECK(std::fabs(profiler->targetMs() - 16.667f) < .01f);
+      CHECK(profiler->frameCount() == 8 && !profiler->paused());
+      click({float(w) - 36.0f, y});
+      CHECK(std::fabs(profiler->targetMs() - 33.333f) < .01f);
+      CHECK(profiler->frameCount() == 8 && !profiler->paused());
+      click({30.0f, stride * 0.5f});
+      CHECK(profiler->frameCount() == 8 && profiler->paused());
+      click({std::min(float(w) - 22.0f, 140.0f), stride * 0.5f});
+      CHECK(profiler->frameCount() == 0 && profiler->paused());
+      CHECK(std::fabs(profiler->targetMs() - 33.333f) < .01f);
+    }
+  }
+  app.setPointerKind(previousPointer);
+  app.setRoot(make<Spacer>());
+  app.hostResize(static_cast<int>(previous.x), static_cast<int>(previous.y));
+}
+
 static void testProfiler(Application& app) {
   SECTION("profiler");
   app.hostResize(900, 500);
@@ -3690,6 +3902,67 @@ static void testColorPickerWindow(Application& app) {
   CHECK(live == Color(200, 100, 50));
   app.closePopup(win);
   CHECK(cancelled && live == Color(10, 20, 30) && applied == Color());
+
+  // Material RGB picker: unsupported channels cannot change its payload, and OK
+  // on the starting color never creates an override or quantizes the source.
+  auto field = make<ColorField>(Color(10, 20, 30));
+  field->setRgbOnly(true);
+  int commits = 0;
+  std::optional<Color> preview;
+  field->onColorPreview = [&](std::optional<Color> value) { preview = value; };
+  field->onCommit = [&] { ++commits; };
+  app.setRoot(field);
+  const auto openPicker = [&] {
+    MouseEvent click{};
+    click.button = MouseButton::Left;
+    CHECK(field->onMouseDown(click));
+    app.tick();
+    app.render();
+    win = app.topPopup();
+    picker = nullptr;
+    if (win) find(win);
+    CHECK(picker != nullptr);
+    return static_cast<ColorPicker*>(picker);
+  };
+  const auto accept = [&] {
+    Button* ok = nullptr;
+    std::function<void(Widget*)> findButton = [&](Widget* w) {
+      if (auto* button = dynamic_cast<Button*>(w); button && button->text() == "OK") ok = button;
+      for (const auto& child : w->children()) findButton(child.get());
+    };
+    if (win) findButton(win);
+    CHECK(ok != nullptr);
+    if (ok) ok->accessActivate();
+  };
+  if (auto* rgb = openPicker()) {
+    CHECK(rgb->children().size() == 7); // six channel fields plus hex, no Alpha or Intensity
+    rgb->setChannel(ColorChannel::A, 80.0f);
+    rgb->setChannel(ColorChannel::I, 5.0f);
+    CHECK(rgb->color() == Color(10, 20, 30) && rgb->intensity() == 1.0f);
+    rgb->setColor(Color(200, 100, 50, 0));
+    CHECK(field->color() == Color(200, 100, 50) && commits == 0 && preview == Color(200, 100, 50));
+    rgb->setColor(Color(10, 20, 30));
+    accept();
+    CHECK(commits == 0 && !preview);
+  }
+  if (auto* rgb = openPicker()) {
+    rgb->setColor(Color(200, 100, 50));
+    accept();
+    CHECK(commits == 1 && field->color() == Color(200, 100, 50) && !preview);
+  }
+  if (auto* rgb = openPicker()) {
+    rgb->setColor(Color(100, 50, 20));
+    app.closePopup(win);
+    CHECK(commits == 1 && field->color() == Color(200, 100, 50) && !preview);
+  }
+  if (auto* rgb = openPicker()) {
+    // The inspector may rebuild while the non-modal window remains on screen.
+    app.setRoot(make<Spacer>());
+    field.reset();
+    rgb->setColor(Color(1, 2, 3));
+    accept();
+    CHECK(commits == 1);
+  }
 }
 
 static void testHostGizmos() {
@@ -4702,6 +4975,8 @@ int main(int argc, char** argv) {
   testTransactionService();
   testPropertyReflection();
   testDockEdgeSplitting(app);
+  testAdaptiveDockAllocation(app);
+  testUtilityPanelDocking(app);
   testLocalization();
   testCurveEditor();
   testCodeEditor();
@@ -4735,6 +5010,7 @@ int main(int argc, char** argv) {
   testTableView(app);
   testTableTouchScroll(app);
   testMenuExtensions(app);
+  testNarrowProfilerBudgetControls(app);
   testProfiler(app);
   testComplexText(app);
   testMultiWindow(app);

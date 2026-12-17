@@ -150,6 +150,11 @@ public:
     /// mix is - the two agree, and it costs no per-bus memory on the audio thread.
     [[nodiscard]] virtual AudioMeterReading GetMixerGroupMeter(std::string_view name) const = 0;
 
+    /// Actual final mix; unavailable if no backend exposes the reading.
+    [[nodiscard]] virtual std::optional<MasterOutputMeterReading> GetMasterOutputMeter() const noexcept {
+        return std::nullopt;
+    }
+
     /// Installs (or clears, with nullptr) the occlusion provider. The pointer is borrowed, not
     /// owned, and a provider must outlive the system. With none installed every source stays clear,
     /// so an engine that never wires physics-driven occlusion behaves exactly as before.

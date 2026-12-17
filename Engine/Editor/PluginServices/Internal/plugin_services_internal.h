@@ -21,6 +21,9 @@
 
 namespace AE::PluginServices {
 
+/// Resolves only widgets belonging to this host, on the UI thread.
+[[nodiscard]] prism::Ref<prism::Widget> OwnedWidget(const AeHost* host, AeWidget handle);
+
 /// The service tables; each lives for the whole run.
 [[nodiscard]] const AeAssetsService* AssetsServiceTable() noexcept;
 

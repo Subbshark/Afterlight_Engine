@@ -44,6 +44,9 @@ public:
     explicit InputSystem(Events::IEventSystem& eventSystem,
                             IGamepadInputSystem* gamepadInputSystem = nullptr);
 
+    /// Main-thread read-only inspection. Valid until registration or remapping changes.
+    [[nodiscard]] const auto& RegisteredActions() const noexcept { return m_actions; }
+
     void SetKeyState(KeyCode key, bool isDown) override;
     void SetMouseButtonState(MouseButton button, bool isDown) override;
     void SetMousePosition(Math::Vector2 position) override;

@@ -1087,7 +1087,7 @@ const std::vector<EditorSettingBinding>& Editor::GetSettingBindings() {
              editor.m_extendedPreferences.cameraInertiaSmoothing = std::get<double>(value);
              return true;
          }},
-        {Config::MakeFloatSetting(SettingKey(Id::kFreelookBaseSpeed), 8.0, 0.5, 100.0,
+        {Config::MakeFloatSetting(SettingKey(Id::kFreelookBaseSpeed), 3.0, 0.5, 100.0,
                                      "Freelook Base Speed (m/s)", "Editor/Viewport/Navigation"),
          [](const Editor& editor) -> SettingValue { return editor.m_extendedPreferences.freelookBaseSpeed; },
          [](Editor& editor, const SettingValue& value) {
