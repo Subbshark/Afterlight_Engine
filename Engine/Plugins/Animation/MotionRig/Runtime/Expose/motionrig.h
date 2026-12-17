@@ -37,12 +37,24 @@ struct ArmSettings final {
     bool headAim = false;                  // Hand Anchor: use a ray from the anchor instead of target XYZ.
     float aimAxis[3]{0, 0, 1};             // Configurable forward direction in anchor-local space.
     float aimDistance = 0.4F;              // Preferred distance in anchor-local meters.
+    // Opt-in Hand Anchor auto binding and bounded upper-body reach correction.
+    bool shoulderAssist = false;
+    float assistStart = 0.82F;             // Fraction of real reach, not a head angle.
+    float clavicleDegrees = 18.0F;         // Maximum additive reach rotation.
+    float chestDegrees = 8.0F;             // Smaller correction after the same-side clavicle.
+};
+struct ShoulderAssistReport final {
+    bool clavicle = false;
+    bool chest = false;
+    bool unavailable = false;
+    bool inferredArm = false;
 };
 enum class SolveStatus { Applied, Clamped, Disabled, InvalidSettings, InvalidSkeleton, MissingBone, UnsupportedScale, AimUnreachable, ClearanceLimited, MissingTarget };
 // Reentrant, allocation-free, bounded to 256 bones. Failure never mutates the input.
 // Positive uniform scale is supported; shear, negative and nonuniform scale pass through unchanged.
 [[nodiscard]] SolveStatus ApplyArm(AeGraphPose &pose, const ArmSettings &settings,
-                                   ElbowClearanceState *clearanceState = nullptr, float deltaSeconds = 0.0F) noexcept;
+                                   ElbowClearanceState *clearanceState = nullptr, float deltaSeconds = 0.0F,
+                                   ShoulderAssistReport *assistReport = nullptr) noexcept;
 // Opt-in stationary pose correction. The ankle positions and orientations in
 // the incoming pose are the anchors. No terrain queries or automatic steps.
 struct PlantedTurnSettings final {

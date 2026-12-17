@@ -75,6 +75,188 @@ double ForearmDistance(const Rig &rig, const std::array<double, 3> &center) {
     return std::sqrt(distance2);
 }
 
+struct ReachAssistRig {
+    enum Bone { Pelvis, Chest, Neck, Head, Clavicle, Upper, Lower, Hand, FreeHand, Foot, Count };
+    std::array<AeGraphPoseBone, Count> bones{{
+        {"AE_Hips_CE", -1}, {"AE_Spine5_CE", Pelvis}, {"AE_Neck2_CE", Chest}, {"AE_Head_CE", Neck},
+        {"AE_Clavicle_LE", Chest}, {"AE_UpperArm_LE", Clavicle}, {"AE_ForeArm_LE", Upper},
+        {"AE_Hand_LE", Lower}, {"AE_Hand_RE", Chest}, {"AE_Foot_LE", Pelvis}}};
+    std::array<AeBoneTransform, Count> local{{
+        {{0, 1, 0}, {0, 0, 0, 1}, {1, 1, 1}}, {{0, .40F, 0}, {0, 0, 0, 1}, {1, 1, 1}},
+        {{0, .15F, 0}, {0, 0, 0, 1}, {1, 1, 1}}, {{0, .15F, 0}, {0, 0, 0, 1}, {1, 1, 1}},
+        {{.08F, .05F, 0}, {0, 0, 0, 1}, {1, 1, 1}}, {{.15F, 0, 0}, {0, 0, 0, 1}, {1, 1, 1}},
+        {{.29F, 0, 0}, {0, 0, 0, 1}, {1, 1, 1}}, {{.27F, 0, 0}, {0, 0, 0, 1}, {1, 1, 1}},
+        {{-.43F, -.42F, 0}, {0, 0, 0, 1}, {1, 1, 1}}, {{.14F, -1, 0}, {0, 0, 0, 1}, {1, 1, 1}}}};
+    ArmSettings settings;
+    ShoulderAssistReport report;
+    ReachAssistRig() {
+        settings.hand = "AE_Hand_LE";
+        settings.headAim = true;
+        settings.shoulderAssist = true;
+    }
+    void Angle(Bone bone, unsigned axis, float radians) {
+        local[bone].rotation[axis] = std::sin(radians / 2);
+        local[bone].rotation[3] = std::cos(radians / 2);
+    }
+    SolveStatus Solve() {
+        AeGraphPose pose{sizeof(pose), Count, bones.data(), local.data()};
+        return ApplyArm(pose, settings, nullptr, 1.0F / 60, &report);
+    }
+    Matrix World(int index) const {
+        const auto localTransform = MatrixOf(local[index]);
+        const int parent = bones[index].parent;
+        return parent < 0 ? localTransform : Product(World(parent), localTransform);
+    }
+    double Distance(int a, int b) const {
+        const auto x = World(a), y = World(b);
+        return std::hypot(x[0][3] - y[0][3], x[1][3] - y[1][3], x[2][3] - y[2][3]);
+    }
+    void ExpectOnRay() const {
+        const auto ray = World(Head), wrist = World(Hand);
+        double along = 0;
+        for (int i = 0; i < 3; ++i) along += (wrist[i][3] - ray[i][3]) * ray[i][2];
+        EXPECT_GE(along, 0);
+        for (int i = 0; i < 3; ++i) EXPECT_NEAR(wrist[i][3], ray[i][3] + ray[i][2] * along, 2e-4);
+    }
+    void ManualArm() {
+        settings.upper = "AE_UpperArm_LE";
+        settings.lower = "AE_ForeArm_LE";
+        settings.anchor = "AE_Head_CE";
+    }
+};
+TEST(MotionRigShoulderAssist, AtSeventyFiveDegreeYawReachImprovesWithoutChangingLengthsOrGaze) {
+    ReachAssistRig r;
+    r.Angle(r.Head, 1, -std::numbers::pi_v<float> * 75 / 180.0F);
+    const auto before = r;
+    auto old = r;
+    old.ManualArm();
+    old.settings.shoulderAssist = false;
+    ASSERT_EQ(old.Solve(), SolveStatus::Clamped);
+    const auto status = r.Solve();
+    ASSERT_TRUE(status == SolveStatus::Applied || status == SolveStatus::Clamped);
+    EXPECT_TRUE(r.report.inferredArm);
+    EXPECT_TRUE(r.report.clavicle);
+    EXPECT_TRUE(r.report.chest);
+    EXPECT_FALSE(r.report.unavailable);
+    EXPECT_GT(r.Distance(r.Head, r.Hand), old.Distance(old.Head, old.Hand) + .01);
+    EXPECT_NEAR(r.Distance(r.Upper, r.Lower), before.Distance(r.Upper, r.Lower), 1e-5);
+    EXPECT_NEAR(r.Distance(r.Lower, r.Hand), before.Distance(r.Lower, r.Hand), 1e-5);
+    EXPECT_EQ(r.World(r.Foot), before.World(r.Foot));
+    EXPECT_EQ(r.World(r.Pelvis), before.World(r.Pelvis));
+    EXPECT_EQ(std::memcmp(&r.local[r.FreeHand], &before.local[r.FreeHand], sizeof(AeBoneTransform)), 0);
+    const auto gaze = r.World(r.Head), original = before.World(r.Head);
+    for (int i = 0; i < 3; ++i) EXPECT_NEAR(gaze[i][2], original[i][2], 2e-5);
+    r.ExpectOnRay();
+}
+TEST(MotionRigShoulderAssist, SmallPitchDoesNotMoveShoulderButLargeUpwardReachCanUseBothJoints) {
+    ReachAssistRig r;
+    r.settings.aimDistance = .18F;
+    r.Angle(r.Head, 0, -.15F);
+    const auto before = r;
+    ASSERT_EQ(r.Solve(), SolveStatus::Applied);
+    EXPECT_FALSE(r.report.clavicle);
+    EXPECT_FALSE(r.report.chest);
+    EXPECT_EQ(r.World(r.Clavicle), before.World(r.Clavicle));
+    EXPECT_EQ(r.World(r.Chest), before.World(r.Chest));
+    r.ExpectOnRay();
+
+    ReachAssistRig high;
+    high.settings.aimDistance = .46F;
+    high.Angle(high.Head, 0, -1.0F);
+    const auto highBefore = high;
+    ASSERT_EQ(high.Solve(), SolveStatus::Clamped);
+    EXPECT_TRUE(high.report.clavicle);
+    EXPECT_TRUE(high.report.chest);
+    EXPECT_EQ(high.World(high.Foot), highBefore.World(high.Foot));
+    high.ExpectOnRay();
+}
+TEST(MotionRigShoulderAssist, SmoothActivationThroughReachThresholdAndPreservesInputIfHeadRayMisses) {
+    double previousShoulder = 0.0;
+    for (int step = 0; step <= 100; ++step) {
+        ReachAssistRig r;
+        r.settings.aimDistance = .16F + .003F * step;
+        r.Angle(r.Head, 1, -.75F);
+        const auto result = r.Solve();
+        ASSERT_TRUE(result == SolveStatus::Applied || result == SolveStatus::Clamped);
+        const double displacement = std::abs(r.local[r.Clavicle].rotation[2]);
+        EXPECT_LT(std::abs(displacement - previousShoulder), .015);
+        previousShoulder = displacement;
+        r.ExpectOnRay();
+    }
+    ReachAssistRig miss;
+    miss.local[miss.Head].position[1] += 2;
+    miss.Angle(miss.Head, 0, -.6F);
+    const auto incoming = miss.local;
+    ASSERT_EQ(miss.Solve(), SolveStatus::AimUnreachable);
+    EXPECT_EQ(std::memcmp(miss.local.data(), incoming.data(), sizeof(incoming)), 0);
+}
+TEST(MotionRigShoulderAssist, MissingAssistRoleKeepsArmOnlyAndTwistIsNotGuessed) {
+    ReachAssistRig r;
+    r.bones[r.Clavicle].name = "unmapped_parent";
+    r.settings.aimDistance = .18F;
+    const auto before = r;
+    ASSERT_EQ(r.Solve(), SolveStatus::Applied);
+    EXPECT_TRUE(r.report.unavailable);
+    EXPECT_FALSE(r.report.clavicle);
+    EXPECT_FALSE(r.report.chest);
+    EXPECT_EQ(r.World(r.Chest), before.World(r.Chest));
+    r.ExpectOnRay();
+
+    ReachAssistRig twist;
+    twist.bones[twist.Lower].name = "forearm_twist_l";
+    const auto incoming = twist.local;
+    EXPECT_EQ(twist.Solve(), SolveStatus::MissingBone);
+    EXPECT_EQ(std::memcmp(twist.local.data(), incoming.data(), sizeof(incoming)), 0);
+}
+
+TEST(MotionRigShoulderAssist, RightHandMirrorsReachAndNeverTurnsAnAncestorOfTheFoot) {
+    ReachAssistRig r;
+    const auto right = [&](int b, const char* name) {
+        r.bones[b].name = name;
+        r.local[b].position[0] = -r.local[b].position[0];
+    };
+    right(r.Clavicle, "AE_Clavicle_RE");
+    right(r.Upper, "AE_UpperArm_RE");
+    right(r.Lower, "AE_ForeArm_RE");
+    right(r.Hand, "AE_Hand_RE");
+    right(r.FreeHand, "AE_Hand_LE");
+    r.settings.hand = "AE_Hand_RE";
+    r.Angle(r.Head, 1, std::numbers::pi_v<float> * 75 / 180.0F);
+    auto malformed = r;
+    malformed.bones[malformed.Foot].parent = malformed.Chest;
+    const auto incomingFoot = malformed.World(malformed.Foot);
+    ASSERT_EQ(malformed.Solve(), SolveStatus::Clamped);
+    EXPECT_TRUE(malformed.report.clavicle);
+    EXPECT_FALSE(malformed.report.chest);
+    EXPECT_TRUE(malformed.report.unavailable);
+    EXPECT_EQ(malformed.World(malformed.Foot), incomingFoot);
+    ASSERT_EQ(r.Solve(), SolveStatus::Clamped);
+    EXPECT_TRUE(r.report.clavicle);
+    EXPECT_TRUE(r.report.chest);
+    r.ExpectOnRay();
+}
+
+TEST(MotionRigShoulderAssist, PreservesExplicitDirectChainWhenAHandHasAnArticulatedWrist) {
+    ReachAssistRig r;
+    r.bones[r.Hand].name = "wrist_l";
+    r.bones[r.FreeHand] = {"hand_l", r.Hand};
+    r.local[r.FreeHand].position[0] = .05F;
+    r.local[r.FreeHand].position[1] = 0.0F;
+    r.settings.upper = "AE_ForeArm_LE";
+    r.settings.lower = "wrist_l";
+    r.settings.hand = "hand_l";
+    r.settings.headAim = false;
+    r.settings.target[0] = .70F;
+    r.settings.target[1] = -.25F;
+    r.settings.target[2] = .14F;
+    const auto initial = r.local;
+    const auto status = r.Solve();
+    ASSERT_TRUE(status == SolveStatus::Applied || status == SolveStatus::Clamped);
+    EXPECT_FALSE(r.report.inferredArm);
+    EXPECT_EQ(std::memcmp(r.local[r.Upper].rotation, initial[r.Upper].rotation, sizeof(initial[r.Upper].rotation)), 0);
+    EXPECT_NE(std::memcmp(r.local[r.Lower].rotation, initial[r.Lower].rotation, sizeof(initial[r.Lower].rotation)), 0);
+}
+
 TEST(MotionRig, ElbowGuideMovesWithTheTorsoWithoutChangingTheWrist) {
     for (float sign : {-1.0F, 1.0F}) {
         Rig r;

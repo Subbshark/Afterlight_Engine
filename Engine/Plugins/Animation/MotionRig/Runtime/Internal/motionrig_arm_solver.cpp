@@ -8,6 +8,7 @@
 #include <limits>
 #include <numbers>
 #include <optional>
+#include <string_view>
 
 namespace AE::MotionRig {
 using namespace detail;
@@ -37,6 +38,120 @@ std::optional<float> ReachableAimDistance(V fromShoulder, V unitRay, float prefe
     if (before >= low && (after > high || distance - before <= after - distance))
         return before;
     return after <= high ? std::optional<float>{after} : std::nullopt;
+}
+
+constexpr float radiansPerDegree = std::numbers::pi_v<float> / 180.0F;
+
+// Match identifiable roles only. In particular, don't treat a twist/helper as
+// a forearm or rotate an arbitrary ancestor just because it is above the arm.
+bool NamedRole(std::string_view source, std::string_view role) {
+    if (const auto separator = source.find_last_of(":|"); separator != std::string_view::npos)
+        source.remove_prefix(separator + 1U);
+    std::array<char, 64> normalized{};
+    std::size_t len{};
+    for (const char ch : source) {
+        if ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z')) {
+            if (len == normalized.size()) return false;
+            normalized[len++] = ch >= 'A' && ch <= 'Z' ? static_cast<char>(ch + ('a' - 'A')) : ch;
+        }
+    }
+    const std::string_view name(normalized.data(), len);
+    if (name == role) return true;
+    const auto withoutSuffix = [&](std::string_view prefix, std::string_view suffix) {
+        return name.starts_with(prefix) && name.ends_with(suffix) && name.size() == prefix.size() + role.size() + suffix.size() &&
+               name.substr(prefix.size(), role.size()) == role;
+    };
+    return withoutSuffix("ae", "le") || withoutSuffix("ae", "re") || withoutSuffix("ae", "ce") ||
+           withoutSuffix("left", "") || withoutSuffix("right", "") ||
+           withoutSuffix("", "l") || withoutSuffix("", "r") ||
+           withoutSuffix("", "left") || withoutSuffix("", "right");
+}
+bool UpperArm(std::string_view n) { return NamedRole(n, "upperarm") || NamedRole(n, "arm"); }
+bool Forearm(std::string_view n) { return NamedRole(n, "forearm") || NamedRole(n, "lowerarm"); }
+bool Clavicle(std::string_view n) { return NamedRole(n, "clavicle") || NamedRole(n, "collar") || NamedRole(n, "shoulder"); }
+bool Chest(std::string_view n) {
+    return NamedRole(n, "upperchest") || NamedRole(n, "chest") || NamedRole(n, "spine2") ||
+           NamedRole(n, "spine3") || NamedRole(n, "spine4") || NamedRole(n, "spine5");
+}
+bool CarriesLowerBody(const AeGraphPose &pose, int joint) {
+    for (std::uint32_t i = static_cast<std::uint32_t>(joint + 1); i < pose.boneCount; ++i) {
+        const std::string_view name = pose.bones[i].name;
+        if (IsInChain(pose, static_cast<int>(i), joint) &&
+            (NamedRole(name, "hips") || NamedRole(name, "pelvis") || NamedRole(name, "thigh") ||
+             NamedRole(name, "upleg") || NamedRole(name, "shin") || NamedRole(name, "foot")))
+            return true;
+    }
+    return false;
+}
+struct AssistCorrections {
+    int clavicle{-1}, chest{-1}, anchor{-1};
+    Q clavicleLocal, chestLocal, anchorLocal;
+};
+
+float AssistActivation(float distance, float reach, float start) {
+    if (!(distance > reach * start)) return 0.0F;
+    const float t = std::clamp((distance / reach - start) / (1.0F - start), 0.0F, 1.0F);
+    return t * t * (3.0F - 2.0F * t);
+}
+
+// A rigid, bounded swing of the shoulder about a real skeletal pivot. If
+// chest assistance turns an ancestor of the aim anchor, counter-rotate the
+// anchor to retain upstream gaze. A final ray is then evaluated once from that
+// anchor's new position, with no frame-to-frame feedback into Look At.
+bool AssistSwing(const AeGraphPose &pose, Frames &global, int joint, int upper, int anchor,
+                 V desired, float cap, bool stabilizeAnchor, Q &jointLocal, Q &anchorLocal) {
+    const V pivot = global[joint].position;
+    // For a shared chest ancestor, both the shoulder and the head origin move
+    // together. The head-relative lever gives the actual reduction in reach.
+    const V from = global[upper].position - (stabilizeAnchor ? global[anchor].position : pivot);
+    const V toward = desired - (stabilizeAnchor ? global[anchor].position : pivot);
+    const float lever = Length(from), distance = Length(toward);
+    if (!(lever > epsilon) || !(distance > epsilon) || !std::isfinite(lever) || !std::isfinite(distance))
+        return false;
+    const V a = from * (1.0F / lever), b = toward * (1.0F / distance);
+    const V axis = Cross(a, b);
+    const float sine = Length(axis);
+    const float cosine = std::clamp(Dot(a, b), -1.0F, 1.0F);
+    // Near exact opposition the swing axis has no stable solution. Turning
+    // the whole character for this case belongs to the upstream animation.
+    if (!(sine > epsilon) || cosine < -0.999F) return false;
+    const float angle = std::min(cap, std::atan2(sine, cosine));
+    if (!(angle > epsilon)) return false;
+    const Q swing = AxisTurn(axis * (1.0F / sine), angle);
+    const Q originalAnchor = global[anchor].rotation;
+    const auto parentRotation = [&](int bone) {
+        const int parent = pose.bones[bone].parent;
+        return parent >= 0 ? global[parent].rotation : Q{};
+    };
+    jointLocal = Normalize(Mul(Inverse(parentRotation(joint)), Mul(swing, global[joint].rotation)));
+    // Parent-first hierarchy; membership propagates in O(number of bones).
+    std::array<bool, Frames{}.size()> moved{};
+    moved[joint] = true;
+    for (std::uint32_t i = static_cast<std::uint32_t>(joint); i < pose.boneCount; ++i) {
+        const int parent = pose.bones[i].parent;
+        if (parent >= 0 && moved[parent]) moved[i] = true;
+        if (!moved[i]) continue;
+        auto &bone = global[i];
+        bone.position = pivot + Rotate(swing, bone.position - pivot);
+        bone.rotation = Normalize(Mul(swing, bone.rotation));
+    }
+    if (stabilizeAnchor) {
+        anchorLocal = Normalize(Mul(Inverse(parentRotation(anchor)), originalAnchor));
+        const V newAnchorPosition = global[anchor].position;
+        const Q undo = Inverse(swing);
+        moved.fill(false);
+        moved[anchor] = true;
+        for (std::uint32_t i = static_cast<std::uint32_t>(anchor); i < pose.boneCount; ++i) {
+            const int parent = pose.bones[i].parent;
+            if (parent >= 0 && moved[parent]) moved[i] = true;
+            if (!moved[i]) continue;
+            auto &bone = global[i];
+            bone.position = newAnchorPosition + Rotate(undo, bone.position - newAnchorPosition);
+            bone.rotation = Normalize(Mul(undo, bone.rotation));
+        }
+        global[anchor].rotation = originalAnchor;
+    }
+    return true;
 }
 
 struct Sphere {
@@ -129,7 +244,13 @@ ClearanceResult ClearElbow(const BendCircle &circle, const std::array<Sphere, 2>
 } // namespace
 
 SolveStatus ApplyArm(AeGraphPose &pose, const ArmSettings &s,
-                     ElbowClearanceState *clearanceState, float deltaSeconds) noexcept {
+                     ElbowClearanceState *clearanceState, float deltaSeconds, ShoulderAssistReport *assistReport) noexcept {
+    if (assistReport) *assistReport = {};
+    if (s.shoulderAssist && (!s.anchored || !std::isfinite(s.assistStart) || s.assistStart < 0.0F ||
+                            s.assistStart > 0.99F || !std::isfinite(s.clavicleDegrees) ||
+                            s.clavicleDegrees < 0.0F || s.clavicleDegrees > 45.0F ||
+                            !std::isfinite(s.chestDegrees) || s.chestDegrees < 0.0F || s.chestDegrees > 20.0F))
+        return SolveStatus::InvalidSettings;
     if (!std::isfinite(s.weight) || !Finite(s.target, 3) || !Finite(s.orientation, 4) || !Finite(s.pole, 3) ||
         !std::isfinite(s.minimumBendDegrees) || !std::isfinite(s.maximumBendDegrees) || s.minimumBendDegrees < 0 ||
         s.maximumBendDegrees > 179.9F || s.minimumBendDegrees > s.maximumBendDegrees ||
@@ -171,6 +292,36 @@ SolveStatus ApplyArm(AeGraphPose &pose, const ArmSettings &s,
                              (s.chest.radius > 0 && !match(s.chest.bone, chest)))))
             return SolveStatus::InvalidSkeleton;
     }
+    if (s.shoulderAssist && hand >= 0) {
+        const bool explicitChain = upper >= 0 && lower >= 0 && pose.bones[lower].parent == upper &&
+                                   pose.bones[hand].parent == lower;
+        if (!explicitChain) {
+            int wrist = hand;
+            int parent = pose.bones[wrist].parent;
+            if (parent >= 0 && NamedRole(pose.bones[parent].name, "wrist") &&
+                NamedRole(pose.bones[wrist].name, "hand")) {
+                wrist = parent;
+                parent = pose.bones[wrist].parent;
+            }
+            const int grandparent = parent >= 0 ? pose.bones[parent].parent : -1;
+            if (parent >= 0 && grandparent >= 0 && Forearm(pose.bones[parent].name) &&
+                UpperArm(pose.bones[grandparent].name)) {
+                if (assistReport) assistReport->inferredArm = true;
+                upper = grandparent;
+                lower = parent;
+                hand = wrist;
+            }
+        }
+        // New graphs may pick only Hand; preserve a valid explicitly authored
+        // anchor and infer a uniquely recognizable head only for the old default.
+        if (anchor < 0 && s.anchor == "head") {
+            for (std::uint32_t i = 0; i < pose.boneCount; ++i) {
+                if (!NamedRole(pose.bones[i].name, "head")) continue;
+                if (anchor >= 0) { anchor = -1; break; }
+                anchor = static_cast<int>(i);
+            }
+        }
+    }
     if (upper < 0 || lower < 0 || hand < 0 || (s.anchored && anchor < 0) ||
         (!s.poleFrame.empty() && poleFrame < 0) ||
         (s.avoidBody && ((s.face.radius > 0 && face < 0) || (s.chest.radius > 0 && chest < 0))))
@@ -183,12 +334,13 @@ SolveStatus ApplyArm(AeGraphPose &pose, const ArmSettings &s,
         for (int i = ref; i >= 0; i = pose.bones[i].parent)
             if (i == upper)
                 return SolveStatus::InvalidSkeleton;
-    V target = ReadV(s.target);
-    Q orientation = Normalize(ReadQ(s.orientation));
-    if (s.anchored) {
-        target = global[anchor].position + Rotate(global[anchor].rotation, target * global[anchor].scale);
-        orientation = Normalize(Mul(global[anchor].rotation, orientation));
-    }
+    const auto desired = [&]() {
+        if (!s.anchored) return ReadV(s.target);
+        const auto &frame = global[anchor];
+        const V offset = s.headAim ? Unit(ReadV(s.aimAxis)) * s.aimDistance : ReadV(s.target);
+        return frame.position + Rotate(frame.rotation, offset * frame.scale);
+    };
+    V target = desired();
     const auto &a = global[upper];
     const auto &b = global[lower];
     const auto &c = global[hand];
@@ -197,10 +349,47 @@ SolveStatus ApplyArm(AeGraphPose &pose, const ArmSettings &s,
         return SolveStatus::InvalidSkeleton;
     const auto reach = [&](float degrees) {
         return std::sqrt(
-            std::max(0.0F, l1 * l1 + l2 * l2 + 2 * l1 * l2 * std::cos(degrees * std::numbers::pi_v<float> / 180)));
+            std::max(0.0F, l1 * l1 + l2 * l2 + 2 * l1 * l2 * std::cos(degrees * radiansPerDegree)));
     };
     const float minimum = std::max(epsilon, reach(s.maximumBendDegrees));
     const float maximum = std::max(minimum, reach(s.minimumBendDegrees));
+    const float weight = std::clamp(s.weight, 0.0F, 1.0F);
+    AssistCorrections corrections;
+    if (s.shoulderAssist) {
+        const int shoulder = pose.bones[upper].parent;
+        const bool validShoulder = shoulder >= 0 && pose.bones[shoulder].parent >= 0 &&
+            Clavicle(pose.bones[shoulder].name) && !IsInChain(pose, anchor, shoulder) &&
+            !CarriesLowerBody(pose, shoulder);
+        int chestAssist = -1;
+        // A real upper chest must be shared by head and arm, never root/pelvis.
+        // Requiring the mapped clavicle also prevents an ambiguous arm chain
+        // from pushing the whole upper body.
+        if (validShoulder) {
+            for (int j = pose.bones[shoulder].parent; j >= 0; j = pose.bones[j].parent) {
+                if (pose.bones[j].parent >= 0 && Chest(pose.bones[j].name) &&
+                    anchor != j && IsInChain(pose, anchor, j) && !CarriesLowerBody(pose, j)) {
+                    chestAssist = j;
+                    break;
+                }
+            }
+        }
+        if (assistReport) assistReport->unavailable = !validShoulder || (s.chestDegrees > 0.0F && chestAssist < 0);
+        const auto cap = [&](float limit) {
+            return weight * limit * radiansPerDegree *
+                   AssistActivation(Length(target - a.position), maximum, s.assistStart);
+        };
+        if (validShoulder && AssistSwing(pose, global, shoulder, upper, anchor, target, cap(s.clavicleDegrees),
+                                         false, corrections.clavicleLocal, corrections.anchorLocal))
+            corrections.clavicle = shoulder;
+        if (chestAssist >= 0 && AssistSwing(pose, global, chestAssist, upper, anchor, target, cap(s.chestDegrees),
+                                          true, corrections.chestLocal, corrections.anchorLocal)) {
+            corrections.chest = chestAssist;
+            corrections.anchor = anchor;
+            target = desired();
+        }
+    }
+    Q orientation = Normalize(ReadQ(s.orientation));
+    if (s.anchored) orientation = Normalize(Mul(global[anchor].rotation, orientation));
     bool aimAdjusted = false;
     if (s.headAim) {
         const auto &head = global[anchor];
@@ -256,13 +445,19 @@ SolveStatus ApplyArm(AeGraphPose &pose, const ArmSettings &s,
     const Q rootLocal = Normalize(Mul(Inverse(parentRotation), rootGlobal));
     const Q midLocal = Normalize(Mul(Inverse(rootGlobal), midGlobal));
     const Q tipLocal = Normalize(Mul(Inverse(midGlobal), orientation));
-    const float weight = std::clamp(s.weight, 0.0F, 1.0F);
     const Q outputs[]{Blend(Normalize(ReadQ(pose.local[upper].rotation)), rootLocal, weight),
                       Blend(Normalize(ReadQ(pose.local[lower].rotation)), midLocal, weight),
                       Blend(Normalize(ReadQ(pose.local[hand].rotation)), tipLocal, weight)};
     for (const Q q : outputs)
         if (!std::isfinite(Dot(q, q)))
             return SolveStatus::InvalidSettings;
+    if (corrections.clavicle >= 0) Write(pose.local[corrections.clavicle].rotation, corrections.clavicleLocal);
+    if (corrections.chest >= 0) Write(pose.local[corrections.chest].rotation, corrections.chestLocal);
+    if (corrections.anchor >= 0) Write(pose.local[corrections.anchor].rotation, corrections.anchorLocal);
+    if (assistReport) {
+        assistReport->clavicle = corrections.clavicle >= 0;
+        assistReport->chest = corrections.chest >= 0;
+    }
     Write(pose.local[upper].rotation, outputs[0]);
     Write(pose.local[lower].rotation, outputs[1]);
     if (s.orientHand)
