@@ -608,7 +608,7 @@ struct AnimationGraphRootWarp final {
 
 // Low Vault's runtime-only reservation. The mover verifies every segment against the current
 // world. A missing graph or controller drops the reservation rather than leaving a movement lock.
-enum class LowVaultPhase : std::uint8_t { Idle, Flying, Landed, Blocked };
+enum class LowVaultPhase : std::uint8_t { Idle, Flying, Landed, Blocked, Hanging };
 struct MantleHand final {
     std::uint32_t shoulder{}, elbow{}, wrist{};
     Math::Vector3 position{};
@@ -638,6 +638,10 @@ struct AnimationLowVault final {
     AnimationRouteCurve routeCurve;
     std::uint32_t mantleRootBone = kMaximumAnimationGraphNodes;
     Math::Vector3 mantleRootRest{};
+    // Airborne acquisition uses the existing reservation, but never a floor landing.
+    bool airborneCatch{};
+    float catchEntrySlope{};
+    std::vector<AnimationGraphSlotBone> catchEntryPose, catchPose;
     bool pressed{};
     LowVaultPhase phase = LowVaultPhase::Idle;
     [[nodiscard]] bool operator==(const AnimationLowVault&) const = default;
