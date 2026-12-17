@@ -56,7 +56,8 @@ const char *InvalidTurnSettings(const PlantedTurnSettings &s) {
             if (*names[i] == *names[j])
                 return "Choose distinct bones for the planted turn.";
     }
-    AeGraphPose empty{sizeof(AeGraphPose), 0, nullptr, nullptr, nullptr, nullptr};
+    AeGraphPose empty{};
+    empty.structSize = sizeof(empty);
     PlantedTurnState unused;
     if (ApplyPlantedTurn(empty, s, unused, 0.0F) == SolveStatus::InvalidSettings)
         return "Check the forward/up axes, weight and turn limits.";
@@ -155,6 +156,7 @@ AeGraphNodeType MakePlantedTurnNode() {
     turn.explain = ExplainTurn;
     turn.describe = DescribeTurn;
     turn.modifyPose = ModifyTurn;
+    turn.flags |= AE_GRAPH_NODE_ACCEPTS_REST_POSE;
     turn.quickSetupActions = AE_GRAPH_SETUP_STANCE;
     turn.quickSetup = SetupStance;
     return turn;

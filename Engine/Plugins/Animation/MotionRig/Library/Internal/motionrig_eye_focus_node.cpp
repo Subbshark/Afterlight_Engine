@@ -41,7 +41,8 @@ bool ValidEyeSettings(const EyeFocusSettings &s) {
     if (s.head == s.eye[0] || s.head == s.eye[1] || s.target == s.head ||
         s.target == s.eye[0] || s.target == s.eye[1])
         return false;
-    AeGraphPose empty{sizeof(AeGraphPose), 0, nullptr, nullptr, nullptr, nullptr};
+    AeGraphPose empty{};
+    empty.structSize = sizeof(empty);
     EyeFocusState unused;
     return ApplyEyeFocus(empty, s, unused, 0) != SolveStatus::InvalidSettings;
 }
@@ -127,6 +128,7 @@ AeGraphNodeType MakeEyeFocusNode() {
     eye.explain = ExplainEye;
     eye.describe = DescribeEye;
     eye.modifyPose = ModifyEye;
+    eye.flags |= AE_GRAPH_NODE_ACCEPTS_REST_POSE;
     return eye;
 }
 } // namespace AE::MotionRig::Nodes

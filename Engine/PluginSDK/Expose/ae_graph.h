@@ -133,6 +133,9 @@ typedef struct AeGraphPose {
  * With no upstream warp, the modifier runs normally. */
 #define AE_GRAPH_NODE_WAIT_FOR_ROOT_WARP 2u
 
+/* A pose modifier can use skeleton rest transforms when its input has no pose. */
+#define AE_GRAPH_NODE_ACCEPTS_REST_POSE 16u
+
 /* Optional single-input ground root-motion modifier. A host supplies a
  * non-looping Clip's sampled skeleton-space ground path and observed actor
  * transform before movement. All headings are radians about +Y.
