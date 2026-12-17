@@ -183,3 +183,13 @@ window. **Grip End** hands control back to the clip; it does not trigger an extr
 Author the pull and the step onto the top in the clip. Foot planting and separate
 mesh collision are not implied by capsule clearance. Existing vaults and in-place
 mantles are unchanged with **Mantle root motion** off.
+
+
+### Vault probe versus takeoff
+
+The detection sweep can see a barrier at the configured Probe reach, but a
+Vault is accepted only when the current capsule sweep can reach the obstacle
+within Vault takeoff gap (default 0.10 m). A farther attempt leaves the controller free to approach without advancing the Vault clip. Walk closer
+and press Interact again. Mantle and airborne
+Catch keep their own gates. This is a start gate, not an input buffer or a
+promise of contact timing within a specific animation.

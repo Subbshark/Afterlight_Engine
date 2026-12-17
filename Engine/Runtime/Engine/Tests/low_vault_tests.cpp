@@ -28,7 +28,7 @@ public:
         };
     }
     Vector3 half{.21F,.81F,.21F};
-    Vector3 center{0,.811F,0};
+    Vector3 center{0,.811F,-.46F};
     bool footing = true;
     std::vector<std::pair<Entity,Aabb>> boxes;
     Vector3 GetCenter() const override { return center; }
@@ -99,6 +99,21 @@ public:
             type->RouteCurve(node),bounds,support,nullptr,trace);
     }
 };
+
+TEST(LowVaultTest, DetectsBeforeStartingAndKeepsTheCharacterOnTheNormalApproach) {
+    for (float depth : {.24F,.55F,.82F}) {
+        VaultWorld world(depth);
+        world.center.z=0.F;
+        Scene::TraversalDebugTrace trace;
+        EXPECT_FALSE(world.Plan({},false,&trace));
+        EXPECT_EQ(trace.state,Scene::TraversalDebugState::Refused);
+        ASSERT_TRUE(trace.obstacleCenter);
+        EXPECT_NEAR(trace.obstacleCenter->z,-.75F-depth*.5F,.001F);
+        EXPECT_TRUE(trace.path.empty());
+        world.center.z=-.46F;
+        EXPECT_TRUE(world.Plan());
+    }
+}
 
 TEST(LowVaultTest, TheSameRouteGeneratorAdaptsToTwoObstacleDepths) {
     const auto thin=VaultWorld(.24F).Plan(), deep=VaultWorld(.82F).Plan();
