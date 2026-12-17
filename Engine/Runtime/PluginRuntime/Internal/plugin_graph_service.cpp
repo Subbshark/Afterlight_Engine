@@ -635,6 +635,9 @@ public:
             result.front().center != route.start || result.back().center != route.landing) return {};
         return result;
     }
+    [[nodiscard]] bool AcceptsRestPose() const noexcept override {
+        return (m_binding->type.flags & AE_GRAPH_NODE_ACCEPTS_REST_POSE) != 0U;
+    }
     [[nodiscard]] bool OfferedInPalette() const noexcept override {
         return (m_binding->type.flags & AE_GRAPH_NODE_HIDE_FROM_PALETTE) == 0U;
     }
@@ -716,7 +719,8 @@ AeResult RegisterNodeType(const AeHost* host, const AeGraphNodeType* type) {
         // Refuse reserved flags in that old layout instead of registering an inert playback node.
         return AE_ERR_INVALID_ARGUMENT;
     }
-    if ((binding->type.flags & AE_GRAPH_NODE_WAIT_FOR_ROOT_WARP) && !binding->type.modifyPose)
+    if ((binding->type.flags & (AE_GRAPH_NODE_WAIT_FOR_ROOT_WARP | AE_GRAPH_NODE_ACCEPTS_REST_POSE)) &&
+        !binding->type.modifyPose)
         return AE_ERR_INVALID_ARGUMENT;
     constexpr auto warpEnd = offsetof(AeGraphNodeType, stepRootWarp) + sizeof(AeGraphNodeType::stepRootWarp);
     if (type->structSize >= warpEnd) {
