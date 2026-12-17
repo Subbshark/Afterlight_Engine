@@ -339,12 +339,36 @@ public:
     }
     [[nodiscard]] std::optional<Scene::AnimationTargetGuide> TargetGuide(const Scene::AnimationGraphNode& node) const override {
         std::shared_lock guard(m_binding->calls);
-        if (!m_binding->alive.load() || !m_binding->type.targetGuide) return std::nullopt;
+        if (!m_binding->alive.load()) return std::nullopt;
         const AeGraphNodeView view{&node};
         AeGraphTargetGuide out{};
-        if (m_binding->type.targetGuide(m_binding->type.user,&view,&out)!=1) return std::nullopt;
+        const bool translate = m_binding->type.targetGuide &&
+            m_binding->type.targetGuide(m_binding->type.user, &view, &out) == 1;
         const auto asString=[](auto& text) { text[sizeof(text)-1]='\0'; return std::string{text}; };
         Scene::AnimationTargetGuide g;
+        g.canTranslate = translate;
+        if (m_binding->type.targetGuideRotation) {
+            AeGraphTargetRotation offered{};
+            if (m_binding->type.targetGuideRotation(m_binding->type.user, &view, &offered) == 1) {
+                Scene::AnimationTargetRotation rotation;
+                rotation.frameBone = asString(offered.frameBone);
+                rotation.pivotBone = asString(offered.pivotBone);
+                rotation.rotation = {offered.rotation[0], offered.rotation[1], offered.rotation[2], offered.rotation[3]};
+                Math::Quaternion normalized;
+                bool valid = Math::TryNormalize(rotation.rotation, normalized);
+                for (std::size_t i = 0; i < rotation.keys.size(); ++i) {
+                    rotation.keys[i] = asString(offered.rotationKeys[i]);
+                    const auto previousEnd = rotation.keys.begin() + i;
+                    valid = valid && !rotation.keys[i].empty() &&
+                            std::find(rotation.keys.begin(), previousEnd, rotation.keys[i]) == previousEnd;
+                }
+                if (valid) g.rotation = std::move(rotation);
+            }
+        }
+        if (!translate) {
+            if (!g.rotation || g.rotation->pivotBone.empty()) return std::nullopt;
+            return g;
+        }
         g.label=asString(out.label); g.frameBone=asString(out.frameBone); g.distanceKey=asString(out.distanceKey);
         for (std::size_t i=0;i<3;++i) {
             g.measureBones[i]=asString(out.measureBones[i]); g.offsetKeys[i]=asString(out.offsetKeys[i]);
@@ -770,6 +794,8 @@ AeResult RegisterNodeType(const AeHost* host, const AeGraphNodeType* type) {
         binding->type.targetGuideLines=type->targetGuideLines;
     if (type->structSize >= offsetof(AeGraphNodeType, preferMeshSurface) + sizeof(type->preferMeshSurface))
         binding->type.preferMeshSurface=type->preferMeshSurface;
+    if (type->structSize >= offsetof(AeGraphNodeType, targetGuideRotation) + sizeof(type->targetGuideRotation))
+        binding->type.targetGuideRotation = type->targetGuideRotation;
     binding->name = type->typeName;
     // Whatever the plugin passed by pointer stays its own; the name is ours.
     binding->type.typeName = binding->name.c_str();
