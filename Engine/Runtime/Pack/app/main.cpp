@@ -3,6 +3,7 @@
 #include <iostream>
 #include <string_view>
 
+#include "desktop_game_packager.h"
 #include "project_packager.h"
 
 namespace {
@@ -13,13 +14,14 @@ constexpr int kOperationalFailureExitCode = 3;
 
 void PrintUsage() {
     std::cerr << "Usage: ae_pack --project <path-to.aeproject> --runtime <path-to-ae_runtime> "
-                 "--output <distributable-folder> [--cook windows|android|linux]\n";
+                 "--output <distributable-folder> [--cook windows|android|linux | --desktop-game]\n";
 }
 
 } // namespace
 
 int main(int argc, char** argv) {
     AE::Pack::ProjectPackOptions options{};
+    bool desktopGame = false;
     for (int index = 1; index < argc; ++index) {
         const std::string_view argument = argv[index];
         if ((argument == "--project" || argument == "--runtime" || argument == "--output" || argument == "--cook") && index + 1 >= argc) {
@@ -32,6 +34,8 @@ int main(int argc, char** argv) {
             options.runtimeExecutablePath = argv[++index];
         } else if (argument == "--output") {
             options.outputDirectory = argv[++index];
+        } else if (argument == "--desktop-game") {
+            desktopGame = true;
         } else if (argument == "--cook") {
             const std::string_view target = argv[++index];
             if (target == "windows") options.cookTarget = AE::Pack::CookTarget::Windows;
@@ -46,6 +50,19 @@ int main(int argc, char** argv) {
     if (options.projectFile.empty() || options.runtimeExecutablePath.empty() || options.outputDirectory.empty()) {
         PrintUsage();
         return kUsageExitCode;
+    }
+
+    if (desktopGame) {
+        if (options.cookTarget.has_value()) { PrintUsage(); return kUsageExitCode; }
+        const auto desktop = AE::Pack::PackageDesktopGame(
+            {options.projectFile, options.runtimeExecutablePath, options.outputDirectory, {}},
+            [](const std::string_view progress) { std::cout << progress << '\n'; });
+        if (!desktop.IsSuccess()) {
+            std::cerr << "ae_pack failed: " << desktop.message << '\n';
+            return kOperationalFailureExitCode;
+        }
+        std::cout << desktop.launcherPath.string() << '\n';
+        return kSuccessExitCode;
     }
 
     const AE::Pack::ProjectPackResult result = AE::Pack::ProjectPackager::Pack(options);

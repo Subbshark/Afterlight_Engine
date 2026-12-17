@@ -1,0 +1,32 @@
+// Copyright (c) 2026 Westward Studio. All Rights Reserved.
+#pragma once
+
+#include <filesystem>
+#include <string>
+
+namespace AE::Editor {
+
+/// A point-in-time preview of the active project's saved inputs. This never creates an output
+/// directory or saves a project. The worker repeats all checks before it publishes the package.
+struct PackageGamePlan final {
+    std::filesystem::path project;
+    std::filesystem::path projectLevel;
+    std::filesystem::path currentLevel;
+    std::filesystem::path output;
+    std::string game;
+    std::string version;
+    std::string problem;
+    bool projectLevelAvailable = false;
+    bool useCurrent = false;
+
+    [[nodiscard]] const std::filesystem::path& StartupLevel() const noexcept {
+        return useCurrent ? currentLevel : projectLevel;
+    }
+    [[nodiscard]] bool operator==(const PackageGamePlan&) const = default;
+};
+
+[[nodiscard]] PackageGamePlan InspectPackageGame(
+    const std::filesystem::path& project, const std::filesystem::path& savedLevel,
+    const std::filesystem::path& runtime, const std::filesystem::path& destinationParent, bool useCurrent);
+
+} // namespace AE::Editor

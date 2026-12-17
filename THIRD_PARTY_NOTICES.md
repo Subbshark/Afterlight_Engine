@@ -37,6 +37,11 @@ Required attributions for the libraries above:
 | Inter (Regular, Medium, SemiBold) | `Engine/Runtime/Prism/assets/fonts/Inter-*.otf` | SIL Open Font License 1.1 | [Engine/Runtime/Prism/assets/fonts/LICENSE-Inter.txt](Engine/Runtime/Prism/assets/fonts/LICENSE-Inter.txt) |
 | DejaVu Sans Mono | `Engine/Runtime/Prism/assets/fonts/DejaVuSansMono.ttf` | Bitstream Vera / DejaVu License | [Engine/Runtime/Prism/assets/fonts/LICENSE-DejaVu.txt](Engine/Runtime/Prism/assets/fonts/LICENSE-DejaVu.txt) |
 
+## Platform illustrations in the editor's Package Game window
+
+- The Android robot is reproduced or modified from work created and shared by Google and used according to terms described in the [Creative Commons 3.0 Attribution License](https://creativecommons.org/licenses/by/3.0/). [Source](https://developer.android.com/distribute/marketing-tools/brand-guidelines). The PRISM illustration uses a simplified monochrome head.
+- The Linux penguin illustration is a simplified PRISM drawing inspired by Tux, created by Larry Ewing (lewing@isc.tamu.edu) using The GIMP. [Original Tux and terms](https://isc.tamu.edu/~lewing/linux/).
+
 ## System and toolchain runtime libraries
 
 - **zlib** (<https://github.com/madler/zlib>): zlib license. Linked from the host system on Linux, the Android NDK on Android, and MSYS2 on Windows (and pinned to `v1.3.1` in `Engine/Tools/headless_gl_toolchain.sh` for headless OpenGL builds).

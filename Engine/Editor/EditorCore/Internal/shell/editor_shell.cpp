@@ -161,7 +161,8 @@ EditorShell::EditorShell(Editor& editor)
                                   return source;
                               },
                               &editor.m_projectSettingsWindow.focusPending),
-      m_shortcutsWindow(editor, m_host), m_inputMapWindow(editor, m_host), m_captureWindow(editor, m_host), m_audioMixerWindow(editor, m_host), m_pluginsWindow(editor, m_host), m_montageEditor(editor, m_host), m_materialGraphEditor(editor, m_host), m_vfxEditor(editor, m_host), m_retargetEditor(editor, m_host), m_animationLibraryEditor(editor, m_host), m_assetTable(editor), m_details2(editor), m_dockPanels(editor),
+      m_shortcutsWindow(editor, m_host), m_inputMapWindow(editor, m_host), m_captureWindow(editor, m_host), m_audioMixerWindow(editor, m_host), m_pluginsWindow(editor, m_host),
+      m_packageGameWindow(editor, m_host), m_montageEditor(editor, m_host), m_materialGraphEditor(editor, m_host), m_vfxEditor(editor, m_host), m_retargetEditor(editor, m_host), m_animationLibraryEditor(editor, m_host), m_assetTable(editor), m_details2(editor), m_dockPanels(editor),
       m_viewToolbar(editor), m_levelBlueprint(editor) {
     m_entityEditor.onBrowse = [this](const std::filesystem::path& path) {
         ShowDockPanel(0);
@@ -217,6 +218,7 @@ bool EditorShell::Initialize(GLFWwindow* const window, const std::filesystem::pa
 }
 
 void EditorShell::Shutdown() {
+    m_packageGameWindow.Shutdown();
     LevelPanels().clear();
     m_editor.SetFilePickerHost({});
     if (m_host.IsReady() && m_fileDialog.WindowId() != 0) {
@@ -470,6 +472,7 @@ std::vector<prism::MenuItem> EditorShell::CommandItems(const std::initializer_li
         prism::MenuItem item = prism::MenuItem::Item(
             command->label, [this, commandId = std::string(id)] { static_cast<void>(m_editor.RunEditorCommand(commandId)); },
             DisplayEditorShortcut(command->shortcuts[0]));
+        if (command->id == "file.packageGame") item.icon = prism::Icon::Bundle;
         item.enabled = !command->isEnabled || command->isEnabled();
         items.push_back(std::move(item));
     }
@@ -643,7 +646,7 @@ prism::Ref<prism::Widget> EditorShell::BuildTitleBar() {
             static_cast<void>(m_editor.PromptImportFolder(root / m_editor.m_assetTableDirectory));
         }, "", prism::Icon::FolderOpen));
         items.push_back(prism::MenuItem::Sep());
-        for (prism::MenuItem& item : CommandItems({"file.projectSettings", "file.inputMap", "file.preferences",
+        for (prism::MenuItem& item : CommandItems({"file.packageGame", nullptr, "file.projectSettings", "file.inputMap", "file.preferences",
                                                       "file.keyboardShortcuts", "file.commandPalette"})) {
             items.push_back(std::move(item));
         }
@@ -2316,6 +2319,7 @@ void EditorShell::Frame() {
     m_captureWindow.Frame();
     m_audioMixerWindow.Frame();
     m_pluginsWindow.Frame();
+    m_packageGameWindow.Frame(m_materialGraphEditor, m_levelBlueprint);
     m_materialGraphEditor.Frame();
     if (m_editor.m_commandPalette.open) {
         m_editor.m_commandPalette.open = false;

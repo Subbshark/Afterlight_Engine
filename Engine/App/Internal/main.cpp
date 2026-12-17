@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <optional>
 #include <sstream>
@@ -36,6 +37,7 @@
 #include "vector2.h"
 #include "vector3.h"
 #include "project_launcher.h"
+#include "desktop_game_packager.h"
 #include "process_launcher.h"
 #include "camera_component.h"
 #include "transform_component.h"
@@ -413,13 +415,17 @@ int main(int argc, char** argv) {
     // executable rather than argv[0], which may be only a PATH lookup name.
     const std::filesystem::path executablePath = AE::Platform::CurrentExecutablePath();
     if (!executablePath.empty()) {
-        config.enginePluginsDirectory = executablePath.parent_path() / "Plugins";
+        const auto directory = executablePath.parent_path();
+        config.enginePluginsDirectory = directory / "Plugins";
+        const auto shaders = directory / "shaders";
+        if (std::filesystem::is_directory(shaders)) config.shaderSourceRealDirectory = shaders;
     }
 
     // Roadmap item #7: configure all project/application paths before EngineCore startup, then
     // load the manifest's launch scene and run the game. The setup snapshot is reused afterward so
     // the runtime configuration and startup scene cannot come from different manifest revisions.
     const auto projectFlagIt = std::find(config.commandLineArgs.begin(), config.commandLineArgs.end(), "--project");
+    std::optional<std::filesystem::path> projectPath;
     if (projectFlagIt != config.commandLineArgs.end()) {
         if (std::count(config.commandLineArgs.begin(), config.commandLineArgs.end(), "--project") != 1) {
             std::cerr << "ae_runtime: --project may only be supplied once\n";
@@ -430,8 +436,35 @@ int main(int argc, char** argv) {
             std::cerr << "ae_runtime: --project requires a path to a .aeproject file\n";
             return 2;
         }
-        const std::filesystem::path projectPath = *projectPathIt;
+        projectPath = *projectPathIt;
         config.commandLineArgs.erase(projectFlagIt, std::next(projectPathIt));
+    } else if (!executablePath.empty()) {
+        const auto boot = executablePath.parent_path() / AE::Pack::DesktopGameBootFile;
+        std::error_code error;
+        if (std::filesystem::exists(boot, error)) {
+            // A relocated package resolves its own saved project, never the working directory.
+            std::array<char, 257> filename{};
+            std::ifstream input(boot, std::ios::binary);
+            input.read(filename.data(), filename.size());
+            const auto count = input.gcount();
+            const std::string_view raw(filename.data(), static_cast<std::size_t>(count));
+            if (input.bad() || count <= 0 || count >= static_cast<std::streamsize>(filename.size()) ||
+                raw.find_first_of("/\\\r\n") != std::string_view::npos || raw.find('\0') != std::string_view::npos) {
+                std::cerr << "ae_runtime: invalid standalone launch descriptor\n";
+                return 2;
+            }
+            const std::filesystem::path relative(std::u8string(raw.begin(), raw.end()));
+            if (relative.has_root_path() || relative.filename() != relative || relative.extension() != ".aeproject") {
+                std::cerr << "ae_runtime: invalid standalone project filename\n";
+                return 2;
+            }
+            projectPath = executablePath.parent_path() / relative;
+        } else if (error || executablePath.filename().u8string().starts_with(u8"Play-")) {
+            std::cerr << "ae_runtime: standalone launch descriptor is missing; keep the entire game folder together\n";
+            return 2;
+        }
+    }
+    if (projectPath) {
         int frameLimit = 0;
         const auto frames = std::find(config.commandLineArgs.begin(),config.commandLineArgs.end(),"--frames");
         if (frames != config.commandLineArgs.end()) {
@@ -448,7 +481,7 @@ int main(int argc, char** argv) {
         }
 
         const AE::Pack::ProjectRuntimeSetupResult setupResult =
-            AE::Pack::PrepareProjectRuntime(projectPath, config);
+            AE::Pack::PrepareProjectRuntime(*projectPath, config);
         if (!setupResult.IsReady()) {
             std::cerr << "ae_runtime: " << setupResult.message << '\n';
             return 1;

@@ -24,6 +24,7 @@
 #include "editor_input_map_window.h"
 #include "editor_tools_windows.h"
 #include "editor_plugins_window.h"
+#include "editor_package_game_window.h"
 #include "editor_view_toolbar.h"
 #include "editor_viewport_gizmos.h"
 #include "editor_tooling_services.h"
@@ -182,6 +183,7 @@ private:
     EditorNetworkCaptureWindow m_captureWindow;
     EditorAudioMixerWindow m_audioMixerWindow;
     EditorPluginsWindow m_pluginsWindow;
+    EditorPackageGameWindow m_packageGameWindow;
     // The Motion Montage Editor's window (opened while a montage is open).
     EditorMontageEditor m_montageEditor;
     EditorMaterialGraphEditor m_materialGraphEditor;

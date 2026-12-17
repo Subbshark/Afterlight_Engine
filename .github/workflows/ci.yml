@@ -394,8 +394,12 @@ jobs:
           .aebt/bin/Linux/Release/ae_asset_workload --create-fixture "${RUNNER_TEMP}/cook-src"
           "${extract}/ae_pack" --project "${RUNNER_TEMP}/cook-src/sample.aeproject" \
             --runtime "${extract}/ae_runtime" --output "${RUNNER_TEMP}/cooked"
+          "${extract}/ae_pack" --project "${RUNNER_TEMP}/cook-src/sample.aeproject" \
+            --runtime "${extract}/ae_runtime" --output "${RUNNER_TEMP}/desktop-game" --desktop-game
           rm -rf "${RUNNER_TEMP}/cook-src"
           "${RUNNER_TEMP}/cooked/ae_runtime" --headless --project "${RUNNER_TEMP}/cooked/sample.aeproject" --frames 3
+          mv "${RUNNER_TEMP}/desktop-game" "${RUNNER_TEMP}/relocated desktop game"
+          (cd "${RUNNER_TEMP}"; "./relocated desktop game/Play-sample" --headless --frames 3)
       - name: Hand the release files to the publish job or PR package job
         if: success()
         uses: actions/upload-artifact@v4
@@ -521,8 +525,11 @@ jobs:
           ./ae_editor.exe --bridge-stdio < /dev/null
           ./ae_asset_workload.exe --create-fixture ../cook-source
           ./ae_pack.exe --project ../cook-source/sample.aeproject --runtime ./ae_runtime.exe --output ../cooked --cook windows
+          ./ae_pack.exe --project ../cook-source/sample.aeproject --runtime ./ae_runtime.exe --output ../desktop-game --desktop-game
           mv ../cook-source ../source-unavailable
           ../cooked/ae_runtime.exe --headless --project ../cooked/sample.aeproject --frames 3
+          mv ../desktop-game "../relocated desktop game"
+          (cd ..; "./relocated desktop game/Play-sample.exe" --headless --frames 3)
       - name: Package the engine
         shell: msys2 {0}
         run: |

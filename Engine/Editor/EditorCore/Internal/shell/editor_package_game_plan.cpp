@@ -1,0 +1,105 @@
+// Copyright (c) 2026 Westward Studio. All Rights Reserved.
+#include "editor_package_game_plan.h"
+
+#include "ae_file_envelope.h"
+#include "editor_project_package.h"
+
+#include <exception>
+#include <filesystem>
+#include <string>
+#include <system_error>
+#include <utility>
+
+namespace AE::Editor {
+namespace {
+
+namespace fs = std::filesystem;
+
+[[nodiscard]] fs::path Inside(const fs::path& directory, const fs::path& path) {
+    const auto relative = path.lexically_relative(directory);
+    return relative.empty() || *relative.begin() == ".." ? fs::path{} : relative;
+}
+
+[[nodiscard]] fs::path SavedScene(const fs::path& content, const fs::path& path) {
+    if (path.empty()) return {};
+    std::error_code error;
+    const auto absolute = fs::canonical(path, error);
+    if (error || !fs::is_regular_file(absolute, error)) return {};
+    const auto relative = Inside(content, absolute);
+    if (relative.empty()) return {};
+    // Inspect only the fixed-size header on the UI thread. A valid file name alone is not
+    // enough: a material and a scene can both have the .asset extension.
+    const auto header = Asset::ReadAeFileHeader(absolute);
+    return header && header->assetType == Asset::AssetKind::Scene ? relative : fs::path{};
+}
+
+} // namespace
+
+PackageGamePlan InspectPackageGame(const fs::path& project, const fs::path& savedLevel,
+                                   const fs::path& runtime, const fs::path& destinationParent, bool useCurrent) {
+    PackageGamePlan plan;
+    try {
+        if (project.empty() || !fs::is_regular_file(project)) {
+            plan.problem = "Open a saved project in Afterlight before packaging.";
+            return plan;
+        }
+        plan.project = fs::canonical(project);
+        const auto loaded = Platform::EditorProjectPackageCodec::Load(plan.project);
+        if (!loaded.IsAccepted()) {
+            plan.problem = "Cannot read the active project: " + loaded.result.message;
+            return plan;
+        }
+        const auto& package = *loaded.package;
+        plan.game = package.productMetadata.name.empty() ? package.displayName : package.productMetadata.name;
+        plan.version = package.productMetadata.version;
+        const auto root = plan.project.parent_path();
+        const auto content = fs::canonical(root / package.contentRoot);
+        if (Inside(root, content).empty()) {
+            plan.problem = "The content folder points outside this project.";
+            return plan;
+        }
+        plan.projectLevel = package.startupScenePath;
+        plan.projectLevelAvailable = !SavedScene(content, content / plan.projectLevel).empty();
+        plan.currentLevel = SavedScene(content, savedLevel);
+        plan.useCurrent = useCurrent || (!plan.projectLevelAvailable && !plan.currentLevel.empty());
+        if (plan.useCurrent ? plan.currentLevel.empty() : !plan.projectLevelAvailable) {
+            plan.problem = "The startup level is missing or invalid. Save a level in this project's content folder, then refresh.";
+        }
+#if defined(_WIN32)
+        constexpr auto suffix = "-Windows";
+#elif defined(__linux__) && !defined(__ANDROID__)
+        constexpr auto suffix = "-Linux";
+#else
+        constexpr auto suffix = "-Game";
+        plan.problem = "Open this project on Windows or Linux to package a desktop game.";
+#endif
+        if (plan.problem.empty() && (runtime.empty() || !fs::is_regular_file(runtime))) {
+            plan.problem = "Missing ae_runtime beside the editor. Install the matching desktop runtime.";
+        }
+        if (plan.problem.empty() && !fs::is_regular_file(runtime.parent_path() / "shaders" / "basic_3d.glsl")) {
+            plan.problem = "Missing built-in shaders. Restore the engine's shaders folder.";
+        }
+        const auto parent = fs::canonical(destinationParent.empty() ? root.parent_path() : destinationParent);
+        if (!fs::is_directory(parent) || !Inside(root, parent).empty() ||
+            (!runtime.empty() && !Inside(fs::weakly_canonical(runtime.parent_path()), parent).empty())) {
+            plan.problem = "Choose an output folder outside the project and the engine installation.";
+            return plan;
+        }
+        auto name = plan.project.stem();
+        name += suffix;
+        for (unsigned i = 1; i <= 1000; ++i) {
+            auto candidate = parent / name;
+            if (i > 1) candidate += "-" + std::to_string(i);
+            if (fs::symlink_status(candidate).type() == fs::file_type::not_found) {
+                plan.output = std::move(candidate);
+                return plan;
+            }
+        }
+        plan.problem = "Choose a different folder. All build names are taken.";
+    } catch (const std::exception& error) {
+        plan.problem = std::string("Check the project and output paths: ") + error.what();
+    }
+    return plan;
+}
+
+} // namespace AE::Editor

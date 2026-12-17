@@ -310,14 +310,20 @@ void CookTexture(const std::filesystem::path& source, const std::filesystem::pat
 }
 }
 AssetCookResult CookProjectAssets(const std::filesystem::path& projectFile,
-    const std::filesystem::path& output, CookTarget target) {
+    const std::filesystem::path& output, CookTarget target,
+    const std::filesystem::path& startupSceneOverride, const std::stop_token stop) {
     AssetCookResult result;
     std::filesystem::path stage;
     bool ownsStage = false;
+    const auto checkStop = [stop] {
+        if (stop.stop_requested()) throw std::runtime_error("Asset cooking cancelled.");
+    };
     try {
+        checkStop();
         const auto loaded = Platform::EditorProjectPackageCodec::Load(projectFile);
         if (!loaded.IsAccepted()) throw std::runtime_error("Invalid project manifest");
         auto package = *loaded.package;
+        if (!startupSceneOverride.empty()) package.startupScenePath = startupSceneOverride;
         const auto root = std::filesystem::canonical(projectFile).parent_path();
         if (!Relative(package.contentRoot) || !Relative(package.assetDatabasePath) || !Relative(package.startupScenePath))
             throw std::runtime_error("Cook requires contained relative project paths");
@@ -359,6 +365,7 @@ AssetCookResult CookProjectAssets(const std::filesystem::path& projectFile,
             for (const auto& [size,p] : icons) { static_cast<void>(size); resource(p); }
         }
         for (const auto& record : db.GetRegisteredAssets()) {
+            checkStop();
             // Editor registries can include authoring sources as well as imported outputs.
             // Omit those source records; a runtime reference to one is rejected by CheckGuid.
             if (!RuntimePath(record.path)) continue;
@@ -419,6 +426,7 @@ AssetCookResult CookProjectAssets(const std::filesystem::path& projectFile,
         }
         Json runtimeFiles = Json::array();
         for (const auto& relative : required) {
+            checkStop();
             runtimeFiles.push_back(relative.generic_string());
             const auto source = Contained(root,root/relative);
             const auto dest = stage/relative;
@@ -435,7 +443,12 @@ AssetCookResult CookProjectAssets(const std::filesystem::path& projectFile,
         }
         std::filesystem::create_directories((stage/package.assetDatabasePath).parent_path());
         { std::ofstream file(stage/package.assetDatabasePath); file << catalog.dump(2); if (!file) throw std::runtime_error("Catalog write failed"); }
-        std::filesystem::copy_file(projectFile,stage/projectFile.filename());
+        if (startupSceneOverride.empty()) {
+            std::filesystem::copy_file(projectFile,stage/projectFile.filename());
+        } else {
+            const auto saved = Platform::EditorProjectPackageCodec::Save(stage/projectFile.filename(), package);
+            if (!saved.IsAccepted()) throw std::runtime_error("Cannot write exported startup scene: " + saved.message);
+        }
         runtimeFiles.push_back(projectFile.filename().generic_string());
         runtimeFiles.push_back(package.assetDatabasePath.generic_string());
         runtimeFiles.push_back("cooked.json");
@@ -476,6 +489,7 @@ AssetCookResult CookProjectAssets(const std::filesystem::path& projectFile,
             {"assetBudgetBytes",target == CookTarget::Android ? 134217728U : 268435456U},
             {"runtimeFiles",runtimeFiles},{"sourceBytes",result.sourceBytes},{"cookedBytes",result.cookedBytes},{"files",result.fileCount}};
         { std::ofstream file(stage/"cooked.json"); file << metadata.dump(2); if (!file) throw std::runtime_error("Cook report write failed"); }
+        checkStop();
         std::filesystem::rename(stage,out); stage.clear();
         result.success = true; result.message = "Cooked native content and stable GUID catalog";
     } catch (const std::exception& error) {

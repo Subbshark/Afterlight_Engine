@@ -8,6 +8,9 @@ public class EditorCoreModule : ModuleRules
     {
         Type = ModuleType.StaticLibrary;
 
+        // The editor's built-in Package Game command uses the same cooker as ae_pack.
+        PrivateDependencyModuleNames.AddRange(new string[] { "Pack" });
+
         PublicDependencyModuleNames.AddRange(new string[] {
             "Engine",
             "World",
