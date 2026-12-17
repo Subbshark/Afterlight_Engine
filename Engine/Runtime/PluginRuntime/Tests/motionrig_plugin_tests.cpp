@@ -217,6 +217,7 @@ TEST(MotionRigPlugin, PropGripTracksAllScenePrimitivesAndReleasesWhenTheyDisappe
     const auto armGuide = armType->TargetGuide(armNode);
     ASSERT_TRUE(armGuide);
     EXPECT_TRUE(armGuide->frameBone.empty());
+    EXPECT_FALSE(armGuide->rotation);
     EXPECT_EQ(armGuide->offsetKeys[0],"target_x");
     EXPECT_EQ(armGuide->measureBones[0],"upperarm_l");
     ASSERT_EQ(armGuide->lines.size(),4U);
@@ -230,6 +231,10 @@ TEST(MotionRigPlugin, PropGripTracksAllScenePrimitivesAndReleasesWhenTheyDisappe
     const auto anchorTarget=anchorType->TargetGuide(anchorNode);
     ASSERT_TRUE(anchorTarget);
     EXPECT_EQ(anchorTarget->frameBone,"head");
+    ASSERT_TRUE(anchorTarget->rotation);
+    EXPECT_EQ(anchorTarget->rotation->frameBone, "head");
+    EXPECT_EQ(anchorTarget->rotation->pivotBone, "hand_l");
+    EXPECT_EQ(anchorTarget->rotation->keys[3], "rotation_w");
     const auto fields=Scene::DescribeAnimationExternalNode(anchorNode);
     const auto aim=std::ranges::find(fields,std::string{"head_aim"},&Scene::AnimationExternalField::name);
     ASSERT_NE(aim,fields.end());
@@ -237,6 +242,7 @@ TEST(MotionRigPlugin, PropGripTracksAllScenePrimitivesAndReleasesWhenTheyDisappe
     const auto aiming=anchorType->TargetGuide(anchorNode);
     ASSERT_TRUE(aiming);
     EXPECT_EQ(aiming->distanceKey,"aim_distance");
+    EXPECT_TRUE(aiming->rotation);
     ASSERT_EQ(aiming->lines.size(),4U);
     EXPECT_EQ(aiming->lines[1].to,3U);
     EXPECT_EQ(aiming->lines[1].measureTo,1U);
@@ -557,6 +563,55 @@ TEST_F(MotionRigGraphTest, AnimatedCharacterKeepsHandAtHeadOffsetAcrossPlayback)
         previousElbow = positions[3];
     }
     EXPECT_GT(graph.nodeStates[1].timeSeconds, 1.9);
+}
+
+TEST_F(MotionRigGraphTest, RotatingHandAnchorChangesWristNotPositionOrClipTime) {
+    Math::Quaternion headTurn;
+    ASSERT_TRUE(Math::TryMakeAxisAngle({0, 0, 1}, 0.7F, headTurn));
+    for (auto& key : clip.bones[3].samples) key.pose.rotation = headTurn;
+
+    Step();
+    const auto handFrame = [this]() {
+        const auto& upper = skeleton.pose[0];
+        const auto& lower = skeleton.pose[1];
+        const auto& hand = skeleton.pose[2];
+        const auto forearm = Math::Multiply(upper.rotation, lower.rotation);
+        return std::pair{upper.position + Math::RotateVector(upper.rotation, lower.position) +
+                         Math::RotateVector(forearm, hand.position), Math::Multiply(forearm, hand.rotation)};
+    };
+    const auto before = handFrame();
+    const auto previousTime = graph.nodeStates[1].timeSeconds;
+    Math::Quaternion rotation;
+    ASSERT_TRUE(Math::TryMakeAxisAngle({1, 0, 0}, 0.8F, rotation));
+    Set("rotation_x", rotation.x);
+    Set("rotation_y", rotation.y);
+    Set("rotation_z", rotation.z);
+    Set("rotation_w", rotation.w);
+    Step();
+    const auto [position, orientation] = handFrame();
+    EXPECT_LT(Math::Length(position - before.first), 0.0001F);
+    const auto expected = Math::Multiply(headTurn, rotation);
+    EXPECT_LT(Math::Length(Math::RotateVector(orientation, {0, 1, 0}) -
+                          Math::RotateVector(expected, {0, 1, 0})), 0.0001F);
+    EXPECT_GT(graph.nodeStates[1].timeSeconds, previousTime);
+}
+
+TEST_F(MotionRigGraphTest, ParameterDrivenHandAnchorOffersRotationWithoutPositionEditing) {
+    auto& node = graph.nodes[2];
+    const auto type = Scene::AnimationExternalNodes().Find(node.externalType);
+    ASSERT_NE(type, nullptr);
+    Set("target_parameter", 0, "Target");
+    const auto guide = type->TargetGuide(node);
+    ASSERT_TRUE(guide && guide->rotation);
+    EXPECT_FALSE(guide->canTranslate);
+    EXPECT_EQ(guide->rotation->pivotBone, "hand_l");
+    Set("orient_hand", 0);
+    EXPECT_FALSE(type->TargetGuide(node));
+    Set("target_parameter", 0, "");
+    const auto moveOnly = type->TargetGuide(node);
+    ASSERT_TRUE(moveOnly);
+    EXPECT_TRUE(moveOnly->canTranslate);
+    EXPECT_FALSE(moveOnly->rotation);
 }
 
 TEST_F(MotionRigGraphTest, LiveSettingsRefreshOnlyTheModifier) {

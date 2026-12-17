@@ -198,6 +198,24 @@ int32_t ArmGuide(void* mode,const AeGraphNodeView* node,AeGraphTargetGuide* out)
         return 1;
     } catch (...) { return 0; }
 }
+int32_t HandRotationGuide(void*, const AeGraphNodeView* node, AeGraphTargetRotation* out) {
+    try {
+        if (!out || Number(node, "orient_hand", 1) < 0.5F) return 0;
+        const auto anchor = Text(node, "anchor", "head");
+        const auto hand = Text(node, "hand", "hand_l");
+        if (anchor.empty() || hand.empty()) return 0;
+        *out = {};
+        Copy(anchor.c_str(), out->frameBone, sizeof(out->frameBone));
+        Copy(hand.c_str(), out->pivotBone, sizeof(out->pivotBone));
+        constexpr const char* keys[]{"rotation_x", "rotation_y", "rotation_z", "rotation_w"};
+        for (std::size_t i = 0; i < 4; ++i) {
+            Copy(keys[i], out->rotationKeys[i], sizeof(out->rotationKeys[i]));
+            out->rotation[i] = Number(node, keys[i], i == 3 ? 1.F : 0.F);
+        }
+        return 1;
+    } catch (...) { return 0; }
+}
+
 void ArmGuideLines(void* mode,const AeGraphNodeView* node,AeGraphGuideLines* out) {
     if (!out) return;
     const bool aiming=mode!=nullptr && Number(node,"head_aim",0)>=.5F;
@@ -237,6 +255,7 @@ AeGraphNodeType MakeArmNode(bool anchored) {
     type.quickSetup = SetupArm;
     type.targetGuide = ArmGuide;
     type.targetGuideLines = ArmGuideLines;
+    if (anchored) type.targetGuideRotation = HandRotationGuide;
     return type;
 }
 } // namespace AE::MotionRig::Nodes
