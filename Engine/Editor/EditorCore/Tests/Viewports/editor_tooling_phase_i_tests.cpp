@@ -22,29 +22,29 @@ TEST(EditorToolingPhaseITest, DependencyIndexSearchAndValidatorWorkEndToEnd) {
     std::filesystem::create_directories(root / "Materials");
     std::filesystem::create_directories(root / "Textures");
     {
-        std::ofstream f(root / "Main.aescene");
-        f << R"({"material":"Materials/Stone.aematerial"})";
+        std::ofstream f(root / "Main.asset");
+        f << R"({"material":"Materials/Stone.astd"})";
     }
     {
-        std::ofstream f(root / "Materials/Stone.aematerial");
-        f << R"({"albedo":"Textures/Stone.aetex"})";
+        std::ofstream f(root / "Materials/Stone.astd");
+        f << R"({"albedo":"Textures/Stone.asset"})";
     }
     {
-        std::ofstream f(root / "Textures/Stone.aetex");
+        std::ofstream f(root / "Textures/Stone.asset");
         f << "TEX_USED";
     }
     {
-        std::ofstream f(root / "Textures/Orphan.aetex");
+        std::ofstream f(root / "Textures/Orphan.asset");
         f << "TEX_UNUSED";
     }
 
     EditorAssetDependencyIndex depIndex;
     depIndex.RebuildFromProject(root);
-    const auto stoneRefs = depIndex.GetReferencers("Textures/Stone.aetex");
+    const auto stoneRefs = depIndex.GetReferencers("Textures/Stone.asset");
     ASSERT_EQ(stoneRefs.size(), 1U);
-    EXPECT_EQ(stoneRefs[0], "Materials/Stone.aematerial");
+    EXPECT_EQ(stoneRefs[0], "Materials/Stone.astd");
 
-    const auto hits = SearchProjectContent(root, "Stone.aetex");
+    const auto hits = SearchProjectContent(root, "Stone.asset");
     EXPECT_FALSE(hits.empty());
 
     Memory::MemoryManager memoryManager;
@@ -56,8 +56,8 @@ TEST(EditorToolingPhaseITest, DependencyIndexSearchAndValidatorWorkEndToEnd) {
     em.AddComponent<Scene::Rigid3DComponent>(bareRigid, Scene::Rigid3DComponent{});
 
     const auto issues = RunEditorSceneValidation(
-        em, &depIndex, {"Main.aescene", "Materials/Stone.aematerial", "Textures/Stone.aetex", "Textures/Orphan.aetex"});
-    EXPECT_GE(issues.size(), 3U); // broken mesh + missing collider + unused Orphan.aetex
+        em, &depIndex, {"Main.asset", "Materials/Stone.astd", "Textures/Stone.asset", "Textures/Orphan.asset"});
+    EXPECT_GE(issues.size(), 3U); // broken mesh + missing collider + unused Orphan.asset
 
     std::filesystem::remove_all(root);
 }

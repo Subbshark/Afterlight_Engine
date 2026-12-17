@@ -26,11 +26,11 @@ PoseRouterAsset MakeAsset() {
 
 } // namespace
 
-TEST(PoseRouterAssetTest, ARegisteredExtensionMapsToItsKind) {
-    EXPECT_EQ(ExpectedAssetKindForExtension("aeposerouter"), AssetKind::PoseRouter);
-    EXPECT_TRUE(IsCookableNativeEnvelopeExtension(".AEPOSEROUTER"));
-    EXPECT_EQ(ClassifyImportSourceKindForExtension("aeposerouter"), AssetImportSourceKind::PoseRouterEnvelope);
-    EXPECT_EQ(AssetImportSourceKindLabel(AssetImportSourceKind::PoseRouterEnvelope), "poseRouterEnvelope");
+TEST(PoseRouterAssetTest, SharedExtensionUsesTypedEnvelopeIdentity) {
+    EXPECT_EQ(CanonicalAssetExtensionForKind(AssetKind::PoseRouter), "asset");
+    EXPECT_FALSE(ExpectedAssetKindForExtension("asset").has_value());
+    EXPECT_TRUE(IsCookableNativeEnvelopeExtension(".ASSET"));
+    EXPECT_EQ(ClassifyImportSourceKindForExtension("asset"), AssetImportSourceKind::GenericAssetEnvelope);
 }
 
 TEST(PoseRouterAssetTest, SaveThenLoadRoundTripsTheText) {
@@ -38,6 +38,7 @@ TEST(PoseRouterAssetTest, SaveThenLoadRoundTripsTheText) {
     std::filesystem::remove(path);
     const PoseRouterAsset original = MakeAsset();
     ASSERT_TRUE(SavePoseRouterAsset(original, path));
+    EXPECT_EQ(ExpectedAssetKindForPath(path), AssetKind::PoseRouter);
     PoseRouterAsset reloaded;
     ASSERT_TRUE(LoadPoseRouterAsset(path, reloaded));
     EXPECT_EQ(reloaded, original);

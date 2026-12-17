@@ -41,7 +41,7 @@ void WriteObjFixture(const std::filesystem::path& path, const std::string_view s
 
 TEST(ObjImporterTest, Import_ValidObjPublishesAeModelAndRegistersGuid) {
     const std::filesystem::path sourcePath = "ae_obj_importer_tests_triangle.obj";
-    const std::filesystem::path destinationPath = "ae_obj_importer_tests_triangle.aemodel";
+    const std::filesystem::path destinationPath = "ae_obj_importer_tests_triangle.asset";
     std::filesystem::remove(sourcePath);
     std::filesystem::remove(destinationPath);
     WriteObjFixture(sourcePath, "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
@@ -68,11 +68,11 @@ TEST(ObjImporterTest, Import_ValidObjPublishesAeModelAndRegistersGuid) {
 TEST(ObjImporterTest, Import_ObjWithMtl_PublishesItsMaterialsAndTextures) {
     const std::filesystem::path sourcePath = "ae_obj_importer_tests_material.obj";
     const std::filesystem::path libraryPath = "ae_obj_importer_tests_material.mtl";
-    const std::filesystem::path textureSourcePath = "ae_obj_importer_tests_diffuse.png";
-    const std::filesystem::path destinationPath = "ae_obj_importer_tests_material.aemodel";
-    const std::filesystem::path greenPath = "ae_obj_importer_tests_material.GreenPaint.aemat";
-    const std::filesystem::path redPath = "ae_obj_importer_tests_material.RedPaint.aemat";
-    const std::filesystem::path texturePath = "ae_obj_importer_tests_diffuse.aetex";
+    const std::filesystem::path textureSourcePath = "ae_obj_importer_tests_material.png";
+    const std::filesystem::path destinationPath = "ae_obj_importer_tests_material.asset";
+    const std::filesystem::path greenPath = "ae_obj_importer_tests_material.GreenPaint.astd";
+    const std::filesystem::path redPath = "ae_obj_importer_tests_material.RedPaint.astd";
+    const std::filesystem::path texturePath = "ae_obj_importer_tests_material.texture.asset";
     for (const auto& path : {sourcePath, libraryPath, textureSourcePath, destinationPath, greenPath, redPath,
                              texturePath}) {
         std::filesystem::remove(path);
@@ -87,7 +87,7 @@ TEST(ObjImporterTest, Import_ObjWithMtl_PublishesItsMaterialsAndTextures) {
     WriteObjFixture(libraryPath,
                        "newmtl RedPaint\n"
                        "Kd 0.9 0.2 0.1\n"
-                       "map_Kd ae_obj_importer_tests_diffuse.png\n"
+                       "map_Kd ae_obj_importer_tests_material.png\n"
                        "newmtl GreenPaint\n"
                        "Kd 0.1 0.8 0.2\n");
     WriteObjFixture(sourcePath,
@@ -138,9 +138,9 @@ TEST(ObjImporterTest, Import_ObjWithMtl_PublishesItsMaterialsAndTextures) {
 TEST(ObjImporterTest, Import_MultipleUsemtlRuns_PublishOneSurfacePerRun) {
     const std::filesystem::path sourcePath = "ae_obj_importer_tests_surfaces.obj";
     const std::filesystem::path libraryPath = "ae_obj_importer_tests_surfaces.mtl";
-    const std::filesystem::path destinationPath = "ae_obj_importer_tests_surfaces.aemodel";
-    const std::filesystem::path greenPath = "ae_obj_importer_tests_surfaces.Green.aemat";
-    const std::filesystem::path redPath = "ae_obj_importer_tests_surfaces.Red.aemat";
+    const std::filesystem::path destinationPath = "ae_obj_importer_tests_surfaces.asset";
+    const std::filesystem::path greenPath = "ae_obj_importer_tests_surfaces.Green.astd";
+    const std::filesystem::path redPath = "ae_obj_importer_tests_surfaces.Red.astd";
     for (const auto& path : {sourcePath, libraryPath, destinationPath, greenPath, redPath}) {
         std::filesystem::remove(path);
     }
@@ -180,7 +180,7 @@ TEST(ObjImporterTest, Import_MultipleUsemtlRuns_PublishOneSurfacePerRun) {
 
 TEST(ObjImporterTest, Import_InvalidObjPreservesExistingDestinationAndDoesNotRegister) {
     const std::filesystem::path sourcePath = "ae_obj_importer_tests_invalid.obj";
-    const std::filesystem::path destinationPath = "ae_obj_importer_tests_existing.aemodel";
+    const std::filesystem::path destinationPath = "ae_obj_importer_tests_existing.asset";
     std::filesystem::remove(sourcePath);
     std::filesystem::remove(destinationPath);
     WriteObjFixture(sourcePath, "v 0 0 0\nf 1 2 3\n");

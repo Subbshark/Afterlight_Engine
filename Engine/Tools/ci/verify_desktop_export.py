@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import time
 
 
 def require(condition: bool, message: str) -> None:
@@ -39,6 +40,24 @@ def run(program: Path, *arguments: str, cwd: Path, env: dict[str, str], code: in
         print(result.stdout, end="", flush=True)
     require(result.returncode == code, f"{program.name} exited {result.returncode}; expected {code}")
     return result.stdout
+
+
+def relocate_directory(source: Path, destination: Path) -> None:
+    # Windows can briefly deny renaming a just-executed or extracted directory while
+    # another process still has a handle. Never leave the old location available.
+    delays = (0.1, 0.25, 0.5, 1.0, 2.0, 3.0, 4.0, 5.0, 5.0)
+    for attempt in range(len(delays) + 1):
+        try:
+            source.rename(destination)
+            break
+        except OSError as error:
+            if getattr(error, "winerror", None) not in (5, 32, 33) or attempt == len(delays):
+                raise
+            if attempt == 0:
+                print(f"Waiting for Windows to release handles on {source.name}.", flush=True)
+            time.sleep(delays[attempt])
+    require(not source.exists() and destination.is_dir(),
+            f"Relocation did not hide {source.name}: {destination}")
 
 
 def verify(archive: Path, workload: Path, scratch: Path) -> None:
@@ -113,10 +132,10 @@ def verify(archive: Path, workload: Path, scratch: Path) -> None:
             require(digest(exported.parent / library) == digest(descriptor.parent / library),
                     f"Runtime plugin differs: {relative}")
 
-    source.rename(scratch / "Original Source Not Available")
-    engine.rename(scratch / "Original Engine Not Available")
+    relocate_directory(source, scratch / "Original Source Not Available")
+    relocate_directory(engine, scratch / "Original Engine Not Available")
     relocated = scratch / "Relocated Standalone Game"
-    game.rename(relocated)
+    relocate_directory(game, relocated)
     launcher = relocated / launcher_name
     if windows:
         run(legacy / "ae_runtime.exe", "--headless", "--project", legacy / "sample.aeproject",

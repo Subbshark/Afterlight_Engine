@@ -10,10 +10,12 @@
 #include <cmath>
 #include <filesystem>
 #include <iterator>
+#include <string>
 
 #include "Support/headless_prism_test_host.h"
 #include "Support/test_scratch.h"
 
+#include "asset_type_registry.h"
 #include "editor.h"
 #include "editor_vfx_graph.h"
 #include "editor_vfx_inspector.h"
@@ -406,10 +408,12 @@ protected:
     std::filesystem::path m_dir;
 };
 
-TEST_F(VfxEditorSessionTest, CreateFromTemplate_WritesAValidUvfxThatOpens) {
+TEST_F(VfxEditorSessionTest, CreateFromTemplate_WritesCanonicalParticleAssetThatOpens) {
     const std::filesystem::path path = CreateSparks();
     ASSERT_FALSE(path.empty());
-    EXPECT_EQ(path.extension().string(), ".aefx");
+    const auto extension = Asset::CanonicalAssetExtensionForKind(Asset::AssetKind::ParticleSystem);
+    ASSERT_TRUE(extension.has_value());
+    EXPECT_EQ(path.extension().string(), "." + std::string{*extension});
     EXPECT_TRUE(std::filesystem::exists(path));
 
     ASSERT_TRUE(m_editor->OpenVfxEditor(path));

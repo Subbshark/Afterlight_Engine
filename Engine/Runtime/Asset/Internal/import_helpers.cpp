@@ -212,13 +212,13 @@ AssetGuid ResolveImportedSiblingTextureGuid(const std::filesystem::path& destina
     AssetGuid fallbackGuid = kInvalidAssetGuid;
 
     for (const AssetRecord& record : assetDatabase.GetRegisteredAssets()) {
-        if (record.path.extension() != ".aetex" && record.path.extension() != ".atex") {
-            continue;
-        }
         const std::string recStem = record.path.stem().string();
         const std::string recStemLower = toLower(recStem);
         if (recStemLower != stemLower && recStemLower.find(stemLower) == std::string::npos &&
             stemLower.find(recStemLower) == std::string::npos) {
+            continue;
+        }
+        if (ExpectedAssetKindForPath(record.path) != AssetKind::Texture) {
             continue;
         }
         const std::filesystem::path recParent = record.path.parent_path().lexically_normal();

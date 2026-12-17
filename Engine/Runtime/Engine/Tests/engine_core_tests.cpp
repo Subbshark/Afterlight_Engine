@@ -80,6 +80,7 @@
 #include "mesh_asset.h"
 #include "scene_capture_component.h"
 #include "texture_asset.h"
+#include "shader_asset.h"
 #include "camera_component.h"
 #include "canvas_component.h"
 #include "hierarchy_component.h"
@@ -133,6 +134,7 @@
 #include "engine_project_settings.h"
 #include "config_manager.h"
 #include "particle_system_asset.h"
+#include "vfx_program.h"
 #include "vfx_templates.h"
 
 namespace AE::Core::Tests {
@@ -1248,7 +1250,7 @@ TEST(EngineCoreTest, TypedAEEnvelopeImporters_ComposedAndReachableAfterInit) {
     config.assetDatabaseFilePath = root / "ae_engine_core_typed_envelope_tests.aeassetdb";
 
     constexpr std::array<std::string_view, 4> kTypedEnvelopeExtensions = {
-        ".aemodel", ".aetex", ".aeshader", ".aemat"};
+        ".asset", ".asset", ".ashd", ".astd"};
     struct Cleanup final {
         std::filesystem::path database;
         std::array<std::filesystem::path, 4> sources;
@@ -1268,10 +1270,32 @@ TEST(EngineCoreTest, TypedAEEnvelopeImporters_ComposedAndReachableAfterInit) {
         const std::string suffix(kTypedEnvelopeExtensions[index]);
         cleanup.sources[index] = root / ("ae_engine_core_typed_source_" + std::to_string(index) + suffix);
         cleanup.destinations[index] = root / ("ae_engine_core_typed_dest_" + std::to_string(index) + suffix);
-        std::ofstream source(cleanup.sources[index], std::ios::binary | std::ios::trunc);
-        ASSERT_TRUE(source.is_open());
-        source << "typed envelope composition proof";
     }
+
+    Asset::MeshAsset mesh;
+    auto vertex = [](const float x, const float y) {
+        Asset::MeshVertex v{};
+        v.position = {x, y, 0.F};
+        v.normal = {0.F, 0.F, 1.F};
+        return v;
+    };
+    mesh.vertices = {vertex(0.F, 0.F), vertex(1.F, 0.F), vertex(0.F, 1.F)};
+    mesh.indices = {0U, 1U, 2U};
+    mesh.localBounds = Math::Aabb{Math::Vector3{0.F, 0.F, 0.F}, Math::Vector3{1.F, 1.F, 0.F}};
+    ASSERT_TRUE(Asset::SaveMeshAsset(mesh, cleanup.sources[0]));
+
+    Asset::TextureAsset texture;
+    texture.width = texture.height = 1U;
+    texture.pixels.resize(4U, std::byte{255});
+    ASSERT_TRUE(Asset::SaveTextureAsset(texture, cleanup.sources[1]));
+
+    Asset::ShaderAsset shader;
+    shader.sourceCode = "void main() { gl_Position = vec4(0.0); }";
+    ASSERT_TRUE(Asset::SaveShaderAsset(shader, cleanup.sources[2]));
+    ASSERT_TRUE(Asset::SaveMaterialAsset(Asset::MaterialAsset{}, cleanup.sources[3]));
+
+    constexpr std::array kinds{Asset::AssetKind::Mesh, Asset::AssetKind::Texture,
+                               Asset::AssetKind::Shader, Asset::AssetKind::Material};
 
     EngineCore engine(config);
     engine.Init();
@@ -1284,6 +1308,9 @@ TEST(EngineCoreTest, TypedAEEnvelopeImporters_ComposedAndReachableAfterInit) {
             importer.Import(cleanup.sources[index], cleanup.destinations[index], assetDatabase);
         ASSERT_NE(guid, Asset::kInvalidAssetGuid) << kTypedEnvelopeExtensions[index];
         EXPECT_EQ(assetDatabase.Resolve(guid), cleanup.destinations[index]);
+        const auto envelope = Asset::ReadAeFile(cleanup.destinations[index]);
+        ASSERT_TRUE(envelope);
+        EXPECT_EQ(envelope->first.assetType, kinds[index]);
     }
 
     engine.Shutdown();
@@ -1354,8 +1381,8 @@ TEST(EngineCoreTest, AnimationAssetLoader_RegisteredAndReachableThroughBuiltInPi
     EngineConfig config = MakeTestConfig();
     const std::filesystem::path root = ::AE::Tests::ScratchRoot();
     config.assetDatabaseFilePath = root / "ae_engine_core_animation_asset_tests.aeassetdb";
-    const std::filesystem::path sourcePath = root / "ae_engine_core_animation_asset_tests_source.aeanim";
-    const std::filesystem::path destinationPath = root / "ae_engine_core_animation_asset_tests_dest.aeanim";
+    const std::filesystem::path sourcePath = root / "ae_engine_core_animation_asset_tests_source.acast";
+    const std::filesystem::path destinationPath = root / "ae_engine_core_animation_asset_tests_dest.acast";
     std::filesystem::remove(config.assetDatabaseFilePath);
     std::filesystem::remove(sourcePath);
     std::filesystem::remove(destinationPath);
@@ -6798,22 +6825,21 @@ TEST(EngineCoreTest, WindowedMode_VfxSpritesRenderAdditiveAlphaSoftAndTemplateLe
         ASSERT_FALSE(layeredSmoke.emitters.empty());
         Asset::ParticleEmitterAsset& smokeEm = layeredSmoke.emitters[0];
         smokeEm.maxParticles = 400U;
-        smokeEm.emitterUpdate.clear();
-        {
-            Asset::ParticleModule burst;
-            burst.id = 1U;
-            burst.type = Asset::ParticleModuleType::SpawnBurst;
-            burst.floats["Time"] = MakeConstFloatInput(0.0F);
-            burst.ints["Count"] = 45;
-            burst.ints["Cycles"] = 1;
-            smokeEm.emitterUpdate.push_back(burst);
+        // Keep the template's existing SpawnRate ID. Assigning ID 2 to a new rate
+        // collides with its ShapeCone module and prevents the emitter from compiling.
+        auto rate = std::find_if(smokeEm.emitterUpdate.begin(), smokeEm.emitterUpdate.end(),
+            [](const Asset::ParticleModule& module) {
+                return module.type == Asset::ParticleModuleType::SpawnRate;
+            });
+        ASSERT_NE(rate, smokeEm.emitterUpdate.end());
+        rate->floats["Rate"] = MakeConstFloatInput(60.0F);
 
-            Asset::ParticleModule rate;
-            rate.id = 2U;
-            rate.type = Asset::ParticleModuleType::SpawnRate;
-            rate.floats["Rate"] = MakeConstFloatInput(60.0F);
-            smokeEm.emitterUpdate.push_back(rate);
-        }
+        Asset::ParticleModule burst =
+            Asset::MakeDefaultParticleModule(1'000U, Asset::ParticleModuleType::SpawnBurst);
+        burst.floats["Time"] = MakeConstFloatInput(0.0F);
+        burst.ints["Count"] = 45;
+        burst.ints["Cycles"] = 1;
+        smokeEm.emitterUpdate.push_back(std::move(burst));
         for (Asset::ParticleModule& mod : smokeEm.particleSpawn) {
             if (mod.type == Asset::ParticleModuleType::InitialSize) {
                 mod.vectors["Size"] =
@@ -6843,6 +6869,10 @@ TEST(EngineCoreTest, WindowedMode_VfxSpritesRenderAdditiveAlphaSoftAndTemplateLe
             }
         }
 
+        VFX::ParticleProgram smokeProgram;
+        std::vector<VFX::ParticleCompileMessage> smokeMessages;
+        ASSERT_TRUE(VFX::CompileParticleEmitter(layeredSmoke, 0U, smokeProgram, smokeMessages))
+            << (smokeMessages.empty() ? "" : smokeMessages.front().text);
         const std::filesystem::path smokePath = scratchDir / "AlphaSmoke.aefx";
         ASSERT_TRUE(Asset::SaveParticleSystemAsset(layeredSmoke, smokePath));
 

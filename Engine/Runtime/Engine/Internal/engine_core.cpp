@@ -629,6 +629,11 @@ void EngineCore::Init() {
     // Load() call logs its outcome (missing/malformed/success) the same
     // way ConfigManager's does below.
     auto assetDatabase = std::make_unique<Asset::AssetDatabase>();
+    if (!m_config.cookedAssetPaths && !m_config.projectRootDirectory.empty() &&
+        !assetDatabase->BindAuthoringRoot(m_config.projectRootDirectory)) {
+        AE_WARNING("AssetDatabase: could not bind authoring project root {}",
+                   m_config.projectRootDirectory.string());
+    }
     const bool catalogLoaded = assetDatabase->Load(m_config.assetDatabaseFilePath);
     if (m_config.cookedAssetPaths && !catalogLoaded) throw std::runtime_error("Cooked asset catalog unavailable");
     if (m_config.cookedAssetPaths && !assetDatabase->RootPaths(m_config.projectRootDirectory))

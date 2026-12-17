@@ -41,6 +41,31 @@ protected:
     }
     void TearDown() override {std::filesystem::remove_all(root);std::filesystem::remove_all(output);}
 };
+TEST_F(AssetCookerTest, CopiedAuthoringCatalogCooksWithOriginalProjectStillAvailable) {
+    Asset::AssetDatabase authoring;
+    ASSERT_TRUE(authoring.BindAuthoringRoot(root));
+    ASSERT_TRUE(authoring.Load(root / ".aeassetdb"));
+    ASSERT_EQ(authoring.Register(root / "content/hero.asset"), guid);
+    ASSERT_TRUE(authoring.Save());
+
+    const auto clone = ::AE::Tests::MakeTestCaseDirectory("copied-project");
+    std::filesystem::copy(root, clone, std::filesystem::copy_options::recursive);
+    Asset::AssetDatabase cloned;
+    ASSERT_TRUE(cloned.BindAuthoringRoot(clone));
+    ASSERT_TRUE(cloned.Load(clone / ".aeassetdb"));
+    EXPECT_EQ(cloned.Resolve(guid), clone / "content/hero.asset");
+    EXPECT_EQ(cloned.Register(clone / "content/hero.asset"), guid);
+    ASSERT_TRUE(cloned.Save());
+
+    const auto cooked = CookProjectAssets(clone / "game.aeproject", output, CookTarget::Windows);
+    ASSERT_TRUE(cooked.success) << cooked.message;
+    Asset::AssetDatabase shipped;
+    ASSERT_TRUE(shipped.Load(output / ".aeassetdb"));
+    ASSERT_TRUE(shipped.RootPaths(output));
+    EXPECT_EQ(shipped.Resolve(guid), std::filesystem::canonical(output / "content/hero.asset"));
+    EXPECT_TRUE(std::filesystem::is_regular_file(root / "content/hero.asset"));
+}
+
 TEST_F(AssetCookerTest, AndroidProfileBoundsTexturesPreservesGuidAndRelocatesWithoutSources) {
     const auto cooked=CookProjectAssets(root/"game.aeproject",output,CookTarget::Android);
     ASSERT_TRUE(cooked.success)<<cooked.message;

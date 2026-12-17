@@ -364,15 +364,48 @@ inline constexpr std::uint32_t kClusteredIndexSlot = 6U;
 /// per-object instead, which is slower but never wrong.
 inline constexpr std::size_t kMaximumInstancesPerFrame = 262'144U;
 
-/// Whether a material's vertex source actually implements the instancing contract.
-///
-/// Deliberately a source-text check rather than a flag on MaterialAsset: a flag would let a
-/// material CLAIM instancing support that its shader does not implement, and the failure mode for
-/// that lie is silent (every instance drawn at the first one's transform). The source either reads
-/// the instance buffer or it does not, and that is the only thing worth trusting here.
-[[nodiscard]] inline bool VertexSourceSupportsInstancing(const std::string_view vertexSource) noexcept {
-    return vertexSource.contains("uInstanceBaseIndex") &&
-           vertexSource.contains("gl_InstanceID");
+/// Find a real GLSL identifier, not one mentioned only in a comment or include path.
+[[nodiscard]] inline bool VertexSourceHasIdentifier(
+    std::string_view source, const std::string_view identifier) noexcept {
+    const auto isStart = [](const char c) {
+        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_';
+    };
+    const auto isContinuation = [isStart](const char c) {
+        return isStart(c) || (c >= '0' && c <= '9');
+    };
+    while (!source.empty()) {
+        if (source.starts_with("//") || source.starts_with("/*") || source.front() == '"') {
+            const bool block = source.starts_with("/*");
+            const bool line = source.starts_with("//");
+            const std::string_view delimiter = block ? "*/" : line ? "\n" : "\"";
+            const std::size_t close = source.find(delimiter, (block || line) ? 2U : 1U);
+            if (close == std::string_view::npos) {
+                return false;
+            }
+            source.remove_prefix(close + delimiter.size());
+        } else if (isStart(source.front())) {
+            std::size_t length = 1U;
+            while (length < source.size() && isContinuation(source[length])) {
+                ++length;
+            }
+            if (source.substr(0U, length) == identifier) {
+                return true;
+            }
+            source.remove_prefix(length);
+        } else {
+            source.remove_prefix(1U);
+        }
+    }
+    return false;
+}
+
+/// A decoded project vertex shader opts into direct SSBO instancing via an AE_INSTANCED
+/// variant that reads uInstanceBaseIndex and gl_InstanceID. Its ordinary variant still draws
+/// with the per-object uModel, including while the instanced program compiles or on GLES.
+[[nodiscard]] inline bool VertexSourceSupportsInstancing(const std::string_view source) noexcept {
+    return VertexSourceHasIdentifier(source, "AE_INSTANCED") &&
+           VertexSourceHasIdentifier(source, "uInstanceBaseIndex") &&
+           VertexSourceHasIdentifier(source, "gl_InstanceID");
 }
 
 inline constexpr std::size_t kMaximumParticleGpuDrawCommands = 32'768U;
@@ -448,13 +481,14 @@ struct MaterialGpuResources {
     Asset::AssetGuid assignedGraphGuid = Asset::kInvalidAssetGuid;
     Asset::AssetGuid shaderGraphGuid = Asset::kInvalidAssetGuid;
     bool graphCompileFailed = false;
-    /// Built-in lit instanced variants. Kept separate from the regular programs so the
-    /// renderer never submits multiple instances to a shader that only reads uModel.
+    /// SSBO instanced variants, not interchangeable with a per-object uModel program.
     std::shared_ptr<Shader::ShaderProgram> instancedProgram{};
     std::shared_ptr<Shader::ShaderProgram> instancedBlendedProgram{};
     /// GLES 3.0 bounded UBO variants; kept separate until the renderer's batch-local UBO pool is ready.
     std::shared_ptr<Shader::ShaderProgram> instancedUboProgram{};
     std::shared_ptr<Shader::ShaderProgram> instancedUboBlendedProgram{};
+    /// Opaque variants which expressly consume the compacted visible indices in SSBO slot 3.
+    std::shared_ptr<Shader::ShaderProgram> indirectInstancedProgram{};
 };
 
 /// Picks the program a material draws with. `blended` is true for anything that must not write
@@ -483,6 +517,12 @@ struct MaterialGpuResources {
 [[nodiscard]] inline Shader::ShaderProgram* MeshColorInstancedProgram(
     const MaterialGpuResources& resources, bool blended) noexcept {
     const auto& candidate = blended ? resources.instancedBlendedProgram : resources.instancedProgram;
+    return candidate != nullptr && candidate->IsValid() ? candidate.get() : nullptr;
+}
+
+[[nodiscard]] inline Shader::ShaderProgram* MeshColorIndirectInstancedProgram(
+    const MaterialGpuResources& resources) noexcept {
+    const auto& candidate = resources.indirectInstancedProgram;
     return candidate != nullptr && candidate->IsValid() ? candidate.get() : nullptr;
 }
 
@@ -3712,14 +3752,37 @@ struct Renderer3D::Impl {
         const std::shared_ptr<Shader::ShaderProgram> blendedProgram =
             shaderManager.CreateProgramFromStages(blendedDesc);
 
-        const auto insertResult = materialCache.emplace(
-            guid, MaterialGpuResources{program,
-                                          VertexSourceSupportsInstancing(vertexShaderAsset->sourceCode),
-                                          material->vertexShader, material->fragmentShader,
-                                          material->albedoTexture, material->normalTexture, material->aoTexture,
-                                          material->metallicRoughnessTexture, material->emissiveTexture,
-                                          *albedoTexture, *normalTexture, *aoTexture,
-                                          *metallicRoughnessTexture, *emissiveTexture, blendedProgram});
+        const std::string_view vertexSource = vertexShaderAsset->sourceCode;
+        const bool supportsInstancing =
+            renderDevice.GetCapabilities().storageBuffers != RenderFeatureSupport::Unsupported &&
+            VertexSourceSupportsInstancing(vertexSource);
+        MaterialGpuResources resources{program, supportsInstancing,
+                                      material->vertexShader, material->fragmentShader,
+                                      material->albedoTexture, material->normalTexture, material->aoTexture,
+                                      material->metallicRoughnessTexture, material->emissiveTexture,
+                                      *albedoTexture, *normalTexture, *aoTexture,
+                                      *metallicRoughnessTexture, *emissiveTexture, blendedProgram};
+        if (supportsInstancing) {
+            const auto createVariant = [this](Shader::ShaderProgramStagesDesc desc,
+                                                 const std::string& define) {
+                desc.vertexSource.extraDefines.emplace_back(define, "1");
+                desc.fragmentSource.extraDefines.emplace_back(define, "1");
+                desc.debugName += " " + define;
+                return shaderManager.CreateProgramFromStages(desc);
+            };
+            resources.instancedProgram = createVariant(programDesc, "AE_INSTANCED");
+            resources.instancedBlendedProgram = createVariant(blendedDesc, "AE_INSTANCED");
+            // Slot 3 is mandatory for GPU compaction: a direct shader would use the wrong
+            // transforms even if DrawIndexedIndirect succeeded. Never compact blended items
+            // because parallel compaction does not preserve their sorted order.
+            if (programDesc.blendMode == PipelineBlendMode::Opaque &&
+                VertexSourceHasIdentifier(vertexSource, "AE_INDIRECT_INSTANCED") &&
+                VertexSourceHasIdentifier(vertexSource, "visibleIndices")) {
+                resources.indirectInstancedProgram =
+                    createVariant(programDesc, "AE_INDIRECT_INSTANCED");
+            }
+        }
+        const auto insertResult = materialCache.emplace(guid, std::move(resources));
         return &insertResult.first->second;
     }
 
@@ -5490,20 +5553,12 @@ struct Renderer3D::Impl {
             const RenderItem& representative = items[batch.firstItem];
             const MaterialGpuResources* const materialResources =
                 ResolveMaterialGpuResources(representative.materialHandle);
-            if (materialResources == nullptr || !materialResources->supportsInstancing ||
-                materialResources == &defaultLitMaterialResources) {
-                // The built-in direct-instancing shader intentionally does not consume the
-                // indirect visible-index buffer. Keep it on the direct instanced path until its
-                // dedicated AE_INDIRECT_INSTANCED variant is available.
+            if (materialResources == nullptr || representative.opacity < 1.0F ||
+                representative.overlay || MeshColorIndirectInstancedProgram(*materialResources) == nullptr) {
                 continue;
             }
             const MeshGpuResources& meshResources = ResolveMeshGpuResources(representative);
             if (!IsValidMeshGpuResources(meshResources)) {
-                continue;
-            }
-            const Asset::MaterialAsset* const material = MaterialForShading(representative.materialHandle);
-            const bool blendedVariant = representative.opacity < 1.0F || representative.overlay;
-            if (material == nullptr || MeshColorInstancedProgram(*materialResources, blendedVariant) == nullptr) {
                 continue;
             }
             FrustumCullIndirect* const cullIndirect = AcquireIndirectCull();
@@ -5592,9 +5647,16 @@ struct Renderer3D::Impl {
             // MeshColorProgram returns, so folding it in here would swap an additive material for
             // the straight-alpha fade variant at full opacity.
             const bool blendedVariant = representative.opacity < 1.0F || representative.overlay;
+            FrustumCullIndirect* const cullIndirect =
+                !useUboInstancing && batchIndex < preparedIndirectCulls.size()
+                    ? preparedIndirectCulls[batchIndex] : nullptr;
+            Shader::ShaderProgram* const indirectProgram =
+                cullIndirect != nullptr && !blendedVariant
+                    ? MeshColorIndirectInstancedProgram(*materialResources) : nullptr;
             Shader::ShaderProgram* const instancedProgram =
                 materialResources->supportsInstancing
-                    ? (useUboInstancing
+                    ? (indirectProgram != nullptr ? indirectProgram
+                       : useUboInstancing
                            ? MeshColorInstancedUboProgram(*materialResources, blendedVariant)
                            : MeshColorInstancedProgram(*materialResources, blendedVariant))
                     : nullptr;
@@ -5682,9 +5744,7 @@ struct Renderer3D::Impl {
             commandBuffer.BindStorageBuffer(passBuffers->transformBuffer, kInstanceTransformSlot);
             commandBuffer.BindStorageBuffer(passBuffers->normalTransformBuffer, kInstanceNormalTransformSlot);
             commandBuffer.BindStorageBuffer(baseBuffer, kInstanceBaseSlot);
-            FrustumCullIndirect* const cullIndirect =
-                batchIndex < preparedIndirectCulls.size() ? preparedIndirectCulls[batchIndex] : nullptr;
-            if (cullIndirect != nullptr) {
+            if (indirectProgram != nullptr) {
                 commandBuffer.BindStorageBuffer(cullIndirect->GetVisibleIndexBuffer(),
                                                    kInstanceVisibleIndexSlot);
                 commandBuffer.DrawIndexedIndirect(cullIndirect->GetDrawCommandBuffer(), 0U);

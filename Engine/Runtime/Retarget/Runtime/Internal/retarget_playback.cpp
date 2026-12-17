@@ -55,23 +55,34 @@ struct World final {
     return true;
 }
 
-[[nodiscard]] std::size_t IndexOf(std::span<const RestBoneView> skeleton, const std::string_view name) {
-    const auto found = std::ranges::find(skeleton, name, &RestBoneView::name);
-    return found == skeleton.end() ? skeleton.size() : static_cast<std::size_t>(found - skeleton.begin());
+struct BoneNames final {
+    std::string_view canonical;
+    std::string_view legacy;
+};
+
+[[nodiscard]] std::size_t IndexOf(std::span<const RestBoneView> skeleton, const BoneNames names) {
+    const auto canonical = std::ranges::find(skeleton, names.canonical, &RestBoneView::name);
+    if (canonical != skeleton.end()) return static_cast<std::size_t>(canonical - skeleton.begin());
+    const auto legacy = std::ranges::find(skeleton, names.legacy, &RestBoneView::name);
+    return legacy == skeleton.end() ? skeleton.size() : static_cast<std::size_t>(legacy - skeleton.begin());
 }
 
 } // namespace
 
 float ConformedHipsHeight(const std::span<const RestBoneView> skeleton) {
     Math::Vector3 hips{};
-    const std::size_t hipsIndex = IndexOf(skeleton, "Hips");
+    const std::size_t hipsIndex = IndexOf(skeleton, {"AE_Hips_CE", "Hips"});
     if (hipsIndex >= skeleton.size() || !WorldOf(skeleton, hipsIndex, hips)) {
         return 0.0F;
     }
     bool found = false;
     float ground = 0.0F;
-    for (const char* name : {"Foot_L", "Foot_R", "Toe_L", "Toe_R"}) {
-        const std::size_t index = IndexOf(skeleton, name);
+    constexpr BoneNames kGroundBones[]{
+        {"AE_Foot_LE", "Foot_L"}, {"AE_Foot_RE", "Foot_R"},
+        {"AE_Toe_LE", "Toe_L"}, {"AE_Toe_RE", "Toe_R"},
+    };
+    for (const BoneNames names : kGroundBones) {
+        const std::size_t index = IndexOf(skeleton, names);
         Math::Vector3 position{};
         if (index < skeleton.size() && WorldOf(skeleton, index, position)) {
             ground = found ? std::min(ground, position.y) : position.y;

@@ -91,8 +91,8 @@ namespace {
         "GEOMETRY_SHADER",        "AE_VULKAN",                "AE_GL_ES",
         "AE_BACKEND_GL",          "AE_MOBILE",                "AE_DEBUG",
         "AE_MOBILE_PROFILE",      "AE_COMPATIBILITY",         "AE_EARLY_Z",
-        "AE_INSTANCED",           "AE_INDIRECT_INSTANCED",    "AE_ALPHA_CUTOUT",
-        "AE_TM_LEAN",             "AE_WBOIT",                 "AE_VFX_VERTEX_FALLBACK",
+        "AE_INSTANCED",           "AE_INSTANCED_UBO",         "AE_INDIRECT_INSTANCED",
+        "AE_ALPHA_CUTOUT",        "AE_TM_LEAN",             "AE_WBOIT",                 "AE_VFX_VERTEX_FALLBACK",
         "AE_VFX_TRANSLUCENT",     "AE_MATERIAL_GRAPH",        "AE_MATERIAL_GRAPH_VERTEX",
         "AE_GRAPH_WRITES_NORMAL", "AE_TM_SIMPLE",
     };
