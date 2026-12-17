@@ -84,11 +84,6 @@ void Hash(std::uint64_t& h, const std::string& s) {
     return extension;
 }
 
-[[nodiscard]] bool IsEntityAsset(const std::filesystem::path& path) {
-    const std::optional<Asset::AssetKind> kind = Asset::ExpectedAssetKindForPath(path);
-    return kind == Asset::AssetKind::Prefab;
-}
-
 /// `path` is `folder` or lies inside it (generic content-relative paths).
 [[nodiscard]] bool IsSameOrInside(const std::string& path, const std::string& folder) {
     return path == folder ||
@@ -2144,8 +2139,7 @@ void EditorAssetTable::CreateBlueprint() {
     std::vector<std::string> labels;
     for (const Asset::ProjectFileEntry& entry : snapshot.entries) {
         const std::filesystem::path absolute = snapshot.contentRoot / entry.relativePath;
-        if (entry.kind == Asset::ProjectFileEntryKind::File &&
-            Asset::ExpectedAssetKindForPath(absolute) == Asset::AssetKind::Prefab) {
+        if (entry.kind == Asset::ProjectFileEntryKind::File && Asset::IsEntityAssetPath(absolute)) {
             entities.push_back(absolute);
             const std::string where = entry.relativePath.parent_path().generic_string();
             labels.push_back(entry.relativePath.stem().string() + (where.empty() ? std::string{} : "   (" + where + ")"));
@@ -2414,7 +2408,7 @@ void EditorAssetTable::OpenBlueprint(const std::filesystem::path& full) {
     const std::string name = full.filename().string();
     for (const Asset::ProjectFileEntry& other : snapshot.entries) {
         if (other.kind != Asset::ProjectFileEntryKind::File ||
-            Asset::ExpectedAssetKindForPath(snapshot.contentRoot / other.relativePath) != Asset::AssetKind::Prefab) {
+            !Asset::IsEntityAssetPath(snapshot.contentRoot / other.relativePath)) {
             continue;
         }
         const std::filesystem::path entityPath = snapshot.contentRoot / other.relativePath;
@@ -2488,7 +2482,7 @@ void EditorAssetTable::ShowItemMenu(const std::size_t entryIndex, const prism::V
     if (directory) {
         add(prism::MenuItem::Item("Open", [this, entryIndex] { OpenEntry(entryIndex); }, "", prism::Icon::FolderOpen));
     }
-    if (!directory && IsEntityAsset(absolute)) {
+    if (!directory && Asset::IsEntityAssetPath(absolute)) {
         // Opens the entity in the Entity Editor's own window; the level stays open beside it.
         add(prism::MenuItem::Item("Open Entity", [this, absolute, name] {
             if (!m_editor.OpenEntityEditor(absolute)) {

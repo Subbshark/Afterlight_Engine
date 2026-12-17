@@ -1335,8 +1335,13 @@ bool EditorShell::CanPlaceDroppedContent(const std::string& relativePath) const 
         return false;
     }
     const auto contentRoot = m_editor.m_services->GetProjectFileIndex().GetContentRoot();
-    const auto kind = contentRoot.empty() ? std::nullopt : Asset::ExpectedAssetKindForPath(contentRoot / relative);
-    return kind == Asset::AssetKind::Prefab || kind == Asset::AssetKind::Mesh ||
+    const auto path = contentRoot / relative;
+    // Widget Blueprints use a prefab envelope but are mounted by gameplay, not placed as entities.
+    if (!contentRoot.empty() && Asset::IsEntityAssetPath(path)) {
+        return true;
+    }
+    const auto kind = contentRoot.empty() ? std::nullopt : Asset::ExpectedAssetKindForPath(path);
+    return kind == Asset::AssetKind::Mesh ||
            (kind == Asset::AssetKind::Animation && !m_editor.FindAnimationClipSource(relative).empty()) ||
            extension == ".aemodel" || extension == ".amdl" || Editor::IsModelSourcePath(relative);
 }
@@ -1346,17 +1351,18 @@ bool EditorShell::PlaceDroppedContent(const std::string& relativePath, const Sce
     // Entity assets and models go through the same calls as the Asset Table's "Place in Scene".
     const Asset::ProjectFileSnapshot snapshot = m_editor.m_services->GetProjectFileIndex().GetSnapshot();
     const std::filesystem::path relative(relativePath);
+    const auto path = snapshot.contentRoot / relative;
     const std::string extension = LowerExtension(relative);
     m_editor.m_contentStatusMessage.clear();
     Scene::Entity placed = Scene::kInvalidEntity;
     if (relative.empty() || relative.has_root_path() ||
         std::find(relative.begin(), relative.end(), std::filesystem::path("..")) != relative.end()) {
         m_editor.m_contentStatusMessage = "Only project content can be placed here.";
-    } else if (const auto kind = Asset::ExpectedAssetKindForPath(snapshot.contentRoot / relative);
-               kind == Asset::AssetKind::Prefab) {
-        placed = m_editor.PlaceEntityAsset(snapshot.contentRoot / relative, parent);
-    } else if (kind == Asset::AssetKind::Mesh || Editor::IsModelSourcePath(relative)) {
-        if (m_editor.TryQueueHeavyMeshPlacement(snapshot.contentRoot / relative, parent)) {
+    } else if (Asset::IsEntityAssetPath(path)) {
+        placed = m_editor.PlaceEntityAsset(path, parent);
+    } else if (const auto kind = Asset::ExpectedAssetKindForPath(path);
+               kind == Asset::AssetKind::Mesh || Editor::IsModelSourcePath(relative)) {
+        if (m_editor.TryQueueHeavyMeshPlacement(path, parent)) {
             m_editor.m_nextPlacementPoint.reset();
             return true;
         }
