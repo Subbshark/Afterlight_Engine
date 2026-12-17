@@ -23,6 +23,10 @@ constexpr float kOverviewSidePx = 5.f, kOverviewGapPx = 3.f;
 
 enum class Weight { Regular, Medium, Semibold };
 
+inline Weight nodeTitleWeight(const BlueprintNode& node) {
+  return node.category == BlueprintNodeCategory::Animation ? Weight::Regular : Weight::Medium;
+}
+
 // Font of `basePx * zoom` pixels. Cached; falls back to the theme UI font if the asset is missing.
 const Font& font(float basePx, Weight w, float zoom);
 float textWidth(std::string_view s, float basePx, Weight w);

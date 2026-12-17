@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "editor_anim_graph_panel.h"
 #include "editor_fit_width.h"
+#include "editor_layout_store.h"
+#include "hierarchy_component.h"
 #include "editor_external_quick_setup.h"
 
 #include "editor_blend_space_view.h"
@@ -404,9 +406,11 @@ prism::BlueprintNode EditorAnimGraphPanel::MakeNode(const Node& node) const {
         out.kind = prism::BlueprintPinKind::Output;
         n.outputs.push_back(std::move(out));
     }
-    n.bodyH = BodyHeight(node);
+    n.bodyH = BodyHeight(node, &n.settingsFoldable);
     n.bodyW = n.bodyH > 0.0F ? (node.kind == Kind::External ? 300.0F : 232.0F) : 0.0F;
     n.bodySummary = Summary(node);
+    if (n.settingsFoldable && (n.bodySummary.empty() || n.bodySummary == node.externalType))
+        n.bodySummary = "Settings hidden";
     return n;
 }
 
@@ -455,6 +459,64 @@ std::vector<prism::BlueprintNodeSpec> EditorAnimGraphPanel::NodeLibrary() const 
     return library;
 }
 
+std::string EditorAnimGraphPanel::FoldGraphKey() const {
+    // Never put presentation flags in a scene/node or its undo history.
+    const bool entity = m_editor.IsEntityDocumentActive();
+    const auto path = entity ? m_editor.GetEntityEditorAssetPath() : m_editor.GetActiveScenePath();
+    if (path.empty()) return {};
+    auto& em = m_editor.m_services->GetEntityManager();
+    auto& scene = m_editor.m_services->GetSceneGraph();
+    const auto root = entity ? m_editor.GetEntityEditorRoot() : Scene::kInvalidEntity;
+    if (entity && root == Scene::kInvalidEntity) return {};
+    std::vector<std::string> segments;
+    auto owner = m_view.tree;
+    constexpr std::size_t kMaxFoldPathDepth = 128U;
+    while (owner != root) {
+        if (owner == Scene::kInvalidEntity || !em.IsAlive(owner) ||
+            !em.HasComponent<Scene::HierarchyComponent>(owner) || segments.size() >= kMaxFoldPathDepth) return {};
+        const auto parent = em.GetComponent<Scene::HierarchyComponent>(owner).parent;
+        const std::string name = NameOf(em, owner, "Object");
+        std::size_t ordinal=0;
+        const auto children=scene.GetChildren(em,parent);
+        for (const auto sibling : children) {
+            if (sibling==owner) break;
+            if (NameOf(em,sibling,"Object")==name) ++ordinal;
+        }
+        segments.push_back("/"+std::to_string(name.size())+":"+name+"#"+std::to_string(ordinal));
+        owner=parent;
+    }
+    const auto utf8=path.lexically_normal().generic_u8string();
+    std::string key="animGraph.settingsFold/"+std::to_string(utf8.size())+":"+
+        std::string(utf8.begin(),utf8.end());
+    for (auto at=segments.rbegin();at!=segments.rend();++at) key+=*at;
+    return key;
+}
+
+std::string EditorAnimGraphPanel::FoldNodeKey(const std::string_view graphKey,const Node& node) {
+    // A node's display name can be changed freely without losing its view preference.
+    return std::string(graphKey)+"/"+std::to_string(node.id)+
+        "/"+std::to_string(static_cast<unsigned>(node.kind))+"/"+node.externalType;
+}
+
+bool EditorAnimGraphPanel::FoldSettings(const std::string& action,const std::vector<int>& ids) {
+    if (action!="Toggle Settings" && action!="Collapse Settings" && action!="Expand Settings") return false;
+    const Graph* graph=GraphPtr();
+    if (!m_graph || !graph || m_liveBefore.has_value()) return true;
+    const std::string key=FoldGraphKey();
+    std::vector<std::pair<std::string,bool>> changed;
+    for (const int id : ids) {
+        if (id<=0) continue;
+        const auto model=std::ranges::find(graph->nodes,static_cast<std::uint32_t>(id),&Node::id);
+        const auto* displayed=m_graph->findNode(id);
+        if (model==graph->nodes.end() || !displayed || !displayed->settingsFoldable) continue;
+        const bool collapse=action=="Toggle Settings" ? !displayed->settingsCollapsed : action=="Collapse Settings";
+        if (m_graph->setNodeSettingsCollapsed(id,collapse) && !key.empty())
+            changed.emplace_back(FoldNodeKey(key,*model),collapse);
+    }
+    if (!changed.empty()) EditorLayoutStore::Instance().SetBools(changed);
+    return true;
+}
+
 void EditorAnimGraphPanel::RebuildGraph(const Graph& graph) {
     if (!m_graph) {
         return;
@@ -465,10 +527,21 @@ void EditorAnimGraphPanel::RebuildGraph(const Graph& graph) {
     const std::vector<std::uint32_t> shown = AnimationGraphScopeNodes(graph.nodes, scope);
     const auto inScope = [&shown](const std::uint32_t id) { return std::ranges::find(shown, id) != shown.end(); };
     std::erase_if(m_axisLive, [](const AxisLive& live) { return !live.side; });
+    const auto key = FoldGraphKey();
+    // An unsaved graph still keeps its current folds during an in-place refresh.
+    std::vector<int> transient;
+    if (key.empty() && m_shownTree == m_view.tree)
+        for (const auto& old : m_graph->nodes())
+            if (old.settingsCollapsed) transient.push_back(old.id);
     m_graph->clear();
     for (const Node& node : graph.nodes) {
         if (inScope(node.id)) {
-            m_graph->addNode(MakeNode(node));
+            auto view=MakeNode(node);
+            if (view.settingsFoldable) {
+                view.settingsCollapsed = key.empty() ? std::ranges::find(transient,view.id)!=transient.end() :
+                    EditorLayoutStore::Instance().GetBool(FoldNodeKey(key,node),false);
+            }
+            m_graph->addNode(std::move(view));
         }
     }
     // A state's graph ends in its result: the pose the state plays.
@@ -677,6 +750,11 @@ int EditorAnimGraphPanel::Spawn(const prism::BlueprintNodeSpec& spec, const pris
         return -1;
     }
     m_rebuilding = true;
+    const auto key = FoldGraphKey();
+    if (!key.empty()) {
+        const auto fold = FoldNodeKey(key,*node);
+        if (EditorLayoutStore::Instance().GetBool(fold,false)) EditorLayoutStore::Instance().SetBool(fold,false);
+    }
     m_graph->addNode(MakeNode(*node));
     if (BodyHeight(*node) > 0.0F) {
         m_graph->setNodeBody(static_cast<int>(added), BuildBody(*node));
@@ -1754,6 +1832,7 @@ void EditorAnimGraphPanel::RenameNode(const std::uint32_t id, const std::string&
 }
 
 bool EditorAnimGraphPanel::NodeAction(const std::string& action, const std::vector<int>& ids) {
+    if (FoldSettings(action,ids)) return true;
     const Graph* graph = GraphPtr();
     if (graph == nullptr) {
         return true;

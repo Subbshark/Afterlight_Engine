@@ -176,11 +176,12 @@ prism::Ref<prism::Widget> EditorAnimGraphPanel::BuildExternalSceneTarget(
     return picker;
 }
 
-float EditorAnimGraphPanel::BodyHeight(const Node& node) {
+float EditorAnimGraphPanel::BodyHeight(const Node& node, bool* hasSettings) {
     std::size_t rows = node.kind == Kind::External ? LayoutOf(node).rows : BodyRows(node.kind);
     if (node.kind == Kind::LookAt) {
         rows += std::clamp(node.bones.size(), std::size_t{1}, std::size_t{9});
     }
+    if (hasSettings) *hasSettings = rows > (node.kind == Kind::External ? 1U : 0U);
     return rows == 0U ? 0.0F : static_cast<float>(rows) * kRow + 8.0F;
 }
 
@@ -225,7 +226,17 @@ std::string EditorAnimGraphPanel::Summary(const Node& node) {
         case Kind::BlendByBool: return node.parameter.empty() ? std::string{} : "by " + node.parameter;
         case Kind::SavePose:
         case Kind::UsePose: return node.poseName;
-        case Kind::External: return node.externalType;
+        case Kind::External: {
+            // A collapsed card can show one visible choice from the plugin's schema
+            // without knowing any plugin-specific setting keys.
+            for (const auto& field : LayoutOf(node).fields) {
+                if (field.kind != Scene::AnimationExternalField::Kind::Choice || field.label.empty()) continue;
+                const auto value = Scene::AnimationExternalText(node, field);
+                if (!value.empty() && value != "(none)")
+                    return field.label + ": " + value;
+            }
+            return node.externalType;
+        }
         case Kind::Output: return {};
     }
     return {};
