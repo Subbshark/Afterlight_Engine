@@ -63,3 +63,52 @@ guides.
 4. Enable the editor target only after native artifact smoke and visible
    rendering pass. Distribution additionally needs an explicit Developer ID /
    App Store signing and verification flow and, where applicable, notarization.
+
+## Native window prerequisite (developer only)
+
+The project now has a narrow `AEWindowProbe` tool target. It uses Afterlight's
+actual `WindowManager` and GLFW 3.4, not an independent pretend runtime. It
+requires an Apple silicon Mac, macOS 13 or later, the active Apple Clang/SDK from
+Xcode Command Line Tools, CMake, and a graphical session to test rendering. It
+does no game export and carries no editor or plugin code.
+
+```sh
+test "$(uname -m)" = arm64
+xcrun --sdk macosx --show-sdk-version
+AEBT_WERROR=1 ./aebt build AEWindowProbe MacOS Debug -j 2
+probe=.aebt/bin/MacOS/arm64/Debug/ae_window_probe
+test "$(lipo -archs "$probe")" = arm64
+otool -L "$probe"
+"$probe"
+"$probe" --check-original-shaders Engine/Runtime/RHI/Shader/built_in
+```
+
+Expected first-stage evidence: native arm64 Mach-O, system framework dependencies,
+a real OpenGL window, a reported 4.1 context on Apple Silicon, and
+`AE_WINDOW_FRAMEBUFFER_OK` after a pixel read from the rendered framebuffer.
+The last command is a **separate negative diagnostic for unmodified GLSL
+sources**, not a test of a ported Afterlight shader translator. Its exit code
+`4` indicates a source exceeds the reported GLSL version or failed compilation.
+The version check does not trust a permissive driver to reject newer shaders.
+Normal Linux/Windows GLSL remains
+unchanged.
+
+On [GitHub's standard arm64 macos-15 runner](https://docs.github.com/en/actions/reference/runners/github-hosted-runners),
+use `runs-on: macos-15` and a checkout of the exact candidate SHA with
+`permissions: contents: read` and a 15-minute timeout. Run the commands above
+except runtime export or distribution. This needs no credentials beyond
+repository read. Separate compile/architecture from window evidence: if the
+runner has no graphical session, run the pixel test on a logged-in Mac rather
+than substituting a headless exit. Upload logs as private workflow artifacts if
+needed; never publish a probe as an export template.
+
+A real Mac renderer port still needs the engine GL header/proc-table include
+surface, a tested desktop GLSL 4.10 Compatibility path (not just changing its
+header), camera/widget/asset coverage, and appropriate CPU fallbacks where
+compute is absent. Afterlight's real shader translation currently emits
+desktop GLSL 4.30 irrespective of the negotiated context. Apple documents
+[OpenGL 4.1 on Apple silicon](https://developer.apple.com/videos/play/wwdc2020/10631/).
+For a later Vulkan/MoltenVK port, a dylib filename in the loader is not evidence
+of portability extension support or a working renderer. Game plug-ins still
+need native arm64 builds, relocatable dylib paths and runtime ABI verification.
+The full AERuntime and editor export target remain disabled for macOS.

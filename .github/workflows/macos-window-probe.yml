@@ -1,0 +1,43 @@
+# Copyright (c) 2026 Westward Studio. All Rights Reserved.
+name: macOS native window prerequisite
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/macos-window-probe.yml'
+      - 'Engine/Runtime/Window/**'
+      - 'Engine/Runtime/RHI/Shader/built_in/**'
+      - 'Engine/Source/Targets/AEWindowProbe.Target.cs'
+      - 'Engine/Tools/AEBT/**'
+      - 'Engine/Tools/WindowProbe/**'
+      - 'Engine/Tools/test_aebt.py'
+      - 'aebt'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  window-probe:
+    name: Apple silicon WindowManager and framebuffer
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build an arm64 window probe with the installed SDK
+        env:
+          AEBT_WERROR: '1'
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          xcrun --sdk macosx --show-sdk-version
+          python3 -m unittest discover -s Engine/Tools -p 'test_aebt.py'
+          ./aebt build AEWindowProbe MacOS Debug -j 2
+          probe=.aebt/bin/MacOS/arm64/Debug/ae_window_probe
+          test "$(lipo -archs "$probe")" = arm64
+          otool -L "$probe"
+      - name: Verify a rendered pixel in a native OpenGL window
+        run: |
+          set -euo pipefail
+          .aebt/bin/MacOS/arm64/Debug/ae_window_probe | tee macos-window-probe.log
+          grep -Fx 'AE_WINDOW_FRAMEBUFFER_OK' macos-window-probe.log

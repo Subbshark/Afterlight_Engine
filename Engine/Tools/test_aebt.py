@@ -56,6 +56,65 @@ class SelectForPlatformTest(unittest.TestCase):
         self.assertNotIn("window_manager.cpp", android)
 
 
+class MacOSWindowProbeToolchainTest(unittest.TestCase):
+    def test_mac_selects_desktop_sources_and_frameworks_not_linux_libs(self) -> None:
+        window = Path(__file__).resolve().parents[1] / "Runtime" / "Window" / "Window.Build.cs"
+        module = aebt.CSharpParser.parse_build_cs(window, "MacOS")
+        source_names = {p.name for p in module.source_files}
+        self.assertIn("window_manager.cpp", source_names)
+        self.assertNotIn("android_window_manager.cpp", source_names)
+        self.assertNotIn("android_glfw.cpp", source_names)
+        self.assertNotIn("android_activity.cpp", source_names)
+        self.assertNotIn("X11", module.public_sys_libs)
+        flags = aebt.system_link_flags(module.public_sys_libs, "MacOS")
+        self.assertIn("OpenGL", flags)
+        self.assertIn("Cocoa", flags)
+        self.assertIn("IOKit", flags)
+        self.assertIn("CoreFoundation", flags)
+        self.assertIn("QuartzCore", flags)
+        self.assertEqual(flags[::2], ["-framework"] * 5)
+        self.assertEqual(aebt.system_link_flags(["GL", "X11"], "Linux"), ["-lGL", "-lX11"])
+
+    def test_mac_does_not_fall_back_to_linux_or_intel_toolchains(self) -> None:
+        for os_name, machine in (("linux", "aarch64"), ("darwin", "x86_64")):
+            with (self.subTest(os_name=os_name, machine=machine),
+                  mock.patch.object(aebt.sys, "platform", os_name),
+                  mock.patch.object(aebt.host_platform, "machine", return_value=machine),
+                  mock.patch.object(aebt.Toolchain, "_xcrun") as xcrun):
+                with self.assertRaisesRegex(RuntimeError, "native Apple Silicon"):
+                    aebt.Toolchain("MacOS")
+                xcrun.assert_not_called()
+
+    def test_mac_selects_native_sdk_and_architecture(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="mac sdk ") as temporary:
+            sdk = Path(temporary) / "macOS SDK"
+            (sdk / "System" / "Library" / "Frameworks" / "OpenGL.framework").mkdir(parents=True)
+            cc, cxx, ar = (Path(temporary) / name for name in ("clang", "clang++", "ar"))
+            with (mock.patch.object(aebt.sys, "platform", "darwin"),
+                  mock.patch.object(aebt.host_platform, "machine", return_value="arm64"),
+                  mock.patch.object(aebt.Toolchain, "_xcrun", side_effect=[sdk, cxx, cc, ar]) as xcrun):
+                toolchain = aebt.Toolchain("MacOS")
+            self.assertEqual(xcrun.call_args_list, [mock.call("--show-sdk-path"), mock.call("--find", "clang++"),
+                                                    mock.call("--find", "clang"), mock.call("--find", "ar")])
+            self.assertEqual(toolchain.output_dir, "MacOS/arm64")
+            self.assertEqual(toolchain.target_flags, ["-arch", "arm64", "-isysroot", str(sdk),
+                                                      "-mmacosx-version-min=13.0"])
+            self.assertIn("-DCMAKE_OSX_ARCHITECTURES=arm64", toolchain.cmake_toolchain_args())
+            self.assertIn(f"-DCMAKE_OSX_SYSROOT={sdk}", toolchain.cmake_toolchain_args())
+
+    def test_probe_link_closure_excludes_full_runtime_and_editor(self) -> None:
+        root = Path(__file__).resolve().parents[2]
+        builder = aebt.EngineBuilder(root)
+        builder.discover("MacOS")
+        target = builder.targets[aebt.MACOS_WINDOW_PROBE]
+        names = {m.name for m in builder.resolve_host_modules(target, white_box_tests=False)}
+        self.assertEqual(names, {"WindowProbeApp", "Window", "Platform", "Input", "Events", "Logging", "Math"})
+        with mock.patch.object(aebt, "Toolchain") as toolchain:
+            with self.assertRaisesRegex(RuntimeError, "builds AEWindowProbe only"):
+                builder.build_target("AERuntime", "MacOS")
+            toolchain.assert_not_called()
+
+
 class PluginBoundaryTest(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix="plugin sdk ")
