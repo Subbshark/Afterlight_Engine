@@ -135,3 +135,33 @@ playback after entry. The host retains its existing rules for blends and
 events; clip events earlier than the chosen entry are not replayed. Put
 mandatory gameplay triggers outside any portion that the stop can skip.
 Use Foot Plant after pose modifiers where contact correction is needed.
+
+### Movement Pivot (opt-in)
+
+Pivot chooses a left or right cut while the character is grounded and already
+moving. It is not Turn in Place, an airborne turn, or a 180° reversal. Include
+authored non-looping, in-place left and right cuts in the database alongside
+ordinary locomotion. Do not point both directions at the same clip.
+
+Set **Movement Pivot** to:
+
+`current; desired; grounded; left clip; right clip; release seconds; min speed; enter angle; rearm angle; max angle`
+
+Example: `ActualVelocity; DesiredVelocity; Grounded; CutLeft@123; CutRight@456; 0.42; 0.8; 60; 35; 120`.
+
+- Supply measured current and requested velocities as Vector3s in the same
+  frame (+X right, +Z forward), in metres per second. Y is ignored. Supply the
+  controller's Grounded number/switch. The selector does not create these inputs.
+- Use the actual database clip IDs. The release time needs to fit inside both
+  sampled takes and should match the authored push-off. Configured pivot clips
+  are excluded from ordinary searches; selection stops issuing requests once
+  the cut begins, so the existing host owns its playback clock.
+- During the cut, a short stop in measured speed does not throw the animation
+  away. Loss of ground, missing movement intent or stale clip time lets
+  ordinary Pose Search resume. Real and requested motion must realign inside
+  the rearm angle before another cut can trigger. If no ordinary clip is
+  eligible, the host's existing non-looping playback completes on its own.
+- This selector does not modify character trajectory, physics, root motion,
+  clip speed continuity or foot contact. No Movement Start, Movement Stop,
+  Terrain Foot IK, Foot Plant or new Graph API is required. Those features can
+  be integrated separately; combine them only after testing the same fixture.
