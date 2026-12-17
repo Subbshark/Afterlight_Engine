@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <exception>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -16,6 +17,76 @@
 namespace AE::Audio {
 
 namespace {
+
+[[nodiscard]] std::filesystem::path CanonicalPath(const std::filesystem::path& path) {
+    if (path.empty()) {
+        return {};
+    }
+    std::error_code error;
+    auto resolved = std::filesystem::canonical(path, error);
+    return error ? std::filesystem::path{} : resolved;
+}
+
+[[nodiscard]] bool IsContainedChild(const std::filesystem::path& path,
+                                     const std::filesystem::path& root) {
+    const auto relative = path.lexically_relative(root);
+    return !relative.empty() && relative != "." && !relative.is_absolute() &&
+           *relative.begin() != "..";
+}
+
+class ProjectAudioClipResolver final : public IAudioClipResolver {
+public:
+    ProjectAudioClipResolver(const std::filesystem::path& projectRoot,
+                             const std::filesystem::path& contentRoot)
+        : m_projectRoot(CanonicalPath(projectRoot)), m_contentRoot(CanonicalPath(contentRoot)) {}
+
+    [[nodiscard]] AudioClipResolution ResolveAudioClip(std::string_view authoredPath) const override {
+        const std::filesystem::path clip{authoredPath};
+        if (clip.empty()) {
+            return {false, {}, "no clip path"};
+        }
+        // The Inspector has historically stored absolute paths for files outside Content.
+        if (clip.is_absolute()) {
+            return {true, std::string{authoredPath}, {}};
+        }
+        if (m_contentRoot.empty() || clip.has_root_path() || clip.filename().empty()) {
+            return {false, {}, "no usable content root or relative clip path"};
+        }
+        for (const auto& part : clip) {
+            if (part == "..") {
+                return {false, {}, "relative clip path contains a parent traversal"};
+            }
+        }
+        // The Inspector saves Content-relative names. Allow the older project-relative spelling
+        // only if it names the configured Content directory, never a file from the process cwd.
+        if (auto resolved = ResolveContentFile(m_contentRoot / clip); !resolved.empty()) {
+            return {true, resolved.string(), {}};
+        }
+        if (!m_projectRoot.empty()) {
+            const auto prefixed = (m_projectRoot / clip).lexically_normal();
+            if (IsContainedChild(prefixed, m_contentRoot)) {
+                if (auto resolved = ResolveContentFile(prefixed); !resolved.empty()) {
+                    return {true, resolved.string(), {}};
+                }
+            }
+        }
+        return {false, {}, "clip not found inside project content"};
+    }
+
+private:
+    [[nodiscard]] std::filesystem::path ResolveContentFile(const std::filesystem::path& candidate) const {
+        const auto resolved = CanonicalPath(candidate);
+        std::error_code error;
+        if (resolved.empty() || !IsContainedChild(resolved, m_contentRoot) ||
+            !std::filesystem::is_regular_file(resolved, error) || error) {
+            return {};
+        }
+        return resolved;
+    }
+
+    std::filesystem::path m_projectRoot;
+    std::filesystem::path m_contentRoot;
+};
 
 struct SourceState {
     AudioSourceDesc desc;
@@ -40,6 +111,56 @@ struct SourceState {
     float occlusionTarget = 0.0F;
     float occlusionQueryTimer = 0.0F;
 };
+
+[[nodiscard]] AudioVoiceParams ResolveVoiceMix(const SourceState& state,
+                                               const AudioMixerGroup& mixer,
+                                               const Math::Vector3 listenerPosition,
+                                               const Math::Vector3 listenerRight,
+                                               const Math::Vector3 listenerVelocity,
+                                               const Math::Vector3 sourceVelocity,
+                                               const VoiceHandle voice) {
+    // Effective, not authored: the source hears its bus composed with every ancestor, muted and
+    // solo-silenced buses included. The flat case (one bus under Master) is unchanged because
+    // Master contributes unity.
+    const float groupVolume = mixer.GetEffectiveVolume(state.mixerGroup);
+    const float groupPitch = mixer.GetEffectivePitch(state.mixerGroup);
+    float attenuation = 1.0F;
+    float pan = 0.0F;
+    float dopplerPitch = 1.0F;
+    float lowPassCutoffHz = 0.0F;
+    if (state.desc.spatial) {
+        const Math::Vector3 listenerDelta = state.position - listenerPosition;
+        const float distanceSquared = Math::LengthSquared(listenerDelta);
+        if (!std::isfinite(distanceSquared) || distanceSquared < 0.0F) {
+            attenuation = 0.0F;
+        } else {
+            const float distance = std::sqrt(distanceSquared);
+            attenuation = std::isfinite(distance)
+                ? ComputeDistanceAttenuation(distance, state.desc.minDistance,
+                                                 state.desc.maxDistance, state.desc.attenuationModel)
+                : 0.0F;
+        }
+        pan = ComputeAudioPan(listenerDelta, listenerRight);
+        // The cone is measured from the emitter's axis to the direction it is being heard from;
+        // its gain multiplies the distance attenuation rather than replacing it.
+        const float coneAngle =
+            ComputeAudioConeAngleDegrees(state.desc.coneDirection, -listenerDelta);
+        attenuation *= ComputeAudioConeAttenuation(coneAngle, state.desc.coneInnerAngleDegrees,
+                                                       state.desc.coneOuterAngleDegrees,
+                                                       state.desc.coneOuterGain);
+        dopplerPitch = ComputeAudioDopplerPitch(listenerVelocity, sourceVelocity, listenerDelta,
+                                                    state.desc.dopplerFactor);
+        attenuation *= ComputeAudioOcclusionGain(state.occlusion, state.desc.occlusionGain);
+        lowPassCutoffHz = ComputeAudioOcclusionCutoff(state.occlusion, state.desc.occlusionLowPassHz);
+    }
+    AudioMixParameters parameters;
+    if (!EvaluateAudioMixParameters(state.volume, state.pitch * dopplerPitch, groupVolume, groupPitch,
+                                     attenuation, parameters)) {
+        AE_ERROR("AudioSystem: invalid mix parameters for source {}", voice.value);
+        parameters = AudioMixParameters{0.0F, 1.0F};
+    }
+    return {state.position, parameters.gain, parameters.pitch, pan, lowPassCutoffHz};
+}
 
 /// Moves one bounded window from a streaming source into its device ring. Reading only what the ring
 /// can take is what keeps memory bounded: the source never gets to decide how much is resident.
@@ -70,6 +191,7 @@ std::size_t PumpStreamingSourceState(IAudioDevice& device, SourceState& state,
 
 struct AudioSystem::Impl {
     IAudioDevice& audioDevice;
+    std::optional<ProjectAudioClipResolver> projectClipResolver;
     IAudioClipResolver* clipResolver = nullptr;
     Math::Vector3 listenerPosition{};
     Math::Vector3 previousListenerPosition{};
@@ -85,10 +207,19 @@ struct AudioSystem::Impl {
 
     explicit Impl(IAudioDevice& device, IAudioClipResolver* resolver)
         : audioDevice(device), clipResolver(resolver) {}
+
+    Impl(IAudioDevice& device, const std::filesystem::path& projectRoot,
+         const std::filesystem::path& contentRoot)
+        : audioDevice(device), projectClipResolver(std::in_place, projectRoot, contentRoot),
+          clipResolver(&*projectClipResolver) {}
 };
 
 AudioSystem::AudioSystem(IAudioDevice& audioDevice, IAudioClipResolver* clipResolver)
     : m_impl(std::make_unique<Impl>(audioDevice, clipResolver)) {}
+
+AudioSystem::AudioSystem(IAudioDevice& audioDevice, const std::filesystem::path& projectRoot,
+                         const std::filesystem::path& contentRoot)
+    : m_impl(std::make_unique<Impl>(audioDevice, projectRoot, contentRoot)) {}
 
 AudioSystem::~AudioSystem() = default;
 
@@ -230,8 +361,17 @@ void AudioSystem::DestroySource(VoiceHandle source) {
 }
 
 bool AudioSystem::Play(VoiceHandle source) {
-    if (!m_impl->sources.contains(source.value)) {
+    const auto iterator = m_impl->sources.find(source.value);
+    if (iterator == m_impl->sources.end()) {
         AE_ERROR("AudioSystem: Play called with an unknown handle ({})", source.value);
+        return false;
+    }
+    // A device callback can consume Play before the next game update. Publish the authored mix
+    // first, with no inferred Doppler until the regular update has a time baseline.
+    const auto listenerRight = ComputeAudioListenerRight(m_impl->listenerForward, m_impl->listenerUp);
+    const auto parameters = ResolveVoiceMix(iterator->second, m_impl->mixerGroups,
+                                            m_impl->listenerPosition, listenerRight, {}, {}, source);
+    if (!m_impl->audioDevice.SetVoiceParams(source, parameters)) {
         return false;
     }
     return m_impl->audioDevice.Play(source);
@@ -429,6 +569,10 @@ AudioMeterReading AudioSystem::GetSourceMeter(const VoiceHandle source) const {
                                                   : kSilentAudioMeter;
 }
 
+std::optional<MasterOutputMeterReading> AudioSystem::GetMasterOutputMeter() const noexcept {
+    return m_impl->audioDevice.ReadMasterOutputMeter();
+}
+
 AudioMeterReading AudioSystem::GetMixerGroupMeter(const std::string_view name) const {
     const AudioMixerGroup& mixer = m_impl->mixerGroups;
     if (!mixer.HasGroup(name)) {
@@ -527,38 +671,7 @@ void AudioSystem::Update(const float deltaSeconds) {
         state.previousPosition = state.position;
         state.hasPreviousPosition = true;
 
-        // Effective, not authored: the source hears its bus composed with every ancestor, muted and
-        // solo-silenced buses included. The flat case (one bus under Master) is unchanged because
-        // Master contributes unity.
-        const float groupVolume = m_impl->mixerGroups.GetEffectiveVolume(state.mixerGroup);
-        const float groupPitch = m_impl->mixerGroups.GetEffectivePitch(state.mixerGroup);
-        float attenuation = 1.0F;
-        float pan = 0.0F;
-        float dopplerPitch = 1.0F;
-        float lowPassCutoffHz = 0.0F;
         if (state.desc.spatial) {
-            const Math::Vector3 listenerDelta = state.position - m_impl->listenerPosition;
-            const float distanceSquared = Math::LengthSquared(listenerDelta);
-            if (!std::isfinite(distanceSquared) || distanceSquared < 0.0F) {
-                attenuation = 0.0F;
-            } else {
-                const float distance = std::sqrt(distanceSquared);
-                attenuation = std::isfinite(distance)
-                    ? ComputeDistanceAttenuation(distance, state.desc.minDistance,
-                                                     state.desc.maxDistance, state.desc.attenuationModel)
-                    : 0.0F;
-            }
-            pan = ComputeAudioPan(listenerDelta, listenerRight);
-            // The cone is measured from the emitter's axis to the direction it is being heard from;
-            // its gain multiplies the distance attenuation rather than replacing it.
-            const float coneAngle =
-                ComputeAudioConeAngleDegrees(state.desc.coneDirection, -listenerDelta);
-            attenuation *= ComputeAudioConeAttenuation(coneAngle, state.desc.coneInnerAngleDegrees,
-                                                           state.desc.coneOuterAngleDegrees,
-                                                           state.desc.coneOuterGain);
-            dopplerPitch = ComputeAudioDopplerPitch(listenerVelocity, sourceVelocity, listenerDelta,
-                                                        state.desc.dopplerFactor);
-
             // Occlusion: query at a bounded rate, smooth every frame, then fold the answer into the
             // attenuation the mixer already understands. A source with no provider, a 2D source or
             // one that opted out decays back to clear rather than freezing at its last blocked
@@ -577,19 +690,11 @@ void AudioSystem::Update(const float deltaSeconds) {
                 state.occlusionQueryTimer = 0.0F;
             }
             state.occlusion = SmoothAudioOcclusion(state.occlusion, state.occlusionTarget, deltaSeconds);
-            attenuation *= ComputeAudioOcclusionGain(state.occlusion, state.desc.occlusionGain);
-            lowPassCutoffHz =
-                ComputeAudioOcclusionCutoff(state.occlusion, state.desc.occlusionLowPassHz);
         }
-        AudioMixParameters parameters;
-        if (!EvaluateAudioMixParameters(state.volume, state.pitch * dopplerPitch, groupVolume, groupPitch,
-                                            attenuation, parameters)) {
-            AE_ERROR("AudioSystem: invalid mix parameters for source {}", handleValue);
-            parameters = AudioMixParameters{0.0F, 1.0F};
-        }
+        const VoiceHandle voice{handleValue};
         static_cast<void>(m_impl->audioDevice.SetVoiceParams(
-            VoiceHandle{handleValue},
-            AudioVoiceParams{state.position, parameters.gain, parameters.pitch, pan, lowPassCutoffHz}));
+            voice, ResolveVoiceMix(state, m_impl->mixerGroups, m_impl->listenerPosition, listenerRight,
+                                   listenerVelocity, sourceVelocity, voice)));
     }
 }
 

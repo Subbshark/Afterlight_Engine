@@ -51,13 +51,13 @@ std::uint64_t LevelViewport::Render(const Math::Vector2& availableSize,
                                           const Editor::Editor::ViewportOverlayState& overlayState) {
     const int width = std::max(1, static_cast<int>(availableSize.x));
     const int height = std::max(1, static_cast<int>(availableSize.y));
-    m_surface.ApplyQualityPreset(overlayState.qualityPreset, overlayState);
+    m_surface.ApplyQualityPreset();
     if (!m_surface.PrepareFrame(width, height)) {
         return 0U;
     }
 
-    const float appliedScale = overlayState.resolvedRenderScale > 0.1F ? overlayState.resolvedRenderScale : 1.0F;
-    SyncPlayInEditorHooks(availableSize, overlayState.input, appliedScale);
+    const Math::Vector2 uiExtent = overlayState.levelHostPixelExtent.value_or(availableSize);
+    SyncPlayInEditorHooks(uiExtent, overlayState.levelHostPixelOrigin.value_or(overlayState.input.imageOrigin));
     SyncPlayCameraPose();
 
     const bool gameWorkspaceActive = overlayState.gameWorkspaceActive;
@@ -91,10 +91,10 @@ std::uint64_t LevelViewport::Render(const Math::Vector2& availableSize,
     const ae::integration::EditorMeshLayerResult meshResult = [&] {
         const Core::ScopedDiagnosticSpan scene(capture, Core::DiagnosticCategory::Render,
                                               "Level viewport: scene submission", 0U, frame);
-        const std::optional<Math::Vector2> uiExtent = gameWorkspaceActive
-            ? std::make_optional(Math::Vector2{availableSize.x / appliedScale, availableSize.y / appliedScale})
-            : std::nullopt;
-        return m_surface.RenderSceneMeshLayer(m_interaction.Camera(), width, height, lookThroughCamera, uiExtent);
+        const auto preview = !gameWorkspaceActive ? overlayState.materialColorPreview.lock() : nullptr;
+        return m_surface.RenderSceneMeshLayer(m_interaction.Camera(), width, height, lookThroughCamera,
+                                              gameWorkspaceActive ? std::make_optional(uiExtent) : std::nullopt,
+                                              preview.get());
     }();
 
     const bool wantOverlay = !gameWorkspaceActive && !m_interaction.IsPreviewingCamera();
@@ -108,7 +108,11 @@ std::uint64_t LevelViewport::Render(const Math::Vector2& availableSize,
         const auto previousFbos = m_surface.BeginPass(width, height);
         const bool neutralMainFallback = !m_surface.HasActiveWorldEnvironment();
         m_surface.RenderPass().RenderBackground(neutralMainFallback);
-        m_surface.BlitMeshLayer(meshResult, m_interaction.Camera(), width, height);
+        {
+            const Core::ScopedDiagnosticSpan meshComposite(capture, Core::DiagnosticCategory::Render,
+                "Level viewport: mesh color and depth composite (CPU submission)", 0U, frame);
+            m_surface.BlitMeshLayer(meshResult, m_interaction.Camera(), width, height);
+        }
 
         overlayState.selectionMask.clear();
         overlayState.selectionMaskWidth = overlayState.selectionMaskHeight = 0;
@@ -116,6 +120,8 @@ std::uint64_t LevelViewport::Render(const Math::Vector2& availableSize,
         overlayState.hoverMaskWidth = overlayState.hoverMaskHeight = 0;
         m_interaction.ExportGridForHost(m_surface, overlayState, false);
         if (overlayState.hostDrawsGizmos && !lookThroughCamera.has_value()) {
+            const Core::ScopedDiagnosticSpan hostDepth(capture, Core::DiagnosticCategory::Render,
+                "Level viewport: editor depth export (CPU submission)", 0U, frame);
             m_interaction.ExportSceneDepthForHost(m_surface, overlayState, width, height);
         } else {
             overlayState.sceneDepth.reset();
@@ -143,14 +149,9 @@ std::uint64_t LevelViewport::Render(const Math::Vector2& availableSize,
     return resolvedTexture;
 }
 
-void LevelViewport::SyncPlayInEditorHooks(const Math::Vector2& availableSize,
-                                                const Editor::EditorViewportInput& input,
-                                                const float renderScale) {
-    const float invRenderScale = renderScale > 0.1F ? (1.0F / renderScale) : 1.0F;
-    m_engine.SetUIPointerOrigin(
-        Math::Vector2{input.imageOrigin.x * invRenderScale, input.imageOrigin.y * invRenderScale});
-    m_engine.SetUIViewportSize(Math::Vector2{std::floor(availableSize.x * invRenderScale),
-                                                   std::floor(availableSize.y * invRenderScale)});
+void LevelViewport::SyncPlayInEditorHooks(const Math::Vector2& uiExtent, const Math::Vector2& uiOrigin) {
+    m_engine.SetUIPointerOrigin(uiOrigin);
+    m_engine.SetUIViewportSize(uiExtent);
     if (!m_engine.HasMouseCursorHandler()) {
         m_engine.SetMouseCursorHandler([this](const bool show) { m_editor.SetGameMouseCaptured(!show); });
         m_engine.SetFocusProvider([this] { return m_editor.IsAnyEditorWindowFocused(); });

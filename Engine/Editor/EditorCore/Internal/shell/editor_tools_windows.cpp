@@ -24,6 +24,7 @@
 #include <cmath>
 #include <cstddef>
 #include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -141,17 +142,19 @@ public:
         c.fillRect(m_rect, t.panel);
         const EditorAudioMixerSnapshot snapshot = Snapshot();
         c.pushClip(m_rect);
-        // Header.
+        const auto master = m_editor.m_services->GetAudioSystem().GetMasterOutputMeter();
+        PaintMasterMeter(c, t, master);
+        const float tableY = m_rect.y + MasterMeterHeight();
         const Columns col = ComputeColumns();
-        c.fillRect(prism::Rect{m_rect.x, m_rect.y, m_rect.w, ToolRowHeight()}, t.header);
-        c.textIn(*t.small, prism::Rect{col.name, m_rect.y, 200.0F, ToolRowHeight()}, "Bus", t.textDim);
-        c.textIn(*t.small, prism::Rect{col.mute, m_rect.y, 20.0F, ToolRowHeight()}, "M", t.textDim, prism::HAlign::Center);
-        c.textIn(*t.small, prism::Rect{col.solo, m_rect.y, 20.0F, ToolRowHeight()}, "S", t.textDim, prism::HAlign::Center);
-        c.textIn(*t.small, prism::Rect{col.volume, m_rect.y, col.volumeW, ToolRowHeight()}, "Volume", t.textDim);
-        c.textIn(*t.small, prism::Rect{col.level, m_rect.y, col.levelW, ToolRowHeight()}, "Level", t.textDim);
+        c.fillRect(prism::Rect{m_rect.x, tableY, m_rect.w, ToolRowHeight()}, t.header);
+        c.textIn(*t.small, prism::Rect{col.name, tableY, 200.0F, ToolRowHeight()}, "Bus", t.textDim);
+        c.textIn(*t.small, prism::Rect{col.mute, tableY, 20.0F, ToolRowHeight()}, "M", t.textDim, prism::HAlign::Center);
+        c.textIn(*t.small, prism::Rect{col.solo, tableY, 20.0F, ToolRowHeight()}, "S", t.textDim, prism::HAlign::Center);
+        c.textIn(*t.small, prism::Rect{col.volume, tableY, col.volumeW, ToolRowHeight()}, "Volume", t.textDim);
+        c.textIn(*t.small, prism::Rect{col.level, tableY, col.levelW, ToolRowHeight()}, "Peak / est.", t.textDim);
         for (std::size_t i = 0U; i < snapshot.rows.size(); ++i) {
             const EditorAudioMixerRow& row = snapshot.rows[i];
-            const float y = m_rect.y + ToolRowHeight() * static_cast<float>(i + 1U);
+            const float y = tableY + ToolRowHeight() * static_cast<float>(i + 1U);
             const prism::Color nameColour = row.isSilencedWithSources ? t.warning : t.text;
             c.textIn(*t.ui, prism::Rect{col.name + 14.0F * static_cast<float>(row.depth), y, col.mute - col.name - 8.0F, ToolRowHeight()}, row.name,
                      nameColour);
@@ -167,21 +170,30 @@ public:
             c.fillRoundRect(prism::Rect{track.x, track.y, std::max(6.0F, track.w * std::clamp(row.volume, 0.0F, 1.0F)), track.h}, 3.0F, t.highlight);
             c.textIn(*t.small, prism::Rect{col.volume + col.volumeW + 4.0F, y, 36.0F, ToolRowHeight()},
                      std::to_string(static_cast<int>(std::lround(row.volume * 100.0F))) + "%", t.textDim);
+            const bool isMaster = row.name == Audio::kMasterAudioMixerGroupName;
+            const float level = isMaster
+                ? (master ? Audio::NormalizedAudioMeterLevel(master->outputPeak) : 0.0F)
+                : row.levelNormalized;
+            const auto levelText = isMaster
+                ? (master ? FormatEditorAudioDecibels(master->outputPeak) : "N/A")
+                : row.levelText;
             const prism::Rect meter{col.level, y + 8.0F, col.levelW - 70.0F, 6.0F};
             c.fillRoundRect(meter, 3.0F, t.field);
-            c.fillRoundRect(prism::Rect{meter.x, meter.y, meter.w * std::clamp(row.levelNormalized, 0.0F, 1.0F), meter.h}, 3.0F,
-                            row.isClipping ? t.error : t.success);
-            c.textIn(*t.small, prism::Rect{meter.x + meter.w + 6.0F, y, 64.0F, ToolRowHeight()}, row.levelText, t.textDim);
+            c.fillRoundRect(prism::Rect{meter.x, meter.y, meter.w * std::clamp(level, 0.0F, 1.0F), meter.h}, 3.0F,
+                            !isMaster && row.isClipping ? t.error : t.success);
+            c.textIn(*t.small, prism::Rect{meter.x + meter.w + 6.0F, y, 64.0F, ToolRowHeight()}, levelText, t.textDim);
         }
         if (snapshot.rows.empty()) {
-            c.textIn(*t.ui, prism::Rect{m_rect.x + 12.0F, m_rect.y + ToolRowHeight() + 8.0F, m_rect.w - 24.0F, 20.0F}, "No buses yet.", t.textDim);
+            c.textIn(*t.ui, prism::Rect{m_rect.x + 12.0F, tableY + ToolRowHeight() + 8.0F, m_rect.w - 24.0F, 20.0F}, "No buses yet.", t.textDim);
         }
         c.popClip();
     }
 
     bool onMouseDown(const prism::MouseEvent& e) override {
         const EditorAudioMixerSnapshot snapshot = Snapshot();
-        const int row = static_cast<int>((e.pos.y - m_rect.y) / ToolRowHeight()) - 1;
+        const float rowY = e.pos.y - m_rect.y - MasterMeterHeight();
+        if (rowY < ToolRowHeight()) return true;
+        const int row = static_cast<int>(rowY / ToolRowHeight()) - 1;
         if (row < 0 || static_cast<std::size_t>(row) >= snapshot.rows.size()) {
             return true;
         }
@@ -212,6 +224,31 @@ public:
     }
 
 private:
+    [[nodiscard]] static float MasterMeterHeight() { return 4.0F * ToolRowHeight(); }
+
+    void PaintMasterMeter(prism::Canvas& c, const prism::Theme& t,
+                          const std::optional<Audio::MasterOutputMeterReading>& master) const {
+        const auto line = [&](const float index, const std::string_view text, const prism::Color color) {
+            c.textIn(*t.small, prism::Rect{m_rect.x + 10.0F, m_rect.y + index * ToolRowHeight(),
+                                          std::max(0.0F, m_rect.w - 20.0F), ToolRowHeight()},
+                     text, color);
+        };
+        line(0.0F, "MASTER OUTPUT  /  HELD SAMPLE PEAKS", t.text);
+        if (!master) {
+            line(1.0F, "Output measurement unavailable", t.textDim);
+            return;
+        }
+        const bool over = master->inputPeak > 1.0F;
+        const bool limited = master->minimumGain < 1.0F;
+        line(1.0F, "Before limiter: " + FormatEditorAudioDecibels(master->inputPeak) +
+                       (over ? "FS   OVER" : "FS"), over ? t.error : t.text);
+        line(2.0F, "Output: " + FormatEditorAudioDecibels(master->outputPeak) + "FS", t.text);
+        const std::string reduction = limited
+            ? FormatEditorAudioDecibels(master->minimumGain)
+            : "0.0 dB";
+        line(3.0F, "Gain reduction: " + reduction, limited ? t.warning : t.textDim);
+    }
+
     struct Columns final {
         float name = 0.0F, mute = 0.0F, solo = 0.0F, volume = 0.0F, volumeW = 0.0F, level = 0.0F, levelW = 0.0F;
     };
@@ -229,7 +266,8 @@ private:
     [[nodiscard]] EditorAudioMixerSnapshot Snapshot() const {
         Audio::IAudioSystem& audio = m_editor.m_services->GetAudioSystem();
         return BuildEditorAudioMixerSnapshot(audio.GetMixerDiagnostics(),
-                                                [&audio](const std::string_view name) { return audio.GetMixerGroupMeter(name); });
+                                                [&audio](const std::string_view name) { return name == Audio::kMasterAudioMixerGroupName
+                                                    ? Audio::kSilentAudioMeter : audio.GetMixerGroupMeter(name); });
     }
     void SetVolumeAt(const float x) {
         const Columns col = ComputeColumns();

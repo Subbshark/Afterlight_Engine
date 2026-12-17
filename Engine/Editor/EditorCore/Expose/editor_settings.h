@@ -269,7 +269,7 @@ struct EditorExtendedPreferences final {
     double panSensitivity = 1.0;
     double zoomSensitivity = 1.0;
     double cameraInertiaSmoothing = 0.15;
-    double freelookBaseSpeed = 8.0;
+    double freelookBaseSpeed = 3.0;
     double defaultCameraFovDegrees = 60.0;
     std::int64_t boxSelectMode = 0; // 0=Intersect, 1=Enclose
     std::int64_t defaultViewMode = 0; // 0=Lit, 1=Unshaded, 2=Wireframe, 3=Overdraw, 4=Normals

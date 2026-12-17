@@ -137,6 +137,13 @@ bool AudioSourceSystem::IsEntityPlaying(Scene::Entity entity,
     return audioSystem.GetSourceState(iterator->second.voice) == VoicePlaybackState::Playing;
 }
 
+void AudioSourceSystem::Clear(IAudioSystem& audioSystem) {
+    for (const auto& [entity, state] : m_impl->entityToVoice) {
+        audioSystem.DestroySource(state.voice);
+    }
+    m_impl->entityToVoice.clear();
+}
+
 void AudioSourceSystem::Sync(Scene::IEntityManager& entityManager, IAudioSystem& audioSystem) {
     std::unordered_set<Scene::Entity> seen;
 
@@ -151,6 +158,7 @@ void AudioSourceSystem::Sync(Scene::IEntityManager& entityManager, IAudioSystem&
             }
 
             const AudioSourceDesc desiredDesc = MakeAudioSourceDesc(entity, audioSource);
+            bool playOnAwake = false;
             auto iterator = m_impl->entityToVoice.find(entity);
             if (iterator == m_impl->entityToVoice.end()) {
                 const EnsuredVoice ensured = EnsureVoice(entity, audioSource, audioSystem);
@@ -158,9 +166,7 @@ void AudioSourceSystem::Sync(Scene::IEntityManager& entityManager, IAudioSystem&
                     return;
                 }
                 iterator = m_impl->entityToVoice.find(entity);
-                if (audioSource.playOnAwake) {
-                    static_cast<void>(audioSystem.Play(ensured.voice));
-                }
+                playOnAwake = audioSource.playOnAwake;
             } else {
                 Impl::SourceState& state = iterator->second;
                 if (RequiresVoiceReplacement(state.descriptor, desiredDesc)) {
@@ -168,6 +174,9 @@ void AudioSourceSystem::Sync(Scene::IEntityManager& entityManager, IAudioSystem&
                     const VoiceHandle replacement = audioSystem.CreateSource(desiredDesc);
                     if (replacement != kInvalidVoiceHandle) {
                         const bool wasPlaying = previousPlaybackState == VoicePlaybackState::Playing;
+                        if (wasPlaying) {
+                            audioSystem.SetSourcePosition(replacement, worldTransform.worldPosition);
+                        }
                         if (!wasPlaying || audioSystem.Play(replacement)) {
                             const VoiceHandle previousVoice = state.voice;
                             state.voice = replacement;
@@ -187,6 +196,10 @@ void AudioSourceSystem::Sync(Scene::IEntityManager& entityManager, IAudioSystem&
             audioSystem.SetSourcePosition(iterator->second.voice, worldTransform.worldPosition);
             audioSystem.SetSourceVolume(iterator->second.voice, audioSource.volume);
             audioSystem.SetSourcePitch(iterator->second.voice, audioSource.pitch);
+            if (playOnAwake) {
+                // Play publishes the initial mix immediately; prime the transform before it.
+                static_cast<void>(audioSystem.Play(iterator->second.voice));
+            }
         });
 
     for (auto iterator = m_impl->entityToVoice.begin(); iterator != m_impl->entityToVoice.end();) {

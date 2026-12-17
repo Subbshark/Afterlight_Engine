@@ -1,0 +1,15 @@
+{
+  "id": "ae.inputlab",
+  "displayName": "Input Lab",
+  "version": "0.1.0",
+  "description": "Inspect Play controls, mapped actions and viewport touches in a read-only Level dock.",
+  "category": "Editor",
+  "libraries": {
+    "windows": "InputLabLibrary.dll",
+    "linux": "libInputLabLibrary.so",
+    "android": "libInputLabLibrary.so"
+  },
+  "editorOnly": true,
+  "experimental": true,
+  "enabledByDefault": false
+}

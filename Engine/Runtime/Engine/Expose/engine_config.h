@@ -400,6 +400,9 @@ struct EngineConfig {
     bool cursorConfinedToWindow = false;
     bool appendSceneNameInEditorPlayMode = false;
     bool editorPlayMode = false;
+    /// The editor keeps authored scene audio stopped until a transient Play session starts.
+    /// Runtime audio and independently owned preview voices are not gated by this setting.
+    bool sceneAudioRequiresPlaySession = false;
 
     /// Requested OpenGL context version, forwarded to Window::WindowDesc::glVersionMajor/Minor.
     /// The production default is OpenGL 4.6 Core, per the approved architecture decision.
@@ -483,7 +486,7 @@ struct EngineConfig {
     /// Spatial resampling used to fit the scene render target to the presentation size.
     SpatialUpscalingMethod spatialUpscalingMethod = SpatialUpscalingMethod::Bilinear;
     /// Operator used to map the HDR scene color into display range in the final full-screen pass.
-    ToneMappingMethod toneMappingMethod = ToneMappingMethod::SoftFilmic;
+    ToneMappingMethod toneMappingMethod = ToneMappingMethod::Aces;
     /// Unsharp-mask strength applied to the final scene reconstruction before exposure/tone mapping; 0 disables it.
     float sharpeningAmount = 0.0F;
     /// Add sub-LSB screen-space noise before output quantization to reduce visible banding.

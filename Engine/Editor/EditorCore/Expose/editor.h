@@ -120,6 +120,7 @@ class AssetImportQueue;
 
 namespace AE::Editor::Tests {
 struct EditorAccess;
+struct MaterialEditorAccess;
 }
 
 namespace AE::Editor {
@@ -532,6 +533,7 @@ struct ThumbnailTexture final {
 
 class Editor final {
     friend struct Tests::EditorAccess;
+    friend struct Tests::MaterialEditorAccess;
     friend class EditorBridge;
     friend class EditorShell;
     friend class EditorShortcutsWindow;
@@ -732,6 +734,7 @@ public:
     };
 
     struct ViewportOverlayState final {
+        std::weak_ptr<const Render::MaterialColorPreview> materialColorPreview;
         bool orthographic = false;
         // The named view the camera is in (User once it is orbited freely), and a counter bumped
         // on every request to move to one. The host applies a request when the counter changes,
@@ -849,8 +852,11 @@ public:
         int qualityPreset = 0;
         /// Session-only A/B switch; only the authoring Level viewport consumes it.
         bool skipPreviewPostAa = false;
-        /// Output: effective 3D render resolution scale (0.5..1.0; 0.0 until first resolved).
-        mutable float resolvedRenderScale = 0.0F;
+        /// Session-only A/B switch; only the authoring Level viewport consumes it.
+        bool trialLowerPreviewResolution = false;
+        /// Runtime UI input and layout stay in host pixels, independent of the scene target.
+        std::optional<Math::Vector2> levelHostPixelOrigin;
+        std::optional<Math::Vector2> levelHostPixelExtent;
 
         /// On-screen Android virtual viewport controller inputs for this frame.
         float touchMoveX = 0.0F;
@@ -3075,9 +3081,11 @@ private:
     /// project content root and ignored when outside it.
     void InvalidateMaterialThumbnailCache(const std::filesystem::path& absolutePath);
     /// Commits one graph uniform override and announces the material reload without
-    /// refreshing static thumbnails when no other on-disk changes occurred.
+    /// refreshing static thumbnails when no other on-disk changes occurred. A supplied graph
+    /// GUID rejects delayed inspector commits when the material's graph has since changed.
     bool SetMaterialGraphParameter(const std::filesystem::path& absolutePath, const std::string& name,
-                                   const std::array<float, 4>& value);
+                                   const std::array<float, 4>& value,
+                                   Asset::AssetGuid expectedGraph = Asset::kInvalidAssetGuid);
     /// Saves a single material-file change. The callback returns false for no change.
     bool CommitInspectorMaterialEdit(const std::filesystem::path& absolutePath,
                                      const std::function<bool(Asset::MaterialAsset&)>& change,
@@ -4169,6 +4177,7 @@ private:
     std::unique_ptr<EditorShell> m_levelShell;
     // UI/render state is isolated per window, matching the dedicated per-window viewports.
     // Level remains the canonical settings-backed state; tool-window state is session-local.
+    std::weak_ptr<const Render::MaterialColorPreview> m_materialColorPreview;
     ViewportOverlayState m_viewportOverlayState;
     ViewportOverlayState m_entityViewportOverlayState;
     ViewportOverlayState m_retargetViewportOverlayState;

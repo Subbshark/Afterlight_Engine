@@ -35,6 +35,11 @@ int TabView::indexOf(const std::string& title) const {
   return -1;
 }
 
+int TabView::indexOf(const Widget* page) const {
+  for (int i = 0; i < count(); ++i) if (m_tabs[size_t(i)].page.get() == page) return i;
+  return -1;
+}
+
 void TabView::setStripExtras(Ref<Widget> w) {
   if (m_extras) removeChild(m_extras.get());
   m_extras = w;
@@ -51,17 +56,41 @@ void TabView::setCurrent(int i) {
 void TabView::arrange(Rect r) {
   m_rect = r;
   const Theme& t = theme();
-  float x = r.x;
-  for (auto& tab : m_tabs) {
-    float w = tabWidth(tab);
-    tab.rect = {x, r.y, w, t.tabH};
-    x += w;
+  Vec2 extras{};
+  if (m_extras) extras = m_extras->measure({r.w, t.tabH});
+  const float width = std::max(0.0f, r.w - (m_extras ? extras.x + 4.0f : 0.0f));
+  m_stripHeight = t.tabH;
+  if (m_adaptiveStrip && !m_tabs.empty()) {
+    // Preserve natural widths when there is room, then compress. Wrap only when a
+    // single strip would make targets too small, and leave room for the page.
+    const int capacity = std::max(1, static_cast<int>(width / std::max(42.0f, t.minTarget)));
+    const int maxRows = std::max(1, static_cast<int>(std::max(0.0f, r.h - t.tabH) / t.tabH));
+    const int rows = std::min(maxRows, (count() + capacity - 1) / capacity);
+    const int perRow = (count() + rows - 1) / rows;
+    m_stripHeight = float((count() + perRow - 1) / perRow) * t.tabH;
+    for (int start = 0, row = 0; start < count(); start += perRow, ++row) {
+      const int end = std::min(count(), start + perRow);
+      float natural = 0.0f;
+      for (int i = start; i < end; ++i) natural += tabWidth(m_tabs[size_t(i)]);
+      const float equal = width / float(end - start);
+      float x = r.x;
+      for (int i = start; i < end; ++i) {
+        auto& tab = m_tabs[size_t(i)];
+        const float w = natural <= width ? tabWidth(tab) : equal;
+        tab.rect = {x, r.y + float(row) * t.tabH, w, t.tabH};
+        x += w;
+      }
+    }
+  } else {
+    float x = r.x;
+    for (auto& tab : m_tabs) {
+      const float w = tabWidth(tab);
+      tab.rect = {x, r.y, w, t.tabH};
+      x += w;
+    }
   }
-  if (m_extras) {
-    Vec2 d = m_extras->measure({r.w, t.tabH});
-    m_extras->arrange({r.right() - d.x - 4, r.y, d.x, t.tabH});
-  }
-  Rect body{r.x, r.y + t.tabH, r.w, std::max(0.f, r.h - t.tabH)};
+  if (m_extras) m_extras->arrange({r.right() - extras.x - 4, r.y, extras.x, t.tabH});
+  Rect body{r.x, r.y + m_stripHeight, r.w, std::max(0.f, r.h - m_stripHeight)};
   if (m_cur >= 0 && m_cur < count()) {
     m_tabs[size_t(m_cur)].page->measure(body.size());
     m_tabs[size_t(m_cur)].page->arrange(body);
@@ -81,7 +110,7 @@ Widget* TabView::hitTest(Vec2 p) {
   if (!m_visible || !m_rect.contains(p)) return nullptr;
   if (m_extras && m_extras->visible())
     if (Widget* h = m_extras->hitTest(p)) return h;
-  if (m_cur >= 0 && m_cur < count())
+  if (p.y >= m_rect.y + m_stripHeight && m_cur >= 0 && m_cur < count())
     if (Widget* h = m_tabs[size_t(m_cur)].page->hitTest(p)) return h;
   return this;
 }
@@ -101,10 +130,17 @@ bool TabView::onMouseDown(const MouseEvent& e) {
 }
 
 // ---- drag & drop of tabs
-int TabView::insertionIndex(float x) const {
-  int n = 0;
-  for (auto& t : m_tabs) if (t.rect.x + t.rect.w * 0.5f < x) n++;
-  return n;
+int TabView::insertionIndex(Vec2 p) const {
+  for (int i = 0; i < count(); ++i) {
+    const Rect r = m_tabs[size_t(i)].rect;
+    if (p.y < r.y || (p.y < r.bottom() && p.x < r.x + r.w * 0.5f)) return i;
+  }
+  return count();
+}
+
+const std::string& TabView::tooltipAt(Vec2 p) const {
+  const int tab = tabAt(p);
+  return m_adaptiveStrip && tab >= 0 ? m_tabs[size_t(tab)].title : Widget::tooltipAt(p);
 }
 
 TabView::DropTarget TabView::findDrop(Vec2 p) {
@@ -114,13 +150,13 @@ TabView::DropTarget TabView::findDrop(Vec2 p) {
   for (Widget* x = w; x && !tv; x = x->parent()) tv = dynamic_cast<TabView*>(x);
   if (!tv || tv->dockGroup.empty() || tv->dockGroup != dockGroup) return d;
   d.view = tv;
-  d.strip = p.y < tv->m_rect.y + theme().tabH;
+  d.strip = p.y < tv->m_rect.y + tv->m_stripHeight;
   if (d.strip) {
-    d.index = tv->insertionIndex(p.x);
+    d.index = tv->insertionIndex(p);
     d.zone = DockZone::Center;
   } else {
     d.index = tv->count();
-    Rect body{tv->m_rect.x, tv->m_rect.y + theme().tabH, tv->m_rect.w, std::max(0.0f, tv->m_rect.h - theme().tabH)};
+    Rect body{tv->m_rect.x, tv->m_rect.y + tv->m_stripHeight, tv->m_rect.w, std::max(0.0f, tv->m_rect.h - tv->m_stripHeight)};
     float relX = (p.x - body.x) / std::max(1.0f, body.w);
     float relY = (p.y - body.y) / std::max(1.0f, body.h);
 
@@ -216,9 +252,11 @@ void TabView::paintDrag(Canvas& c) {
     TabView* v = m_drop.view;
     if (m_drop.strip) {
       float x = v->count() == 0 ? v->m_rect.x + 2 : (m_drop.index < v->count() ? v->m_tabs[size_t(m_drop.index)].rect.x : v->m_tabs.back().rect.right());
-      c.fillRect({x - 1, v->m_rect.y + 3, 3, t.tabH - 6}, t.highlight);
+      const float y = v->count() == 0 ? v->m_rect.y
+          : v->m_tabs[size_t(std::min(m_drop.index, v->count() - 1))].rect.y;
+      c.fillRect({x - 1, y + 3, 3, t.tabH - 6}, t.highlight);
     } else {
-      Rect highlight = m_drop.indicatorRect.w > 0 ? m_drop.indicatorRect : Rect{v->m_rect.x, v->m_rect.y + t.tabH, v->m_rect.w, v->m_rect.h - t.tabH};
+      Rect highlight = m_drop.indicatorRect.w > 0 ? m_drop.indicatorRect : Rect{v->m_rect.x, v->m_rect.y + v->m_stripHeight, v->m_rect.w, v->m_rect.h - v->m_stripHeight};
       c.fillRect(highlight, t.highlight.alpha(0.12f));
       c.strokeRect(highlight.deflated(1), t.highlight, 2);
     }
@@ -237,9 +275,10 @@ void TabView::paintDrag(Canvas& c) {
 
 void TabView::paint(Canvas& c) {
   const Theme& t = theme();
-  Rect strip{m_rect.x, m_rect.y, m_rect.w, t.tabH};
+  if (m_adaptiveStrip) c.pushClip(m_rect);
+  Rect strip{m_rect.x, m_rect.y, m_rect.w, m_stripHeight};
   c.fillRect(strip, t.header);
-  c.fillRect({m_rect.x, strip.bottom(), m_rect.w, m_rect.h - t.tabH}, t.panel);
+  c.fillRect({m_rect.x, strip.bottom(), m_rect.w, std::max(0.0f, m_rect.h - m_stripHeight)}, t.panel);
   for (int i = 0; i < count(); i++) {
     const Tab& tab = m_tabs[size_t(i)];
     bool cur = i == m_cur, hot = i == m_hot;
@@ -251,13 +290,25 @@ void TabView::paint(Canvas& c) {
       c.fillRect({r.x, r.y + 2, r.w, r.h - 2}, t.rowHover);
     }
     float x = r.x + 14;
-    Color fg = cur ? t.textBright : (hot ? t.text : t.textDim);
+    const Color fg = cur ? t.textBright : (hot ? t.text : t.textDim);
+    const float closeW = tab.closable ? 22.0f : 0.0f;
+    if (m_adaptiveStrip && r.w < tabWidth(tab)) x = r.x + 5.0f;
+    const bool iconOnly = m_adaptiveStrip && tab.icon != Icon::None && r.w - closeW < 57.0f;
     if (tab.icon != Icon::None) {
-      drawIcon(c, tab.icon, {x, r.y + (r.h - 16) * 0.5f + 1, 16, 16}, cur ? t.highlight : fg);
+      const float iconSize = std::clamp(r.w - closeW - 4.0f, 0.0f, 16.0f);
+      if (iconSize > 0.0f) {
+        const float iconX = iconOnly ? r.x + (r.w - closeW - iconSize) * 0.5f : x;
+        drawIcon(c, tab.icon, {iconX, r.y + (r.h - iconSize) * 0.5f + 1, iconSize, iconSize},
+                 cur ? t.highlight : fg);
+      }
       x += 22;
     }
-    float tw = std::ceil((cur ? *t.medium : *t.ui).width(tab.title));
-    c.textIn(cur ? *t.medium : *t.ui, {x, r.y + 1, tw + 2, r.h - 1}, tab.title, fg, HAlign::Left, false);
+    if (!iconOnly) {
+      const Font& font = cur ? *t.medium : *t.ui;
+      const float tw = m_adaptiveStrip ? std::max(0.0f, r.right() - x - closeW - 4.0f)
+                                       : std::ceil(font.width(tab.title)) + 2.0f;
+      c.textIn(font, {x, r.y + 1, tw, r.h - 1}, tab.title, fg, HAlign::Left, m_adaptiveStrip);
+    }
     if (tab.closable) {
       Rect cr = closeRect(tab);
       bool over = hot && cr.contains(Application::get().mousePos());
@@ -268,7 +319,12 @@ void TabView::paint(Canvas& c) {
   if (m_tabs.empty() && !emptyText.empty())
     c.textIn(*t.ui, {m_rect.x, m_rect.y + t.tabH, m_rect.w, std::max(0.f, m_rect.h - t.tabH)}, emptyText, t.textDisabled, HAlign::Center);
   if (m_extras) m_extras->paint(c);
-  if (m_cur >= 0 && m_cur < count()) m_tabs[size_t(m_cur)].page->paint(c);
+  if (m_cur >= 0 && m_cur < count()) {
+    if (m_adaptiveStrip) c.pushClip({strip.x, strip.bottom(), strip.w, std::max(0.f, m_rect.bottom() - strip.bottom())});
+    m_tabs[size_t(m_cur)].page->paint(c);
+    if (m_adaptiveStrip) c.popClip();
+  }
+  if (m_adaptiveStrip) c.popClip();
   if (m_framed) {
     const FrameState state = holdsFocus(*this) ? FrameState::Active : (m_hovered ? FrameState::Hover : FrameState::Rest);
     drawFrame(c, m_rect, t.radiusPanel, frameOutline(t, state), t.window, false);

@@ -94,7 +94,7 @@ namespace {
         "AE_INSTANCED",           "AE_INDIRECT_INSTANCED",    "AE_ALPHA_CUTOUT",
         "AE_TM_LEAN",             "AE_WBOIT",                 "AE_VFX_VERTEX_FALLBACK",
         "AE_VFX_TRANSLUCENT",     "AE_MATERIAL_GRAPH",        "AE_MATERIAL_GRAPH_VERTEX",
-        "AE_GRAPH_WRITES_NORMAL",
+        "AE_GRAPH_WRITES_NORMAL", "AE_TM_SIMPLE",
     };
     for (const std::string_view candidate : kKnownMacros) {
         if (candidate == name) {

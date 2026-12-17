@@ -98,6 +98,11 @@ void GamepadInputSystem::Update() {
     }
 }
 
+GamepadStateSnapshot GamepadInputSystem::GetRawSnapshot(const std::size_t gamepadIndex) const {
+    const std::lock_guard<std::mutex> lock(m_liveStateMutex);
+    return IsValidGamepadIndex(gamepadIndex) ? m_liveState[gamepadIndex] : GamepadStateSnapshot{};
+}
+
 GamepadStateSnapshot GamepadInputSystem::GetSnapshot(const std::size_t gamepadIndex) const {
     if (!IsValidGamepadIndex(gamepadIndex)) {
         return {};

@@ -19,6 +19,7 @@
 #include <miniaudio.h>
 
 #include "audio_asset.h"
+#include "audio_dsp.h"
 #include "audio_occlusion.h"
 #include "audio_spatialization.h"
 #include "logging_macros.h"
@@ -159,6 +160,9 @@ struct MiniaudioAudioDevice::Impl {
     bool contextInitialized = false;
     bool deviceInitialized = false;
     ma_uint32 outputSampleRate = 0U;
+    StereoOutputPeakGuard outputPeakGuard;
+    MasterOutputMeterHold outputMeterHold;
+    MasterOutputMeterMailbox outputMeter;
     std::string backendName;
 
     // Serializes main-thread API callers as the single SPSC producer (never taken inside OnAudioFrames).
@@ -492,6 +496,10 @@ struct MiniaudioAudioDevice::Impl {
                 IntegrateAudioMeter(voice.meter, blockMeter.peak, blockMeter.MeanSquare(), blockSeconds);
             shared.packedMeter.store(PackMeter(voice.meter), std::memory_order_release);
         }
+        const auto reading = impl->outputPeakGuard.Process(out, frameCount);
+        if (frameCount != 0U) {
+            impl->outputMeter.Publish(impl->outputMeterHold.Advance(reading, blockSeconds));
+        }
     }
 };
 
@@ -615,6 +623,7 @@ std::unique_ptr<MiniaudioAudioDevice> MiniaudioAudioDevice::Create(const Options
     }
     impl->deviceInitialized = true;
     impl->outputSampleRate = impl->device.sampleRate;
+    impl->outputPeakGuard.Configure(static_cast<float>(impl->outputSampleRate));
 
     if (ma_device_start(&impl->device) != MA_SUCCESS) {
         AE_ERROR("MiniaudioAudioDevice: ma_device_start failed on backend '{}'",
@@ -855,6 +864,10 @@ VoicePlaybackState MiniaudioAudioDevice::GetVoiceState(VoiceHandle voice) const 
     }
     return UnpackPlaybackState(
         m_impl->sharedChannels[voice.Index()].packedState.load(std::memory_order_acquire));
+}
+
+std::optional<MasterOutputMeterReading> MiniaudioAudioDevice::ReadMasterOutputMeter() const noexcept {
+    return m_impl->context.backend == ma_backend_null ? std::nullopt : m_impl->outputMeter.Read();
 }
 
 AudioMeterReading MiniaudioAudioDevice::ReadVoiceMeter(const VoiceHandle voice) const {
