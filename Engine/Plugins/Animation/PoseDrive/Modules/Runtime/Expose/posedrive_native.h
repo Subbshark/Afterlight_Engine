@@ -55,6 +55,8 @@ struct ClipSamples final {
     /// reads, selected by the block's joint index); empty when `signalCount` is 0.
     std::uint32_t signalCount = 0U;
     std::span<const float> signals;
+    /// Translation from the first to the authored end pose of a heading-preserving loop.
+    float cycleTranslation[3]{};
 };
 
 struct ExtractedRows final {

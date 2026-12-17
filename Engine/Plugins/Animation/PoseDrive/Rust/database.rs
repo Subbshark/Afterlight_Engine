@@ -42,7 +42,9 @@ pub const MAX_SAMPLES: usize = 1 << 26;
 pub const MAX_CLIPS: usize = 1 << 16;
 pub const MAX_METADATA_BYTES: usize = 64 << 20;
 /// A feature with a spread below this is constant: its std is stored as 1 and its normalized values are 0.
-pub const MIN_STD: f32 = 1.0e-6;
+// Sub-epsilon interpolation and finite-difference noise in nominally
+// constant channels must not turn into a unit-strength search feature.
+pub const MIN_STD: f32 = 1.0e-5;
 
 const OFF_VERSION: usize = 4;
 const OFF_HEADER_BYTES: usize = 8;
@@ -626,7 +628,7 @@ mod tests {
             let column: Vec<f64> = (0..SAMPLES).map(|s| d.features[s * DIMS + dim] as f64).collect();
             let mean = column.iter().sum::<f64>() / SAMPLES as f64;
             let variance = column.iter().map(|v| (v - mean) * (v - mean)).sum::<f64>() / SAMPLES as f64;
-            let std = if variance.sqrt() >= 1.0e-6 { variance.sqrt() } else { 1.0 };
+            let std = if variance.sqrt() >= MIN_STD as f64 { variance.sqrt() } else { 1.0 };
             out[dim] = (((d.features[row * DIMS + dim] as f64 - mean) / std) * d.weights[dim] as f64) as f32;
         }
         out

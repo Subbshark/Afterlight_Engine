@@ -40,6 +40,7 @@ pub struct PdClipView {
     pub joint_rotation: *const f32,
     /// `sample_count * signal_count` values; null when `signal_count` is 0.
     pub signals: *const f32,
+    pub cycle_translation: [f32; 3],
 }
 
 #[repr(C)]
@@ -340,7 +341,7 @@ pub unsafe extern "C" fn pd_extract_clip(
             (Err(code), _) | (_, Err(code)) => return code,
         }
     };
-    let clip = Clip { sample_count: count, joint_count: joints, looping: view.looping != 0, root_position, root_forward, joint_position, joint_rotation, signals, signal_count: view.signal_count as usize };
+    let clip = Clip { sample_count: count, joint_count: joints, looping: view.looping != 0, cycle_translation: view.cycle_translation, root_position, root_forward, joint_position, joint_rotation, signals, signal_count: view.signal_count as usize };
     status(extract::extract(&list[..block_count], &clip, sample_rate, features, valid))
 }
 
@@ -501,7 +502,7 @@ mod tests {
     fn struct_sizes_match_what_the_cpp_side_declares() {
         let mut sizes = [0u64; 6];
         assert_eq!(pd_struct_sizes(sizes.as_mut_ptr(), 6), PD_OK);
-        assert_eq!(sizes, [24, 56, 128, 112, 64, 24]);
+        assert_eq!(sizes, [24, 72, 128, 112, 64, 24]);
         assert_eq!(pd_struct_sizes(sizes.as_mut_ptr(), 5), PD_ERR_CAPACITY);
         assert_eq!(pd_struct_sizes(null_mut(), 6), PD_ERR_NULL);
         assert_eq!(pd_abi_version(), ABI_VERSION);
@@ -527,7 +528,7 @@ mod tests {
             forward.extend_from_slice(&[0.0, 1.0]);
             joint.extend_from_slice(&[0.1 * (i % 3) as f32, 1.0, z + 0.4]);
         }
-        let view = PdClipView { sample_count: count as u32, joint_count: 1, looping: 0, signal_count: 0, root_position: root.as_ptr(), root_forward: forward.as_ptr(), joint_position: joint.as_ptr(), joint_rotation: null(), signals: null() };
+        let view = PdClipView { sample_count: count as u32, joint_count: 1, looping: 0, signal_count: 0, root_position: root.as_ptr(), root_forward: forward.as_ptr(), joint_position: joint.as_ptr(), joint_rotation: null(), signals: null(), cycle_translation: [0.0; 3] };
         let mut features = vec![0.0f32; count * dims as usize];
         let mut valid = vec![0u8; count];
         let status = unsafe { pd_extract_clip(blocks.as_ptr(), 2, &view, 10.0, features.as_mut_ptr(), features.len(), valid.as_mut_ptr(), valid.len()) };
@@ -602,7 +603,7 @@ mod tests {
             assert_eq!(pd_feature_dimensions(misaligned, 1, &mut dims), PD_ERR_MISALIGNED);
 
             assert_eq!(pd_extract_clip(&block, 1, null(), 10.0, null_mut(), 0, null_mut(), 0), PD_ERR_NULL);
-            let empty = PdClipView { sample_count: 3, joint_count: 1, looping: 0, signal_count: 0, root_position: null(), root_forward: null(), joint_position: null(), joint_rotation: null(), signals: null() };
+            let empty = PdClipView { sample_count: 3, joint_count: 1, looping: 0, signal_count: 0, root_position: null(), root_forward: null(), joint_position: null(), joint_rotation: null(), signals: null(), cycle_translation: [0.0; 3] };
             assert_eq!(pd_extract_clip(&block, 1, &empty, 10.0, null_mut(), 0, null_mut(), 0), PD_ERR_NULL);
             let huge = PdClipView { sample_count: u32::MAX, joint_count: u32::MAX, ..empty };
             let status = pd_extract_clip(&block, 1, &huge, 10.0, null_mut(), 0, null_mut(), 0);
