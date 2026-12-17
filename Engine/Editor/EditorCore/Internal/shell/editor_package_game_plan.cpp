@@ -65,9 +65,40 @@ fs::path ResolveDesktopGameRuntime(const fs::path& editorExecutable) {
 #endif
 }
 
+fs::path ResolveAndroidGameTemplate(const fs::path& editorExecutable) {
+#if defined(_WIN32)
+    constexpr auto platform = "Windows";
+#elif defined(__linux__) && !defined(__ANDROID__)
+    constexpr auto platform = "Linux";
+#else
+    static_cast<void>(editorExecutable);
+    return {};
+#endif
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+    if (editorExecutable.empty()) return {};
+    const auto bin = editorExecutable.parent_path();
+    const auto installed = bin / "ExportTemplates" / "android-arm64-v8a";
+    std::error_code error;
+    if (fs::is_directory(installed, error)) return installed;
+    const auto host = bin.parent_path();
+    const auto outputs = host.parent_path();
+    const auto aebt = outputs.parent_path();
+    if (host.filename() == platform && outputs.filename() == "bin" && aebt.filename() == ".aebt") {
+        const auto build = aebt.parent_path() / "Engine" / "Build";
+        if (fs::is_regular_file(build / "README.md", error)) {
+            return build / "ExportTemplates" / "android-arm64-v8a";
+        }
+    }
+    return installed;
+#endif
+}
+
 PackageGamePlan InspectPackageGame(const fs::path& project, const fs::path& savedLevel,
-                                   const fs::path& runtime, const fs::path& destinationParent, bool useCurrent) {
+                                   const fs::path& runtime, const fs::path& destinationParent,
+                                   bool useCurrent, const bool android) {
     PackageGamePlan plan;
+    plan.android = android;
+    plan.runtimeSource = runtime;
     try {
         if (project.empty() || !fs::is_regular_file(project)) {
             plan.problem = "Open a saved project in Afterlight before packaging.";
@@ -82,6 +113,10 @@ PackageGamePlan InspectPackageGame(const fs::path& project, const fs::path& save
         const auto& package = *loaded.package;
         plan.game = package.productMetadata.name.empty() ? package.displayName : package.productMetadata.name;
         plan.version = package.productMetadata.version;
+        if (android) {
+            const auto& ids = package.applicationSettings.applicationIdentifiersByTarget;
+            if (const auto it = ids.find("android"); it != ids.end()) plan.applicationIdentifier = it->second;
+        }
         const auto root = plan.project.parent_path();
         const auto content = fs::canonical(root / package.contentRoot);
         if (Inside(root, content).empty()) {
@@ -96,22 +131,24 @@ PackageGamePlan InspectPackageGame(const fs::path& project, const fs::path& save
             plan.problem = "The startup level is missing or invalid. Save a level in this project's content folder, then refresh.";
         }
 #if defined(_WIN32)
-        constexpr auto suffix = "-Windows";
+        constexpr auto desktopSuffix = "-Windows";
 #elif defined(__linux__) && !defined(__ANDROID__)
-        constexpr auto suffix = "-Linux";
+        constexpr auto desktopSuffix = "-Linux";
 #else
-        constexpr auto suffix = "-Game";
+        constexpr auto desktopSuffix = "-Game";
         plan.problem = "Open this project on Windows or Linux to package a desktop game.";
 #endif
-        if (plan.problem.empty() && (runtime.empty() || !fs::is_regular_file(runtime))) {
+        const auto suffix = android ? "-Android" : desktopSuffix;
+        if (!android && plan.problem.empty() && (runtime.empty() || !fs::is_regular_file(runtime))) {
             plan.problem = "Missing desktop runtime. Build AERuntime in the matching configuration or reinstall the engine.";
         }
-        if (plan.problem.empty() && !fs::is_regular_file(runtime.parent_path() / "shaders" / "basic_3d.glsl")) {
+        if (!android && plan.problem.empty() && !fs::is_regular_file(runtime.parent_path() / "shaders" / "basic_3d.glsl")) {
             plan.problem = "Missing built-in shaders. Restore the engine's shaders folder.";
         }
         const auto parent = fs::canonical(destinationParent.empty() ? root.parent_path() : destinationParent);
         if (!fs::is_directory(parent) || !Inside(root, parent).empty() ||
-            (!runtime.empty() && !Inside(fs::weakly_canonical(runtime.parent_path()), parent).empty())) {
+            (!runtime.empty() &&
+             !Inside(fs::weakly_canonical(android ? runtime : runtime.parent_path()), parent).empty())) {
             plan.problem = "Choose an output folder outside the project and the engine installation.";
             return plan;
         }

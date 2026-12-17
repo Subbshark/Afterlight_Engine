@@ -13,11 +13,14 @@ struct PackageGamePlan final {
     std::filesystem::path projectLevel;
     std::filesystem::path currentLevel;
     std::filesystem::path output;
+    std::filesystem::path runtimeSource;
     std::string game;
     std::string version;
+    std::string applicationIdentifier;
     std::string problem;
     bool projectLevelAvailable = false;
     bool useCurrent = false;
+    bool android = false;
 
     [[nodiscard]] const std::filesystem::path& StartupLevel() const noexcept {
         return useCurrent ? currentLevel : projectLevel;
@@ -28,8 +31,11 @@ struct PackageGamePlan final {
 /// Resolves a source-built editor's matching staged template or the installed sibling runtime.
 [[nodiscard]] std::filesystem::path ResolveDesktopGameRuntime(const std::filesystem::path& editorExecutable);
 
+[[nodiscard]] std::filesystem::path ResolveAndroidGameTemplate(const std::filesystem::path& editorExecutable);
+
 [[nodiscard]] PackageGamePlan InspectPackageGame(
     const std::filesystem::path& project, const std::filesystem::path& savedLevel,
-    const std::filesystem::path& runtime, const std::filesystem::path& destinationParent, bool useCurrent);
+    const std::filesystem::path& runtime, const std::filesystem::path& destinationParent,
+    bool useCurrent, bool android = false);
 
 } // namespace AE::Editor

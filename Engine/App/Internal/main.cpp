@@ -24,6 +24,9 @@
 #else
 #include <unistd.h>
 #endif
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 
 #include "engine_core.h"
 #include "engine_project_settings.h"
@@ -38,6 +41,9 @@
 #include "vector3.h"
 #include "project_launcher.h"
 #include "desktop_game_packager.h"
+#if defined(__APPLE__) && TARGET_OS_OSX
+#include "macos_game_packager.h"
+#endif
 #include "process_launcher.h"
 #include "camera_component.h"
 #include "transform_component.h"
@@ -414,10 +420,19 @@ int main(int argc, char** argv) {
     // The runtime ships beside the same Plugins directory as the editor. Resolve the actual
     // executable rather than argv[0], which may be only a PATH lookup name.
     const std::filesystem::path executablePath = AE::Platform::CurrentExecutablePath();
+    auto resourcesDirectory = executablePath.parent_path();
+    auto projectDirectory = resourcesDirectory;
+#if defined(__APPLE__) && TARGET_OS_OSX
+    const auto contents = resourcesDirectory.parent_path();
+    if (executablePath.filename() == AE::Pack::MacGameExecutable && resourcesDirectory.filename() == "MacOS" &&
+        contents.filename() == "Contents" && contents.parent_path().extension() == ".app") {
+        resourcesDirectory = contents / AE::Pack::MacGameResources;
+        projectDirectory = resourcesDirectory / AE::Pack::MacGameProject;
+    }
+#endif
     if (!executablePath.empty()) {
-        const auto directory = executablePath.parent_path();
-        config.enginePluginsDirectory = directory / "Plugins";
-        const auto shaders = directory / "shaders";
+        config.enginePluginsDirectory = resourcesDirectory / "Plugins";
+        const auto shaders = resourcesDirectory / "shaders";
         if (std::filesystem::is_directory(shaders)) config.shaderSourceRealDirectory = shaders;
     }
 
@@ -439,7 +454,7 @@ int main(int argc, char** argv) {
         projectPath = *projectPathIt;
         config.commandLineArgs.erase(projectFlagIt, std::next(projectPathIt));
     } else if (!executablePath.empty()) {
-        const auto boot = executablePath.parent_path() / AE::Pack::DesktopGameBootFile;
+        const auto boot = resourcesDirectory / AE::Pack::DesktopGameBootFile;
         std::error_code error;
         if (std::filesystem::exists(boot, error)) {
             // A relocated package resolves its own saved project, never the working directory.
@@ -458,7 +473,7 @@ int main(int argc, char** argv) {
                 std::cerr << "ae_runtime: invalid standalone project filename\n";
                 return 2;
             }
-            projectPath = executablePath.parent_path() / relative;
+            projectPath = projectDirectory / relative;
         } else if (error || executablePath.filename().u8string().starts_with(u8"Play-")) {
             std::cerr << "ae_runtime: standalone launch descriptor is missing; keep the entire game folder together\n";
             return 2;

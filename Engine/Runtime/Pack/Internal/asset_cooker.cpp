@@ -396,7 +396,8 @@ AssetCookResult CookProjectAssets(const std::filesystem::path& projectFile,
             catalog[hex] = relative.generic_string();
         }
         const std::string contentPrefix = package.contentRoot.lexically_normal().generic_string() + "/";
-        std::uint32_t textureSizeLimit = target == CookTarget::Android ? 1024U : 2048U;
+        const bool mobile = target == CookTarget::Android || target == CookTarget::IOS;
+        std::uint32_t textureSizeLimit = mobile ? 1024U : 2048U;
         if (Relative(package.settingsPath) && std::filesystem::is_regular_file(root/package.settingsPath)) {
             Config::ConfigManager projectConfig;
             if (projectConfig.Load(Contained(root, root/package.settingsPath))) {
@@ -404,7 +405,7 @@ AssetCookResult CookProjectAssets(const std::filesystem::path& projectFile,
                     projectConfig.GetInt("rendering.textures.maxSizePerTier", 0);
                 if (configuredMax >= 256 && configuredMax <= 16384) {
                     const auto requestedLimit = static_cast<std::uint32_t>(configuredMax);
-                    textureSizeLimit = target == CookTarget::Android
+                    textureSizeLimit = mobile
                         ? std::min(requestedLimit, 2048U)
                         : requestedLimit;
                 }
@@ -482,11 +483,17 @@ AssetCookResult CookProjectAssets(const std::filesystem::path& projectFile,
             std::filesystem::copy_file(source, stage / pluginSelection);
             runtimeFiles.push_back(pluginSelection.generic_string());
         }
-        const char* targetName = "windows";
-        if (target == CookTarget::Android) targetName = "android";
-        else if (target == CookTarget::Linux) targetName = "linux";
+        const char* targetName = nullptr;
+        switch (target) {
+        case CookTarget::Windows: targetName = "windows"; break;
+        case CookTarget::Android: targetName = "android"; break;
+        case CookTarget::Linux: targetName = "linux"; break;
+        case CookTarget::MacOS: targetName = "macos"; break;
+        case CookTarget::IOS: targetName = "ios"; break;
+        }
+        if (!targetName) throw std::runtime_error("Unknown cook target");
         Json metadata{{"schema",1},{"target",targetName},
-            {"assetBudgetBytes",target == CookTarget::Android ? 134217728U : 268435456U},
+            {"assetBudgetBytes",mobile ? 134217728U : 268435456U},
             {"runtimeFiles",runtimeFiles},{"sourceBytes",result.sourceBytes},{"cookedBytes",result.cookedBytes},{"files",result.fileCount}};
         { std::ofstream file(stage/"cooked.json"); file << metadata.dump(2); if (!file) throw std::runtime_error("Cook report write failed"); }
         checkStop();

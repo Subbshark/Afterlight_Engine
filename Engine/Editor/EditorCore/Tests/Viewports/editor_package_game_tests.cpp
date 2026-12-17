@@ -87,6 +87,24 @@ TEST_F(EditorPackageGameTest, SourceEditorUsesOnlyItsMatchingCompleteTemplate) {
     EXPECT_EQ(ResolveDesktopGameRuntime(installed / editorName), installed / runtimeName);
 }
 
+TEST_F(EditorPackageGameTest, AndroidPreviewUsesSavedIdAndSeparateOutputWithoutDesktopRuntime) {
+    auto loaded = Platform::EditorProjectPackageCodec::Load(project);
+    ASSERT_TRUE(loaded.IsAccepted());
+    loaded.package->applicationSettings.applicationIdentifiersByTarget["android"] = "com.example.echo";
+    ASSERT_TRUE(Platform::EditorProjectPackageCodec::Save(project, *loaded.package).IsAccepted());
+    const auto kit = root / "Engine" / "Build" / "ExportTemplates" / "android-arm64-v8a";
+    fs::create_directories(kit);
+    const auto preview = InspectPackageGame(project, current, kit, builds, true, true);
+    ASSERT_TRUE(preview.problem.empty()) << preview.problem;
+    EXPECT_TRUE(preview.android);
+    EXPECT_EQ(preview.runtimeSource, kit);
+    EXPECT_EQ(preview.applicationIdentifier, "com.example.echo");
+    EXPECT_EQ(preview.output.filename(), "First Game-Android");
+    EXPECT_EQ(preview.StartupLevel(), current.filename());
+    EXPECT_FALSE(fs::exists(preview.output));
+    EXPECT_FALSE(InspectPackageGame(project, current, kit, kit, true, true).problem.empty());
+}
+
 TEST_F(EditorPackageGameTest, PreviewSwitchesBetweenSavedLevelsWithoutChangingTheProject) {
     const auto initial = InspectPackageGame(project, current, runtime, {}, false);
     ASSERT_TRUE(initial.problem.empty()) << initial.problem;

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "editor_package_game_window.h"
 
+#include "android_game_packager.h"
 #include "desktop_game_packager.h"
 #include "editor.h"
 #include "editor_blueprint_panel.h"
@@ -23,6 +24,8 @@
 #include "prism/Theme.h"
 #include "prism/Widget.h"
 
+#include <array>
+#include <cstddef>
 #include <exception>
 #include <filesystem>
 #include <memory>
@@ -34,6 +37,7 @@
 #include <system_error>
 #include <thread>
 #include <utility>
+#include <variant>
 
 namespace AE::Editor {
 namespace {
@@ -51,24 +55,42 @@ namespace fs = std::filesystem;
     return label;
 }
 
+struct PackageResult final {
+    Pack::DesktopGamePackageCode code = Pack::DesktopGamePackageCode::Failed;
+    std::string message;
+    fs::path artifact;
+    std::string androidApplicationIdentifier;
+};
+
+using PackageOptions = std::variant<Pack::DesktopGamePackageOptions, Pack::AndroidGamePackageOptions>;
+
 // Only plain values cross the worker boundary. Neither a project document nor any PRISM
 // objects are retained by the job. Destruction requests a stop and joins before releasing data.
 struct PackageJob final {
     std::mutex mutex;
     std::string phase = "Starting the build";
     std::string log;
-    std::optional<Pack::DesktopGamePackageResult> result;
+    std::optional<PackageResult> result;
     std::jthread worker;
 
-    explicit PackageJob(Pack::DesktopGamePackageOptions options)
+    explicit PackageJob(PackageOptions options)
         : worker([this, options = std::move(options)](std::stop_token stop) {
-            Pack::DesktopGamePackageResult finished;
+            PackageResult finished;
             try {
-                finished = Pack::PackageDesktopGame(options, [this](std::string_view message) {
+                const auto progress = [this](std::string_view message) {
                     const std::lock_guard lock(mutex);
                     phase = message;
                     log.append(message).append("\n");
-                }, stop);
+                };
+                if (const auto* android = std::get_if<Pack::AndroidGamePackageOptions>(&options)) {
+                    auto result = Pack::PackageAndroidGame(*android, progress, stop);
+                    finished = {result.code, std::move(result.message), std::move(result.apkPath),
+                                std::move(result.applicationIdentifier)};
+                } else {
+                    auto result = Pack::PackageDesktopGame(
+                        std::get<Pack::DesktopGamePackageOptions>(options), progress, stop);
+                    finished = {result.code, std::move(result.message), std::move(result.launcherPath), {}};
+                }
             } catch (const std::exception& error) {
                 finished.message = error.what();
             } catch (...) {
@@ -85,7 +107,9 @@ struct EditorPackageGameWindow::Session final : std::enable_shared_from_this<Ses
     explicit Session(Editor& owner) : editor(owner) {}
 
     Editor& editor;
-    fs::path runtime;
+    PackageGame::PlatformId selectedTarget = PackageGame::kNative;
+    std::string androidProblem;
+    bool androidAvailable = false;
     fs::path destination;
     fs::path launcher;
     PackageGamePlan plan;
@@ -100,6 +124,8 @@ struct EditorPackageGameWindow::Session final : std::enable_shared_from_this<Ses
     prism::Ref<prism::Label> game = Heading("");
     prism::Ref<prism::Label> source = prism::make<prism::Label>("", prism::FontRole::Small);
     prism::Ref<prism::UniformGrid> targets = prism::make<prism::UniformGrid>(columns, 8.F);
+    std::array<prism::Ref<PackageGame::TargetTile>, PackageGame::kTargets.size()> tiles;
+    prism::Ref<prism::TextBlock> targetNote = prism::make<prism::TextBlock>();
     prism::Ref<prism::ComboBox> startup = prism::make<prism::ComboBox>();
     prism::Ref<prism::Label> output = prism::make<prism::Label>();
     prism::Ref<prism::StatusDot> indicator = prism::make<prism::StatusDot>();
@@ -136,10 +162,21 @@ struct EditorPackageGameWindow::Session final : std::enable_shared_from_this<Ses
 
         auto platforms = prism::vbox(7.F);
         platforms->add(Heading("Target platform"));
-        for (const auto target : PackageGame::kTargets) {
-            targets->add(prism::make<PackageGame::TargetTile>(target));
+        for (std::size_t index = 0; index < tiles.size(); ++index) {
+            const auto target = PackageGame::kTargets[index];
+            auto tile = tiles[index] = prism::make<PackageGame::TargetTile>(target);
+            tile->onSelect = [this, target] {
+                if (!job && launcher.empty() && selectedTarget != target.id) {
+                    selectedTarget = target.id;
+                    refresh = true;
+                }
+            };
+            targets->add(tile);
         }
         platforms->add(targets);
+        targetNote->setColor(&prism::Theme::textDim);
+        targetNote->setVisible(false);
+        platforms->add(targetNote);
         body->add(platforms);
         auto level = prism::vbox(6.F);
         level->add(Heading("Startup level"));
@@ -221,7 +258,7 @@ struct EditorPackageGameWindow::Session final : std::enable_shared_from_this<Ses
     }
 
     void Launch(bool play) {
-        if (launcher.empty() || job) return;
+        if (launcher.empty() || job || (play && plan.android)) return;
         std::error_code error;
         const auto folder = launcher.parent_path();
         if (!fs::is_directory(folder, error) ||
@@ -248,6 +285,7 @@ struct EditorPackageGameWindow::Session final : std::enable_shared_from_this<Ses
     [[nodiscard]] std::string Blocker(const EditorMaterialGraphEditor& materials,
                                       const EditorBlueprintPanel& level) const {
         if (!plan.problem.empty()) return plan.problem;
+        if (plan.android && !androidAvailable) return androidProblem;
         if (editor.GetPlayModeState() != EditorPlayModeState::Edit) return "Stop Play before packaging.";
         if (editor.IsSceneDirty() || (level.IsOpen() && level.Dirty())) {
             return "Save the level and its Blueprint before packaging.";
@@ -270,10 +308,25 @@ struct EditorPackageGameWindow::Session final : std::enable_shared_from_this<Ses
         history->setVisible(false);
         logButton->setChecked(false);
         logButton->setVisible(false);
-        runtime = ResolveDesktopGameRuntime(Platform::CurrentExecutablePath());
+        const bool android = selectedTarget == PackageGame::PlatformId::Android;
+        const auto executable = Platform::CurrentExecutablePath();
+        const auto androidTemplate = ResolveAndroidGameTemplate(executable);
+        androidProblem.clear();
+        androidAvailable = !androidTemplate.empty() &&
+                            Pack::IsAndroidGameExportAvailable(androidTemplate, androidProblem);
+        if (androidProblem.empty() && !androidAvailable) {
+            androidProblem = "Android APK export needs a matching desktop editor and Android template.";
+        }
+        const auto runtime = android ? androidTemplate : ResolveDesktopGameRuntime(executable);
         plan = InspectPackageGame(editor.GetProjectFilePath(),
                                   editor.HasSavedLevel() ? editor.GetActiveScenePath() : fs::path{},
-                                  runtime, destination, useCurrent);
+                                  runtime, destination, useCurrent, android);
+        targetNote->setVisible(android);
+        if (android) {
+            targetNote->setText("ARM64 test APK, signed for sideloading only. " +
+                                (plan.applicationIdentifier.empty() ? std::string("Uses a project-specific test ID.")
+                                 : "Application ID: " + plan.applicationIdentifier));
+        }
         game->setText(plan.game.empty() ? "Current project" : plan.game +
                       (plan.version.empty() ? "" : "   /   " + plan.version));
         source->setText(Utf8(plan.project));
@@ -291,7 +344,7 @@ struct EditorPackageGameWindow::Session final : std::enable_shared_from_this<Ses
     void Poll() {
         if (closing) job->worker.request_stop();
         const bool stopping = job->worker.get_stop_token().stop_requested();
-        std::optional<Pack::DesktopGamePackageResult> finished;
+        std::optional<PackageResult> finished;
         std::string phase;
         std::string log;
         {
@@ -309,10 +362,16 @@ struct EditorPackageGameWindow::Session final : std::enable_shared_from_this<Ses
             return;
         }
         job.reset();
-        if (finished->IsSuccess()) {
-            launcher = std::move(finished->launcherPath);
-            Display("Package ready", "Share the entire folder. Start the game with " + Utf8(launcher.filename()) + ".",
-                    &prism::Theme::success);
+        if (finished->code == Pack::DesktopGamePackageCode::Success) {
+            launcher = std::move(finished->artifact);
+            if (plan.android) {
+                Display("Test APK ready", "For sideloading: " + Utf8(launcher.filename()) +
+                        " (" + finished->androidApplicationIdentifier + "). Not Play Store signed.",
+                        &prism::Theme::success);
+            } else {
+                Display("Package ready", "Share the entire folder. Start the game with " +
+                        Utf8(launcher.filename()) + ".", &prism::Theme::success);
+            }
         } else {
             reportedProblem = finished->message;
             Display(finished->code == Pack::DesktopGamePackageCode::Cancelled ? "Build cancelled" : "Packaging failed",
@@ -334,8 +393,14 @@ struct EditorPackageGameWindow::Session final : std::enable_shared_from_this<Ses
                 Display("Review changes", reportedProblem, &prism::Theme::warning);
             } else if (requested && Blocker(materials, level).empty()) {
                 try {
-                    job = std::make_unique<PackageJob>(Pack::DesktopGamePackageOptions{
-                        plan.project, runtime, plan.output, plan.useCurrent ? plan.currentLevel : fs::path{}});
+                    const auto override = plan.useCurrent ? plan.currentLevel : fs::path{};
+                    if (plan.android) {
+                        job = std::make_unique<PackageJob>(Pack::AndroidGamePackageOptions{
+                            plan.project, plan.runtimeSource, plan.output, override, plan.applicationIdentifier});
+                    } else {
+                        job = std::make_unique<PackageJob>(Pack::DesktopGamePackageOptions{
+                            plan.project, plan.runtimeSource, plan.output, override});
+                    }
                 } catch (const std::exception& error) {
                     reportedProblem = error.what();
                     Display("Could not start packaging", reportedProblem, &prism::Theme::error);
@@ -350,9 +415,18 @@ struct EditorPackageGameWindow::Session final : std::enable_shared_from_this<Ses
                 reportedProblem.clear();
                 Display("Action required", problem, &prism::Theme::warning);
             } else if (reportedProblem.empty()) {
-                Display("Ready to package", "Build a standalone game in a new folder. Existing builds are kept.",
-                        &prism::Theme::success);
+                Display("Ready to package", plan.android ? "Build a signed ARM64 test APK in a new folder."
+                        : "Build a standalone game in a new folder. Existing builds are kept.", &prism::Theme::success);
             }
+        }
+        for (std::size_t index = 0; index < tiles.size(); ++index) {
+            const auto target = PackageGame::kTargets[index];
+            const bool native = target.id == PackageGame::kNative;
+            const bool android = target.id == PackageGame::PlatformId::Android && PackageGame::kNative != PackageGame::PlatformId::None;
+            tiles[index]->SetState(target.id == selectedTarget, (native || android) && !job && !ready,
+                native ? "Desktop game" : (android ? (androidAvailable ? "ARM64 test APK" : "Setup needed") : target.reason),
+                native ? "Build a native game folder for this computer."
+                       : (android ? (androidAvailable ? "Build an ARM64 test APK." : androidProblem) : target.help));
         }
         refreshButton->setEnabled(!job);
         refreshButton->setText(ready ? "New Build" : "Refresh");
@@ -362,7 +436,7 @@ struct EditorPackageGameWindow::Session final : std::enable_shared_from_this<Ses
         package->setVisible(!job && !ready);
         package->setEnabled(problem.empty() && !ready && !job);
         open->setVisible(ready);
-        run->setVisible(ready);
+        run->setVisible(ready && !plan.android);
     }
 };
 

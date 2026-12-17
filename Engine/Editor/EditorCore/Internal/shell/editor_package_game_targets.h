@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #pragma once
 
+#include "prism/Application.h"
 #include "prism/Canvas.h"
 #include "prism/Controls.h"
 #include "prism/Icons.h"
@@ -9,6 +10,7 @@
 
 #include <array>
 #include <cmath>
+#include <functional>
 #include <string>
 
 namespace AE::Editor::PackageGame {
@@ -32,7 +34,7 @@ struct Target {
 inline constexpr std::array<Target, 5> kTargets{{
     {PlatformId::Windows, "Windows", "Needs Windows", "Package from the Windows editor with its Windows runtime."},
     {PlatformId::Linux, "Linux", "Needs Linux", "Package from the Linux editor with its Linux runtime."},
-    {PlatformId::Android, "Android", "No APK exporter", "Android game export is not integrated with this editor yet."},
+    {PlatformId::Android, "Android", "Needs desktop", "Enable Android ARM64 export from a Windows or Linux editor."},
     {PlatformId::Mac, "macOS", "No Mac runtime", "This version does not include a macOS game runtime."},
     {PlatformId::IPhone, "iOS", "No iOS runtime", "iOS requires a native runtime and a signing workflow."},
 }};
@@ -90,24 +92,58 @@ inline void DrawTarget(prism::Canvas& c, PlatformId id, prism::Vec2 origin, pris
     }
 }
 
-/// Only one native target is valid. Present the selection as a status, not a clickable no-op.
+/// Available backends are selectable. Unimplemented targets remain informational.
 class TargetTile final : public prism::Widget {
 public:
     explicit TargetTile(Target target) : m_target(target) {
-        setAccessRole(prism::AccessRole::Label);
-        const bool native = target.id == kNative;
-        setAccessName(std::string(target.name) + (native ? ", selected" : ", unavailable"));
-        setTooltip(native ? "This editor builds a native game folder for this computer." : target.help);
-        setAccessDescription(tooltip());
+        SetState(target.id == kNative, false, target.reason, target.help);
     }
+
+    void SetState(const bool selected, const bool interactive, const std::string& status,
+                  const std::string& help) {
+        if (m_selected == selected && m_interactive == interactive && m_status == status && tooltip() == help) return;
+        m_selected = selected;
+        m_interactive = interactive;
+        m_status = status;
+        setAccessRole(interactive ? prism::AccessRole::Button : prism::AccessRole::Label);
+        setAccessName(std::string(m_target.name) + (selected ? ", selected" : ", " + status));
+        setTooltip(help);
+        setAccessDescription(help);
+        invalidate();
+    }
+
+    std::function<void()> onSelect;
+    bool focusable() const override { return m_interactive && enabled(); }
+    prism::Cursor cursor() const override {
+        return focusable() ? prism::Cursor::Hand : prism::Cursor::Arrow;
+    }
+    bool accessActivate() override {
+        if (!focusable() || !onSelect) return false;
+        onSelect();
+        return true;
+    }
+    bool onKeyDown(const prism::KeyEvent& e) override {
+        return (e.key == prism::Key::Space || e.key == prism::Key::Enter) && accessActivate();
+    }
+    bool onMouseDown(const prism::MouseEvent& e) override {
+        if (!focusable() || e.button != prism::MouseButton::Left) return false;
+        prism::Application::get().setFocus(this);
+        return true;
+    }
+    bool onMouseUp(const prism::MouseEvent& e) override {
+        return e.button == prism::MouseButton::Left && rect().contains(e.pos) && accessActivate();
+    }
+    void onMouseEnter() override { invalidate(); }
+    void onMouseLeave() override { invalidate(); }
+    void onFocusChanged(bool) override { invalidate(); }
     prism::Vec2 measure(prism::Vec2) override {
         return m_desired = constrain({116, 62 + prism::theme().ui->lineHeight() + prism::theme().small->lineHeight()});
     }
     void paint(prism::Canvas& c) override {
         const auto& t = prism::theme();
         const auto r = rect();
-        const bool active = m_target.id == kNative;
-        const auto bg = active ? t.rowSelected : t.panel;
+        const bool active = m_selected;
+        const auto bg = active ? t.rowSelected : (hovered() && focusable() ? t.controlHover : t.panel);
         const auto ink = active ? t.textBright : t.textDim;
         c.pushClip(r);
         c.fillRoundRect(r, t.radiusCard, bg);
@@ -117,13 +153,17 @@ public:
         c.textIn(*t.semibold, {r.x + 4, r.y + 46, r.w - 8, t.ui->lineHeight()}, m_target.name,
                  ink, prism::HAlign::Center);
         c.textIn(*t.small, {r.x + 4, r.y + 50 + t.ui->lineHeight(), r.w - 8, t.small->lineHeight()},
-                 active ? "Selected" : m_target.reason, active ? t.textBright : t.textDim, prism::HAlign::Center);
+                 active ? "Selected" : m_status, active ? t.textBright : t.textDim, prism::HAlign::Center);
         if (active) prism::drawIcon(c, prism::Icon::Check, {r.right() - 21, r.y + 7, 14, 14}, t.success, 1.8F);
         c.popClip();
+        prism::drawFocusRing(c, *this, r.deflated(2), t.radiusCard);
     }
 
 private:
     Target m_target;
+    std::string m_status;
+    bool m_selected = false;
+    bool m_interactive = false;
 };
 
 } // namespace AE::Editor::PackageGame

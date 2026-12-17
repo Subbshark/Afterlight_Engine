@@ -161,3 +161,37 @@ require evidence that the actual project launched. The smoke still verifies rend
 touch consumption and pause/surface recovery. It is a correctness check, not physical-device
 memory or frame-rate certification. See `Engine/Tools/performance/ASSET_WORKLOAD.md` for the
 cooking profiles, residency budget contract and repeatable RAM/loading measurements.
+
+## Export a project from the desktop editor (Android ARM64)
+
+Stage a matching runtime kit from a **Release AEAndroid** build, using the same
+checkout and version as the editor:
+
+```sh
+python3 Engine/Tools/android/stage_export_template.py --sdk "$ANDROID_HOME" \
+  --native-lib .aebt/bin/Android/arm64-v8a/Release/libae_android.so \
+  --output-root Engine/Build/ExportTemplates
+```
+
+For an installed editor, ship the resulting `android-arm64-v8a` directory under
+`ExportTemplates/` alongside the editor executable. CI may pass
+`--already-stripped` for its exact, previously stripped runtime. Staging needs
+Linux, Android NDK r29, Android 35, Build Tools 35.0.0 and a JDK. A completed kit
+does not need the engine source checkout or NDK. The desktop exporter checks the
+kit schema, engine version, ELF ABI and required SDK files; the APK assembler
+validates the native fingerprint, APK signature, package ID, ABI and 16 KiB ZIP
+alignment. Kit staging also checks native ELF LOAD segment alignment.
+
+For export, set `ANDROID_HOME` (or `ANDROID_SDK_ROOT`) to the SDK with
+`platforms;android-35` and `build-tools;35.0.0`. Install Python 3.10+ on PATH and
+a JDK 17+ (set `JAVA_HOME` or add `java` and `keytool` to PATH). On Windows
+install an interpreter rather than using the Microsoft Store placeholder alias.
+
+Export creates a **test-signed** `Game-arm64-v8a.apk` in a new output folder.
+Its default identity is isolated from Afterlight Runtime and Hub. A project
+Android application ID can replace that default; keep both ID and local
+certificate stable to update the same test installation. The local test key is
+kept in `ANDROID_USER_HOME` or `~/.android/afterlight-test.keystore`, never in
+the project or output. The APK uses its own private storage, includes cooked
+content and needs no editor on the device. This does not produce an AAB, a
+Google Play release signature, or claim device compatibility without testing.

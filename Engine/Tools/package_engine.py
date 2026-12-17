@@ -418,9 +418,27 @@ def sha256_of(path: Path) -> str:
     return digest.hexdigest()
 
 
+def stage_android_export_kit(kit: Path, stage: Path, version: str) -> None:
+    """Install the host-independent, prebuilt ARM64 kit inside a desktop editor archive."""
+    marker = "afterlight.android.arm64.v1 " + version.replace("+build.", ".")
+    required = ("template.marker", "export_apk.py", "android_apk_payload.py",
+                "AndroidManifest.xml", "classes.dex", "resources.zip", "libae_android.so",
+                "assets/shaders/basic_3d.glsl")
+    if kit.is_symlink() or not all((kit / f).is_file() for f in required):
+        raise PackagingError(f"incomplete Android export kit: {kit}")
+    if any(entry.is_symlink() for entry in kit.rglob("*")):
+        raise PackagingError("Android export kit must not contain symbolic links")
+    if (kit / "template.marker").read_text(encoding="utf-8").strip() != marker:
+        raise PackagingError("Android export kit does not match the desktop engine version")
+    validate_android_elf(kit / ANDROID_RUNTIME_LIBRARY, "arm64-v8a")
+    shutil.copytree(kit, stage / "ExportTemplates" / "android-arm64-v8a")
+
+
 def build_package(bin_dir: Path, target: str, tag: str, output: Path, check_version: bool = True,
-                  require_runtime: bool = False) -> Path:
+                  require_runtime: bool = False, android_export_kit: Path | None = None) -> Path:
     version, channel = parse_tag(tag)
+    if android_export_kit is not None and target not in {"linux", "windows"}:
+        raise PackagingError("Only desktop editor packages carry the Android export kit")
     editor = bin_dir / f"{EDITOR_STEM}{EXECUTABLE_SUFFIX[target]}"
     if check_version and is_android_target(target):
         raise PackagingError("an Android editor library cannot report its version here; pass --skip-version-check")
@@ -436,6 +454,8 @@ def build_package(bin_dir: Path, target: str, tag: str, output: Path, check_vers
         stage = Path(scratch) / "engine"
         stage.mkdir()
         stage_engine(bin_dir, target, version, channel, stage, require_runtime=require_runtime)
+        if android_export_kit is not None:
+            stage_android_export_kit(android_export_kit, stage, version)
         if is_android_target(target):
             readonly_executables.update(
                 plugin.name for plugin in (stage / PLUGINS_DIRECTORY).rglob("*.so")
@@ -460,10 +480,12 @@ def main(argv: list[str] | None = None) -> int:
                         help="do not run the editor to compare its version with the tag (cross builds)")
     parser.add_argument("--require-runtime", action="store_true",
                         help="fail if libae_android.so is absent from an Android build directory")
+    parser.add_argument("--android-export-kit", type=Path,
+                        help="verified ARM64 export kit to include in a desktop editor archive")
     args = parser.parse_args(argv)
     try:
         archive = build_package(args.bin, args.target, args.tag, args.output, not args.skip_version_check,
-                                require_runtime=args.require_runtime)
+                                require_runtime=args.require_runtime, android_export_kit=args.android_export_kit)
     except (PackagingError, subprocess.CalledProcessError) as error:
         print(f"package_engine: {error}", file=sys.stderr)
         return 1

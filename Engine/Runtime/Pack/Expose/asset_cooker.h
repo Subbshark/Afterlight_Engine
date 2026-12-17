@@ -6,7 +6,7 @@
 #include <stop_token>
 #include <cstdint>
 namespace AE::Pack {
-enum class CookTarget { Windows, Android, Linux };
+enum class CookTarget { Windows, Android, Linux, MacOS, IOS };
 struct AssetCookResult {
     bool success = false;
     std::string message;

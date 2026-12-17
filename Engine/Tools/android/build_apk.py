@@ -9,7 +9,6 @@ AEActivity compiled from JAVA_SOURCES, with the resources (launcher icon) under 
 local debug key (created on first use) unless --keystore is given.
 """
 import argparse
-import hashlib
 import json
 import os
 import re
@@ -24,6 +23,8 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO_ROOT / "Engine" / "Tools" / "AEBT"))
 
 import aebt  # noqa: E402  (shared Android toolchain settings)
+from android_apk_payload import (COOKED_ASSETS, MAX_COOKED_FILE_BYTES,
+                                 MAX_COOKED_TOTAL_BYTES, stage_cooked_project)  # noqa: E402
 
 # SDK pieces the APK is built against. The platform is the targetSdk in the manifests.
 ANDROID_PLATFORM = "android-35"
@@ -38,12 +39,6 @@ DEBUG_KEY_PASSWORD = "android"
 DEBUG_KEY_SUBJECT = "CN=Android Debug,O=AfterlightEngine,C=US"
 DEBUG_KEY_VALIDITY_DAYS = "10000"
 DEBUG_KEY_BITS = "2048"
-# Cooked content limits, matching the runtime's extraction bounds.
-MAX_COOKED_FILES = 100000
-MAX_COOKED_FILE_BYTES = 512 * 1024 * 1024
-MAX_COOKED_TOTAL_BYTES = 1024 * 1024 * 1024
-COOKED_INDEX = "project-files.txt"
-COOKED_ASSETS = "project"
 BUILT_IN_SHADERS = ("Engine", "Runtime", "RHI", "Shader", "built_in")
 # Lists every file under assets/ for apps that unpack their data at startup (AAssetManager cannot
 # list folders); read by the app's android_main.
@@ -172,45 +167,6 @@ def stage_plugins(bin_dir: Path, assets: Path, abi: str) -> list[str]:
     return names
 
 
-def stage_cooked_project(manifest: Path, assets: Path, parser) -> list:
-    """Copies a cooked project's runtime files under assets/project and writes the index."""
-    source_root = manifest.parent
-    if not manifest.is_file() or not (source_root / "cooked.json").is_file():
-        parser.error("--cooked-project must name a cooked project manifest")
-    metadata = json.loads((source_root / "cooked.json").read_text(encoding="utf-8"))
-    names = metadata.get("runtimeFiles", [])
-    if not names or len(names) != len(set(names)) or len(names) > MAX_COOKED_FILES:
-        parser.error("Missing or invalid cooked runtime file index; recook the project")
-    total = 0
-    lines = []
-    digest = hashlib.sha256(manifest.name.encode("utf-8") + b"\0")
-    for name in sorted(names):
-        relative = Path(name)
-        if relative.is_absolute() or not relative.parts or any(part in {".", ".."} for part in relative.parts):
-            parser.error("Invalid cooked runtime file path")
-        path = source_root / relative
-        if not path.is_file() or path.is_symlink() or not path.resolve().is_relative_to(source_root.resolve()):
-            parser.error("Missing or escaping cooked runtime file")
-        if "\n" in name or "\r" in name:
-            parser.error("Invalid cooked asset path")
-        size = path.stat().st_size
-        total += size
-        if size > MAX_COOKED_FILE_BYTES or total > MAX_COOKED_TOTAL_BYTES:
-            parser.error("Cooked APK content exceeds extraction bounds")
-        destination = assets / COOKED_ASSETS / relative
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(path, destination)
-        digest.update(relative.as_posix().encode("utf-8") + b"\0")
-        digest.update(destination.stat().st_size.to_bytes(8, "big"))
-        with destination.open("rb") as staged:
-            while chunk := staged.read(1024 * 1024):
-                digest.update(chunk)
-        lines.append(relative.as_posix())
-    (assets / COOKED_INDEX).write_text(manifest.name + "\n" + "\n".join(lines) + "\n", encoding="utf-8")
-    (assets / "project-content.sha256").write_text(digest.hexdigest(), encoding="ascii")
-    return lines
-
-
 def compile_java(build: Path, tools: Path, platform_jar: Path) -> Path:
     """Compiles the activity's Java sources against the platform and converts them to one dex file."""
     classes = build / "classes"
@@ -288,7 +244,10 @@ def main():
             shutil.copytree(path, assets / name)
         else:
             shutil.copy2(path, assets / name)
-    cooked = stage_cooked_project(args.cooked_project.resolve(), assets, parser) if args.cooked_project else []
+    try:
+        cooked = stage_cooked_project(args.cooked_project.resolve(), assets) if args.cooked_project else []
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
     plugin_bin = (REPO_ROOT / ".aebt" / "bin" / "Android" / args.abi / NATIVE_CONFIGURATION)
     staged_plugins = stage_plugins(plugin_bin, assets, args.abi)
     if app.index_assets:

@@ -61,6 +61,34 @@ class PackageEngineTest(unittest.TestCase):
             checksum = archive.with_name(archive.name + ".sha256").read_text().split()[0]
             self.assertEqual(checksum, hashlib.sha256(archive.read_bytes()).hexdigest())
 
+    def test_archive_can_include_matching_android_export_kit(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            kit = root / "kit"
+            shader = kit / "assets" / "shaders" / "basic_3d.glsl"
+            shader.parent.mkdir(parents=True)
+            shader.touch()
+            for name in ("export_apk.py", "android_apk_payload.py", "AndroidManifest.xml",
+                         "classes.dex", "resources.zip"):
+                (kit / name).touch()
+            elf = bytearray(20)
+            elf[:4] = b"\x7fELF"
+            elf[4:6] = bytes((2, 1))
+            elf[16] = 3
+            elf[18] = 183
+            (kit / "libae_android.so").write_bytes(elf)
+            marker = kit / "template.marker"
+            marker.write_text("afterlight.android.arm64.v1 0.3.0.0\n")
+            binary = make_build(root)
+            archive = package_engine.build_package(binary, "linux", "v0.3.0-beta", root / "dist",
+                                                   check_version=False, android_export_kit=kit)
+            with tarfile.open(archive, "r:gz") as tar:
+                self.assertIn("ExportTemplates/android-arm64-v8a/libae_android.so", tar.getnames())
+                self.assertIn("ae_runtime", tar.getnames())
+            marker.write_text("afterlight.android.arm64.v1 0.2.0.0\n")
+            with self.assertRaisesRegex(package_engine.PackagingError, "does not match"):
+                package_engine.stage_android_export_kit(kit, root / "other", "0.3.0+build.0")
+
     def test_windows_copies_transitive_plugin_dependencies(self) -> None:
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)

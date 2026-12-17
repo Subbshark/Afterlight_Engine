@@ -55,6 +55,25 @@ TEST_F(AssetCookerTest, AndroidProfileBoundsTexturesPreservesGuidAndRelocatesWit
     EXPECT_EQ(db.Resolve(guid),std::filesystem::canonical(output/"content/hero.asset"));
     EXPECT_TRUE(Asset::LoadTextureAsset(db.Resolve(guid),texture));
 }
+TEST_F(AssetCookerTest, ApplePayloadsIdentifyPlatformWithoutIncludingRuntime) {
+    const auto mac = CookProjectAssets(root / "game.aeproject", output, CookTarget::MacOS);
+    ASSERT_TRUE(mac.success) << mac.message;
+    nlohmann::json report;
+    std::ifstream(output / "cooked.json") >> report;
+    EXPECT_EQ(report.at("target"), "macos");
+    EXPECT_FALSE(std::filesystem::exists(output / "ae_runtime"));
+    std::filesystem::remove_all(output);
+
+    const auto ios = CookProjectAssets(root / "game.aeproject", output, CookTarget::IOS);
+    ASSERT_TRUE(ios.success) << ios.message;
+    std::ifstream(output / "cooked.json") >> report;
+    EXPECT_EQ(report.at("target"), "ios");
+    EXPECT_EQ(report.at("assetBudgetBytes"), 134217728U);
+    Asset::TextureAsset texture;
+    ASSERT_TRUE(Asset::LoadTextureAsset(output / "content/hero.asset", texture));
+    EXPECT_LE(texture.width, 1024U);
+}
+
 TEST_F(AssetCookerTest, ShipsOnlyPoseDatabaseSidecarsPairedWithTypedAuthoredAssets) {
     Asset::PoseDatabaseAsset authored;
     authored.databaseId = "Locomotion";

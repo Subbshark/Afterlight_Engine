@@ -310,6 +310,7 @@ jobs:
         run: |
           python3 -m unittest discover -s Engine/Tools -p 'test_package_engine.py'
           python3 -m unittest discover -s Engine/Tools -p 'test_stage_export_template.py'
+          python3 -m unittest discover -s Engine/Tools/ios -p 'test_*.py'
           python3 -m unittest discover -s Engine/Tools -p 'test_shared_names.py'
           python3 -m unittest discover -s Engine/Tools -p 'test_aebt.py'
           python3 -m unittest discover -s Engine/Tools -p 'test_compile_shaders.py'
@@ -321,6 +322,7 @@ jobs:
   # ---------------------------------------------------------------------------------------------
   release-linux:
     name: Release / Linux
+    needs: release-android
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     outputs:
@@ -365,6 +367,15 @@ jobs:
         with:
           path: .ccache
           key: ccache-linux-Release-${{ github.sha }}
+      - name: Collect the matching Android export template
+        uses: actions/download-artifact@v4
+        with:
+          name: android-game-export-template
+          path: Engine/Build/ExportTemplates/android-arm64-v8a
+      - name: Install host Android export tools
+        run: |
+          set -euo pipefail
+          "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0" "platforms;android-35"
       - name: Package the engine
         id: package
         run: |
@@ -373,7 +384,8 @@ jobs:
           # A tag names its version; a master or PR build uses the built engine version.
           tag="${GITHUB_REF_NAME}"
           [ "${GITHUB_REF_TYPE}" = "tag" ] || tag="v$("$bin/ae_editor" --version)-beta"
-          python3 Engine/Tools/package_engine.py --bin "$bin" --target linux --tag "${tag}" --output dist
+          python3 Engine/Tools/package_engine.py --bin "$bin" --target linux --tag "${tag}" --output dist \
+            --android-export-kit Engine/Build/ExportTemplates/android-arm64-v8a
           echo "release-tag=${tag}" >> "${GITHUB_OUTPUT}"
       - name: Verify extracted Linux engine package
         run: |
@@ -399,6 +411,10 @@ jobs:
           "${RUNNER_TEMP}/cooked/ae_runtime" --headless --project "${RUNNER_TEMP}/cooked/sample.aeproject" --frames 3
           python3 Engine/Tools/ci/verify_desktop_export.py --package "${pkg}" \
             --workload .aebt/bin/Linux/Release/ae_asset_workload
+      - name: Verify an Android test APK from the Linux engine archive
+        run: |
+          python3 Engine/Tools/ci/verify_android_game_export.py \
+            --package dist/afterlight-engine-*-linux.aepackage --workload .aebt/bin/Linux/Release/ae_asset_workload
       - name: Hand the release files to the publish job or PR package job
         if: success()
         uses: actions/upload-artifact@v4
@@ -413,6 +429,7 @@ jobs:
   # with the compiler cache warm it is minutes.
   release-windows:
     name: Release / Windows
+    needs: release-android
     runs-on: windows-latest
     # Runs on pull requests, master, version tags, and manual dispatch so breakage never reaches master.
     timeout-minutes: 120
@@ -477,6 +494,16 @@ jobs:
       - name: PRISM UI tests
         shell: msys2 {0}
         run: ./.aebt/bin/Windows/Release/ae_prism_tests.exe Engine/Runtime/Prism/assets
+      - name: Collect the matching Android export template
+        uses: actions/download-artifact@v4
+        with:
+          name: android-game-export-template
+          path: Engine/Build/ExportTemplates/android-arm64-v8a
+      - name: Install host Android export tools
+        shell: pwsh
+        run: |
+          & (Join-Path $env:ANDROID_HOME 'cmdline-tools/latest/bin/sdkmanager.bat') 'build-tools;35.0.0' 'platforms;android-35'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Package the engine
         shell: msys2 {0}
         run: |
@@ -484,7 +511,8 @@ jobs:
           bin=.aebt/bin/Windows/Release
           tag="${GITHUB_REF_NAME}"
           [ "${GITHUB_REF_TYPE}" = "tag" ] || tag="v$("$bin/ae_editor.exe" --version | tr -d '\r')-beta"
-          python Engine/Tools/package_engine.py --bin "$bin" --target windows --tag "${tag}" --output dist
+          python Engine/Tools/package_engine.py --bin "$bin" --target windows --tag "${tag}" --output dist \
+            --android-export-kit Engine/Build/ExportTemplates/android-arm64-v8a
       - name: Verify standalone export from the distributed Windows archive
         shell: msys2 {0}
         run: |
@@ -500,6 +528,11 @@ jobs:
           python Engine/Tools/ci/verify_desktop_export.py \
             --package dist/afterlight-engine-*-windows.aepackage \
             --workload "$bin/ae_asset_workload.exe"
+      - name: Verify an Android test APK from the Windows engine archive
+        shell: msys2 {0}
+        run: |
+          python Engine/Tools/ci/verify_android_game_export.py \
+            --package dist/afterlight-engine-*-windows.aepackage --workload .aebt/bin/Windows/Release/ae_asset_workload.exe
       - name: Hand the release files to the publish job or PR package job
         if: success()
         uses: actions/upload-artifact@v4
@@ -608,6 +641,18 @@ jobs:
             python3 Engine/Tools/package_engine.py --bin "${stage}" --target "android-${abi}" \
               --tag "${engine_tag}" --skip-version-check --require-runtime --output "${RUNNER_TEMP}/android-verify"
           done
+      - name: Stage the portable ARM64 game export template
+        run: |
+          python3 Engine/Tools/android/stage_export_template.py --sdk "${ANDROID_HOME}" \
+            --native-lib .aebt/bin/Android/arm64-v8a/Release/libae_android.so \
+            --output-root Engine/Build/ExportTemplates
+      - name: Hand the ARM64 game export template to desktop packaging
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-game-export-template
+          path: Engine/Build/ExportTemplates/android-arm64-v8a/
+          if-no-files-found: error
+          retention-days: 7
       - name: Hand the Android builds to the publish job or PR package job
         if: success()
         uses: actions/upload-artifact@v4
