@@ -165,6 +165,42 @@ events; clip events earlier than the chosen entry are not replayed. Put
 mandatory gameplay triggers outside any portion that the stop can skip.
 Use Foot Plant after pose modifiers where contact correction is needed.
 
+### Movement Turn Profiles (explicit graph inputs)
+
+For profiled turns rather than the single side cut below, begin the same
+**Movement Pivot / Turn Profiles** field with:
+
+`profiles; current velocity; desired velocity; grounded; rearm degrees; rear seam degrees; Left or Right; maximum rate`
+
+Bind current and desired Vector3s in the same **fixed planar frame** across
+the turn (world X/Z works). Current must report achieved motion; desired is
+the requested motion. Bind a grounded boolean. These are opt-in graph
+inputs: the node does not automatically read the controller or write movement,
+facing or root motion. Existing simple pivot fields are unchanged.
+
+Follow the inputs with one or more non-overlapping angle/speed profile rows
+separated by `|`. Each profile row is:
+
+`Walk, Run or Sprint; min angle; max angle; min m/s; max m/s; left clip ID; right clip ID; plant seconds; release seconds`
+
+For example: `profiles; CurrentVelocity; DesiredVelocity; IsGrounded; 25; 8; Left; 4 | Run; 35; 115; 1.8; 4.8; Cut_L; Cut_R; 0; .42 | Run; 115; 180; 1.8; 4.8; Reverse_L; Reverse_R; .18; .64`.
+All windows are lower-inclusive and upper-exclusive, except 180° itself is
+included. Give each side its own native non-looping, non-mirrored clip at
+source speed; profile clips cannot also be Movement Start or Stop takes.
+Different gait fields still cannot overlap: gait labels the row while
+approach speed selects it, not a hidden gait state. Rear seam chooses a fixed
+side near 180°. The rearm angle must be below every configured minimum.
+
+A zero plant time plays an ordinary authored cut. On a host with rate-only
+playback, a positive plant time in a rear window drives the clip clock forward
+with measured braking until the plant, then restores the authored playback
+rate. Older hosts play the clip normally. The turn exits on release, missing
+ground/input, reversal of the requested exit, a replaced clip or a clock
+discontinuity. If it owned a rate, it restores the rate without seeking and
+lets ordinary Pose Search choose again. This does not implement foot locks,
+pose settle, heading preservation, controller travel matching, or automatic
+database-authored turn presets.
+
 ### Movement Pivot (opt-in)
 
 Pivot chooses a left or right cut while the character is grounded and already

@@ -5,6 +5,7 @@
 #include "posedrive_router.h"
 #include "posedrive_stop_distance.h"
 #include "posedrive_movement_pivot.h"
+#include "posedrive_movement_turn.h"
 
 #include "posedrive_environment.h"
 #include "posedrive_pose_history.h"
@@ -46,6 +47,8 @@ struct Settings final {
     float playbackSpeed = 1.0F;
     std::optional<StopDistanceEntry> stopEntry;
     std::optional<MovementPivot> movementPivot;
+    std::optional<MovementTurnInputs> turnInputs;
+    std::vector<MovementTurnProfile> turnProfiles;
     std::string requireTags;
     std::string requireAnyTags;
     std::string forbidTags;
@@ -210,9 +213,18 @@ struct Settings final {
         } else if (name == "pivot.motion") {
             problem = needText();
             if (problem.empty()) {
-                settings.movementPivot = MovementPivot::Parse(parameter.text);
-                if (!settings.movementPivot) {
-                    problem = "Movement Pivot needs current; intent; grounded; left clip; right clip; release seconds; minimum speed; enter angle; rearm angle; max angle";
+                std::string_view text = TurnFields::Trim(parameter.text);
+                const auto startSep = text.find(';');
+                if (startSep != std::string_view::npos && TurnFields::Trim(text.substr(0,startSep)) == "profiles") {
+                    text.remove_prefix(startSep+1);
+                    if (!ParseMovementTurnSetup(text,settings.turnInputs,settings.turnProfiles)) {
+                        problem = "Movement Turn profiles need valid input, gait and non-overlapping angle/speed windows";
+                    }
+                } else {
+                    settings.movementPivot = MovementPivot::Parse(parameter.text);
+                    if (!settings.movementPivot) {
+                        problem = "Movement Pivot needs current; intent; grounded; left clip; right clip; release seconds; minimum speed; enter angle; rearm angle; max angle";
+                    }
                 }
             }
         } else if (name == "requireTags") {
@@ -434,6 +446,18 @@ struct Settings final {
     }
     if (settings.movementPivot && (settings.traversalOnly || !settings.traversalRules.empty())) {
         return "Movement Pivot belongs on a locomotion Pose Search node, not a traversal search";
+    }
+    if (!settings.turnProfiles.empty()) {
+        if (settings.traversalOnly || !settings.traversalRules.empty()) {
+            return "Movement Turn profiles belong on a locomotion Pose Search node";
+        }
+        for (const auto& p : settings.turnProfiles) {
+            if (settings.turnInputs->rearm >= p.minAngle) return "Turn rearm must be below every profile's minimum angle";
+            if ((settings.startDistance && p.HasClip(settings.startDistance->clip)) ||
+                (settings.stopEntry && p.HasClip(settings.stopEntry->clip))) {
+                return "Turn clips must be distinct from Movement Start and Stop clips";
+            }
+        }
     }
     if (settings.historyPosition.empty() && !settings.historyHeading.empty()) {
         return "\"history.heading\" needs \"history.position\"";
@@ -696,6 +720,7 @@ private:
         if (!m_settings.router.empty()) {
             const std::shared_ptr<const Router> router = m_routers != nullptr ? m_routers->Find(m_settings.router) : nullptr;
             if (router == nullptr) {
+                if (auto release = ReleaseProfiledTurn(context,true)) return release;
                 Decide(PoseSearchReason::NoDatabase, "the router \"" + m_settings.router + "\" is not loaded");
                 return std::nullopt;
             }
@@ -712,6 +737,7 @@ private:
                     why += "; " + match.problem;
                 }
                 m_route.clear();
+                if (auto release = ReleaseProfiledTurn(context,true)) return release;
                 Decide(PoseSearchReason::NoRoute, std::move(why));
                 return std::nullopt;
             }
@@ -751,10 +777,12 @@ private:
 
         const std::shared_ptr<const LibraryEntry> entry = m_library->Find(m_databaseName);
         if (entry == nullptr) {
+            if (auto release = ReleaseProfiledTurn(context,true)) return release;
             Decide(PoseSearchReason::NoDatabase, "the database \"" + m_databaseName + "\" is not loaded");
             return std::nullopt;
         }
         if (entry != m_entry) {
+            if (auto release = ReleaseProfiledTurn(context,true)) return release;
             m_pivot.active = 0;
             m_entry = entry;
             m_chosenClip = -1;
@@ -770,7 +798,10 @@ private:
         if (!m_prepared) {
             return std::nullopt;
         }
-        if (m_settings.movementPivot) {
+        if (!m_settings.turnProfiles.empty()) {
+            std::optional<Playback> turnCommand;
+            if (ApplyProfiledTurn(context,*entry,turnCommand)) return turnCommand;
+        } else if (m_settings.movementPivot) {
             std::optional<Playback> pivotCommand;
             if (ApplyPivot(context, *entry, pivotCommand)) return pivotCommand;
         }
@@ -883,7 +914,9 @@ private:
         // A pose the filter now refuses (the category changed) is left at once, whatever it would cost to switch.
         // A clip can only be played where its requirements hold.
         const auto feasible = [&](const std::uint32_t clip) {
-            if (m_settings.movementPivot && m_settings.movementPivot->IsPivot(database.Clips()[clip].id)) return false;
+            const auto& id = database.Clips()[clip].id;
+            if (m_settings.movementPivot && m_settings.movementPivot->IsPivot(id)) return false;
+            if (std::ranges::any_of(m_settings.turnProfiles,[&](const auto& p) { return p.HasClip(id); })) return false;
             if (clip >= entry->clipRequirements.size()) {
                 return true;
             }
@@ -915,7 +948,7 @@ private:
         request.filter = filter;
         // Clips whose requirements do not hold here never reach the search, so they cannot crowd out the ones that do.
         std::uint32_t infeasible = 0U;
-        if (entry->hasRequirements || entry->hasMirrored || traversal.active || m_settings.movementPivot) {
+        if (entry->hasRequirements || entry->hasMirrored || traversal.active || m_settings.movementPivot || !m_settings.turnProfiles.empty()) {
             m_allowedClips.assign(database.Clips().size(), 1U);
             for (std::uint32_t clip = 0U; clip < m_allowedClips.size(); ++clip) {
                 if (database.Clips()[clip].mirrored) {
@@ -1061,6 +1094,148 @@ private:
     };
     PivotClock m_pivot{};
 
+    struct TurnClock final {
+        ClipGuid clip = 0;
+        Math::Vector3 approach{}, exit{};
+        double elapsed{}, lastTime{}, limit{}, plant{}, release{}, speed{}, progress{};
+        bool armed = true;
+        bool limitedRate = false;
+    };
+    TurnClock m_turn{};
+
+    [[nodiscard]] std::optional<Playback> ReleaseProfiledTurn(const StepInput& context,bool reset) {
+        std::optional<Playback> result;
+        if (m_turn.limitedRate && context.playing && m_turn.clip == context.playingClip && context.supportsRateOnly) {
+            result = Playback{m_turn.clip,0.0,m_settings.playbackSpeed,false,0.0F,true};
+        }
+        if (m_turn.clip != 0U) m_sinceSearch = m_settings.searchInterval;
+        const bool armed = reset || m_turn.armed;
+        m_turn = {};
+        m_turn.armed = armed;
+        return result;
+    }
+
+    bool ApplyProfiledTurn(const StepInput& context,const LibraryEntry& entry,std::optional<Playback>& command) {
+        if (!m_settings.turnInputs) return false;
+        if (context.deltaSeconds == 0.0F && context.playing && m_turn.clip != 0U && context.playingClip == m_turn.clip) return true;
+        const auto& setup = *m_settings.turnInputs;
+        double grounded{};
+        Math::Vector3 actual{}, desired{};
+        const auto dot=[](const Math::Vector3 a,const Math::Vector3 b) {
+            return static_cast<double>(a.x)*b.x + static_cast<double>(a.z)*b.z;
+        };
+        const auto speed=[](const Math::Vector3 v) {
+            return std::hypot(static_cast<double>(v.x),static_cast<double>(v.z));
+        };
+        const bool valid = std::isfinite(context.deltaSeconds) && context.deltaSeconds > 0.F && context.deltaSeconds <= .25F &&
+            context.numberParameter && context.vectorParameter && context.numberParameter(setup.grounded,grounded) &&
+            std::isfinite(grounded) && grounded > .5 && context.vectorParameter(setup.current,actual) &&
+            context.vectorParameter(setup.desired,desired) && std::isfinite(speed(actual)) && std::isfinite(speed(desired));
+        const double wanted = speed(desired);
+        const bool intent = valid && wanted >= .05;
+        if (m_turn.clip != 0U) {
+            m_turn.elapsed += valid ? context.deltaSeconds : 0.;
+            if (!intent || dot(desired,m_turn.exit) <= 0. || !context.playing || context.playingClip != m_turn.clip ||
+                !std::isfinite(context.playingTimeSeconds) || context.playingTimeSeconds + 1.e-6 < m_turn.lastTime ||
+                context.playingTimeSeconds + 1.e-6 >= m_turn.release || m_turn.elapsed >= m_turn.limit) {
+                command = ReleaseProfiledTurn(context,!intent);
+                if (command) return true;
+                // One frame's decision can end a turn, but never immediately replace it with another turn.
+                return false;
+            }
+            m_turn.lastTime = context.playingTimeSeconds;
+            if (m_turn.limitedRate && context.supportsRateOnly) {
+                if (context.playingTimeSeconds + 1.e-6 < m_turn.plant) {
+                    const auto brake = std::clamp(1.-dot(actual,m_turn.approach)/m_turn.speed,0.,1.);
+                    m_turn.progress = std::max(m_turn.progress,brake);
+                    const auto rate = std::clamp((m_turn.plant*m_turn.progress-context.playingTimeSeconds)/context.deltaSeconds,
+                        0.,setup.maxRate);
+                    command = Playback{m_turn.clip,0.0,static_cast<float>(rate),false,0.F,true};
+                } else {
+                    command = Playback{m_turn.clip,0.0,m_settings.playbackSpeed,false,0.F,true};
+                    m_turn.limitedRate = false;
+                }
+            }
+            return true;
+        }
+        if (!intent) {
+            m_turn.armed = true;
+            return false;
+        }
+        const auto fromSpeed = speed(actual);
+        if (fromSpeed < .05) return false;
+        const auto signedAngle = TurnSignedAngle(actual.x,actual.z,desired.x,desired.z);
+        const auto angle = std::abs(signedAngle);
+        if (angle <= setup.rearm) m_turn.armed = true;
+        if (!m_turn.armed || !context.playing) return false;
+        const auto profile = std::ranges::find_if(m_settings.turnProfiles,[&](const auto& p) { return p.Covers(angle,fromSpeed); });
+        if (profile == m_settings.turnProfiles.end()) return false;
+        const bool right = TurnUsesRight(signedAngle,setup.rearSeam,setup.preferRight);
+        const auto& requested = right ? profile->right : profile->left;
+        const auto index = TransitionClipIndex(context,entry,requested,profile->release,context.playingClip);
+        if (!index) return false;
+        const auto first = entry.clipFirstRow[*index];
+        m_turn.clip = entry.clipGuids[*index];
+        m_turn.armed = false;
+        m_turn.plant = context.supportsRateOnly ? profile->plant : 0.0;
+        m_turn.release = profile->release;
+        m_turn.limit = std::max(.25, 3.0*profile->release/m_settings.playbackSpeed);
+        m_turn.speed = fromSpeed;
+        m_turn.approach = {static_cast<float>(actual.x/fromSpeed),0.F,static_cast<float>(actual.z/fromSpeed)};
+        m_turn.exit = {static_cast<float>(desired.x/wanted),0.F,static_cast<float>(desired.z/wanted)};
+        m_turn.limitedRate = m_turn.plant > 0;
+        m_chosenClip = static_cast<std::int32_t>(*index);
+        m_sinceSwitch = 0;
+        m_routeChanged = false;
+        PoseSearchDecision decision;
+        decision.reason = PoseSearchReason::MovementTurn;
+        decision.row = first;
+        decision.clipId = requested;
+        decision.switched = true;
+        decision.message = profile->gait + (right ? " right " : " left ") +
+            std::to_string(static_cast<int>(std::lround(angle))) + " degree turn";
+        decision.route = m_route;
+        PublishDecision(std::move(decision),-1,first,false);
+        command = Playback{m_turn.clip,0.0,m_turn.limitedRate ? 0.F : m_settings.playbackSpeed,false,m_settings.blend};
+        return true;
+    }
+
+    [[nodiscard]] std::optional<std::size_t> TransitionClipIndex(const StepInput& context,const LibraryEntry& entry,
+        std::string_view requested,double release,ClipGuid exclude=0U) {
+        const auto& database = *entry.database;
+        bool environmentMeasured = false;
+        const auto readNumber = [&](const std::string& name,double& value) {
+            if (EnvironmentValue(m_environment,name,value)) {
+                if (!environmentMeasured) {
+                    std::string notes;
+                    MeasureEnvironment(context,notes);
+                    environmentMeasured = true;
+                }
+                return m_environmentKnown && EnvironmentValue(m_environment,name,value);
+            }
+            return context.numberParameter && context.numberParameter(name,value);
+        };
+        for (std::size_t i = 0; i < database.Clips().size(); ++i) {
+            const auto& clip = database.Clips()[i];
+            if (clip.id != requested || clip.looping || clip.mirrored || clip.speed != 1.F || entry.clipGuids[i] == 0U || entry.clipGuids[i] == exclude) continue;
+            const auto first = entry.clipFirstRow[i], end = entry.clipEndRow[i];
+            if (end <= first || release > static_cast<double>(database.Sample(end - 1U).time) + 1e-6) continue;
+            const auto row = database.Sample(first);
+            if ((row.tags & m_filter.requireAll) != m_filter.requireAll ||
+                (m_filter.requireAny != 0U && (row.tags & m_filter.requireAny) == 0U) ||
+                (row.tags & m_filter.forbid) != 0U) continue;
+            if (i < entry.clipRequirements.size() &&
+                !std::ranges::all_of(entry.clipRequirements[i], [&](const MovementCondition& condition) {
+                    double value = 0.0;
+                    return readNumber(condition.parameter, value) && std::isfinite(value) &&
+                           value >= condition.min && value <= condition.max;
+                })) continue;
+
+            return i;
+        }
+        return std::nullopt;
+    }
+
     bool ApplyPivot(const StepInput& context, const LibraryEntry& entry, std::optional<Playback>& command) {
         if (!m_settings.movementPivot) return false;
         if (context.deltaSeconds == 0.0F && context.playing && m_pivot.active != 0U && context.playingClip == m_pivot.active) return true;
@@ -1091,36 +1266,11 @@ private:
         if (!context.playing || !m_pivot.armed || !angle ||
             std::abs(*angle) < setup.enterDegrees || std::abs(*angle) > setup.maxDegrees) return false;
 
-        const auto& database = *entry.database;
         const auto& requested = *angle > 0 ? setup.right : setup.left;
-        bool environmentMeasured = false;
-        const auto readNumber = [&](const std::string& name,double& value) {
-            if (EnvironmentValue(m_environment,name,value)) {
-                if (!environmentMeasured) {
-                    std::string notes;
-                    MeasureEnvironment(context,notes);
-                    environmentMeasured = true;
-                }
-                return m_environmentKnown && EnvironmentValue(m_environment,name,value);
-            }
-            return context.numberParameter && context.numberParameter(name,value);
-        };
-        for (std::size_t i = 0; i < database.Clips().size(); ++i) {
-            const auto& clip = database.Clips()[i];
-            if (clip.id != requested || clip.looping || clip.mirrored || clip.speed != 1.F || entry.clipGuids[i] == 0U) continue;
-            const auto first = entry.clipFirstRow[i], end = entry.clipEndRow[i];
-            if (end <= first || setup.releaseSeconds > static_cast<double>(database.Sample(end - 1U).time) + 1e-6) continue;
-            const auto row = database.Sample(first);
-            if ((row.tags & m_filter.requireAll) != m_filter.requireAll ||
-                (m_filter.requireAny != 0U && (row.tags & m_filter.requireAny) == 0U) ||
-                (row.tags & m_filter.forbid) != 0U) continue;
-            if (i < entry.clipRequirements.size() &&
-                !std::ranges::all_of(entry.clipRequirements[i], [&](const MovementCondition& condition) {
-                    double value = 0.0;
-                    return readNumber(condition.parameter, value) && std::isfinite(value) &&
-                           value >= condition.min && value <= condition.max;
-                })) continue;
-
+        if (const auto index = TransitionClipIndex(context,entry,requested,setup.releaseSeconds)) {
+            const auto i = *index;
+            const auto first = entry.clipFirstRow[i];
+            const auto& clip = entry.database->Clips()[i];
             const auto selected = entry.clipGuids[i];
             m_pivot = {selected, false, 0, 0, std::max(.25, 2.0 * setup.releaseSeconds / m_settings.playbackSpeed)};
             m_chosenClip = static_cast<std::int32_t>(i);
@@ -1704,6 +1854,8 @@ std::string_view PoseSearchReasonName(const PoseSearchReason reason) noexcept {
         return "the router chose another database";
     case PoseSearchReason::MovementPivot:
         return "movement pivot";
+    case PoseSearchReason::MovementTurn:
+        return "movement turn";
     case PoseSearchReason::InvalidSettings:
         return "invalid settings";
     }

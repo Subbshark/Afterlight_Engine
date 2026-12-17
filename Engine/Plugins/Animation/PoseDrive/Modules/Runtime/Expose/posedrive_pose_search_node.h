@@ -129,6 +129,7 @@ enum class PoseSearchReason : std::uint8_t {
     /// The node's settings cannot be used with the database (see the message).
     InvalidSettings,
     MovementPivot,
+    MovementTurn,
 };
 
 [[nodiscard]] std::string_view PoseSearchReasonName(PoseSearchReason reason) noexcept;

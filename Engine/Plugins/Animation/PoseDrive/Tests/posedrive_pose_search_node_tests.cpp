@@ -8,6 +8,7 @@
 #include "posedrive_pose_search_fields.h"
 #include "../Modules/Runtime/Internal/posedrive_stop_distance.h"
 #include "../Modules/Runtime/Internal/posedrive_movement_pivot.h"
+#include "../Modules/Runtime/Internal/posedrive_movement_turn.h"
 #include "posedrive_test_clip.h"
 #include "../Modules/Library/Internal/posedrive_live_trace.h"
 #include "../Modules/Runtime/Internal/posedrive_start_distance.h"
@@ -216,6 +217,154 @@ TEST(PoseDriveMovementPivotTest, UsesSignedAngleInOneFrameAndRejectsIdleAndAbout
     EXPECT_FALSE(config->Angle({0, 2}, {0, .1F}));
     EXPECT_NEAR(std::abs(*config->Angle({0, 2}, {0, -2})), 180, 1e-8);
     EXPECT_FALSE(MovementPivot::Parse("current; intent; grounded; left; right; .42; .8; 60; 80; 120"));
+}
+
+TEST(PoseDriveMovementTurnTest, RejectsOverlapsAndMakesRearSideStable) {
+    EXPECT_FALSE(MovementTurnInputs::Parse("actual; actual; on_ground; 22; 8; Left; 4"));
+    EXPECT_FALSE(MovementTurnInputs::Parse("actual; desired; on_ground; 22; 8; Rear; 4"));
+    const auto setup = MovementTurnInputs::Parse("actual; desired; on_ground; 22; 8; Left; 4");
+    ASSERT_TRUE(setup);
+    std::vector<MovementTurnProfile> profiles;
+    EXPECT_TRUE(AppendTurnProfiles("35; 115; 1; 4; cutL; cutR; 0; .4 | 115; 180; 1; 4; rearL; rearR; .2; .6","Run",profiles));
+    ASSERT_EQ(profiles.size(),2U);
+    EXPECT_FALSE(profiles[0].Covers(115.,2.));
+    EXPECT_TRUE(profiles[1].Covers(115.,2.));
+    EXPECT_TRUE(profiles[1].Covers(180.,2.));
+    EXPECT_FALSE(profiles[1].Covers(180.,4.));
+    EXPECT_FALSE(AppendTurnProfiles("90; 100; 2; 4; otherL; otherR; 0; .5","Sprint",profiles));
+    EXPECT_FALSE(TurnUsesRight(179.99,setup->rearSeam,setup->preferRight));
+    EXPECT_FALSE(TurnUsesRight(-179.99,setup->rearSeam,setup->preferRight));
+    EXPECT_TRUE(TurnUsesRight(90.,setup->rearSeam,setup->preferRight));
+}
+
+class PoseDriveMovementTurnPlaybackTest : public ::testing::Test {
+protected:
+    std::shared_ptr<PoseDatabaseLibrary> MakeLibrary() {
+        auto run = MakeClip("run",2.F);
+        auto cutL = MakeClip("cutL",1.F);
+        auto cutR = MakeClip("cutR",1.F);
+        auto rearL = MakeClip("rearL",1.F);
+        auto rearR = MakeClip("rearR",1.F);
+        const auto db = std::make_shared<PoseDatabase>();
+        const std::vector<BuildClip> assets{{run.get(),true,0,{},false,{}},{cutL.get(),false,0,{},false,{}},
+            {cutR.get(),false,0,{},false,{}},{rearL.get(),false,0,{},false,{}},{rearR.get(),false,0,{},false,{}}};
+        if (!BuildPoseDatabase(MoveSchema(),assets,BuildOptions{},*db).IsOk()) return {};
+        const auto library = std::make_shared<PoseDatabaseLibrary>();
+        return library->Add("moves",db,std::vector<LibraryClip>{{"run",10U,{}},{"cutL",11U,{}},{"cutR",12U,{}},
+            {"rearL",13U,{}},{"rearR",14U,{}}}).IsOk() ? library : nullptr;
+    }
+    std::vector<NodeSetting> Settings(bool includeInput=true) {
+        auto settings = Standard();
+        const std::string prefix = includeInput ? "profiles; actual; wanted; on_ground; 25; 8; Left; 4" : "profiles; missing";
+        settings.push_back(Text("pivot.motion",prefix +
+            " | Run; 35; 115; 1; 4; cutL; cutR; 0; .42 | Run; 115; 180; 1; 4; rearL; rearR; .20; .60"));
+        return settings;
+    }
+    StepInput Input(bool rateOnly=true) {
+        StepInput in;
+        in.deltaSeconds=.1F;
+        in.supportsRateOnly=rateOnly;
+        in.vectorParameter = [this](const std::string& name,Math::Vector3& out) {
+            if (name=="actual") out=actual;
+            else if (name=="wanted") out=desired;
+            else return false;
+            return true;
+        };
+        in.numberParameter = [this](const std::string& name,double& out) {
+            if (name!="on_ground") return false;
+            out=grounded;
+            return true;
+        };
+        return in;
+    }
+    Math::Vector3 actual{0,0,2},desired{0,0,2};
+    double grounded=1;
+};
+
+TEST_F(PoseDriveMovementTurnPlaybackTest, OwnsBrakingRateAndReleasesWithoutSeekingOnInterruption) {
+    SKIP_WITHOUT_RUST();
+    auto library = MakeLibrary();
+    ASSERT_TRUE(library);
+    auto node = CreatePoseSearchNode(Settings(),library,SearchSettings{});
+    ASSERT_TRUE(node);
+    auto in = Input();
+    auto result = node->Step(in);
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->clip,10U);
+    in.playing=true; in.playingClip=10U; in.playingTimeSeconds=.1;
+    desired={.001F,0,-2.F};
+    result=node->Step(in);
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->clip,13U);
+    EXPECT_EQ(result->speed,0.F);
+    EXPECT_FALSE(result->rateOnly);
+    EXPECT_EQ(node->LastDecision().reason,PoseSearchReason::MovementTurn);
+    in.playingClip=13U; in.playingTimeSeconds=0.;
+    actual={0,0,1.2F};
+    desired={-.001F,0,-2.F};
+    result=node->Step(in);
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->clip,13U);
+    EXPECT_TRUE(result->rateOnly);
+    EXPECT_NEAR(result->speed,.8,1e-6);
+    in.playingTimeSeconds=.08;
+    in.deltaSeconds=0.0F;
+    EXPECT_FALSE(node->Step(in)) << "a paused pose must not relinquish the turn's rate clock";
+    in.deltaSeconds=.1F;
+    desired={0,0,2};
+    result=node->Step(in);
+    ASSERT_TRUE(result);
+    EXPECT_TRUE(result->rateOnly);
+    EXPECT_EQ(result->clip,13U);
+    EXPECT_EQ(result->speed,1.F);
+    EXPECT_EQ(result->timeSeconds,0.);
+    result=node->Step(in);
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->clip,10U);
+    EXPECT_FALSE(result->rateOnly);
+}
+
+TEST_F(PoseDriveMovementTurnPlaybackTest, OlderHostPlaysNormallyAndOrdinaryCutFallsBackOnAirborneFrame) {
+    SKIP_WITHOUT_RUST();
+    auto library=MakeLibrary();
+    ASSERT_TRUE(library);
+    auto node=CreatePoseSearchNode(Settings(),library,SearchSettings{});
+    ASSERT_TRUE(node);
+    auto in=Input(false);
+    auto result=node->Step(in);
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->clip,10U);
+    in.playing=true; in.playingClip=10U; in.playingTimeSeconds=.1;
+    desired={0,0,-2};
+    result=node->Step(in);
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->clip,13U);
+    EXPECT_EQ(result->speed,1.F);
+    EXPECT_FALSE(result->rateOnly);
+    in.playingClip=13U; in.playingTimeSeconds=.1;
+    EXPECT_FALSE(node->Step(in));
+    grounded=0;
+    result=node->Step(in);
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->clip,10U);
+    in.playingClip=10U; in.playingTimeSeconds=.1;
+    grounded=1; desired={2,0,0};
+    result=node->Step(in);
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->clip,12U);
+}
+
+TEST_F(PoseDriveMovementTurnPlaybackTest, RejectsUnboundProfilesAndReusedStartOrStopClips) {
+    SKIP_WITHOUT_RUST();
+    auto library=MakeLibrary();
+    ASSERT_TRUE(library);
+    EXPECT_FALSE(CreatePoseSearchNode(Settings(false),library,SearchSettings{}));
+    auto settings=Settings();
+    settings.push_back(Text("start.distance","rearL; travelled; 4; 0:0, .5:2"));
+    EXPECT_FALSE(CreatePoseSearchNode(settings,library,SearchSettings{}));
+    settings=Settings();
+    settings.push_back(Text("stop.entry","rearR; remaining; 0:2, .5:0"));
+    EXPECT_FALSE(CreatePoseSearchNode(settings,library,SearchSettings{}));
 }
 
 TEST(PoseDriveMovementPivotTest, ChoosesCutOnceHoldsThroughBrakingAndRearmsOnAlignment) {
