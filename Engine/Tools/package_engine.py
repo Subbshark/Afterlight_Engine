@@ -185,9 +185,12 @@ def _ldd_resolved(path: Path) -> dict[str, Path | None]:
     return resolved
 
 
-def copy_linux_shared_libs(stage: Path) -> set[str]:
+def copy_linux_shared_libs(stage: Path, *, with_plugins: bool = False) -> set[str]:
     """Bundles non-system shared libraries needed by ELF executables in `stage` under `stage/lib`."""
     elf_binaries = [p for p in sorted(stage.iterdir()) if p.is_file() and is_elf_file(p)]
+    if with_plugins:
+        elf_binaries += [p for p in sorted((stage / PLUGINS_DIRECTORY).glob("*/*"))
+                         if p.is_file() and is_elf_file(p)]
     if not elf_binaries:
         return set()
     readelf = shutil.which("readelf")
@@ -221,7 +224,9 @@ def copy_linux_shared_libs(stage: Path) -> set[str]:
         for dest in bundled.values():
             subprocess.run([patchelf, "--force-rpath", "--set-rpath", "$ORIGIN", str(dest)], check=True)
         for binary in elf_binaries:
-            subprocess.run([patchelf, "--force-rpath", "--set-rpath", "$ORIGIN/lib:$ORIGIN", str(binary)], check=True)
+            to_root = "../" * len(binary.relative_to(stage).parent.parts)
+            subprocess.run([patchelf, "--force-rpath", "--set-rpath",
+                            f"$ORIGIN/{to_root}lib:$ORIGIN", str(binary)], check=True)
     return set(bundled.keys())
 
 

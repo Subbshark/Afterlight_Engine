@@ -35,6 +35,36 @@ namespace fs = std::filesystem;
 
 } // namespace
 
+fs::path ResolveDesktopGameRuntime(const fs::path& editorExecutable) {
+    if (editorExecutable.empty()) return {};
+#if defined(_WIN32)
+    constexpr auto platform = "Windows";
+    constexpr auto runtimeName = "ae_runtime.exe";
+#elif defined(__linux__) && !defined(__ANDROID__)
+    constexpr auto platform = "Linux";
+    constexpr auto runtimeName = "ae_runtime";
+#else
+    return {};
+#endif
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+    const auto bin = editorExecutable.parent_path();
+    const auto host = bin.parent_path();
+    const auto outputs = host.parent_path();
+    const auto aebt = outputs.parent_path();
+    if (host.filename() == platform && outputs.filename() == "bin" && aebt.filename() == ".aebt") {
+        const auto build = aebt.parent_path() / "Engine" / "Build";
+        const auto folder = build / "ExportTemplates" / platform / bin.filename();
+        std::error_code error;
+        if (fs::is_regular_file(build / "README.md", error) &&
+            fs::is_regular_file(folder / runtimeName, error) &&
+            fs::is_regular_file(folder / "shaders" / "basic_3d.glsl", error)) {
+            return folder / runtimeName;
+        }
+    }
+    return bin / runtimeName;
+#endif
+}
+
 PackageGamePlan InspectPackageGame(const fs::path& project, const fs::path& savedLevel,
                                    const fs::path& runtime, const fs::path& destinationParent, bool useCurrent) {
     PackageGamePlan plan;
@@ -74,7 +104,7 @@ PackageGamePlan InspectPackageGame(const fs::path& project, const fs::path& save
         plan.problem = "Open this project on Windows or Linux to package a desktop game.";
 #endif
         if (plan.problem.empty() && (runtime.empty() || !fs::is_regular_file(runtime))) {
-            plan.problem = "Missing ae_runtime beside the editor. Install the matching desktop runtime.";
+            plan.problem = "Missing desktop runtime. Build AERuntime in the matching configuration or reinstall the engine.";
         }
         if (plan.problem.empty() && !fs::is_regular_file(runtime.parent_path() / "shaders" / "basic_3d.glsl")) {
             plan.problem = "Missing built-in shaders. Restore the engine's shaders folder.";

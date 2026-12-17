@@ -25,6 +25,9 @@ struct PackageGamePlan final {
     [[nodiscard]] bool operator==(const PackageGamePlan&) const = default;
 };
 
+/// Resolves a source-built editor's matching staged template or the installed sibling runtime.
+[[nodiscard]] std::filesystem::path ResolveDesktopGameRuntime(const std::filesystem::path& editorExecutable);
+
 [[nodiscard]] PackageGamePlan InspectPackageGame(
     const std::filesystem::path& project, const std::filesystem::path& savedLevel,
     const std::filesystem::path& runtime, const std::filesystem::path& destinationParent, bool useCurrent);

@@ -57,6 +57,36 @@ protected:
     }
 };
 
+TEST_F(EditorPackageGameTest, SourceEditorUsesOnlyItsMatchingCompleteTemplate) {
+#if defined(_WIN32)
+    constexpr auto platform = "Windows";
+    constexpr auto editorName = "ae_editor.exe";
+    constexpr auto runtimeName = "ae_runtime.exe";
+#else
+    constexpr auto platform = "Linux";
+    constexpr auto editorName = "ae_editor";
+    constexpr auto runtimeName = "ae_runtime";
+#endif
+    const auto bin = root / ".aebt" / "bin" / platform / "Debug";
+    const auto build = root / "Engine" / "Build";
+    const auto base = build / "ExportTemplates" / platform;
+    const auto staged = base / "Debug";
+    const auto release = base / "Release";
+    fs::create_directories(bin);
+    fs::create_directories(release / "shaders");
+    fs::create_directories(staged / "shaders");
+    std::ofstream(build / "README.md") << "source marker";
+    std::ofstream(release / runtimeName) << "different configuration";
+    std::ofstream(release / "shaders" / "basic_3d.glsl") << "fixture";
+    EXPECT_EQ(ResolveDesktopGameRuntime(bin / editorName), bin / runtimeName);
+    std::ofstream(staged / runtimeName) << "debug";
+    EXPECT_EQ(ResolveDesktopGameRuntime(bin / editorName), bin / runtimeName);
+    std::ofstream(staged / "shaders" / "basic_3d.glsl") << "fixture";
+    EXPECT_EQ(ResolveDesktopGameRuntime(bin / editorName), staged / runtimeName);
+    const auto installed = root / "install";
+    EXPECT_EQ(ResolveDesktopGameRuntime(installed / editorName), installed / runtimeName);
+}
+
 TEST_F(EditorPackageGameTest, PreviewSwitchesBetweenSavedLevelsWithoutChangingTheProject) {
     const auto initial = InspectPackageGame(project, current, runtime, {}, false);
     ASSERT_TRUE(initial.problem.empty()) << initial.problem;
@@ -118,7 +148,7 @@ TEST_F(EditorPackageGameTest, RejectsAnUnsavedLevelOrALevelFromAnotherProject) {
 }
 
 TEST_F(EditorPackageGameTest, MissingDesktopRuntimeOrShadersExplainsWhatToRestore) {
-    EXPECT_NE(InspectPackageGame(project, current, {}, builds, true).problem.find("ae_runtime"), std::string::npos);
+    EXPECT_NE(InspectPackageGame(project, current, {}, builds, true).problem.find("AERuntime"), std::string::npos);
     ASSERT_TRUE(fs::remove(runtime.parent_path() / "shaders" / "basic_3d.glsl"));
     EXPECT_NE(InspectPackageGame(project, current, runtime, builds, true).problem.find("shaders"), std::string::npos);
 }

@@ -1233,6 +1233,11 @@ class EngineBuilder:
         return [toolchain.ndk / "sources" / "android" / "native_app_glue", glfw] + \
                [tp_lib_dir / name / "include" for name, *_ in self.ANDROID_CMAKE_LIBRARIES]
 
+    def stage_desktop_export_template(self, binary: Path, platform: str, configuration: str) -> None:
+        subprocess.run([sys.executable, str(self.repo_root / "Engine" / "Tools" / "stage_export_template.py"),
+                        str(binary), str(self.repo_root / "Engine" / "Build" / "ExportTemplates"),
+                        platform, configuration], check=True)
+
     def build_target(self, target_name: str, platform: str = "Linux", configuration: str = "Debug", jobs: int = 4):
         target = self.targets.get(target_name)
         if not target:
@@ -1738,6 +1743,9 @@ class EngineBuilder:
             engine_feed = self.repo_root.joinpath(*DISTRIBUTION_SOURCE, ENGINE_FEED_FILE)
             if engine_feed.is_file():
                 shutil.copy2(engine_feed, bin_dir / ENGINE_FEED_FILE)
+
+        if target.name == "AERuntime" and platform in ("Linux", "Windows"):
+            self.stage_desktop_export_template(target_exe, platform, configuration)
 
         print(f"\033[92m[AEBT] BUILD SUCCESSFUL!\033[0m")
         print(f"[AEBT] Output Binary: {target_exe}")

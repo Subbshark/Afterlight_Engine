@@ -309,6 +309,7 @@ jobs:
       - name: Validate the engine packager and shared contracts
         run: |
           python3 -m unittest discover -s Engine/Tools -p 'test_package_engine.py'
+          python3 -m unittest discover -s Engine/Tools -p 'test_stage_export_template.py'
           python3 -m unittest discover -s Engine/Tools -p 'test_shared_names.py'
           python3 -m unittest discover -s Engine/Tools -p 'test_aebt.py'
           python3 -m unittest discover -s Engine/Tools -p 'test_compile_shaders.py'

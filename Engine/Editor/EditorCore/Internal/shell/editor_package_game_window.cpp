@@ -45,12 +45,6 @@ namespace fs = std::filesystem;
     return {bytes.begin(), bytes.end()};
 }
 
-[[nodiscard]] fs::path RuntimePath() {
-    const auto editor = Platform::CurrentExecutablePath();
-    if (editor.empty()) return {};
-    return editor.parent_path() / ("ae_runtime" + std::string(Platform::kExecutableSuffix));
-}
-
 [[nodiscard]] prism::Ref<prism::Label> Heading(const std::string& text) {
     auto label = prism::make<prism::Label>(text, prism::FontRole::Semibold);
     label->setColor(&prism::Theme::textBright);
@@ -91,7 +85,7 @@ struct EditorPackageGameWindow::Session final : std::enable_shared_from_this<Ses
     explicit Session(Editor& owner) : editor(owner) {}
 
     Editor& editor;
-    const fs::path runtime = RuntimePath();
+    fs::path runtime;
     fs::path destination;
     fs::path launcher;
     PackageGamePlan plan;
@@ -276,6 +270,7 @@ struct EditorPackageGameWindow::Session final : std::enable_shared_from_this<Ses
         history->setVisible(false);
         logButton->setChecked(false);
         logButton->setVisible(false);
+        runtime = ResolveDesktopGameRuntime(Platform::CurrentExecutablePath());
         plan = InspectPackageGame(editor.GetProjectFilePath(),
                                   editor.HasSavedLevel() ? editor.GetActiveScenePath() : fs::path{},
                                   runtime, destination, useCurrent);
