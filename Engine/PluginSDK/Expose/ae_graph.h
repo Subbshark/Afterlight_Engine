@@ -51,7 +51,14 @@ typedef struct AeGraphStep {
     uint32_t ownerIndex;
     uint32_t ownerGeneration;
     int32_t isLive;
+    uint32_t reserved; /* separates capability bits from legacy tail padding */
+    uint32_t playbackCapabilities; /* optional; covered by structSize */
 } AeGraphStep;
+
+/* Advertised in AeGraphStep::playbackCapabilities. Set the rate of the same active clip without a seek, restarting
+ * its events, changing loop mode or interrupting its existing fade. A stale
+ * clip id is ignored. A finite nonnegative speed is required; 0 holds. */
+#define AE_GRAPH_PLAYBACK_RATE_ONLY 1u
 
 /* What a type asks the node to play. */
 typedef struct AeGraphPlayback {
@@ -61,6 +68,8 @@ typedef struct AeGraphPlayback {
     float speed;
     int32_t loop;
     float fadeSeconds; /* from what was playing (0 cuts) */
+    uint32_t reserved; /* kept zero; separates the flags from legacy tail padding */
+    uint32_t flags; /* optional, covered by structSize and advertised capabilities */
 } AeGraphPlayback;
 
 /* Borrowed for one modifyPose call. Parents precede children; units are meters.

@@ -347,24 +347,31 @@ public:
             return input;
         }
         if (const std::optional<AnimationExternalPlayback> next = instance->Step(context)) {
-            const bool hadAnimation = state.externalStarted || state.externalClip.value != 0U;
-            if (hadAnimation && next->fadeSeconds > 0.0F && state.externalClip.value != 0U) {
-                state.externalFromClip = state.externalClip;
-                state.externalFromTimeSeconds = state.externalTimeSeconds;
-                state.externalFromSpeed = state.externalSpeed;
-                state.externalFromLoop = state.externalLoop;
-                state.externalFromStarted = state.externalStarted;
-                state.externalFadeElapsedSeconds = 0.0F;
-                state.externalFadeSeconds = next->fadeSeconds;
+            if (next->rateOnly) {
+                if (state.externalClip.value != 0U && next->clip == state.externalClip &&
+                    std::isfinite(next->speed) && next->speed >= 0.0F) {
+                    state.externalSpeed = next->speed;
+                }
             } else {
-                state.externalFadeSeconds = 0.0F;
-                state.externalFromClip = {};
+                const bool hadAnimation = state.externalStarted || state.externalClip.value != 0U;
+                if (hadAnimation && next->fadeSeconds > 0.0F && state.externalClip.value != 0U) {
+                    state.externalFromClip = state.externalClip;
+                    state.externalFromTimeSeconds = state.externalTimeSeconds;
+                    state.externalFromSpeed = state.externalSpeed;
+                    state.externalFromLoop = state.externalLoop;
+                    state.externalFromStarted = state.externalStarted;
+                    state.externalFadeElapsedSeconds = 0.0F;
+                    state.externalFadeSeconds = next->fadeSeconds;
+                } else {
+                    state.externalFadeSeconds = 0.0F;
+                    state.externalFromClip = {};
+                }
+                state.externalClip = next->clip;
+                state.externalTimeSeconds = std::max(0.0, next->timeSeconds);
+                state.externalSpeed = next->speed;
+                state.externalLoop = next->loop;
+                state.externalStarted = false;   // a switch starts there: no events or travel for the step it lands on
             }
-            state.externalClip = next->clip;
-            state.externalTimeSeconds = std::max(0.0, next->timeSeconds);
-            state.externalSpeed = next->speed;
-            state.externalLoop = next->loop;
-            state.externalStarted = false;   // a switch starts there: no events or travel for the step it lands on
         }
         if (state.externalClip.value == 0U) {
             return {};
