@@ -24,6 +24,7 @@
 #include <utility>
 #include <vector>
 
+#include "ae_file_envelope.h"
 #include "asset_guid.h"
 #include "i_asset_database.h"
 #include "texture_asset.h"
@@ -31,6 +32,12 @@
 #include "logging_macros.h"
 
 namespace AE::Asset::Detail {
+
+/// The destination must have the kind's canonical extension. An existing asset may be
+/// replaced only by a new payload of the same kind, even when kinds share ".asset".
+[[nodiscard]] bool CanPublishNativeImport(const std::filesystem::path& destinationPath,
+                                          AssetKind kind, const char* importerName);
+
 
 /// Reads a source file into memory under a hard byte cap, logging with the caller's importer name
 /// so diagnostics stay format-specific. Returns false (and logs) when the file cannot be opened,

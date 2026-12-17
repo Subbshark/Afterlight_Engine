@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <iterator>
 
+#include "Support/headless_prism_test_host.h"
 #include "Support/test_scratch.h"
 
 #include "editor.h"
@@ -19,7 +20,6 @@
 #include "engine_core.h"
 #include "particle_system_asset.h"
 #include "vfx_templates.h"
-#include "prism/Application.h"
 #include "prism/BlueprintGraph.h"
 #include "prism/ColorPicker.h"
 
@@ -49,20 +49,6 @@ constexpr std::array<ParticleTemplateKind, 5> kAllTemplates{
     return config;
 }
 
-/// PRISM widgets measure text with the theme's fonts, so a hosted PRISM application (headless
-/// platform, no window) must exist before any widget is built.
-void EnsurePrismHosted() {
-    static prism::Application app;
-    static const bool ready = [] {
-        prism::HostDesc desc;
-        desc.assetDir = (::AE::Tests::RepositoryRoot() / "Engine/Runtime/Prism/assets").string();
-        desc.width = 600;
-        desc.height = 400;
-        return app.initHosted(desc, std::make_shared<prism::HeadlessPlatform>());
-    }();
-    ASSERT_TRUE(ready);
-}
-
 TEST(VfxParticleDebuggerTest, ParticleIdLookupTracksSwapMovedSlotsAndRespectsLiveCount) {
     const std::vector<std::uint32_t> ids{11U, 42U, 7U, 99U};
     EXPECT_EQ(FindVfxParticleIndexById(ids, 4U, 11U), std::optional<std::size_t>{0U});
@@ -76,7 +62,8 @@ TEST(VfxParticleDebuggerTest, ParticleIdLookupTracksSwapMovedSlotsAndRespectsLiv
 }
 
 TEST(VfxEditorGraphTest, BuildThenExtract_RoundTripsEveryTemplateEmitter) {
-    EnsurePrismHosted();
+    ::AE::Tests::HeadlessPrismTestHost uiHost;
+    ASSERT_TRUE(uiHost.Init(600, 400));
     for (const ParticleTemplateKind kind : kAllTemplates) {
         const ParticleSystemAsset system = VFX::CreateParticleTemplate(kind);
         for (std::size_t i = 0U; i < system.emitters.size(); ++i) {
@@ -109,7 +96,8 @@ TEST(VfxEditorGraphTest, BuildThenExtract_RoundTripsEveryTemplateEmitter) {
 }
 
 TEST(VfxEditorGraphTest, BuildThenExtract_PreservesDisabledModuleState) {
-    EnsurePrismHosted();
+    ::AE::Tests::HeadlessPrismTestHost uiHost;
+    ASSERT_TRUE(uiHost.Init(600, 400));
     ParticleSystemAsset system = VFX::CreateParticleTemplate(ParticleTemplateKind::Sparks);
     ASSERT_FALSE(system.emitters.empty());
 
@@ -151,7 +139,8 @@ TEST(VfxEditorGraphTest, BuildThenExtract_PreservesDisabledModuleState) {
 }
 
 TEST(VfxEditorGraphTest, BuildThenExtract_PreservesEmitterStackModuleOrder) {
-    EnsurePrismHosted();
+    ::AE::Tests::HeadlessPrismTestHost uiHost;
+    ASSERT_TRUE(uiHost.Init(600, 400));
     ParticleSystemAsset system = VFX::CreateParticleTemplate(ParticleTemplateKind::Sparks);
     ASSERT_FALSE(system.emitters.empty());
     Asset::ParticleEmitterAsset& emitter = system.emitters.front();
@@ -342,7 +331,8 @@ TEST(VfxEditorGradientTest, AddMoveDeleteStops) {
 }
 
 TEST(VfxEditorGradientTest, SyncThroughWidgetRoundTripsStopColoursAndAlpha) {
-    EnsurePrismHosted();
+    ::AE::Tests::HeadlessPrismTestHost uiHost;
+    ASSERT_TRUE(uiHost.Init(600, 400));
     Asset::ParticleGradient source;
     AddVfxGradientStop(source, 0.0F, Math::Color{1.0F, 0.5F, 0.0F}, 1.0F);
     AddVfxGradientStop(source, 1.0F, Math::Color{0.0F, 0.5F, 1.0F}, 0.25F);

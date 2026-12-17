@@ -2036,8 +2036,27 @@ TEST(EngineCoreTest, ExtendedInputServices_ReachableAndUpdatedThroughEngineCore)
     engine.Shutdown();
 }
 
+/// Exercise the project clip resolver as well as the audio mixer; an empty clip is rejected.
+bool WriteIntegrationAudioProject(EngineConfig& config) {
+    config.projectRootDirectory = AE::Tests::MakeTestCaseDirectory("audio-project");
+    config.projectContentRoot = config.projectRootDirectory / "content";
+    if (!std::filesystem::create_directory(config.projectContentRoot)) {
+        return false;
+    }
+    Asset::AudioAsset clip;
+    clip.channels = 1U;
+    clip.sampleRate = 48000U;
+    clip.samples.resize(4800U);
+    for (std::size_t i = 0; i < clip.samples.size(); ++i) {
+        clip.samples[i] = (i % 120U < 60U) ? 0.1F : -0.1F;
+    }
+    return Asset::SaveAudioAsset(clip, config.projectContentRoot / "test-tone.asset");
+}
+
 TEST(EngineCoreTest, AudioSystem_ReachableAndFunctionalAfterInit) {
-    EngineCore engine(MakeTestConfig());
+    EngineConfig config = MakeTestConfig();
+    ASSERT_TRUE(WriteIntegrationAudioProject(config));
+    EngineCore engine(config);
     engine.Init();
     ASSERT_TRUE(engine.Load());
 
@@ -2045,6 +2064,8 @@ TEST(EngineCoreTest, AudioSystem_ReachableAndFunctionalAfterInit) {
 
     Audio::AudioSourceDesc desc;
     desc.spatial = false;
+    desc.looping = true;
+    desc.audioAssetPath = "test-tone.asset";
     const Audio::VoiceHandle source = audioSystem.CreateSource(desc);
     ASSERT_NE(source, Audio::kInvalidVoiceHandle);
     ASSERT_TRUE(audioSystem.Play(source));
@@ -2057,12 +2078,16 @@ TEST(EngineCoreTest, AudioSystem_ReachableAndFunctionalAfterInit) {
 }
 
 TEST(EngineCoreTest, AudioStreamAndPcmEffects_ReachableThroughEngineServices) {
-    EngineCore engine(MakeTestConfig());
+    EngineConfig config = MakeTestConfig();
+    ASSERT_TRUE(WriteIntegrationAudioProject(config));
+    EngineCore engine(config);
     engine.Init();
     ASSERT_TRUE(engine.Load());
 
     Audio::IAudioSystem& audioSystem = engine.GetServices().GetAudioSystem();
-    const Audio::VoiceHandle source = audioSystem.CreateSource(Audio::AudioSourceDesc{});
+    Audio::AudioSourceDesc desc;
+    desc.audioAssetPath = "test-tone.asset";
+    const Audio::VoiceHandle source = audioSystem.CreateSource(desc);
     ASSERT_NE(source, Audio::kInvalidVoiceHandle);
 
     ASSERT_TRUE(audioSystem.ResetSourceStream(source, 8U, false));
@@ -3720,6 +3745,7 @@ TEST(EngineCoreTest, CheckpointManager_AutoSavesAfterConfiguredInterval_TickFram
 
 TEST(EngineCoreTest, EditorSceneAudioStartsOnPlayStopsAndRestartsOnReplay) {
     EngineConfig config = MakeTestConfig();
+    ASSERT_TRUE(WriteIntegrationAudioProject(config));
     config.sceneAudioRequiresPlaySession = true;
     EngineCore engine(config);
     engine.Init();
@@ -3729,6 +3755,8 @@ TEST(EngineCoreTest, EditorSceneAudioStartsOnPlayStopsAndRestartsOnReplay) {
     const Scene::Entity emitter = entities.CreateEntity();
     services.GetSceneGraph().AttachTransform(entities, emitter, Scene::TransformComponent{});
     Scene::AudioSourceComponent source{};
+    source.audioAssetPath = "test-tone.asset";
+    source.looping = true;
     source.playOnAwake = true;
     entities.AddComponent<Scene::AudioSourceComponent>(emitter, source);
     const auto playing = [&] {
@@ -7140,9 +7168,9 @@ TEST(EngineCoreTest, Plugins_TheProjectsPluginsAreFoundLoadedAndTheSwitchedOffOn
     // The valid fixture declares "ae.test-plugin"; the second folder uses the same library under that id
     // but is switched off, so it is never opened.
     std::filesystem::copy_file(std::filesystem::path{AE_TEST_PLUGIN_VALID_PATH}, loaded / "plugin.bin");
-    std::ofstream(loaded / "plugin.json") << manifest("ae.test-plugin");
+    std::ofstream(loaded / "plugin.plugin") << manifest("ae.test-plugin");
     std::filesystem::copy_file(std::filesystem::path{AE_TEST_PLUGIN_BAD_PROTOCOL_PATH}, off / "plugin.bin");
-    std::ofstream(off / "plugin.json") << manifest("ae.switched-off");
+    std::ofstream(off / "plugin.plugin") << manifest("ae.switched-off");
     std::ofstream(project / "Plugins" / "plugins.json") << R"({"disabled":["ae.switched-off"]})";
 
     EngineConfig config = MakeTestConfig();
@@ -7170,7 +7198,7 @@ TEST(EngineCoreTest, Plugins_OptInEnabledByDefaultFalsePersistsAcrossRestart) {
     std::filesystem::create_directories(optInDir);
     const std::string platform(Plugins::PluginManager::CurrentPlatform());
     std::filesystem::copy_file(std::filesystem::path{AE_TEST_PLUGIN_VALID_PATH}, optInDir / "plugin.bin");
-    std::ofstream(optInDir / "plugin.json")
+    std::ofstream(optInDir / "plugin.plugin")
         << R"({"id":"ae.test-plugin","version":"1.0.0","enabledByDefault":false,"libraries":{")"
         << platform << R"(":"plugin.bin"}})";
     std::ofstream(project / "Plugins" / "plugins.json")

@@ -235,12 +235,17 @@ jobs:
           PY
 
       - name: Test
+        id: engine_tests
         env:
           AE_CI_GTEST_FILTER: ${{ github.event.inputs.gtest_filter }}
         run: |
           set -o pipefail
           status=0
-          LIBGL_ALWAYS_SOFTWARE=1 python3 Engine/Tools/ci/run_gtest.py --filter "$AE_CI_GTEST_FILTER" \
+          # Keep the real miniaudio/ALSA mixer active on runners without a sound card.
+          alsa_config="$(mktemp "$RUNNER_TEMP/afterlight-alsa.XXXXXX")"
+          trap 'rm -f "$alsa_config"' EXIT
+          printf 'pcm.!default { type null }\n' > "$alsa_config"
+          ALSA_CONFIG_PATH="$alsa_config" LIBGL_ALWAYS_SOFTWARE=1 python3 Engine/Tools/ci/run_gtest.py --filter "$AE_CI_GTEST_FILTER" \
             --require-suite EditorPackageGameTest --require-suite DesktopGamePackagerTest \
             --require-suite AssetCookerTest --require-suite MacGamePackagerTest \
             -- xvfb-run -a ./.aebt/bin/Linux/${{ matrix.mode }}/AETests 2>&1 | tee test-output.txt || status=$?
@@ -251,11 +256,14 @@ jobs:
           exit "$status"
 
       - name: PRISM UI tests
+        if: ${{ !cancelled() && (steps.engine_tests.outcome == 'success' || steps.engine_tests.outcome == 'failure') }}
         # PRISM's own harness: unit checks, fuzzing and golden visual regression (tests/golden).
         run: ./.aebt/bin/Linux/${{ matrix.mode }}/ae_prism_tests Engine/Runtime/Prism/assets
 
       - name: Verify the Vulkan device tests actually ran
+        if: ${{ !cancelled() && (steps.engine_tests.outcome == 'success' || steps.engine_tests.outcome == 'failure') }}
         run: |
+          set -o pipefail
           ./.aebt/bin/Linux/${{ matrix.mode }}/AETests --gtest_filter='VulkanRenderDeviceTest.*' | tee /tmp/vulkan.log
           executed=$(grep -c '^\[       OK \] VulkanRenderDeviceTest' /tmp/vulkan.log)
           echo "Vulkan device cases executed: $executed"
@@ -265,6 +273,7 @@ jobs:
           fi
 
       - name: Verify software OpenGL device tests actually ran
+        if: ${{ !cancelled() && (steps.engine_tests.outcome == 'success' || steps.engine_tests.outcome == 'failure') }}
         run: |
           set -o pipefail
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a ./.aebt/bin/Linux/${{ matrix.mode }}/AETests --gtest_filter='GlRenderDeviceTest.*' | tee /tmp/opengl.log
@@ -280,6 +289,7 @@ jobs:
           fi
 
       - name: Verify GLES 3.0 mesh materials and tone mapping
+        if: ${{ !cancelled() && (steps.engine_tests.outcome == 'success' || steps.engine_tests.outcome == 'failure') }}
         env:
           EGL_PLATFORM: surfaceless
           LIBGL_ALWAYS_SOFTWARE: '1'
@@ -304,12 +314,15 @@ jobs:
           retention-days: 7
 
       - name: Validate process measurement runner
+        if: ${{ !cancelled() && (steps.engine_tests.outcome == 'success' || steps.engine_tests.outcome == 'failure') }}
         run: python3 -m unittest discover -s Engine/Tools/performance -p 'test_*.py'
 
       - name: Validate the CI annotation helper
+        if: ${{ !cancelled() && (steps.engine_tests.outcome == 'success' || steps.engine_tests.outcome == 'failure') }}
         run: python3 -m unittest discover -s Engine/Tools/ci -p 'test_*.py'
 
       - name: Validate the engine packager and shared contracts
+        if: ${{ !cancelled() && (steps.engine_tests.outcome == 'success' || steps.engine_tests.outcome == 'failure') }}
         run: |
           python3 -m unittest discover -s Engine/Tools -p 'test_package_engine.py'
           python3 -m unittest discover -s Engine/Tools -p 'test_stage_export_template.py'

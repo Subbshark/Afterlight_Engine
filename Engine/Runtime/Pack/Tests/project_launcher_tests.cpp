@@ -160,9 +160,9 @@ TEST_F(ProjectLauncherTest, CookedProjectLaunchesAndDemandLoadsAfterOriginalProj
     Core::EngineCore author(MakeHeadlessConfig(projectRoot)); author.Init();
     ASSERT_TRUE(author.Load()); WriteProjectWithCameraScene(author); author.Shutdown();
     Asset::TextureAsset texture; texture.width=4;texture.height=4;texture.pixels.resize(64,std::byte{255});
-    ASSERT_TRUE(Asset::SaveTextureAsset(texture,projectRoot/"content/hero.aetex"));
+    ASSERT_TRUE(Asset::SaveTextureAsset(texture,projectRoot/"content/hero.asset"));
     ASSERT_TRUE(Asset::SaveTextureAsset(texture,projectRoot/"content/branding/splash.aetex"));
-    Asset::AssetDatabase db; const auto guid=db.Register("content/hero.aetex");
+    Asset::AssetDatabase db; const auto guid=db.Register("content/hero.asset");
     ASSERT_TRUE(db.Save(projectRoot/".aeassetdb"));
     const auto cooked=::AE::Tests::ScratchPath("relocated-cooked");
     const auto result=CookProjectAssets(projectFile(),cooked,CookTarget::Android);

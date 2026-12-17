@@ -16,14 +16,13 @@ namespace AE::Tests {
 /// does not initialize Prism; the hosted application still loads the actual editor fonts.
 class HeadlessPrismTestHost final {
 public:
-    [[nodiscard]] testing::AssertionResult Init() {
+    [[nodiscard]] testing::AssertionResult Init(const int width = 1280, const int height = 720) {
         if (prism::Application::exists()) {
             return testing::AssertionFailure() << "A Prism application already owns this test's UI context";
         }
         m_application.emplace();
         const auto assets = RepositoryRoot() / "Engine/Runtime/Prism/assets";
-        prism::HostDesc desc;
-        desc.assetDir = assets.string();
+        const prism::HostDesc desc{width, height, assets.string()};
         if (!m_application->initHosted(desc)) {
             return testing::AssertionFailure() << "Could not initialize headless Prism from " << assets;
         }
