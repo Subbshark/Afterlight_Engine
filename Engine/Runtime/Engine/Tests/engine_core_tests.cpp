@@ -1439,7 +1439,7 @@ TEST(EngineCoreTest, DataTablePipeline_RegisteredAndReachableThroughServicesAfte
     const std::filesystem::path root = ::AE::Tests::ScratchRoot();
     config.assetDatabaseFilePath = root / "ae_engine_core_data_table_tests.aeassetdb";
     const std::filesystem::path sourcePath = root / "ae_engine_core_data_table_tests.csv";
-    const std::filesystem::path destinationPath = root / "ae_engine_core_data_table_tests.aetable";
+    const std::filesystem::path destinationPath = root / "ae_engine_core_data_table_tests.asset";
     std::filesystem::remove(config.assetDatabaseFilePath);
     std::filesystem::remove(sourcePath);
     std::filesystem::remove(destinationPath);
