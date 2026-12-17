@@ -3,6 +3,7 @@
 #include "posedrive_pose_search_node.h"
 
 #include "posedrive_router.h"
+#include "posedrive_stop_distance.h"
 
 #include "posedrive_environment.h"
 #include "posedrive_pose_history.h"
@@ -40,6 +41,7 @@ struct Settings final {
     std::uint32_t candidates = 4U;
     float blend = 0.2F;
     float playbackSpeed = 1.0F;
+    std::optional<StopDistanceEntry> stopEntry;
     std::string requireTags;
     std::string requireAnyTags;
     std::string forbidTags;
@@ -130,7 +132,7 @@ struct Settings final {
     static const std::unordered_set<std::string> names{
         "predict.velocity", "predict.current", "predict.facing", "path.position",   "path.target",       "path.heading",
         "probe.position",   "probe.heading",   "history.position", "history.heading", "movement.velocity", "traversal.rules",
-        "traversal.request"};
+        "traversal.request", "stop.entry"};
     return names.contains(name);
 }
 
@@ -184,6 +186,14 @@ struct Settings final {
         } else if (name == "playbackSpeed") {
             problem = needFloat(0.01F, 16.0F);
             settings.playbackSpeed = parameter.value;
+        } else if (name == "stop.entry") {
+            problem = needText();
+            if (problem.empty()) {
+                settings.stopEntry = StopDistanceEntry::Parse(parameter.text);
+                if (!settings.stopEntry) {
+                    problem = "Stop entry needs clip ID; distance parameter; increasing seconds:decreasing metres, ending at 0";
+                }
+            }
         } else if (name == "requireTags") {
             problem = needText();
             settings.requireTags = parameter.text;
@@ -394,6 +404,9 @@ struct Settings final {
     }
     if (settings.historyPosition.empty() && !settings.historyHeading.empty()) {
         return "\"history.heading\" needs \"history.position\"";
+    }
+    if (settings.stopEntry && (settings.traversalOnly || !settings.traversalRules.empty())) {
+        return "Movement Stop entry matching belongs on a locomotion Pose Search node, not a traversal search";
     }
     // The node's own categories are checked now; the database's (and "needs at least one") once a database is known.
     if (std::string problem = CheckMovement(settings, settings.movement, false); !problem.empty()) {
@@ -892,22 +905,43 @@ public:
         }
 
         const DatabaseSample sample = database.Sample(best->row);
+        const DatabaseClip& clip = database.Clips()[sample.clip];
+
+        Playback playback;
+        playback.clip = entry->clipGuids[sample.clip];
+        const float clipSpeed = clip.speed;
+        playback.timeSeconds = static_cast<double>(sample.time) * static_cast<double>(clipSpeed);
+        playback.speed = m_settings.playbackSpeed * clipSpeed;
+        playback.loop = clip.looping;
+        playback.fadeSeconds = context.playing ? m_settings.blend : 0.0F;
+
+        double decisionTime = sample.time;
+        // Do not touch candidate selection, ordinary clips, or existing playback clocks.
+        // On entry to the named in-place stop, convert authored physical distance to source
+        // clip time. The host then plays forward normally and owns fades, events and contacts.
+        if (m_settings.stopEntry && !clip.looping && !clip.mirrored && clip.id == m_settings.stopEntry->clip &&
+            (!context.playing || context.playingClip != playback.clip) && context.numberParameter) {
+            const auto first = entry->clipFirstRow[sample.clip];
+            const auto end = entry->clipEndRow[sample.clip];
+            const double lastSample = end > first ? static_cast<double>(database.Sample(end - 1U).time) * clipSpeed : 0.0;
+            double remaining = -1.0;
+            if (m_settings.stopEntry->profile.EndSeconds() <= lastSample &&
+                context.numberParameter(m_settings.stopEntry->parameter, remaining)) {
+                if (const auto time = m_settings.stopEntry->profile.EntrySeconds(remaining)) {
+                    playback.timeSeconds = *time;
+                    decisionTime = *time / clipSpeed;
+                }
+            }
+        }
+
         decision.row = best->row;
-        decision.clipId = database.Clips()[sample.clip].id;
-        decision.timeSeconds = sample.time;
+        decision.clipId = clip.id;
+        decision.timeSeconds = static_cast<float>(decisionTime);
         decision.switched = true;
         PublishDecision(std::move(decision), playingRow, best->row, true, query);
         m_sinceSwitch = 0.0F;
         m_routeChanged = false;
-
-        Playback playback;
-        playback.clip = entry->clipGuids[sample.clip];
-        const float clipSpeed = database.Clips()[sample.clip].speed;
         m_chosenClip = static_cast<std::int32_t>(sample.clip);
-        playback.timeSeconds = static_cast<double>(sample.time) * static_cast<double>(clipSpeed);
-        playback.speed = m_settings.playbackSpeed * clipSpeed;
-        playback.loop = database.Clips()[sample.clip].looping;
-        playback.fadeSeconds = context.playing ? m_settings.blend : 0.0F;
         return playback;
     }
 

@@ -110,3 +110,28 @@ Android is an opt-in plugin target on the same Android ABI matrix as Afterlight:
 PoseDrive is disabled by default. A project must explicitly enable it in the Plugins window; it is not loaded merely because its library is present.
 
 Pose Search opens a separate desktop window. On Android it uses an editor page on the existing app surface, not a second Activity. **File > Close Pose Search** returns to the previous view and prompts before discarding unsaved changes. Opening a database asset itself still opens the Database editor.
+
+### Movement Stop distance entry (opt-in)
+
+Pose Search still chooses the clip. For a grounded, non-looping **in-place**
+stop, the optional **Movement Stop entry** field picks a better **entry frame**
+from the controller's predicted metres remaining. It does not move the controller.
+
+Use `clip ID; distance parameter; seconds:metres pairs`, for example
+`jog_stop; StopDistance; 0:1.8, 0.5:0.6, 1:0`.
+
+- Use the exact authored clip ID in the database, not its display label.
+  Use an in-place clip; the project owns controller motion.
+- Set the script-sourced Float when requesting a grounded stop. Leave it
+  absent or set it negative for airborne or invalid predictions.
+- Author increasing source clip seconds and strictly decreasing remaining
+  metres. Put zero at the intended final plant, no later than the last
+  sampled database frame. The example is not a per-rig default.
+
+While unconfigured, when the chosen clip doesn't match, or for out-of-range
+and missing inputs, PoseDrive uses its ordinary chosen entry. It does not
+force distance zero, select another clip, seek on every tick, or adjust
+playback after entry. The host retains its existing rules for blends and
+events; clip events earlier than the chosen entry are not replayed. Put
+mandatory gameplay triggers outside any portion that the stop can skip.
+Use Foot Plant after pose modifiers where contact correction is needed.

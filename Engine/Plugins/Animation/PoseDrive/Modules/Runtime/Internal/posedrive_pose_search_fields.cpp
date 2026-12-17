@@ -37,6 +37,8 @@ std::vector<SearchField> Build() {
         Number("minimumSwitch", "Min switch time", "The least time between two switches (seconds).", 0.0, 10.0, 0.01, 0.2),
         Number("blend", "Blend", "How long the change to a new pose takes (seconds).", 0.0, 5.0, 0.01, 0.2),
         Number("playbackSpeed", "Playback speed", "How fast the chosen clip plays.", 0.01, 16.0, 0.01, 1.0),
+        // Optional Movement Stop start-time adjustment; selection and movement stay unchanged.
+        Parameter("stop.entry", "Movement Stop entry", "Clip ID; Float graph parameter for remaining metres; seconds:metres pairs ending at zero. Leave empty to disable."),
         // Which poses may be used.
         Parameter("requireTags", "Need all tags", "Tags (comma separated) every pose must have."),
         Parameter("requireAnyTags", "Need any tag", "Tags (comma separated) of which a pose must have at least one."),
