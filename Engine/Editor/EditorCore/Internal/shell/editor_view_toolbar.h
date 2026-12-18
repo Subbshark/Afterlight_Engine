@@ -1,9 +1,11 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #pragma once
 
+#include "editor_viewport_frame_sample.h"
 #include "prism/Widget.h"
 
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace prism {
@@ -29,6 +31,7 @@ public:
     [[nodiscard]] prism::Ref<prism::Widget> Build(bool gizmoOnly = false, prism::Ref<prism::Widget> extra = {});
     /// Re-reads the overlay state (call with the strip's document active).
     void Refresh();
+    void ObserveLevelFrame(ViewportFrameSample::Clock::time_point frameStart, bool authoring);
 
 private:
     void ShowSnapLevels();
@@ -36,6 +39,9 @@ private:
     [[nodiscard]] prism::Ref<prism::Widget> FinishBar(const prism::Ref<prism::Box>& settings);
 
     Editor& m_editor;
+    std::optional<ViewportFrameSample> m_frameSample;
+    std::string m_sampleProfile;
+    std::string m_sampleResult;
     std::shared_ptr<prism::Segmented> m_gizmoModes;
     std::shared_ptr<prism::Button> m_snapButton;
     std::shared_ptr<prism::Button> m_snapLevelButton;

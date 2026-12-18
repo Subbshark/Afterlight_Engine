@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "editor_view_toolbar.h"
 
+#include "application_window_settings.h"
 #include "editor.h"
 #include "editor_chrome.h"
 #include "editor_touch_controls.h"
@@ -242,6 +243,21 @@ void EditorViewToolbar::ShowPreviewSettings(const prism::Rect anchor) {
     grid->addRow(sky, "", addEnv, "Creates a WorldEnvironment3D carrying these sky and ambient settings.");
 
     const int profiling = grid->addCategory("Render profiling", true);
+    auto measure = prism::make<prism::Button>("Measure 8 s", prism::Icon::None, prism::ButtonStyle::Flat);
+    measure->onClick = [this] {
+        m_sampleProfile = Platform::GetRendererProfileDisplayName(m_editor.GetRendererProfileResolution().effective);
+        m_sampleResult.clear();
+        m_frameSample.emplace(ViewportFrameSample::Clock::now());
+        auto& app = prism::Application::get();
+        app.closeAllPopups();
+        app.notify("Starting in 2 s. Repeat one action for 8 s.", prism::ToastLevel::Info, 1500);
+    };
+    grid->addRow(profiling, "Level frame rate", measure,
+                 "Measures editor frame intervals, including waits. Close the Profiler before comparing runs.");
+    if (!m_sampleResult.empty()) {
+        grid->addRow(profiling, m_sampleProfile, prism::make<prism::Label>(m_sampleResult, prism::FontRole::Small),
+                     "Last sample. 95% of frame intervals were at or below the p95 time. Lower is smoother.");
+    }
     auto skipAa = prism::make<prism::CheckBox>("", state.skipPreviewPostAa);
     skipAa->onChange = [this](const bool on) { m_editor.m_viewportOverlayState.skipPreviewPostAa = on; };
     grid->addRow(profiling, "Skip FXAA / sharpening", skipAa,
@@ -301,6 +317,24 @@ void EditorViewToolbar::ShowPreviewSettings(const prism::Rect anchor) {
     options.placement = prism::PopupPlacement::Below;
     options.anchor = anchor;
     prism::Application::get().showPopup(panel, options);
+}
+
+void EditorViewToolbar::ObserveLevelFrame(const ViewportFrameSample::Clock::time_point frameStart,
+                                          const bool authoring) {
+    if (!m_frameSample) return;
+    if (!authoring || m_sampleProfile != Platform::GetRendererProfileDisplayName(
+                                           m_editor.GetRendererProfileResolution().effective)) {
+        m_frameSample.reset();
+        prism::Application::get().notify("Level or renderer changed. Frame measurement cancelled.");
+        return;
+    }
+    const auto result = m_frameSample->Observe(frameStart);
+    if (!result) return;
+    m_frameSample.reset();
+    char text[80];
+    std::snprintf(text, sizeof(text), "%.1f FPS   p95 %.1f ms", result->fps, result->p95Milliseconds);
+    m_sampleResult = text;
+    prism::Application::get().notify(m_sampleProfile + "   " + m_sampleResult, prism::ToastLevel::Info, 6500);
 }
 
 void EditorViewToolbar::ShowSnapLevels() {
