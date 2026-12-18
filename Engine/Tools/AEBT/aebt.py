@@ -1049,15 +1049,21 @@ class EngineBuilder:
                 elif source.is_file():
                     shutil.copy2(source, destination / entry)
 
+    @staticmethod
+    def fmt_dependency(toolchain):
+        # Keep the newer Apple-clang-compatible headers separate from any existing fmt 11 cache.
+        return ("fmt-12.1.0", "12.1.0") if toolchain.is_macos else ("fmt", "11.0.2")
+
     def ensure_third_party(self, toolchain, *, macos_runtime_dev: bool = False):
         platform = toolchain.platform
         tp_dir = self.repo_root / "ThirdParty"
         tp_dir.mkdir(parents=True, exist_ok=True)
         
+        fmt_folder, fmt_version = self.fmt_dependency(toolchain)
         deps = [
             ("googletest", "https://github.com/google/googletest.git", "v1.15.2", "googletest/include/gtest/gtest.h"),
             ("nlohmann_json", "https://github.com/nlohmann/json.git", "v3.11.3", "include/nlohmann/json.hpp"),
-            ("fmt", "https://github.com/fmtlib/fmt.git", "11.0.2", "include/fmt/format.h"),
+            (fmt_folder, "https://github.com/fmtlib/fmt.git", fmt_version, "include/fmt/format.h"),
             ("spirv-reflect", "https://github.com/KhronosGroup/SPIRV-Reflect.git", "vulkan-sdk-1.4.321.0", "spirv_reflect.h"),
             ("vulkan-headers", "https://github.com/KhronosGroup/Vulkan-Headers.git", "vulkan-sdk-1.4.357.0", "include/vulkan/vulkan.h"),
             ("ufbx", "https://github.com/ufbx/ufbx.git", "v0.23.0", "ufbx.h"),
@@ -1071,7 +1077,7 @@ class EngineBuilder:
 
         for name, url, tag, check_file in deps:
             # The Mac pilot links only Window and its small dependency closure.
-            if toolchain.is_macos and not macos_runtime_dev and name not in ("nlohmann_json", "fmt"):
+            if toolchain.is_macos and not macos_runtime_dev and name not in ("nlohmann_json", fmt_folder):
                 continue
             dest = tp_dir / name
             if not (dest / check_file).exists():
@@ -1445,7 +1451,7 @@ class EngineBuilder:
             self.repo_root / "ThirdParty" / "googletest" / "googletest" / "include",
             self.repo_root / "ThirdParty" / "googletest" / "googlemock" / "include",
             self.repo_root / "ThirdParty" / "nlohmann_json" / "include",
-            self.repo_root / "ThirdParty" / "fmt" / "include",
+            self.repo_root / "ThirdParty" / self.fmt_dependency(toolchain)[0] / "include",
             self.repo_root / "ThirdParty" / "fast_float" / "include",
             self.repo_root / "ThirdParty" / "spirv-reflect",
             self.repo_root / "ThirdParty" / "vulkan-headers" / "include",

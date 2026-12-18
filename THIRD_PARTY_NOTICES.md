@@ -11,7 +11,7 @@ The core libraries below are downloaded into `ThirdParty/` by AEBT (`Engine/Tool
 | Component | Version / Tag | License | Upstream |
 | --- | --- | --- | --- |
 | ufbx | `v0.23.0` | MIT / Public Domain | <https://github.com/ufbx/ufbx> |
-| fmt | `11.0.2` | MIT | <https://github.com/fmtlib/fmt> |
+| fmt | `11.0.2`; `12.1.0` for macOS AEBT | MIT | <https://github.com/fmtlib/fmt> |
 | nlohmann/json | `v3.11.3` | MIT | <https://github.com/nlohmann/json> |
 | miniaudio | `0.11.25` | MIT-0 / Public Domain | <https://github.com/mackron/miniaudio> |
 | SPIRV-Reflect | `vulkan-sdk-1.4.321.0` | Apache-2.0 | <https://github.com/KhronosGroup/SPIRV-Reflect> |

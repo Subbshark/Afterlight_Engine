@@ -57,6 +57,13 @@ class SelectForPlatformTest(unittest.TestCase):
 
 
 class MacOSWindowProbeToolchainTest(unittest.TestCase):
+    def test_apple_fmt_cache_does_not_reuse_other_platform_headers(self) -> None:
+        for platform in ("MacOS", "Linux", "Windows", "Android"):
+            with self.subTest(platform=platform):
+                tc = mock.Mock(is_macos=platform == "MacOS")
+                expected = ("fmt-12.1.0", "12.1.0") if platform == "MacOS" else ("fmt", "11.0.2")
+                self.assertEqual(aebt.EngineBuilder.fmt_dependency(tc), expected)
+
     def test_mac_selects_desktop_sources_and_frameworks_not_linux_libs(self) -> None:
         window = Path(__file__).resolve().parents[1] / "Runtime" / "Window" / "Window.Build.cs"
         module = aebt.CSharpParser.parse_build_cs(window, "MacOS")

@@ -28,6 +28,11 @@ the 13.3 target. This adds no dynamic library. The dependency includes a
 [Boost Software License](https://github.com/fastfloat/fast_float/blob/v8.3.3/LICENSE-BOOST);
 include its notice when distributing a future runtime package.
 
+macOS AEBT uses the header-only [fmt 12.1.0](https://github.com/fmtlib/fmt/tree/12.1.0)
+for compatibility with recent Apple Clang. CI checks the source archive
+checksum and compiles and runs the engine logging fallback at 13.3 before
+the full build. Other platforms keep their existing fmt version.
+
 A green workflow says nothing about a visible frame or an authored game.
 Next verify a real saved level with a bounded headless launch and then a
 visible OpenGL Compatibility run, checking meshes, materials, HUD, input,

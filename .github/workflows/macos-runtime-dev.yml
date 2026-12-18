@@ -9,6 +9,8 @@ on:
       - 'Engine/Runtime/RHI/OpenGL/**'
       - 'Engine/Runtime/Core/Strings/**'
       - 'Engine/Tools/ci/decimal_from_chars_probe.cpp'
+      - 'Engine/Tools/ci/macos_fmt_probe.cpp'
+      - 'Engine/Runtime/Core/Logging/**'
   workflow_dispatch:
 
 permissions:
@@ -41,6 +43,17 @@ jobs:
             -IEngine/Runtime -IThirdParty/fast_float/include \
             Engine/Tools/ci/decimal_from_chars_probe.cpp -o "$RUNNER_TEMP/afterlight-charconv"
           "$RUNNER_TEMP/afterlight-charconv"
+          fmt_archive="$RUNNER_TEMP/fmt-12.1.0.tar.gz"
+          curl --fail --location --silent --show-error --retry 3 \
+            https://codeload.github.com/fmtlib/fmt/tar.gz/refs/tags/12.1.0 -o "$fmt_archive"
+          echo "ea7de4299689e12b6dddd392f9896f08fb0777ac7168897a244a6d6085043fea  $fmt_archive" | shasum -a 256 -c
+          mkdir -p ThirdParty/fmt-12.1.0
+          tar -xzf "$fmt_archive" --strip-components 1 -C ThirdParty/fmt-12.1.0
+          xcrun clang++ -std=c++20 -arch arm64 -mmacosx-version-min=13.3 \
+            -DAE_HAS_STD_FORMAT=0 -DFMT_HEADER_ONLY=1 \
+            -IEngine/Runtime -IThirdParty/fmt-12.1.0/include \
+            Engine/Tools/ci/macos_fmt_probe.cpp -o "$RUNNER_TEMP/afterlight-fmt"
+          "$RUNNER_TEMP/afterlight-fmt"
           python3 -m unittest discover -s Engine/Tools -p 'test_aebt.py'
       - name: Compile and link without shipping plugins or export templates
         run: |
