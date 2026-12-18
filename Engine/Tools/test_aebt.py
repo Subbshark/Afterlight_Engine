@@ -115,6 +115,54 @@ class MacOSWindowProbeToolchainTest(unittest.TestCase):
             toolchain.assert_not_called()
 
 
+class MacOSRuntimeDevTest(unittest.TestCase):
+    def setUp(self):
+        self.builder = aebt.EngineBuilder(Path(__file__).resolve().parents[2])
+        self.builder.discover("MacOS")
+
+    def test_opt_in_is_limited_to_debug_runtime_before_toolchain_setup(self):
+        for target, platform, configuration in (("AEditor", "MacOS", "Debug"),
+                                                ("AERuntime", "MacOS", "Release"),
+                                                ("AERuntime", "Linux", "Debug"),
+                                                ("AEWindowProbe", "MacOS", "Debug")):
+            with (self.subTest(target=target, platform=platform, configuration=configuration),
+                  mock.patch.object(aebt, "Toolchain") as toolchain):
+                with self.assertRaisesRegex(RuntimeError, "only for AERuntime MacOS Debug"):
+                    self.builder.build_target(target, platform, configuration, macos_runtime_dev=True)
+                toolchain.assert_not_called()
+
+    def test_opt_in_reaches_native_toolchain_without_enabling_production_rust(self):
+        with (mock.patch.dict(os.environ, {"AEBT_REQUIRE_RUST": "0"}),
+              mock.patch.object(aebt, "Toolchain", side_effect=RuntimeError("native toolchain reached")) as toolchain):
+            with self.assertRaisesRegex(RuntimeError, "native toolchain reached"):
+                self.builder.build_target("AERuntime", "MacOS", macos_runtime_dev=True)
+            toolchain.assert_called_once_with("MacOS", macos_runtime_dev=True)
+        with (mock.patch.dict(os.environ, {"AEBT_REQUIRE_RUST": "1"}),
+              mock.patch.object(aebt, "Toolchain") as toolchain):
+            with self.assertRaisesRegex(RuntimeError, "does not support AEBT_REQUIRE_RUST"):
+                self.builder.build_target("AERuntime", "MacOS", macos_runtime_dev=True)
+            toolchain.assert_not_called()
+
+    def test_runtime_sdk_minimum_and_cache_cannot_contaminate_the_probe(self):
+        with tempfile.TemporaryDirectory(prefix="mac sdk ") as temporary:
+            sdk = Path(temporary)
+            (sdk / "System/Library/Frameworks/OpenGL.framework").mkdir(parents=True)
+            cc, cxx, ar = (sdk / name for name in ("clang", "clang++", "ar"))
+            with (mock.patch.object(aebt.sys, "platform", "darwin"),
+                  mock.patch.object(aebt.host_platform, "machine", return_value="arm64"),
+                  mock.patch.object(aebt.Toolchain, "_xcrun", side_effect=[sdk, cxx, cc, ar])):
+                toolchain = aebt.Toolchain("MacOS", macos_runtime_dev=True)
+        self.assertEqual(toolchain.output_dir, "MacOS/arm64/runtime-dev")
+        self.assertIn("-mmacosx-version-min=13.3", toolchain.target_flags)
+        self.assertIn("-DCMAKE_OSX_DEPLOYMENT_TARGET=13.3", toolchain.cmake_toolchain_args())
+
+    def test_runtime_builds_real_engine_modules_not_window_probe_or_editor(self):
+        target = self.builder.targets["AERuntime"]
+        names = {m.name for m in self.builder.resolve_host_modules(target, white_box_tests=False)}
+        self.assertTrue({"EngineApp", "Engine", "Window", "RHIOpenGL", "Asset", "Pack", "Prism"} <= names)
+        self.assertFalse({"WindowProbeApp", "EditorCore"} & names)
+
+
 class PluginBoundaryTest(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix="plugin sdk ")

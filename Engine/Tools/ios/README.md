@@ -7,6 +7,22 @@ it does not convert an Android, macOS, or simulator runtime into an iPhone app.
 The editor's iOS target stays unavailable until the native runtime and release
 checks exist.
 
+## Native Metal prerequisite
+
+`probe/AEIOSMetalProbe.xcodeproj` is a standalone, device-only diagnostic, **not**
+AERuntime or a valid template for the exporter. The iPhoneOS probe workflow
+only compiles/links the unsigned arm64 app, checks the Mach-O platform, and
+validates the bundle plist. This does not run the app or prove presentation.
+
+On a Mac, open that project in Xcode, select the shared **AEIOSMetalProbe**
+scheme and a connected iPhone, then set your developer team and a unique
+bundle identifier locally before Run. A successful cold launch shows a solid
+teal drawable and logs `AE_IOS_METAL_DRAWABLE_OK` in Xcode. The marker requires
+both GPU readback of the expected center pixel and a drawable presentation
+timestamp. A compilation, a screenshot alone, or an
+`AE_IOS_METAL_PROBE_FAILED` log is not a pass. The probe consumes no cooked
+game, exercises no runtime renderer or input, and does not enable iOS export.
+
 ## Runtime template contract
 
 Use only the trusted, internally built template for the exact version of the

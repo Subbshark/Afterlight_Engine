@@ -8,6 +8,8 @@
 #if defined(__ANDROID__)
 #include <GLES3/gl3.h>
 #include <GLES2/gl2ext.h>
+#elif defined(__APPLE__)
+#include "gl_system_headers.h"
 #else
 #include <GL/gl.h>
 #include <GL/glext.h>

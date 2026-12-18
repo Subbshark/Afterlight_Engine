@@ -131,10 +131,11 @@ PLATFORM_QUALIFIERS = {
     "desktop": ("Linux", "Windows", "MacOS"),
 }
 
-# macOS is limited to an Apple Silicon developer probe: no editor, game runtime or
-# export template is produced until the renderer and native deployment are verified.
+# Only developer lanes exist on macOS; neither produces an editor or export template.
 MACOS_WINDOW_PROBE = "AEWindowProbe"
 MACOS_DEPLOYMENT_TARGET = "13.0"
+# The full runtime uses libc++'s floating-point <charconv> API (Apple requires 13.3).
+MACOS_RUNTIME_DEV_DEPLOYMENT_TARGET = "13.3"
 BUILD_PLATFORMS = ("Linux", "Windows", "Android", "MacOS")
 
 # Android: the NDK release the engine is built and tested with, the oldest Android version it runs on
@@ -177,9 +178,9 @@ def select_for_platform(entries, platform):
 
 
 class Toolchain:
-    """The compilers and flags for one platform; macOS uses the native SDK for its probe."""
+    """The compilers and flags for one platform; macOS uses the native Apple SDK."""
 
-    def __init__(self, platform: str):
+    def __init__(self, platform: str, *, macos_runtime_dev: bool = False):
         if platform not in BUILD_PLATFORMS:
             raise RuntimeError(f"[AEBT] Unsupported build platform {platform!r}; choose one of {BUILD_PLATFORMS}.")
         self.platform = platform
@@ -202,16 +203,18 @@ class Toolchain:
             self.output_dir = f"Android/{self.abi}"
         elif self.is_macos:
             if sys.platform != "darwin" or host_platform.machine() != "arm64":
-                raise RuntimeError("[AEBT] The macOS window probe requires a native Apple Silicon Mac.")
+                raise RuntimeError("[AEBT] macOS builds require a native Apple Silicon Mac.")
             self.sdk = self._xcrun("--show-sdk-path")
             if not (self.sdk / "System" / "Library" / "Frameworks" / "OpenGL.framework").is_dir():
                 raise RuntimeError("[AEBT] The active macOS Xcode SDK is missing OpenGL.framework.")
             self.cxx = str(self._xcrun("--find", "clang++"))
             self.cc = str(self._xcrun("--find", "clang"))
             self.ar = str(self._xcrun("--find", "ar"))
+            self.macos_deployment_target = (MACOS_RUNTIME_DEV_DEPLOYMENT_TARGET
+                                            if macos_runtime_dev else MACOS_DEPLOYMENT_TARGET)
             self.target_flags = ["-arch", "arm64", "-isysroot", str(self.sdk),
-                                 f"-mmacosx-version-min={MACOS_DEPLOYMENT_TARGET}"]
-            self.output_dir = "MacOS/arm64"
+                                 f"-mmacosx-version-min={self.macos_deployment_target}"]
+            self.output_dir = "MacOS/arm64/runtime-dev" if macos_runtime_dev else "MacOS/arm64"
         else:
             self.cxx = os.environ.get("CXX", "g++")
             self.cc = os.environ.get("CC", "gcc")
@@ -261,7 +264,7 @@ class Toolchain:
         if self.is_macos:
             return [f"-DCMAKE_C_COMPILER={self.cc}", f"-DCMAKE_CXX_COMPILER={self.cxx}",
                     "-DCMAKE_OSX_ARCHITECTURES=arm64", f"-DCMAKE_OSX_SYSROOT={self.sdk}",
-                    f"-DCMAKE_OSX_DEPLOYMENT_TARGET={MACOS_DEPLOYMENT_TARGET}"]
+                    f"-DCMAKE_OSX_DEPLOYMENT_TARGET={self.macos_deployment_target}"]
         if not self.is_android:
             return [f"-DCMAKE_C_COMPILER={self.cc}", f"-DCMAKE_CXX_COMPILER={self.cxx}"]
         return [f"-DCMAKE_TOOLCHAIN_FILE={self.ndk / 'build' / 'cmake' / 'android.toolchain.cmake'}",
@@ -551,7 +554,7 @@ class EngineBuilder:
         self.targets = {}
 
     def _freetype_include_dirs(self, toolchain=None):
-        if toolchain is not None and toolchain.is_android:
+        if toolchain is not None and (toolchain.is_android or toolchain.is_macos):
             installed = self.repo_root / ".aebt" / "tp_lib" / toolchain.output_dir / "freetype" / "include" / "freetype2"
             return [installed] if installed.is_dir() else []
         dirs = []
@@ -1042,7 +1045,7 @@ class EngineBuilder:
                 elif source.is_file():
                     shutil.copy2(source, destination / entry)
 
-    def ensure_third_party(self, toolchain):
+    def ensure_third_party(self, toolchain, *, macos_runtime_dev: bool = False):
         platform = toolchain.platform
         tp_dir = self.repo_root / "ThirdParty"
         tp_dir.mkdir(parents=True, exist_ok=True)
@@ -1060,7 +1063,7 @@ class EngineBuilder:
         
         for name, url, tag, check_file in deps:
             # The Mac pilot links only Window and its small dependency closure.
-            if toolchain.is_macos and name not in ("nlohmann_json", "fmt"):
+            if toolchain.is_macos and not macos_runtime_dev and name not in ("nlohmann_json", "fmt"):
                 continue
             dest = tp_dir / name
             if not (dest / check_file).exists():
@@ -1085,7 +1088,9 @@ class EngineBuilder:
 
         if toolchain.is_macos:
             self._ensure_macos_window_libraries(toolchain, tp_dir, tp_lib_dir)
-            return
+            if not macos_runtime_dev:
+                return
+            self._ensure_static_image_libraries(toolchain, tp_dir, tp_lib_dir, "macos")
 
         cxx = [toolchain.cxx] + toolchain.target_flags
         cc = [toolchain.cc] + toolchain.target_flags
@@ -1192,9 +1197,9 @@ class EngineBuilder:
         if not (install / "lib" / "libglfw3.a").is_file():
             raise RuntimeError("[AEBT] GLFW did not produce the required macOS static archive.")
 
-    # Third-party libraries the desktop takes from the system but Android does not have: fetched at a
-    # fixed release and built with the NDK through CMake. Each installs under tp_lib/<platform>/<name>.
-    ANDROID_CMAKE_LIBRARIES = (
+    # Build pinned static image dependencies for Android and the Mac runtime developer lane.
+    # Each installs under tp_lib/<platform>/<name>; no developer package manager paths are required.
+    STATIC_IMAGE_LIBRARIES = (
         ("freetype", "https://github.com/freetype/freetype.git", "VER-2-13-3", "libfreetype.a",
          ["-DFT_DISABLE_ZLIB=ON", "-DFT_DISABLE_BZIP2=ON", "-DFT_DISABLE_PNG=ON", "-DFT_DISABLE_HARFBUZZ=ON",
           "-DFT_DISABLE_BROTLI=ON"]),
@@ -1222,18 +1227,22 @@ class EngineBuilder:
                            check=True)
             subprocess.run([toolchain.ar, "rcs", str(glue_lib), str(obj)], check=True)
 
-        for name, url, tag, library, options in self.ANDROID_CMAKE_LIBRARIES:
+        self._ensure_static_image_libraries(toolchain, tp_dir, tp_lib_dir, "android")
+
+    def _ensure_static_image_libraries(self, toolchain, tp_dir: Path, tp_lib_dir: Path, family: str):
+        for name, url, tag, library, options in self.STATIC_IMAGE_LIBRARIES:
             install = tp_lib_dir / name
             if (install / "lib" / library).exists():
                 continue
-            source = tp_dir / "android" / name
+            source = tp_dir / family / name
             if not source.is_dir():
-                print(f"[AEBT] Fetching Android dependency '{name}' ({tag})...", flush=True)
+                print(f"[AEBT] Fetching {toolchain.platform} dependency '{name}' ({tag})...", flush=True)
                 source.parent.mkdir(parents=True, exist_ok=True)
                 git_clone_public(url, tag, source)
             build = tp_lib_dir / f"{name}-build"
-            print(f"[AEBT] Building Android dependency '{name}' for {toolchain.abi}...", flush=True)
-            subprocess.run(["cmake", "-S", str(source), "-B", str(build), "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
+            print(f"[AEBT] Building Android dependency '{name}' for {toolchain.output_dir}...", flush=True)
+            subprocess.run(["cmake", "-S", str(source), "-B", str(build),
+                            *(["-G", "Ninja"] if toolchain.is_android else []), "-DCMAKE_BUILD_TYPE=Release",
                             "-DBUILD_SHARED_LIBS=OFF", "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
                             f"-DCMAKE_INSTALL_PREFIX={install}", "-DCMAKE_INSTALL_LIBDIR=lib",
                             *toolchain.cmake_toolchain_args(), *options], check=True)
@@ -1304,34 +1313,42 @@ class EngineBuilder:
     def android_library_dirs(self, toolchain):
         """Where the Android third-party libraries are installed, for the link and includes."""
         tp_lib_dir = self.repo_root / ".aebt" / "tp_lib" / toolchain.output_dir
-        return [tp_lib_dir] + [tp_lib_dir / name / "lib" for name, *_ in self.ANDROID_CMAKE_LIBRARIES]
+        return [tp_lib_dir] + [tp_lib_dir / name / "lib" for name, *_ in self.STATIC_IMAGE_LIBRARIES]
 
     def android_include_dirs(self, toolchain):
         tp_lib_dir = self.repo_root / ".aebt" / "tp_lib" / toolchain.output_dir
         glfw = self.repo_root / "ThirdParty" / "android" / self.ANDROID_GLFW_HEADERS[0] / "include"
         return [toolchain.ndk / "sources" / "android" / "native_app_glue", glfw] + \
-               [tp_lib_dir / name / "include" for name, *_ in self.ANDROID_CMAKE_LIBRARIES]
+               [tp_lib_dir / name / "include" for name, *_ in self.STATIC_IMAGE_LIBRARIES]
 
     def stage_desktop_export_template(self, binary: Path, platform: str, configuration: str) -> None:
         subprocess.run([sys.executable, str(self.repo_root / "Engine" / "Tools" / "stage_export_template.py"),
                         str(binary), str(self.repo_root / "Engine" / "Build" / "ExportTemplates"),
                         platform, configuration], check=True)
 
-    def build_target(self, target_name: str, platform: str = "Linux", configuration: str = "Debug", jobs: int = 4):
+    def build_target(self, target_name: str, platform: str = "Linux", configuration: str = "Debug", jobs: int = 4,
+                     *, macos_runtime_dev: bool = False):
         target = self.targets.get(target_name)
         if not target:
             raise ValueError(f"Target '{target_name}' not found. Registered targets: {list(self.targets.keys())}")
 
-        if platform == "MacOS" and target_name != MACOS_WINDOW_PROBE:
-            raise RuntimeError("[AEBT] MacOS currently builds AEWindowProbe only; AERuntime and Mac export remain disabled.")
+        if macos_runtime_dev and (platform, target_name, configuration) != ("MacOS", "AERuntime", "Debug"):
+            raise RuntimeError("[AEBT] --macos-runtime-dev is only for AERuntime MacOS Debug.")
+        if platform == "MacOS" and target_name != MACOS_WINDOW_PROBE and not macos_runtime_dev:
+            raise RuntimeError("[AEBT] MacOS by default builds AEWindowProbe only; "
+                               "Mac editor and export remain disabled. For a developer compile, use --macos-runtime-dev.")
+        if macos_runtime_dev and os.environ.get("AEBT_REQUIRE_RUST", "").strip() in ("1", "true", "yes"):
+            raise RuntimeError("[AEBT] The plugin-free macOS developer lane does not support AEBT_REQUIRE_RUST.")
         if target_name == MACOS_WINDOW_PROBE and platform not in ("Linux", "MacOS"):
             raise RuntimeError("[AEBT] AEWindowProbe is only for Linux reference and Apple Silicon macOS verification.")
-        toolchain = Toolchain(platform)
+        toolchain = Toolchain(platform, macos_runtime_dev=True) if macos_runtime_dev else Toolchain(platform)
         if toolchain.is_android and target.target_type == "Test":
             raise ValueError(f"Target '{target_name}' is a test program; tests run on the desktop platforms.")
 
         # Prepare output directories
         aebt_root = self.repo_root / ".aebt"
+        if macos_runtime_dev:
+            print("[AEBT] Experimental macOS runtime compile: no Rust, shipped plugins or export template.")
         obj_dir = aebt_root / "obj" / toolchain.output_dir / configuration
         lib_dir = aebt_root / "lib" / toolchain.output_dir / configuration
         bin_dir = aebt_root / "bin" / toolchain.output_dir / configuration
@@ -1340,7 +1357,7 @@ class EngineBuilder:
         for d in (obj_dir, lib_dir, bin_dir):
             d.mkdir(parents=True, exist_ok=True)
 
-        self.ensure_third_party(toolchain)
+        self.ensure_third_party(toolchain, macos_runtime_dev=macos_runtime_dev)
         white_box_tests = target.target_type == "Test" and "CoreTests" in target.extra_modules
         rust_library = TEST_RUST_LIBRARY_NAME if white_box_tests else RUST_LIBRARY_NAME
         if target_name == MACOS_WINDOW_PROBE:
@@ -1348,9 +1365,10 @@ class EngineBuilder:
             rust_ready = False
             generated_includes = []
         else:
-            rust_ready = self.ensure_rust(toolchain, configuration, white_box_tests)
-            # Host-side test tools and fixtures are only built for the desktop.
-            generated_includes = self.generate_prebuild_artifacts(aebt_root, None if toolchain.is_android else bin_dir)
+            rust_ready = not macos_runtime_dev and self.ensure_rust(toolchain, configuration, white_box_tests)
+            # The first Mac runtime lane does not build desktop test plugins or the test Blueprint compiler.
+            test_fixture_dir = None if toolchain.is_android or macos_runtime_dev else bin_dir
+            generated_includes = self.generate_prebuild_artifacts(aebt_root, test_fixture_dir)
         cache = BuildCache(cache_file)
 
         # Refresh discovery in case new sources were generated, applying this platform's rules
@@ -1399,7 +1417,8 @@ class EngineBuilder:
         host_module_names = {mod.name for mod in ordered_modules}
         # Build native plugin libraries alongside the host, not into it.
         plugin_modules = []
-        if any(m.name == "PluginSDK" for m in ordered_modules) and should_build_plugin_modules(target, toolchain):
+        if (not macos_runtime_dev and any(m.name == "PluginSDK" for m in ordered_modules)
+                and should_build_plugin_modules(target, toolchain)):
             plugin_modules = [m for m in self.modules.values() if m.module_type == "Plugin"]
             ordered_modules = self.resolve_dependencies([m.name for m in ordered_modules] + [m.name for m in plugin_modules])
         print(f"[AEBT] Resolved {len(ordered_modules)} modules in dependency order:")
@@ -1441,7 +1460,11 @@ class EngineBuilder:
         if toolchain.is_android:
             global_includes += [d for d in self.android_include_dirs(toolchain) if d.is_dir()]
         elif toolchain.is_macos:
-            global_includes.insert(0, aebt_root / "tp_lib" / toolchain.output_dir / "glfw" / "include")
+            mac_deps = aebt_root / "tp_lib" / toolchain.output_dir
+            global_includes.insert(0, mac_deps / "glfw" / "include")
+            if macos_runtime_dev:
+                global_includes += [mac_deps / "libjpeg-turbo" / "include",
+                                    self.repo_root / "Engine/Runtime/Prism/Internal/gl"]
 
         # Base compiler flags
         cxx = toolchain.cxx
@@ -1732,6 +1755,9 @@ class EngineBuilder:
             # Bionic has threads in libc and no desktop GL or X11.
             if toolchain.is_android and s in ("pthread", "rt", "X11", "GL", "GLX"):
                 continue
+            if macos_runtime_dev and s in ("pthread", "dl", "m"):
+                # Darwin supplies these APIs in libSystem, not as separate dependencies.
+                continue
             if s not in unique_sys:
                 unique_sys.append(s)
 
@@ -1762,6 +1788,16 @@ class EngineBuilder:
                         unique_sys.remove(lib_name)
                 elif lib_name not in unique_sys:
                     unique_sys.append(lib_name)
+
+        if macos_runtime_dev:
+            for name, archive in (("freetype", "freetype/lib/libfreetype.a"),
+                                  ("jpeg", "libjpeg-turbo/lib/libjpeg.a")):
+                if name in unique_sys:
+                    path = tp_lib_dir / archive
+                    if not path.is_file():
+                        raise RuntimeError(f"[AEBT] Missing required native macOS library: {path}")
+                    all_libs.append(str(path))
+                    unique_sys.remove(name)
 
         link_cmd = [cxx] + base_cflags + ["-o", str(target_exe)]
         if platform == "Linux":
@@ -1832,7 +1868,7 @@ class EngineBuilder:
             if project_templates.is_dir():
                 shutil.copytree(project_templates, bin_dir / PROJECT_TEMPLATES_DIRECTORY, dirs_exist_ok=True)
 
-        if any(m.name == "PluginSDK" for m in ordered_modules):
+        if not macos_runtime_dev and any(m.name == "PluginSDK" for m in ordered_modules):
             self.ship_plugins(bin_dir)
             for plugin_module in plugin_modules:
                 self.link_plugin_library(plugin_module, self.plugin_objects(plugin_module, module_objects), toolchain,
@@ -1858,6 +1894,8 @@ def main():
     parser.add_argument("target", nargs="?", default="AETests", help="Target name")
     parser.add_argument("platform", nargs="?", default="Linux", help="Platform")
     parser.add_argument("config", nargs="?", default="Debug", help="Configuration")
+    parser.add_argument("--macos-runtime-dev", action="store_true",
+                        help="Compile only an experimental AERuntime MacOS Debug (no Rust, shipped plugins or export)")
     parser.add_argument("-j", "--jobs", type=int, default=os.cpu_count() or 4, help="Parallel jobs")
     parser.add_argument("--list-modules", action="store_true", help="List registered modules")
     parser.add_argument("--list-targets", action="store_true", help="List registered targets")
@@ -1896,7 +1934,8 @@ def main():
 
     if args.command == "build":
         try:
-            builder.build_target(args.target, args.platform, args.config, args.jobs)
+            builder.build_target(args.target, args.platform, args.config, args.jobs,
+                                 macos_runtime_dev=args.macos_runtime_dev)
             return 0
         except Exception as e:
             print(f"[AEBT] Error: {e}", file=sys.stderr)
