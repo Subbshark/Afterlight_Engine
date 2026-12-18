@@ -4509,6 +4509,25 @@ TEST_F(Renderer3DTest, ResizeTargets_ManyDistinctSizes_DoesNotGrowWithoutBound) 
     EXPECT_LT(renderDevice.GetLiveResourceCount(), 24U * 9U);
 }
 
+TEST_F(Renderer3DTest, ResizeTargets_DragKeepsTheCompanionPaneAndRetiresOneColdSizeAtATime) {
+    ASSERT_TRUE(renderer3D->ResizeTargets(320U, 240U));
+    for (std::uint32_t size = 100U; size < 107U; ++size) {
+        ASSERT_TRUE(renderer3D->ResizeTargets(size, size));
+    }
+    const auto liveAtCapacity = renderDevice.GetLiveResourceCount();
+    for (std::uint32_t size = 107U; size < 123U; ++size) {
+        const auto before = renderDevice.GetTextureCreateAttemptCount();
+        ASSERT_TRUE(renderer3D->ResizeTargets(320U, 240U));
+        EXPECT_EQ(renderDevice.GetTextureCreateAttemptCount(), before);
+        ASSERT_TRUE(renderer3D->ResizeTargets(size, size));
+        EXPECT_EQ(renderDevice.GetLiveResourceCount(), liveAtCapacity);
+    }
+    // Returning to the most recent drag extent also hits the cache.
+    const auto before = renderDevice.GetTextureCreateAttemptCount();
+    ASSERT_TRUE(renderer3D->ResizeTargets(121U, 121U));
+    EXPECT_EQ(renderDevice.GetTextureCreateAttemptCount(), before);
+}
+
 TEST_F(Renderer3DTest, ResizeTargets_WhenFullAndAllocationFails_KeepsTheCurrentFrame) {
     // The initial target and seven more sizes fill the cache.
     for (std::uint32_t size = 100U; size < 107U; ++size) {

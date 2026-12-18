@@ -1134,6 +1134,7 @@ struct Renderer3D::Impl {
     };
 
     struct SizedTargetSet final {
+        std::uint64_t lastUsed = 0U;
         TextureHandle colorTarget = kInvalidTextureHandle;
         TextureHandle depthTarget = kInvalidTextureHandle;
         std::array<BloomMipTargets, kMaximumBloomMipCount> bloomMipTargets{};
@@ -1153,11 +1154,10 @@ struct Renderer3D::Impl {
         TextureHandle waterBackdropTarget = kInvalidTextureHandle;
     };
 
-    /// Bounded on purpose. A caller that resizes to a genuinely new size every frame - a window
-    /// being dragged - must not accumulate texture sets without limit, so the cache is cleared
-    /// once it exceeds this and rebuilt from the sizes actually in use. Small, because the case
-    /// this serves is a handful of panes, not an arbitrary set of resolutions.
+    /// A bounded working set for split views. A moving divider can introduce
+    /// a new extent every frame while other panes continue to reuse theirs.
     static constexpr std::size_t kMaximumCachedTargetSets = 8U;
+    std::uint64_t targetUseCounter = 0U;
 
     /// Size -> its target set. The ACTIVE set's handles are also mirrored into the colorTarget/
     /// depthTarget/... members below, so every pass that reads them is untouched by this cache.
@@ -2710,8 +2710,9 @@ struct Renderer3D::Impl {
 
     /// Points the active target members at `set`. Every render pass reads these members, so
     /// switching sets is exactly this and nothing more - the cache is invisible to the passes.
-    void ActivateTargetSet(const SizedTargetSet& set, const std::uint32_t width,
+    void ActivateTargetSet(SizedTargetSet& set, const std::uint32_t width,
                               const std::uint32_t height) noexcept {
+        set.lastUsed = ++targetUseCounter;
         colorTarget = set.colorTarget;
         depthTarget = set.depthTarget;
         bloomMipTargets = set.bloomMipTargets;
@@ -2794,23 +2795,37 @@ struct Renderer3D::Impl {
             return true;
         }
 
-        // Free inactive resize targets before allocating a new size, but keep the active
-        // set until its replacement is ready. On a memory-constrained device, a failed
-        // allocation must not invalidate the frame the editor can still display.
+        // Retire one cold size before allocating. Flushing the entire inactive
+        // cache here made every seventh resize tear down several sets at once
+        // and forced the other panes to reallocate on their next frame.
         if (targetSetCache.size() >= kMaximumCachedTargetSets) {
             const std::pair<std::uint32_t, std::uint32_t> activeKey{targetWidth, targetHeight};
-            for (auto it = targetSetCache.begin(); it != targetSetCache.end();) {
-                if (it->first == activeKey) {
-                    ++it;
-                    continue;
+            auto oldest = targetSetCache.end();
+            for (auto it = targetSetCache.begin(); it != targetSetCache.end(); ++it) {
+                if (it->first != activeKey &&
+                    (oldest == targetSetCache.end() || it->second.lastUsed < oldest->second.lastUsed)) {
+                    oldest = it;
                 }
-                DestroyTargetSet(it->second);
-                it = targetSetCache.erase(it);
+            }
+            if (oldest != targetSetCache.end()) {
+                DestroyTargetSet(oldest->second);
+                targetSetCache.erase(oldest);
             }
         }
 
         std::optional<SizedTargetSet> created = CreateTargetSet(newWidth, newHeight);
         if (!created.has_value()) {
+            // On memory pressure free the other cached sizes for the next
+            // attempt. Keep the current frame usable and do not retry in a loop.
+            const std::pair<std::uint32_t, std::uint32_t> activeKey{targetWidth, targetHeight};
+            for (auto it = targetSetCache.begin(); it != targetSetCache.end();) {
+                if (it->first == activeKey) {
+                    ++it;
+                } else {
+                    DestroyTargetSet(it->second);
+                    it = targetSetCache.erase(it);
+                }
+            }
             AE_WARNING("Renderer3D: adaptive target resize rejected ({}x{}); retaining {}x{}",
                         newWidth, newHeight, targetWidth, targetHeight);
             return false;
@@ -2818,7 +2833,7 @@ struct Renderer3D::Impl {
 
         const auto inserted = targetSetCache.emplace(key, *created);
         ActivateTargetSet(inserted.first->second, newWidth, newHeight);
-        AE_INFO("Renderer3D: adaptive targets resized to {}x{}", targetWidth, targetHeight);
+        AE_TRACE("Renderer3D: adaptive targets resized to {}x{}", targetWidth, targetHeight);
         return true;
     }
 
