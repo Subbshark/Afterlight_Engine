@@ -1106,6 +1106,7 @@ struct FrameUniforms {
     std::array<Math::Vector3, 9U> giShL2{};
     bool giShEnabled = false;
     float reflectionProbeMaxMip = 0.0F;
+    Shader::ShaderProgram* defaultDirectionalProgram = nullptr;
 };
 
 
@@ -1895,6 +1896,7 @@ struct Renderer3D::Impl {
     std::array<std::shared_ptr<Shader::ShaderProgram>, 3U> defaultLitProgramsByProfile{};
     std::array<std::shared_ptr<Shader::ShaderProgram>, 3U> defaultLitBlendedProgramsByProfile{};
     std::array<std::shared_ptr<Shader::ShaderProgram>, 3U> defaultLitEarlyZProgramsByProfile{};
+    std::array<std::shared_ptr<Shader::ShaderProgram>, 3U> defaultDirectionalPrograms{};
     std::array<std::shared_ptr<Shader::ShaderProgram>, 3U> defaultLitInstancedProgramsByProfile{};
     std::array<std::shared_ptr<Shader::ShaderProgram>, 3U> defaultLitInstancedBlendedProgramsByProfile{};
     std::array<std::shared_ptr<Shader::ShaderProgram>, 3U> defaultLitUboInstancedProgramsByProfile{};
@@ -2368,6 +2370,34 @@ struct Renderer3D::Impl {
             desc.fragmentSource.extraDefines.emplace_back("AE_MOBILE_PROFILE", "1");
         }
         return desc;
+    }
+
+    // Specialize the common untextured, opaque default material without changing
+    // the shared early-Z program used by assigned materials. Keep the regular
+    // program available while the optional variant links, or if linking fails.
+    [[nodiscard]] Shader::ShaderProgram* ResolveDefaultDirectionalProgram(const LightList& lights) {
+        const auto profile = rendererProfileResolution.effective;
+        if (primitiveItems.empty() || lights.Size() > 1U ||
+            (lights.Size() == 1U && lights[0].type != Scene::LightType::Directional) ||
+            (profile != Platform::RendererProfile::Mobile && profile != Platform::RendererProfile::Compatibility) ||
+            renderDevice.GetBackendName() != "OpenGL" || defaultLitStagesDesc.vertexLayout.empty()) {
+            return nullptr;
+        }
+        auto& program = defaultDirectionalPrograms[static_cast<std::size_t>(profile)];
+        if (!program) {
+            if (std::none_of(primitiveItems.begin(), primitiveItems.end(), [](const PrimitiveRenderItem& item) {
+                    return item.materialGuid == Asset::kInvalidAssetGuid && item.opacity >= 1.0F && !item.overlay;
+                })) {
+                return nullptr;
+            }
+            auto desc = MakeLitStagesDescForProfile(profile);
+            desc.fragmentSource.extraDefines.emplace_back("AE_EARLY_Z", "1");
+            desc.fragmentSource.extraDefines.emplace_back("AE_DEFAULT_DIRECTIONAL", "1");
+            desc.debugName = "BuiltInLit default directional (" +
+                             std::string(Platform::GetRendererProfileName(profile)) + ")";
+            program = shaderManager.CreateProgramFromStages(desc);
+        }
+        return program && program->IsValid() ? program.get() : nullptr;
     }
 
     [[nodiscard]] static Shader::ShaderProgramDesc ToneMappingDesc() {
@@ -5165,7 +5195,10 @@ struct Renderer3D::Impl {
                                       Math::Vector2{frameUniforms.viewportWidth, frameUniforms.viewportHeight});
             }
         }
-        for (std::size_t lightIndex = 0; lightIndex < kMaxLights; ++lightIndex) {
+        // The default directional variant only references uLights[0]. Avoid
+        // looking up and queuing every field of the other light slots.
+        const std::size_t slots = &program == frameUniforms.defaultDirectionalProgram ? 1U : kMaxLights;
+        for (std::size_t lightIndex = 0; lightIndex < slots; ++lightIndex) {
             program.SetInt(uniformNames.lightShadowSlots[lightIndex], frameUniforms.lightShadowSlots[lightIndex]);
             // The shader's light slots are fixed at kMaxLights, but the extracted list only
             // holds live lights — paste a default (intensity 0, contributes nothing) over the
@@ -6245,7 +6278,10 @@ struct Renderer3D::Impl {
                 // linked and not before.
                 const bool isImportedMesh = item.mesh != nullptr;
                 bool blendedVariant = item.opacity < 1.0F || item.overlay;
-                Shader::ShaderProgram* program = MeshColorProgram(*materialResources, blendedVariant);
+                Shader::ShaderProgram* program =
+                    usesDefaultMaterial && !blendedVariant && frameUniforms.defaultDirectionalProgram != nullptr
+                        ? frameUniforms.defaultDirectionalProgram
+                        : MeshColorProgram(*materialResources, blendedVariant);
                 // A program that finished compiling and did not link will never be usable: a built-in primitive
                 // falls back too, or it would simply not be drawn (the strict rule is about a program still
                 // compiling, not one that failed).
