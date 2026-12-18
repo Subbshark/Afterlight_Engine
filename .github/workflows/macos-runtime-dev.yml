@@ -11,6 +11,7 @@ on:
       - 'Engine/Tools/ci/decimal_from_chars_probe.cpp'
       - 'Engine/Tools/ci/macos_fmt_probe.cpp'
       - 'Engine/Runtime/Core/Logging/**'
+      - 'Engine/Runtime/Networking/**'
   workflow_dispatch:
 
 permissions:
