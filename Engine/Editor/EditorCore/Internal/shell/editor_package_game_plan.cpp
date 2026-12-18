@@ -95,9 +95,10 @@ fs::path ResolveAndroidGameTemplate(const fs::path& editorExecutable) {
 
 PackageGamePlan InspectPackageGame(const fs::path& project, const fs::path& savedLevel,
                                    const fs::path& runtime, const fs::path& destinationParent,
-                                   bool useCurrent, const bool android) {
+                                   bool useCurrent, const bool android, const bool androidBundle) {
     PackageGamePlan plan;
     plan.android = android;
+    plan.androidBundle = android && androidBundle;
     plan.runtimeSource = runtime;
     try {
         if (project.empty() || !fs::is_regular_file(project)) {
@@ -138,7 +139,7 @@ PackageGamePlan InspectPackageGame(const fs::path& project, const fs::path& save
         constexpr auto desktopSuffix = "-Game";
         plan.problem = "Open this project on Windows or Linux to package a desktop game.";
 #endif
-        const auto suffix = android ? "-Android" : desktopSuffix;
+        const auto suffix = plan.androidBundle ? "-Android-AAB" : (android ? "-Android" : desktopSuffix);
         if (!android && plan.problem.empty() && (runtime.empty() || !fs::is_regular_file(runtime))) {
             plan.problem = "Missing desktop runtime. Build AERuntime in the matching configuration or reinstall the engine.";
         }

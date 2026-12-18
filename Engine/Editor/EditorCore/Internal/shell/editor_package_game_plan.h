@@ -21,6 +21,7 @@ struct PackageGamePlan final {
     bool projectLevelAvailable = false;
     bool useCurrent = false;
     bool android = false;
+    bool androidBundle = false;
 
     [[nodiscard]] const std::filesystem::path& StartupLevel() const noexcept {
         return useCurrent ? currentLevel : projectLevel;
@@ -36,6 +37,6 @@ struct PackageGamePlan final {
 [[nodiscard]] PackageGamePlan InspectPackageGame(
     const std::filesystem::path& project, const std::filesystem::path& savedLevel,
     const std::filesystem::path& runtime, const std::filesystem::path& destinationParent,
-    bool useCurrent, bool android = false);
+    bool useCurrent, bool android = false, bool androidBundle = false);
 
 } // namespace AE::Editor

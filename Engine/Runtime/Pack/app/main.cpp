@@ -22,7 +22,7 @@ void PrintUsage() {
                  "--output <distributable-folder> [--cook windows|android|linux | --desktop-game]\n"
                  "       ae_pack --cook-only --project <path-to.aeproject> --output <new-cooked-folder> "
                  "--cook windows|android|linux|macos|ios [--startup-level <relative-scene>]\n"
-                 "       ae_pack --android-game --project <path-to.aeproject> --template <arm64-directory> "
+                 "       ae_pack --android-game|--android-aab --project <path-to.aeproject> --template <arm64-directory> "
                  "--output <new-game-folder> [--startup-level <relative-scene>] [--application-id <id>]\n"
                  "       ae_pack --macos-app --project <path-to.aeproject> --template <matching-Mac-template> "
                  "--output <new-game.app> [--startup-level <relative-scene>] (native development preview)\n";
@@ -35,6 +35,7 @@ int main(int argc, char** argv) {
     bool desktopGame = false;
     bool cookOnly = false;
     bool androidGame = false;
+    bool androidBundle = false;
     bool macApp = false;
     std::filesystem::path gameTemplate;
     std::string applicationIdentifier;
@@ -56,6 +57,8 @@ int main(int argc, char** argv) {
             desktopGame = true;
         } else if (argument == "--android-game") {
             androidGame = true;
+        } else if (argument == "--android-aab") {
+            androidBundle = true;
         } else if (argument == "--macos-app") {
             macApp = true;
         } else if (argument == "--template") {
@@ -83,20 +86,21 @@ int main(int argc, char** argv) {
         PrintUsage();
         return kUsageExitCode;
     }
-    if (androidGame) {
-        if (macApp || desktopGame || cookOnly || options.cookTarget || gameTemplate.empty() ||
+    if (androidGame || androidBundle) {
+        if ((androidGame && androidBundle) || macApp || desktopGame || cookOnly || options.cookTarget || gameTemplate.empty() ||
             !options.runtimeExecutablePath.empty()) {
             PrintUsage();
             return kUsageExitCode;
         }
         const auto android = AE::Pack::PackageAndroidGame(
-            {options.projectFile, gameTemplate, options.outputDirectory, startupLevel, applicationIdentifier},
+            {options.projectFile, gameTemplate, options.outputDirectory, startupLevel, applicationIdentifier,
+             androidBundle ? AE::Pack::AndroidGameFormat::AppBundle : AE::Pack::AndroidGameFormat::TestApk},
             [](const std::string_view progress) { std::cout << progress << '\n'; });
         if (!android.IsSuccess()) {
             std::cerr << "ae_pack failed: " << android.message << '\n';
             return kOperationalFailureExitCode;
         }
-        std::cout << android.apkPath.string() << '\n';
+        std::cout << android.artifactPath.string() << '\n';
         return kSuccessExitCode;
     }
     if (macApp) {

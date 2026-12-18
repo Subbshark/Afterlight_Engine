@@ -10,6 +10,7 @@ MAX_COOKED_INDEX_BYTES = 16 * 1024 * 1024
 MAX_COOKED_FILE_BYTES = 512 * 1024 * 1024
 MAX_COOKED_TOTAL_BYTES = 1024 * 1024 * 1024
 COOKED_INDEX = "project-files.txt"
+COOKED_REQUIRED = "afterlight-cooked-game.required"
 COOKED_ASSETS = "project"
 
 
@@ -56,5 +57,6 @@ def stage_cooked_project(manifest: Path, assets: Path) -> list[str]:
                 digest.update(chunk)
         lines.append(relative.as_posix())
     (assets / COOKED_INDEX).write_bytes(index)
+    (assets / COOKED_REQUIRED).write_text("1\n", encoding="ascii")
     (assets / "project-content.sha256").write_text(digest.hexdigest(), encoding="ascii")
     return lines

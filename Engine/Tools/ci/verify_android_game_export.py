@@ -1,7 +1,8 @@
 # Copyright (c) 2026 Westward Studio. All Rights Reserved.
-"""CI gate: build and inspect an authored ARM64 test APK using the distributed desktop engine."""
+"""CI gate: build and inspect authored Android packages using the distributed desktop engine."""
 
 import argparse
+import json
 import os
 import re
 import tarfile
@@ -12,7 +13,7 @@ from pathlib import Path
 from verify_desktop_export import digest, require, run, tree_hashes
 
 
-def verify(archive: Path, workload: Path, scratch: Path) -> None:
+def verify(archive: Path, workload: Path, scratch: Path, verify_bundle: bool = False) -> None:
     expected = archive.with_name(archive.name + ".sha256").read_text().split()[0]
     require(digest(archive) == expected, "Desktop engine archive checksum differs")
     installed = scratch / "installed engine"
@@ -42,6 +43,7 @@ def verify(archive: Path, workload: Path, scratch: Path) -> None:
         names = set(package.namelist())
         native = "lib/arm64-v8a/libae_android.so"
         require({native, "assets/shaders/basic_3d.glsl", "assets/project-files.txt",
+                 "assets/afterlight-cooked-game.required",
                  "assets/project/sample.aeproject", "assets/project/content/main.asset",
                  "assets/project-content.sha256"}.issubset(names), "APK is missing native runtime or authored project")
         require(package.getinfo(native).compress_type == zipfile.ZIP_STORED, "ELF is compressed in the APK")
@@ -66,11 +68,71 @@ def verify(archive: Path, workload: Path, scratch: Path) -> None:
     require(tree_hashes(output) == before, "Second export replaced an existing APK")
     print("Android test APK passed authored-content, app ID, signature, alignment and no-overwrite checks.")
 
+    if not verify_bundle:
+        return
+    bundletool = Path(env["AFTERLIGHT_BUNDLETOOL_JAR"])
+    bundle_output = scratch / "bundle output"
+    key = Path(env["ANDROID_USER_HOME"]) / "afterlight-test.keystore"
+    key_before = digest(key)
+    bundle_args = ("--android-aab", "--template", template, "--project", project_root / "sample.aeproject",
+                   "--output", bundle_output, "--application-id", "com.afterlight.ci.bundle",
+                   "--startup-level", "main.asset")
+    run(pack, *bundle_args, cwd=scratch, env=env)
+    bundle = bundle_output / "Game-arm64-v8a.aab"
+    require(bundle.is_file(), "Desktop exporter did not publish the App Bundle")
+    require(tree_hashes(project_root) == source and digest(key) == key_before,
+            "Bundle export changed the source project or test key")
+    with zipfile.ZipFile(bundle) as package:
+        names = set(package.namelist())
+        require("base/manifest/AndroidManifest.xml" in names and "base/dex/classes.dex" in names
+                and "base/lib/arm64-v8a/libae_android.so" in names and "base/resources.pb" in names,
+                "Bundle is missing its manifest, Android code, native runtime or resources")
+        require(not any(n.startswith("META-INF/") and n.endswith((".SF", ".RSA", ".DSA", ".EC"))
+                        for n in names), "Bundle was unexpectedly signed")
+        require(package.read("base/assets/project/content/main.asset") ==
+                (project_root / "content" / "main.asset").read_bytes(), "Bundle level differs from the authored fixture")
+    bt = ("-jar", bundletool)
+    run(java, *bt, "validate", f"--bundle={bundle}", cwd=scratch, env=env)
+    cfg = json.loads(run(java, *bt, "dump", "config", f"--bundle={bundle}", cwd=scratch, env=env))
+    require(cfg["optimizations"]["uncompressNativeLibraries"]["alignment"] == "PAGE_ALIGNMENT_16K",
+            "Bundle does not request 16 KiB native alignment")
+    manifest = run(java, *bt, "dump", "manifest", f"--bundle={bundle}", "--module=base", cwd=scratch, env=env)
+    require('package="com.afterlight.ci.bundle"' in manifest and 'android:targetSdkVersion="36"' in manifest,
+            "Bundle must use the requested ID and target Android 36")
+    devices = scratch / "arm64-api36.json"
+    devices.write_text(json.dumps({"supportedAbis": ["arm64-v8a"], "supportedLocales": ["en"],
+                                  "screenDensity": 420, "sdkVersion": 36}), encoding="utf-8")
+    apk_set = scratch / "qa.apks"
+    run(java, *bt, "build-apks", f"--bundle={bundle}", f"--output={apk_set}", f"--device-spec={devices}",
+        f"--ks={key}", "--ks-key-alias=afterlight-test", "--ks-pass=pass:android", "--key-pass=pass:android",
+        cwd=scratch, env=env)
+    bundle_tools = sdk / "build-tools" / "36.0.0"
+    split = scratch / "verify-split.apk"
+    saw_native = False
+    with zipfile.ZipFile(apk_set) as split_archive:
+        for name in split_archive.namelist():
+            if not name.endswith(".apk"):
+                continue
+            split.write_bytes(split_archive.read(name))
+            run(bundle_tools / ("zipalign" + suffix), "-c", "-P", "16", "4", split, cwd=scratch, env=env)
+            run(java, "-jar", bundle_tools / "lib/apksigner.jar", "verify", split, cwd=scratch, env=env)
+            with zipfile.ZipFile(split) as apk_zip:
+                native = "lib/arm64-v8a/libae_android.so"
+                if native in apk_zip.namelist():
+                    saw_native = True
+                    require(apk_zip.getinfo(native).compress_type == zipfile.ZIP_STORED, "Split runtime is compressed")
+    require(saw_native, "No generated split contains the ARM64 runtime")
+    before_bundle = tree_hashes(bundle_output)
+    run(pack, *bundle_args, cwd=scratch, env=env, code=3)
+    require(tree_hashes(bundle_output) == before_bundle, "Second export replaced an App Bundle")
+    print("Android App Bundle passed API 36, authored content, unsigned output, and signed 16 KiB-aligned QA split checks.")
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--package", type=Path, required=True)
     parser.add_argument("--workload", type=Path, required=True)
+    parser.add_argument("--verify-bundle", action="store_true")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="ae-android-export-") as directory:
-        verify(args.package.resolve(), args.workload.resolve(), Path(directory))
+        verify(args.package.resolve(), args.workload.resolve(), Path(directory), args.verify_bundle)

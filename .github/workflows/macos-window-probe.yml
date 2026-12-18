@@ -6,6 +6,8 @@ on:
     paths:
       - '.github/workflows/macos-window-probe.yml'
       - 'Engine/Runtime/Window/**'
+      - 'Engine/Runtime/RHI/ShaderDialect/**'
+      - 'Engine/Runtime/RHI/Shader/Internal/shader_manager.cpp'
       - 'Engine/Runtime/RHI/Shader/built_in/**'
       - 'Engine/Source/Targets/AEWindowProbe.Target.cs'
       - 'Engine/Tools/AEBT/**'
@@ -41,3 +43,10 @@ jobs:
           set -euo pipefail
           .aebt/bin/MacOS/arm64/Debug/ae_window_probe | tee macos-window-probe.log
           grep -Fx 'AE_WINDOW_FRAMEBUFFER_OK' macos-window-probe.log
+      - name: Link the baseline game shader programs as GLSL 4.10
+        run: |
+          set -euo pipefail
+          .aebt/bin/MacOS/arm64/Debug/ae_window_probe \
+            --check-runtime-shaders Engine/Runtime/RHI/Shader/built_in | tee macos-gl410-shaders.log
+          test "$(grep -c '^AE_GL410_PROGRAM_LINKED ' macos-gl410-shaders.log)" = 11
+          grep -Fx 'AE_GL410_COMPATIBILITY_SHADER_PROGRAMS_OK' macos-gl410-shaders.log

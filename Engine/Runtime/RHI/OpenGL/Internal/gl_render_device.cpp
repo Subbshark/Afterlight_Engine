@@ -9,6 +9,10 @@
 #include <limits>
 #include <string>
 
+// Some system gl.h headers define GLAPIENTRY unconditionally. Include our GL
+// declaration surface before GLFW can fill in its fallback definition.
+#include "gl_command_buffer.h"
+
 #if !defined(__ANDROID__)
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
@@ -17,8 +21,6 @@
 #include <dlfcn.h>
 #include <android/log.h>
 #endif
-
-#include "gl_command_buffer.h"
 
 // The anisotropy enums live in glext.h on desktop GL; this fallback keeps exotic platform
 // headers (Android NDK configurations without the EXT declaration) compiling — the value is
@@ -1559,6 +1561,9 @@ RenderDeviceCapabilities GlRenderDevice::GetCapabilities() const noexcept {
 #if defined(__ANDROID__)
     const bool copyVersion = major >= 3, syncVersion = major >= 3, queryVersion = major >= 3;
 #else
+    if (major > 3 || (major == 3 && minor >= 3)) {
+        caps.desktopGlslVersion = static_cast<std::uint32_t>(major * 100 + minor * 10);
+    }
     const bool copyVersion = major > 3 || (major == 3 && minor >= 1);
     const bool syncVersion = major > 3 || (major == 3 && minor >= 2);
     const bool queryVersion = major > 3 || (major == 3 && minor >= 3);

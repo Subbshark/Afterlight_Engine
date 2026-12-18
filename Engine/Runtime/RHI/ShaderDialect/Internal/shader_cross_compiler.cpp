@@ -22,6 +22,8 @@ namespace {
     switch (dialect) {
         case ShaderTargetDialect::OpenGL430:
             return "#version 430 core\n";
+        case ShaderTargetDialect::OpenGL410:
+            return "#version 410 core\n#define AE_GL_410 1\n";
         case ShaderTargetDialect::OpenGLES300:
             return "#version 300 es\nprecision highp float;\nprecision highp int;\n";
         case ShaderTargetDialect::VulkanGlsl450:
@@ -89,7 +91,7 @@ namespace {
     static constexpr std::string_view kKnownMacros[] = {
         "VERTEX_SHADER",          "FRAGMENT_SHADER",          "COMPUTE_SHADER",
         "GEOMETRY_SHADER",        "AE_VULKAN",                "AE_GL_ES",
-        "AE_BACKEND_GL",          "AE_MOBILE",                "AE_DEBUG",
+        "AE_BACKEND_GL",          "AE_MOBILE",                "AE_DEBUG", "AE_GL_410",
         "AE_MOBILE_PROFILE",      "AE_COMPATIBILITY",         "AE_EARLY_Z",
         "AE_INSTANCED",           "AE_INSTANCED_UBO",         "AE_INDIRECT_INSTANCED",
         "AE_ALPHA_CUTOUT",        "AE_TM_LEAN",             "AE_WBOIT",                 "AE_VFX_VERTEX_FALLBACK",
@@ -332,6 +334,9 @@ struct PreprocExprParser {
         macros["AE_BACKEND_GL"] = 1;
     } else {
         macros["AE_BACKEND_GL"] = 1;
+        if (dialect == ShaderTargetDialect::OpenGL410) {
+            macros["AE_GL_410"] = 1;
+        }
     }
 
     struct CondFrame {
@@ -1281,6 +1286,10 @@ ShaderCrossCompileResult TranspileShaderSourceForDialect(const std::string_view 
     ShaderCrossCompileResult out{};
     if (singleSource.empty()) {
         out.errorMessage = "Shader source is empty";
+        return out;
+    }
+    if (dialect == ShaderTargetDialect::OpenGL410 && stage == ShaderStage::Compute) {
+        out.errorMessage = "Compute shaders require OpenGL 4.3; use a non-compute path on OpenGL 4.1";
         return out;
     }
 

@@ -61,9 +61,9 @@ struct ProjectRuntimeSetupResult final {
 
 /// Standalone scene travel within the already-open project. Own the queue for the lifetime
 /// of the runtime loop. Request may run on a Blueprint stack; ApplyPending may not.
-class DesktopLevelTravel final {
+class StandaloneLevelTravel final {
 public:
-    explicit DesktopLevelTravel(const ProjectRuntimeSetup& setup);
+    explicit StandaloneLevelTravel(const ProjectRuntimeSetup& setup);
     [[nodiscard]] bool Request(std::string_view path);
     [[nodiscard]] std::optional<ProjectLaunchResult> ApplyPending(Core::EngineCore& engine);
 

@@ -5,6 +5,7 @@
 import json
 from pathlib import Path
 import plistlib
+import struct
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -17,6 +18,14 @@ import export_ipa as ios
 REVISION = "a" * 40
 TEAM = "TESTTEAM12"
 BUNDLE = "com.example.sample"
+STARTUP = "Content/Startup.asset"
+SCENE_PAYLOAD = b'{"entities":[{"localId":0,"components":{}}]}'
+
+
+def native_asset(payload=SCENE_PAYLOAD, *, magic=b"AE\0\0", version=1, kind=1, compression=0, length=None):
+    # Match the engine writer independently of the exporter under test.
+    return struct.pack("<4sIIIQ", magic, version, kind, compression,
+                       len(payload) if length is None else length) + payload
 
 
 class ExportTest(unittest.TestCase):
@@ -38,13 +47,13 @@ class ExportTest(unittest.TestCase):
             "project": project.name, "scheme": "Game", "runtimePlugins": [],
         }))
         (self.cooked / "Content").mkdir()
-        (self.cooked / "Content/Startup.aescene").write_bytes(b"cooked scene")
+        (self.cooked / STARTUP).write_bytes(native_asset())
         (self.cooked / "project.assets.json").write_text("{}")
         (self.cooked / "Sample.aeproject").write_text(json.dumps({
-            "format": "aeproject", "contentRoot": "Content", "startupScenePath": "Startup.aescene",
+            "format": "aeproject", "contentRoot": "Content", "startupScenePath": Path(STARTUP).name,
             "assetDatabasePath": "project.assets.json", "productMetadata": {"version": "1.2.3", "buildNumber": 8},
         }))
-        self.runtime_files = ["Content/Startup.aescene", "project.assets.json", "Sample.aeproject", ios.COOK_REPORT]
+        self.runtime_files = [STARTUP, "project.assets.json", "Sample.aeproject", ios.COOK_REPORT]
         self.write_report()
         self.options = self.root / "options.plist"
         self.options.write_bytes(plistlib.dumps({"destination": "export", "teamID": TEAM, "method": "debugging"}))
@@ -89,7 +98,7 @@ class ExportTest(unittest.TestCase):
                     if not path.is_file():
                         continue
                     data = path.read_bytes()
-                    if self.tamper_output and path.suffix == ".aescene":
+                    if self.tamper_output and path.relative_to(resources).as_posix() == STARTUP:
                         data = b"wrong cooked scene"
                     package.writestr(app + ios.PAYLOAD_DIRECTORY + "/" + path.relative_to(resources).as_posix(), data)
         elif command == "lipo":
@@ -148,10 +157,85 @@ class ExportTest(unittest.TestCase):
             self.runtime_files.pop()
         self.assert_nothing_published()
 
+    def test_startup_must_be_listed(self):
+        self.runtime_files.remove(STARTUP)
+        self.write_report()
+        with self.assertRaisesRegex(ios.ExportError, "missing its startup scene"):
+            self.export()
+        self.assert_nothing_published()
+
+    def test_startup_reference_must_stay_under_content(self):
+        manifest_path = self.cooked / "Sample.aeproject"
+        manifest = json.loads(manifest_path.read_text())
+        manifest["startupScenePath"] = "../Startup.asset"
+        manifest_path.write_text(json.dumps(manifest))
+        with self.assertRaisesRegex(ios.ExportError, "escaping path"):
+            self.export()
+        self.assert_nothing_published()
+
+    def test_rejects_wrong_kind_format_and_payload_size(self):
+        for invalid in (native_asset(kind=2), native_asset(kind=6), native_asset(version=2),
+                        native_asset(compression=1), native_asset(magic=b"ROG!"),
+                        native_asset(length=len(SCENE_PAYLOAD) + 1),
+                        native_asset(length=512 * 1024 * 1024 + 1)):
+            with self.subTest(header=invalid[:24].hex()):
+                (self.cooked / STARTUP).write_bytes(invalid)
+                with self.assertRaisesRegex(ios.ExportError, "not a valid uncompressed Afterlight Scene envelope"):
+                    self.export()
+                self.assert_nothing_published()
+
+    def test_truncated_startup_header(self):
+        (self.cooked / STARTUP).write_bytes(native_asset()[:20])
+        with self.assertRaisesRegex(ios.ExportError, "truncated Afterlight envelope"):
+            self.export()
+        self.assert_nothing_published()
+
+    def test_rejects_malformed_scene_payload(self):
+        for invalid in (b'{"entities":[NaN]}', b'{"entities":["\xff"]}', b'{'):
+            with self.subTest(payload=invalid):
+                (self.cooked / STARTUP).write_bytes(native_asset(invalid))
+                with self.assertRaisesRegex(ios.ExportError, "not valid UTF-8 JSON"):
+                    self.export()
+                self.assert_nothing_published()
+        for invalid in (b'{}', b'[]', b'{"entities":{}}'):
+            with self.subTest(payload=invalid):
+                (self.cooked / STARTUP).write_bytes(native_asset(invalid))
+                with self.assertRaisesRegex(ios.ExportError, "missing its entities array"):
+                    self.export()
+                self.assert_nothing_published()
+
+    def test_accepts_valid_legacy_scene_but_rejects_untyped_legacy_bytes(self):
+        legacy = "Content/Startup.aescene"
+        (self.cooked / STARTUP).rename(self.cooked / legacy)
+        manifest_path = self.cooked / "Sample.aeproject"
+        manifest = json.loads(manifest_path.read_text())
+        manifest["startupScenePath"] = Path(legacy).name
+        manifest_path.write_text(json.dumps(manifest))
+        self.runtime_files[0] = legacy
+        self.write_report()
+        files, _, _, _ = ios.load_cook(self.cooked, set())
+        self.assertIn(legacy, {path.as_posix() for path in files})
+        (self.cooked / legacy).write_bytes(b"an untyped placeholder")
+        with self.assertRaisesRegex(ios.ExportError, "Afterlight envelope"):
+            self.export()
+        self.assert_nothing_published()
+
+    def test_canonical_extension_is_case_insensitive_and_matches_native_trailing_compatibility(self):
+        uppercase = "Content/Startup.ASSET"
+        (self.cooked / uppercase).write_bytes(native_asset() + b"ignored by the native reader")
+        manifest_path = self.cooked / "Sample.aeproject"
+        manifest = json.loads(manifest_path.read_text())
+        manifest["startupScenePath"] = Path(uppercase).name
+        manifest_path.write_text(json.dumps(manifest))
+        self.runtime_files[0] = uppercase
+        self.write_report()
+        files, _, _, _ = ios.load_cook(self.cooked, set())
+        self.assertIn(uppercase, {path.as_posix() for path in files})
+
     def test_symlink_in_runtime_files_is_not_followed(self):
         outside = self.root / "outside"
         outside.write_text("not part of this asset cook")
-        asset = self.cooked / "Content/Startup.aescene"
+        asset = self.cooked / STARTUP
         asset.unlink()
         asset.symlink_to(outside)
         with self.assertRaisesRegex(ios.ExportError, "Symbolic link"):
@@ -186,7 +270,7 @@ class ExportTest(unittest.TestCase):
         with ZipFile(self.output) as result:
             base = "Payload/Game.app/AfterlightGame/"
             self.assertEqual(b"Sample.aeproject", result.read(base + ios.BOOT_FILE))
-            self.assertEqual(b"cooked scene", result.read(base + "Content/Startup.aescene"))
+            self.assertEqual(native_asset(), result.read(base + STARTUP))
             self.assertNotIn(base + "unlisted.txt", result.namelist())
         self.assertEqual([], list(self.root.glob(".afterlight-ios-*")))
 

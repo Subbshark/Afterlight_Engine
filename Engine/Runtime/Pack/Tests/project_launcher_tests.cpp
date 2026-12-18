@@ -246,7 +246,7 @@ TEST_F(ProjectLauncherTest, StandaloneBlueprintTravelWaitsForFrameAndPreservesGa
     auto config = MakeHeadlessConfig(projectRoot);
     const auto setup = PrepareProjectRuntime(projectFile(), config);
     ASSERT_TRUE(setup.IsReady()) << setup.message;
-    DesktopLevelTravel travel(*setup.setup);
+    StandaloneLevelTravel travel(*setup.setup);
     Core::EngineCore runtime(config);
     runtime.Init();
     ASSERT_TRUE(runtime.Load());

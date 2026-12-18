@@ -50,6 +50,11 @@ Cook the saved project separately:
 ae_pack --cook-only --cook ios --project MyGame.aeproject --output /path/to/new-cook
 ```
 
+The cook must list the manifest's startup level and asset catalog. Startup
+levels use a typed `.asset` Scene envelope; an existing `.aescene` is also
+accepted if it contains a valid Scene envelope with an entities array. Renaming
+a prefab, texture, or loose JSON file does not make it a startup level.
+
 Use local Xcode provisioning. Set the export-options plist's `destination` to
 `export` (never `upload`), select a local distribution method supported by the
 installed Xcode, and set `teamID` to the requested developer team. The exporter

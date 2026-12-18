@@ -3,7 +3,9 @@
 package com.afterlight.app;
 
 import android.Manifest;
+import android.app.Dialog;
 import android.app.NativeActivity;
+import android.content.res.ColorStateList;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -11,6 +13,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Insets;
+import android.graphics.Color;
 import android.hardware.input.InputManager;
 import android.net.Uri;
 import android.os.Build;
@@ -22,6 +25,7 @@ import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.text.InputType;
 import android.view.DisplayCutout;
+import android.view.Gravity;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.View;
@@ -34,10 +38,15 @@ import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.TextView;
 
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.IOException;
 import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.List;
@@ -85,6 +94,13 @@ public class AEActivity extends NativeActivity {
     private volatile boolean pickingMulti;
     private final AtomicLong pickBatchCounter = new AtomicLong(0L);
     private volatile String launchProject;
+    // These are UI-thread only. The same Activity class also hosts the editor and Hub;
+    // only an exported game has the cooked-game marker or legacy project index.
+    private boolean packagedGame;
+    private boolean activityResumed;
+    private boolean gameFirstFramePresented;
+    private boolean gameStartupFailed;
+    private Dialog gameStartupDialog;
 
     // Hidden 1x1 focusable view hosting the soft keyboard InputConnection.
     private ImeBridgeView imeView;
@@ -206,6 +222,7 @@ public class AEActivity extends NativeActivity {
             }
         }
         super.onCreate(savedInstanceState);
+        packagedGame = hasAsset("afterlight-cooked-game.required") || hasAsset("project-files.txt");
         imeView = new ImeBridgeView(this);
         addContentView(imeView, new ViewGroup.LayoutParams(1, 1));
         View decor = window.getDecorView();
@@ -222,9 +239,107 @@ public class AEActivity extends NativeActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        activityResumed = true;
         requestHighRefreshRate(getWindow());
         refreshHardwareInputState();
         hideSystemBars();
+        updateGameStartupDialog();
+    }
+
+    @Override
+    protected void onPause() {
+        activityResumed = false;
+        dismissGameStartupDialog();
+        super.onPause();
+    }
+
+    private boolean hasAsset(String name) {
+        try (InputStream asset = getAssets().open(name)) {
+            return asset != null;
+        } catch (IOException ignored) {
+            return false;
+        }
+    }
+
+    // Called from the native game thread; never perform UI work on that thread.
+    public void reportGameFirstFrame() {
+        runOnUiThread(() -> {
+            gameFirstFramePresented = true;
+            updateGameStartupDialog();
+        });
+    }
+
+    public void reportGameStartupFailure() {
+        runOnUiThread(() -> {
+            gameStartupFailed = true;
+            dismissGameStartupDialog();
+            updateGameStartupDialog();
+        });
+    }
+
+    private void dismissGameStartupDialog() {
+        if (gameStartupDialog != null) {
+            gameStartupDialog.dismiss();
+            gameStartupDialog = null;
+        }
+    }
+
+    private void updateGameStartupDialog() {
+        if (!activityResumed || !packagedGame || isFinishing()
+                || isDestroyed() || (gameFirstFramePresented && !gameStartupFailed)) {
+            dismissGameStartupDialog();
+            return;
+        }
+        if (gameStartupDialog != null) {
+            return;
+        }
+
+        // NativeActivity hands the game surface to EGL. A separate window keeps this
+        // indicator drawable before rendering starts and if graphics initialization fails.
+        Dialog dialog = new Dialog(this, android.R.style.Theme_Material_NoActionBar_Fullscreen);
+        dialog.setCancelable(gameStartupFailed);
+        if (gameStartupFailed) {
+            dialog.setOnCancelListener(unused -> finish());
+        }
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setGravity(Gravity.CENTER);
+        int inset = Math.round(24 * getResources().getDisplayMetrics().density);
+        content.setPadding(inset, inset, inset, inset);
+        content.setBackgroundColor(Color.rgb(23, 23, 25));
+        TextView name = new TextView(this);
+        name.setText(getApplicationInfo().loadLabel(getPackageManager()));
+        name.setTextSize(24);
+        name.setTextColor(Color.WHITE);
+        name.setGravity(Gravity.CENTER);
+        content.addView(name);
+        TextView status = new TextView(this);
+        status.setText(gameStartupFailed
+                ? "Couldn’t start the game. Close it and try again."
+                : "Loading game…");
+        status.setTextSize(16);
+        status.setTextColor(Color.rgb(207, 207, 209));
+        status.setGravity(Gravity.CENTER);
+        status.setPadding(0, inset / 2, 0, inset);
+        content.addView(status);
+        if (gameStartupFailed) {
+            Button close = new Button(this);
+            close.setText("Close game");
+            close.setOnClickListener(unused -> finish());
+            content.addView(close);
+        } else {
+            ProgressBar progress = new ProgressBar(this);
+            progress.setIndeterminateTintList(ColorStateList.valueOf(Color.LTGRAY));
+            content.addView(progress, new LinearLayout.LayoutParams(inset, inset));
+            // Don't take focus from NativeActivity while its window is starting up.
+            dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                    | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
+        }
+        dialog.setContentView(content);
+        dialog.show();
+        dialog.getWindow().setLayout(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT);
+        gameStartupDialog = dialog;
     }
 
     @SuppressWarnings("deprecation")
@@ -263,6 +378,7 @@ public class AEActivity extends NativeActivity {
 
     @Override
     protected void onDestroy() {
+        dismissGameStartupDialog();
         unregisterHardwareInputListener();
         super.onDestroy();
     }

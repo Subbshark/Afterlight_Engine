@@ -41,8 +41,8 @@ extern char** environ;
 namespace AE::Pack {
 namespace {
 namespace fs = std::filesystem;
-constexpr std::string_view kSdkVersion = "35.0.0";
 constexpr std::string_view kApkFile = "Game-arm64-v8a.apk";
+constexpr std::string_view kBundleFile = "Game-arm64-v8a.aab";
 struct Stopped {};
 
 std::string Utf8(const fs::path& path) {
@@ -101,10 +101,11 @@ std::string EngineVersion() {
         std::to_string(version.patch) + "." + std::to_string(version.build);
 }
 
-struct Tools { fs::path python, sdk, java, keytool, key; };
+struct Tools { fs::path python, sdk, java, keytool, key, bundletool; };
 
-Tools Validate(const fs::path& root) {
-    if (!IsDesktopHost()) throw std::runtime_error("Android APK export requires a desktop editor.");
+Tools Validate(const fs::path& root, const AndroidGameFormat format) {
+    const bool bundle = format == AndroidGameFormat::AppBundle;
+    if (!IsDesktopHost()) throw std::runtime_error("Android export requires a desktop editor.");
     if (root.empty() || !fs::is_directory(root)) throw std::runtime_error("Install the Android ARM64 export template.");
     std::ifstream signature(root / "template.marker", std::ios::binary);
     std::string marker;
@@ -112,6 +113,14 @@ Tools Validate(const fs::path& root) {
     if (!marker.empty() && marker.back() == '\r') marker.pop_back();
     if (marker != "afterlight.android.arm64.v1 " + EngineVersion()) {
         throw std::runtime_error("Install the matching Android ARM64 template for this engine version.");
+    }
+    if (bundle) {
+        std::ifstream capability(root / "bundle-export.marker", std::ios::binary);
+        std::getline(capability, marker);
+        if (!marker.empty() && marker.back() == '\r') marker.pop_back();
+        if (marker != "afterlight.android.aab.v1") {
+            throw std::runtime_error("Install an updated Android template that supports App Bundles.");
+        }
     }
     for (const auto* filename : {"export_apk.py", "android_apk_payload.py", "AndroidManifest.xml", "classes.dex",
                                  "resources.zip", "runtime.sha256", "assets/shaders/basic_3d.glsl"}) {
@@ -127,7 +136,7 @@ Tools Validate(const fs::path& root) {
     }
     auto sdk = Env("ANDROID_HOME");
     if (sdk.empty()) sdk = Env("ANDROID_SDK_ROOT");
-    const auto buildTools = sdk / "build-tools" / kSdkVersion;
+    const auto buildTools = sdk / "build-tools" / (bundle ? "36.0.0" : "35.0.0");
 #if defined(_WIN32)
     constexpr auto aapt2 = "aapt2.exe";
     constexpr auto zipalign = "zipalign.exe";
@@ -136,10 +145,12 @@ Tools Validate(const fs::path& root) {
     constexpr auto zipalign = "zipalign";
 #endif
     if (sdk.empty() || !fs::is_regular_file(buildTools / aapt2) ||
-        !fs::is_regular_file(buildTools / zipalign) ||
-        !fs::is_regular_file(buildTools / "lib/apksigner.jar") ||
-        !fs::is_regular_file(sdk / "platforms/android-35/android.jar")) {
-        throw std::runtime_error("Set ANDROID_HOME to an SDK with Android 35 and Build Tools 35.0.0.");
+        !fs::is_regular_file(sdk / (bundle ? "platforms/android-36/android.jar" : "platforms/android-35/android.jar")) ||
+        (!bundle && (!fs::is_regular_file(buildTools / zipalign) ||
+                     !fs::is_regular_file(buildTools / "lib/apksigner.jar")))) {
+        throw std::runtime_error(bundle
+            ? "Set ANDROID_HOME to an SDK with Android 36 and Build Tools 36.0.0."
+            : "Set ANDROID_HOME to an SDK with Android 35 and Build Tools 35.0.0.");
     }
     auto python = Executable("python3");
 #if defined(_WIN32)
@@ -151,8 +162,16 @@ Tools Validate(const fs::path& root) {
     const auto javaHome = Env("JAVA_HOME");
     const auto jdk = javaHome.empty() ? fs::path{} : javaHome / "bin";
     auto java = Executable("java", jdk);
+    if (java.empty()) throw std::runtime_error("Install a Java 17+ JDK and set JAVA_HOME.");
+    if (bundle) {
+        const auto jar = Env("AFTERLIGHT_BUNDLETOOL_JAR");
+        if (!jar.is_absolute() || !fs::is_regular_file(jar) || jar.extension() != ".jar") {
+            throw std::runtime_error("Set AFTERLIGHT_BUNDLETOOL_JAR to the full path of the Google bundletool JAR.");
+        }
+        return {std::move(python), fs::absolute(sdk), std::move(java), {}, {}, jar};
+    }
     auto keytool = Executable("keytool", jdk);
-    if (java.empty() || keytool.empty()) throw std::runtime_error("Install a Java 17+ JDK and set JAVA_HOME.");
+    if (keytool.empty()) throw std::runtime_error("Install a Java 17+ JDK and set JAVA_HOME.");
     auto userConfig = Env("ANDROID_USER_HOME");
     if (userConfig.empty()) {
 #if defined(_WIN32)
@@ -164,7 +183,7 @@ Tools Validate(const fs::path& root) {
         userConfig /= ".android";
     }
     return {std::move(python), fs::absolute(sdk), std::move(java), std::move(keytool),
-            fs::absolute(userConfig) / "afterlight-test.keystore"};
+            fs::absolute(userConfig) / "afterlight-test.keystore", {}};
 }
 
 bool Local(const fs::path& path) {
@@ -308,8 +327,9 @@ bool ValidId(std::string_view id) {
 }
 } // namespace
 
-bool IsAndroidGameExportAvailable(const fs::path& templateDirectory, std::string& reason) {
-    try { (void)Validate(templateDirectory); reason.clear(); return true; }
+bool IsAndroidGameExportAvailable(const fs::path& templateDirectory, std::string& reason,
+                                  const AndroidGameFormat format) {
+    try { (void)Validate(templateDirectory, format); reason.clear(); return true; }
     catch (const std::exception& error) { reason = error.what(); return false; }
 }
 
@@ -319,7 +339,9 @@ AndroidGamePackageResult PackageAndroidGame(const AndroidGamePackageOptions& opt
         CheckStop(stop);
         const auto report = [&progress](std::string_view message) { if (progress) progress(message); };
         report("Checking Android ARM64 template and SDK");
-        const auto tools = Validate(options.templateDirectory);
+        const bool bundle = options.format == AndroidGameFormat::AppBundle;
+        const auto artifact = bundle ? kBundleFile : kApkFile;
+        const auto tools = Validate(options.templateDirectory, options.format);
         const auto templ = fs::canonical(options.templateDirectory);
         const auto project = fs::canonical(options.projectFile);
         const auto input = Platform::EditorProjectPackageCodec::Load(project);
@@ -340,6 +362,7 @@ AndroidGamePackageResult PackageAndroidGame(const AndroidGamePackageOptions& opt
         if (appId.empty() && configured != input.package->applicationSettings.applicationIdentifiersByTarget.end()) {
             appId = configured->second;
         }
+        if (appId.empty() && bundle) throw std::runtime_error("Set an explicit Android application ID before exporting an App Bundle.");
         if (appId.empty()) appId = DefaultApplicationId(input.package->projectId);
         if (!ValidId(appId)) throw std::runtime_error("Choose a valid Android application ID, not the engine or Hub ID.");
 
@@ -356,28 +379,32 @@ AndroidGamePackageResult PackageAndroidGame(const AndroidGamePackageOptions& opt
         const auto cook = CookProjectAssets(project, cooked, CookTarget::Android, options.startupSceneOverride, stop);
         CheckStop(stop);
         if (!cook.success) throw std::runtime_error("Cook failed: " + cook.message);
-        report("Building, aligning and verifying the signed test APK");
+        report(bundle ? "Building and validating the unsigned App Bundle"
+                      : "Building, aligning and verifying the signed test APK");
         const auto final = staging.path / "final";
         fs::create_directory(final);
         const auto status = staging.path / "failure.txt";
-        if (!RunWorker(tools.python, {"-B", "-I", templ / "export_apk.py", "--template", templ,
-                                      "--sdk", tools.sdk, "--java", tools.java, "--keytool", tools.keytool,
-                                      "--key", tools.key, "--project", cooked / project.filename(),
-                                      "--app-id", fs::path(appId), "--output", final / kApkFile,
-                                      "--error-log", status}, stop)) {
+        std::vector<fs::path> args{"-B", "-I", templ / "export_apk.py", "--template", templ,
+                                  "--sdk", tools.sdk, "--java", tools.java, "--project", cooked / project.filename(),
+                                  "--app-id", fs::path(appId), "--output", final / artifact, "--error-log", status};
+        if (bundle) args.insert(args.end(), {"--format", "aab", "--bundletool", tools.bundletool});
+        else args.insert(args.end(), {"--keytool", tools.keytool, "--key", tools.key});
+        if (!RunWorker(tools.python, std::move(args), stop)) {
             std::ifstream log(status, std::ios::binary);
             std::string details(4096, '\0');
             log.read(details.data(), static_cast<std::streamsize>(details.size()));
             details.resize(static_cast<std::size_t>(log.gcount()));
-            throw std::runtime_error(details.empty() ? "Android APK tool failed." : details);
+            throw std::runtime_error(details.empty() ? "Android export tool failed." : details);
         }
         CheckStop(stop);
-        if (!fs::is_regular_file(final / kApkFile) || fs::file_size(final / kApkFile) == 0) {
-            throw std::runtime_error("Android APK tool did not produce a signed game.");
+        if (!fs::is_regular_file(final / artifact) || fs::file_size(final / artifact) == 0) {
+            throw std::runtime_error("Android export tool did not produce a game package.");
         }
         Publish(final, output);
-        return {DesktopGamePackageCode::Success, "Android ARM64 test APK ready. Not signed for Google Play.",
-                output / kApkFile, std::move(appId)};
+        return {DesktopGamePackageCode::Success,
+                bundle ? "Android App Bundle ready. Unsigned; an upload signature is required."
+                       : "Android ARM64 test APK ready. Not signed for Google Play.",
+                output / artifact, std::move(appId)};
     } catch (const Stopped&) {
         return {DesktopGamePackageCode::Cancelled, "Android export cancelled.", {}, {}};
     } catch (const std::exception& error) {

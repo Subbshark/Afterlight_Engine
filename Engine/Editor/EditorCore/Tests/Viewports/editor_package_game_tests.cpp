@@ -103,6 +103,14 @@ TEST_F(EditorPackageGameTest, AndroidPreviewUsesSavedIdAndSeparateOutputWithoutD
     EXPECT_EQ(preview.StartupLevel(), current.filename());
     EXPECT_FALSE(fs::exists(preview.output));
     EXPECT_FALSE(InspectPackageGame(project, current, kit, kit, true, true).problem.empty());
+    const auto bundle = InspectPackageGame(project, current, kit, builds, true, true, true);
+    ASSERT_TRUE(bundle.problem.empty()) << bundle.problem;
+    EXPECT_TRUE(bundle.androidBundle);
+    EXPECT_FALSE(preview.androidBundle);
+    EXPECT_EQ(bundle.output.filename(), "First Game-Android-AAB");
+    EXPECT_EQ(bundle.applicationIdentifier, preview.applicationIdentifier);
+    EXPECT_EQ(bundle.StartupLevel(), preview.StartupLevel());
+    EXPECT_TRUE(fs::is_empty(builds));
 }
 
 TEST_F(EditorPackageGameTest, PreviewSwitchesBetweenSavedLevelsWithoutChangingTheProject) {

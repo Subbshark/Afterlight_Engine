@@ -133,6 +133,11 @@ inline constexpr const char* kUnicodeCharSignature = "(I)I";
 
 } // namespace
 
+void ReportAndroidGameStartup(ANativeActivity* const activity, const bool presented) {
+    static_cast<void>(CallVoidActivityMethod(activity,
+        presented ? "reportGameFirstFrame" : "reportGameStartupFailure"));
+}
+
 unsigned int AndroidKeyCharacter(ANativeActivity* const activity, const int action, const int keyCode,
                                     const int metaState) {
     if (activity == nullptr) {

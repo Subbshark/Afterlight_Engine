@@ -14,6 +14,7 @@ enum class ShaderTargetDialect : std::uint8_t {
     OpenGL430 = 0,
     OpenGLES300 = 1,
     VulkanGlsl450 = 2,
+    OpenGL410 = 3,
 };
 
 struct ShaderCrossCompileResult final {
@@ -24,8 +25,8 @@ struct ShaderCrossCompileResult final {
 
 /// Translates a single-source AfterlightEngine GLSL shader (supporting `#ifdef VERTEX_SHADER` /
 /// `#ifdef FRAGMENT_SHADER` / compute kernels) into a concrete backend dialect header,
-/// precision qualifiers, and stage macro preamble ready for OpenGL 4.3, OpenGL ES 3.0, or
-/// Vulkan GLSL 450 -> SPIR-V compilation.
+/// precision qualifiers, and stage macro preamble ready for the selected backend. OpenGL 4.1
+/// requires a compatible graphics variant; translating the header cannot emulate newer features.
 [[nodiscard]] ShaderCrossCompileResult TranspileShaderSourceForDialect(
     std::string_view singleSource, ShaderStage stage, ShaderTargetDialect dialect);
 

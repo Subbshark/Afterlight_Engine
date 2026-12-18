@@ -520,7 +520,7 @@ int main(int argc, char** argv) {
             }
         }
 
-        AE::Pack::DesktopLevelTravel travel(*setupResult.setup);
+        AE::Pack::StandaloneLevelTravel travel(*setupResult.setup);
         AE::Core::EngineCore engine(config);
         AE::Platform::CrashReporter crashReporter;
         try {

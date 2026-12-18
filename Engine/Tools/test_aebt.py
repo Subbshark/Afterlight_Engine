@@ -108,7 +108,7 @@ class MacOSWindowProbeToolchainTest(unittest.TestCase):
         builder.discover("MacOS")
         target = builder.targets[aebt.MACOS_WINDOW_PROBE]
         names = {m.name for m in builder.resolve_host_modules(target, white_box_tests=False)}
-        self.assertEqual(names, {"WindowProbeApp", "Window", "Platform", "Input", "Events", "Logging", "Math"})
+        self.assertEqual(names, {"WindowProbeApp", "Window", "Platform", "Input", "Events", "Logging", "Math", "RHIShaderDialect", "RHI"})
         with mock.patch.object(aebt, "Toolchain") as toolchain:
             with self.assertRaisesRegex(RuntimeError, "builds AEWindowProbe only"):
                 builder.build_target("AERuntime", "MacOS")

@@ -483,7 +483,8 @@ void EngineCore::SyncUIRuntime() {
         m_uiView3DClock = now;
         SyncUIView3DStages(dt);
     }
-    m_uiRuntime.Tick(*m_entityManager, *m_inputSystem, localization);
+    m_uiRuntime.Tick(*m_entityManager, *m_inputSystem, localization, m_uiTouchFrame);
+    m_uiTouchFrame.reset();
 }
 
 std::optional<Math::Vector2> EngineCore::ScaledCanvasReference() {

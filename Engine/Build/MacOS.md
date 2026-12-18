@@ -80,33 +80,43 @@ probe=.aebt/bin/MacOS/arm64/Debug/ae_window_probe
 test "$(lipo -archs "$probe")" = arm64
 otool -L "$probe"
 "$probe"
+"$probe" --check-runtime-shaders Engine/Runtime/RHI/Shader/built_in
 "$probe" --check-original-shaders Engine/Runtime/RHI/Shader/built_in
 ```
 
 Expected first-stage evidence: native arm64 Mach-O, system framework dependencies,
 a real OpenGL window, a reported 4.1 context on Apple Silicon, and
 `AE_WINDOW_FRAMEBUFFER_OK` after a pixel read from the rendered framebuffer.
+The runtime-shader probe uses the shared translator to compile and link 11
+GLSL 4.10 graphics programs, covering basic and textured meshes, game and
+PRISM UI, Compatibility lighting (including opaque and UBO instancing
+variants), shadow depth, fullscreen quad, sky and the CPU sprite fallback.
+An exit code of `4` means a required source, stage or link failed. It does not
+prove game rendering, material graphs, input or asset loading.
+
 The last command is a **separate negative diagnostic for unmodified GLSL
 sources**, not a test of a ported Afterlight shader translator. Its exit code
 `4` indicates a source exceeds the reported GLSL version or failed compilation.
 The version check does not trust a permissive driver to reject newer shaders.
-Normal Linux/Windows GLSL remains
-unchanged.
+GLSL 4.30 remains unchanged on Linux or Windows contexts that support it.
 
 On [GitHub's standard arm64 macos-15 runner](https://docs.github.com/en/actions/reference/runners/github-hosted-runners),
 use `runs-on: macos-15` and a checkout of the exact candidate SHA with
-`permissions: contents: read` and a 15-minute timeout. Run the commands above
-except runtime export or distribution. This needs no credentials beyond
+`permissions: contents: read` and a 15-minute timeout. Run the framebuffer
+and translated shader checks, not the negative original-shader diagnostic.
+This needs no credentials beyond
 repository read. Separate compile/architecture from window evidence: if the
 runner has no graphical session, run the pixel test on a logged-in Mac rather
 than substituting a headless exit. Upload logs as private workflow artifacts if
 needed; never publish a probe as an export template.
 
 A real Mac renderer port still needs the engine GL header/proc-table include
-surface, a tested desktop GLSL 4.10 Compatibility path (not just changing its
-header), camera/widget/asset coverage, and appropriate CPU fallbacks where
-compute is absent. Afterlight's real shader translation currently emits
-desktop GLSL 4.30 irrespective of the negotiated context. Apple documents
+surface, full renderer integration, camera/widget/asset coverage, and native
+validation of CPU fallbacks where compute is absent. The shader manager
+selects GLSL 4.10 for negotiated desktop GL 4.1/4.2, gates the built-in
+early-fragment qualifier, and rejects compute stages in that mode. This does
+not turn a newer renderer profile or custom shader into a compatible one;
+the probe deliberately uses Compatibility program variants. Apple documents
 [OpenGL 4.1 on Apple silicon](https://developer.apple.com/videos/play/wwdc2020/10631/).
 For a later Vulkan/MoltenVK port, a dylib filename in the loader is not evidence
 of portability extension support or a working renderer. Game plug-ins still

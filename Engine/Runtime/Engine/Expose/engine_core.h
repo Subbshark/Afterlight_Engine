@@ -102,6 +102,7 @@
 #include "i_scene_serializer.h"
 #include "i_thread_pool.h"
 #include "localization.h"
+#include "primary_touch_pointer.h"
 #include "ui_runtime.h"
 #include "i_timer.h"
 #include "i_window_manager.h"
@@ -510,6 +511,9 @@ public:
     /// frame during Update()) - for a host that wants to composite authored Canvas/UIText/UIImage/
     /// UIButton content itself (the editor's view draws it over its own image, in the view's pixels).
     [[nodiscard]] const UI::UIRuntime& GetUIRuntime() const noexcept { return m_uiRuntime; }
+    /// Native hosts may submit a primary touch frame for authored UI before TickFrame().
+    /// Consumed only by the UI tick; never synthesized as a gameplay mouse click.
+    void SetUiTouchFrame(std::optional<Input::TouchPointerFrame> frame) noexcept { m_uiTouchFrame = frame; }
 
     /// The locale and string tables authored UI text is translated through. Owned here alongside
     /// the UI runtime that consumes it, and starts empty: with no table installed every text draws
@@ -1056,6 +1060,7 @@ private:
     /// through the same object.
     std::unique_ptr<Navigation::NavigationRuntime> m_navigationRuntime;
     UI::UIRuntime m_uiRuntime;
+    std::optional<Input::TouchPointerFrame> m_uiTouchFrame;
     Localization::LocalizationService m_localizationService;
     Physics::AreaOverlapLifecycleTracker m_areaOverlapLifecycleTracker;
     Physics::Hitbox3DStrikeLifecycleTracker m_hitboxStrikeLifecycleTracker;

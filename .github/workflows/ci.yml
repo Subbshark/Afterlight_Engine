@@ -392,7 +392,13 @@ jobs:
       - name: Install host Android export tools
         run: |
           set -euo pipefail
-          "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0" "platforms;android-35"
+          "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0" "platforms;android-35" \
+            "build-tools;36.0.0" "platforms;android-36"
+          jar="${RUNNER_TEMP}/bundletool-all-1.18.2.jar"
+          curl --fail --location --silent --show-error --retry 3 \
+            https://github.com/google/bundletool/releases/download/1.18.2/bundletool-all-1.18.2.jar -o "${jar}"
+          echo "378b5434cd1378bef6b2bc527b8c7f0ff2584b273830335bce54d6d0813c8584  ${jar}" | sha256sum --check
+          echo "AFTERLIGHT_BUNDLETOOL_JAR=${jar}" >> "${GITHUB_ENV}"
       - name: Package the engine
         id: package
         run: |
@@ -428,10 +434,11 @@ jobs:
           "${RUNNER_TEMP}/cooked/ae_runtime" --headless --project "${RUNNER_TEMP}/cooked/sample.aeproject" --frames 3
           python3 Engine/Tools/ci/verify_desktop_export.py --package "${pkg}" \
             --workload .aebt/bin/Linux/Release/ae_asset_workload
-      - name: Verify an Android test APK from the Linux engine archive
+      - name: Verify Android APK and App Bundle export from the Linux engine archive
         run: |
           python3 Engine/Tools/ci/verify_android_game_export.py \
-            --package dist/afterlight-engine-*-linux.aepackage --workload .aebt/bin/Linux/Release/ae_asset_workload
+            --package dist/afterlight-engine-*-linux.aepackage --workload .aebt/bin/Linux/Release/ae_asset_workload \
+            --verify-bundle
       - name: Hand the release files to the publish job or PR package job
         if: success()
         uses: actions/upload-artifact@v4

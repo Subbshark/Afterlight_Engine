@@ -84,7 +84,7 @@ struct PackageJob final {
                 };
                 if (const auto* android = std::get_if<Pack::AndroidGamePackageOptions>(&options)) {
                     auto result = Pack::PackageAndroidGame(*android, progress, stop);
-                    finished = {result.code, std::move(result.message), std::move(result.apkPath),
+                    finished = {result.code, std::move(result.message), std::move(result.artifactPath),
                                 std::move(result.applicationIdentifier)};
                 } else {
                     auto result = Pack::PackageDesktopGame(
@@ -110,6 +110,7 @@ struct EditorPackageGameWindow::Session final : std::enable_shared_from_this<Ses
     PackageGame::PlatformId selectedTarget = PackageGame::kNative;
     std::string androidProblem;
     bool androidAvailable = false;
+    bool androidBundle = false;
     fs::path destination;
     fs::path launcher;
     PackageGamePlan plan;
@@ -126,6 +127,7 @@ struct EditorPackageGameWindow::Session final : std::enable_shared_from_this<Ses
     prism::Ref<prism::UniformGrid> targets = prism::make<prism::UniformGrid>(columns, 8.F);
     std::array<prism::Ref<PackageGame::TargetTile>, PackageGame::kTargets.size()> tiles;
     prism::Ref<prism::TextBlock> targetNote = prism::make<prism::TextBlock>();
+    prism::Ref<prism::ComboBox> androidFormat = prism::make<prism::ComboBox>();
     prism::Ref<prism::ComboBox> startup = prism::make<prism::ComboBox>();
     prism::Ref<prism::Label> output = prism::make<prism::Label>();
     prism::Ref<prism::StatusDot> indicator = prism::make<prism::StatusDot>();
@@ -174,6 +176,15 @@ struct EditorPackageGameWindow::Session final : std::enable_shared_from_this<Ses
             targets->add(tile);
         }
         platforms->add(targets);
+        androidFormat->setAccessName("Android package format");
+        androidFormat->setItems({"Test APK (sideload)", "App Bundle (unsigned .aab)"});
+        androidFormat->setMinSize(0.F, 30.F);
+        androidFormat->setVisible(false);
+        androidFormat->onChange = [this](int index) {
+            androidBundle = index == 1;
+            refresh = true;
+        };
+        platforms->add(androidFormat);
         targetNote->setColor(&prism::Theme::textDim);
         targetNote->setVisible(false);
         platforms->add(targetNote);
@@ -286,6 +297,9 @@ struct EditorPackageGameWindow::Session final : std::enable_shared_from_this<Ses
                                       const EditorBlueprintPanel& level) const {
         if (!plan.problem.empty()) return plan.problem;
         if (plan.android && !androidAvailable) return androidProblem;
+        if (plan.androidBundle && plan.applicationIdentifier.empty()) {
+            return "Set the Android application ID in Project Settings before exporting an App Bundle.";
+        }
         if (editor.GetPlayModeState() != EditorPlayModeState::Edit) return "Stop Play before packaging.";
         if (editor.IsSceneDirty() || (level.IsOpen() && level.Dirty())) {
             return "Save the level and its Blueprint before packaging.";
@@ -312,19 +326,26 @@ struct EditorPackageGameWindow::Session final : std::enable_shared_from_this<Ses
         const auto executable = Platform::CurrentExecutablePath();
         const auto androidTemplate = ResolveAndroidGameTemplate(executable);
         androidProblem.clear();
+        const auto format = android && androidBundle ? Pack::AndroidGameFormat::AppBundle
+                                                     : Pack::AndroidGameFormat::TestApk;
         androidAvailable = !androidTemplate.empty() &&
-                            Pack::IsAndroidGameExportAvailable(androidTemplate, androidProblem);
+                            Pack::IsAndroidGameExportAvailable(androidTemplate, androidProblem, format);
         if (androidProblem.empty() && !androidAvailable) {
-            androidProblem = "Android APK export needs a matching desktop editor and Android template.";
+            androidProblem = "Android export needs a matching desktop editor and Android template.";
         }
         const auto runtime = android ? androidTemplate : ResolveDesktopGameRuntime(executable);
         plan = InspectPackageGame(editor.GetProjectFilePath(),
                                   editor.HasSavedLevel() ? editor.GetActiveScenePath() : fs::path{},
-                                  runtime, destination, useCurrent, android);
+                                  runtime, destination, useCurrent, android, androidBundle);
+        androidFormat->setVisible(android);
         targetNote->setVisible(android);
         if (android) {
-            targetNote->setText("ARM64 test APK, signed for sideloading only. " +
-                                (plan.applicationIdentifier.empty() ? std::string("Uses a project-specific test ID.")
+            targetNote->setText(std::string(plan.androidBundle
+                                ? "ARM64 App Bundle, unsigned. Cannot be sideloaded. "
+                                : "ARM64 test APK, signed for sideloading only. ") +
+                                (plan.applicationIdentifier.empty()
+                                 ? (plan.androidBundle ? std::string("Requires a saved application ID.")
+                                                       : std::string("Uses a project-specific test ID."))
                                  : "Application ID: " + plan.applicationIdentifier));
         }
         game->setText(plan.game.empty() ? "Current project" : plan.game +
@@ -364,7 +385,11 @@ struct EditorPackageGameWindow::Session final : std::enable_shared_from_this<Ses
         job.reset();
         if (finished->code == Pack::DesktopGamePackageCode::Success) {
             launcher = std::move(finished->artifact);
-            if (plan.android) {
+            if (plan.androidBundle) {
+                Display("App Bundle ready", Utf8(launcher.filename()) + " (" +
+                        finished->androidApplicationIdentifier +
+                        "). Unsigned; sign with the upload key before submitting to Google Play.", &prism::Theme::success);
+            } else if (plan.android) {
                 Display("Test APK ready", "For sideloading: " + Utf8(launcher.filename()) +
                         " (" + finished->androidApplicationIdentifier + "). Not Play Store signed.",
                         &prism::Theme::success);
@@ -396,7 +421,8 @@ struct EditorPackageGameWindow::Session final : std::enable_shared_from_this<Ses
                     const auto override = plan.useCurrent ? plan.currentLevel : fs::path{};
                     if (plan.android) {
                         job = std::make_unique<PackageJob>(Pack::AndroidGamePackageOptions{
-                            plan.project, plan.runtimeSource, plan.output, override, plan.applicationIdentifier});
+                            plan.project, plan.runtimeSource, plan.output, override, plan.applicationIdentifier,
+                            plan.androidBundle ? Pack::AndroidGameFormat::AppBundle : Pack::AndroidGameFormat::TestApk});
                     } else {
                         job = std::make_unique<PackageJob>(Pack::DesktopGamePackageOptions{
                             plan.project, plan.runtimeSource, plan.output, override});
@@ -415,7 +441,8 @@ struct EditorPackageGameWindow::Session final : std::enable_shared_from_this<Ses
                 reportedProblem.clear();
                 Display("Action required", problem, &prism::Theme::warning);
             } else if (reportedProblem.empty()) {
-                Display("Ready to package", plan.android ? "Build a signed ARM64 test APK in a new folder."
+                Display("Ready to package", plan.androidBundle ? "Build an unsigned ARM64 App Bundle in a new folder."
+                        : plan.android ? "Build a signed ARM64 test APK in a new folder."
                         : "Build a standalone game in a new folder. Existing builds are kept.", &prism::Theme::success);
             }
         }
@@ -424,13 +451,14 @@ struct EditorPackageGameWindow::Session final : std::enable_shared_from_this<Ses
             const bool native = target.id == PackageGame::kNative;
             const bool android = target.id == PackageGame::PlatformId::Android && PackageGame::kNative != PackageGame::PlatformId::None;
             tiles[index]->SetState(target.id == selectedTarget, (native || android) && !job && !ready,
-                native ? "Desktop game" : (android ? (androidAvailable ? "ARM64 test APK" : "Setup needed") : target.reason),
+                native ? "Desktop game" : (android ? (androidAvailable ? "ARM64 export" : "Setup needed") : target.reason),
                 native ? "Build a native game folder for this computer."
-                       : (android ? (androidAvailable ? "Build an ARM64 test APK." : androidProblem) : target.help));
+                       : (android ? (androidAvailable ? "Build an ARM64 test APK or App Bundle." : androidProblem) : target.help));
         }
         refreshButton->setEnabled(!job);
         refreshButton->setText(ready ? "New Build" : "Refresh");
         browse->setEnabled(!job && !ready);
+        androidFormat->setEnabled(!job && !ready);
         startup->setEnabled(!job && !ready && (plan.projectLevelAvailable || !plan.currentLevel.empty()));
         cancel->setVisible(job != nullptr);
         package->setVisible(!job && !ready);

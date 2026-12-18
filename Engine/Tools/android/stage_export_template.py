@@ -11,6 +11,7 @@ import tempfile
 from pathlib import Path
 
 import build_apk as build
+from export_apk import BUNDLE_CAPABILITY, BUNDLE_CAPABILITY_NAME
 
 ABI = "arm64-v8a"
 LIB = "libae_android.so"
@@ -108,6 +109,7 @@ def stage(sdk: Path, native: Path, output_root: Path, already_stripped: bool = F
             shutil.copy2(HERE / script, template / script)
         version = ".".join(map(str, build.read_source_version()))
         (template / "template.marker").write_text(f"afterlight.android.arm64.v1 {version}\n", encoding="ascii")
+        (template / BUNDLE_CAPABILITY_NAME).write_bytes(BUNDLE_CAPABILITY.encode("ascii"))
         previous = scratch / "previous"
         if destination.exists():
             destination.rename(previous)

@@ -8,7 +8,8 @@ public class WindowProbeAppModule : ModuleRules
     {
         Type = ModuleType.StaticLibrary;
         PublicDependencyModuleNames.AddRange(new string[] {
-            "Window"
+            "Window",
+            "RHIShaderDialect"
         });
         // Reuse the engine's vendored Khronos declarations; no PRISM library or editor links.
         PrivateIncludePaths.AddRange(new string[] {

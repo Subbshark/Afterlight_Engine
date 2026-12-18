@@ -13,6 +13,7 @@ import plistlib
 import re
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -29,6 +30,11 @@ SCHEME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_. -]*")
 BUNDLE_ID = re.compile(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*(?:\.[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)+")
 LOCAL_METHODS = {"debugging", "release-testing", "app-store-connect",
                  "development", "ad-hoc", "app-store", "enterprise"}
+# Engine/Runtime/Asset/Expose/ae_file_envelope.h and its native reader:
+# magic, version, asset kind, compression and payload length (little endian).
+AE_FILE_HEADER = struct.Struct("<4sIIIQ")
+AE_SCENE_KIND = 1
+AE_MAX_PAYLOAD_BYTES = 512 * 1024 * 1024
 
 
 class ExportError(Exception):
@@ -60,6 +66,38 @@ def json_object(path: Path) -> dict:
     if not isinstance(data, dict):
         raise ExportError(f"Expected a JSON object: {path}")
     return data
+
+
+def _invalid_scene_constant(value: str) -> None:
+    raise ValueError(f"Not a JSON constant: {value}")
+
+
+def validate_startup_scene(path: Path, relative: PurePosixPath) -> None:
+    # Modern scenes are typed .asset files. A legacy .aescene can still be
+    # copied by the cooker as the selected startup file and read by the runtime.
+    if relative.suffix.lower() not in {".asset", ".aescene"}:
+        raise ExportError(f"Startup scene must be a cooked .asset or legacy .aescene: {relative}")
+    with path.open("rb") as stream:
+        header = stream.read(AE_FILE_HEADER.size)
+        if len(header) != AE_FILE_HEADER.size:
+            raise ExportError(f"Startup scene has a truncated Afterlight envelope: {relative}")
+        magic, version, kind, compression, payload_bytes = AE_FILE_HEADER.unpack(header)
+        file_size = os.fstat(stream.fileno()).st_size
+        if (magic != b"AE\0\0" or version != 1 or kind != AE_SCENE_KIND or compression != 0
+                or file_size > AE_FILE_HEADER.size + AE_MAX_PAYLOAD_BYTES
+                or not 0 < payload_bytes <= file_size - AE_FILE_HEADER.size):
+            raise ExportError(f"Startup scene is not a valid uncompressed Afterlight Scene envelope: {relative}")
+        # Match the native reader's trailing-byte compatibility and parse only
+        # the declared payload. Entity/component validation stays with the runtime.
+        payload = stream.read(payload_bytes)
+    if len(payload) != payload_bytes:
+        raise ExportError(f"Startup scene has a truncated payload: {relative}")
+    try:
+        scene = json.loads(payload.decode("utf-8-sig"), parse_constant=_invalid_scene_constant)
+    except (ValueError, RecursionError) as error:
+        raise ExportError(f"Startup scene payload is not valid UTF-8 JSON: {relative}") from error
+    if not isinstance(scene, dict) or not isinstance(scene.get("entities"), list):
+        raise ExportError(f"Startup scene payload is missing its entities array: {relative}")
 
 
 def load_template(template: Path, revision: str) -> tuple[PurePosixPath, str, set[str]]:
@@ -115,8 +153,9 @@ def load_cook(root: Path, plugins: set[str]) -> tuple[dict[PurePosixPath, Path],
         raise ExportError("Invalid cooked project manifest.")
     startup = local_path(manifest.get("contentRoot")) / local_path(manifest.get("startupScenePath"))
     catalog = local_path(manifest.get("assetDatabasePath"))
-    if startup.suffix != ".aescene" or startup not in files or catalog not in files:
+    if startup not in files or catalog not in files:
         raise ExportError("The cooked project is missing its startup scene or asset catalog.")
+    validate_startup_scene(files[startup], startup)
     selection = files.get(PurePosixPath("Plugins/plugins.json"))
     if selection is not None:
         enabled = json_object(selection).get("enabled", [])

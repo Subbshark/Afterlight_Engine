@@ -282,11 +282,11 @@ void ApplyProjectAuthoringPaths(Core::EngineConfig& config, const Platform::Edit
 
 } // namespace
 
-DesktopLevelTravel::DesktopLevelTravel(const ProjectRuntimeSetup& setup)
+StandaloneLevelTravel::StandaloneLevelTravel(const ProjectRuntimeSetup& setup)
     : m_contentRoot(setup.contentRoot),
       m_contentPrefix(setup.package.contentRoot.lexically_normal()) {}
 
-bool DesktopLevelTravel::Request(const std::string_view path) {
+bool StandaloneLevelTravel::Request(const std::string_view path) {
     // Portable project-relative paths only. Neither a VFS shader mount nor a similarly named
     // file elsewhere in the source tree is eligible for travel.
     if (m_pending || path.empty() || path.size() > 4096U || path.find('\0') != std::string_view::npos ||
@@ -323,7 +323,7 @@ bool DesktopLevelTravel::Request(const std::string_view path) {
     return true;
 }
 
-std::optional<ProjectLaunchResult> DesktopLevelTravel::ApplyPending(Core::EngineCore& engine) {
+std::optional<ProjectLaunchResult> StandaloneLevelTravel::ApplyPending(Core::EngineCore& engine) {
     if (!m_pending) return std::nullopt;
     const auto queued = std::move(*m_pending);
     m_pending.reset();
