@@ -345,9 +345,23 @@ class NestedPluginModuleTest(unittest.TestCase):
             child_mod = aebt.CSharpParser.parse_build_cs(child / "Child.Build.cs")
             self.assertEqual({p.name for p in parent_mod.source_files}, {"parent.cpp"})
             self.assertEqual([p.parent.name for p in parent_mod.public_includes], ["Parent"])
-            self.assertTrue(all(child not in p.parents for p in parent_mod.public_includes + parent_mod.private_includes))
+            self.assertTrue(all(child.resolve() not in p.parents for p in parent_mod.public_includes + parent_mod.private_includes))
             self.assertEqual({p.name for p in child_mod.source_files}, {"child.cpp"})
-            self.assertEqual({p.parent for p in child_mod.public_includes}, {child})
+            self.assertEqual({p.parent for p in child_mod.public_includes}, {child.resolve()})
+
+    def test_module_under_symlinked_workspace_discovers_relative_sources(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            real = root / "real"
+            real.mkdir()
+            alias = root / "alias"
+            try:
+                alias.symlink_to(real, target_is_directory=True)
+            except (OSError, NotImplementedError) as exc:
+                self.skipTest(f"Directory links unavailable: {exc}")
+            parent, _ = self._make_tree(real, with_marker=True)
+            module = aebt.CSharpParser.parse_build_cs(alias / parent.name / "Parent.Build.cs")
+            self.assertEqual(module.source_files, [(parent / "Internal" / "parent.cpp").resolve()])
 
     def test_without_a_plugin_json_a_parent_still_owns_everything_below_it(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

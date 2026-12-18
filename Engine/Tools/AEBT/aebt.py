@@ -366,7 +366,9 @@ class CSharpParser:
     @staticmethod
     def parse_build_cs(filepath: Path, platform: str = "Linux") -> ModuleInfo:
         text = filepath.read_text(encoding="utf-8", errors="ignore")
-        mod_dir = filepath.parent
+        # The walk canonicalizes each source root. Canonicalize the module too so
+        # relative_to sees the same root (e.g. macOS /var vs /private/var).
+        mod_dir = filepath.parent.resolve()
 
         # Extract class name or module name
         match_cls = re.search(r"class\s+([A-Za-z0-9_]+)\s*:\s*ModuleRules", text)
