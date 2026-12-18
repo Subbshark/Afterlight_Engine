@@ -12,6 +12,9 @@ on:
       - 'Engine/Runtime/Core/Strings/**'
       - 'Engine/Tools/ci/decimal_from_chars_probe.cpp'
       - 'Engine/Tools/ci/macos_fmt_probe.cpp'
+      - 'Engine/Tools/ci/verify_cooked_runtime_startup.py'
+      - 'Engine/Tools/ci/verify_desktop_export.py'
+      - 'Engine/Tools/ci/fixtures/macos-cooked/**'
       - 'Engine/Runtime/Core/Logging/**'
       - 'Engine/Runtime/Networking/**'
   workflow_dispatch:
@@ -77,3 +80,9 @@ jobs:
           test ! -d "$(dirname "$runtime")/Plugins"
           "$runtime" --help | tee macos-runtime-help.log
           grep -F -- '--project' macos-runtime-help.log
+      - name: Boot a relocated cooked fixture in a development app layout
+        run: |
+          set -euo pipefail
+          python3 Engine/Tools/ci/verify_cooked_runtime_startup.py \
+            --macos-bundle --fixture Engine/Tools/ci/fixtures/macos-cooked \
+            --runtime .aebt/bin/MacOS/arm64/runtime-dev/Debug/ae_runtime | tee macos-runtime-cooked-smoke.log
