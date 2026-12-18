@@ -746,6 +746,11 @@ jobs:
         with:
           sparse-checkout: |
             Engine/Tools
+            THIRD_PARTY_NOTICES.md
+            Engine/Runtime/UI/assets/fonts/THIRD_PARTY_NOTICES.md
+            Engine/Editor/EditorCore/assets/fonts/THIRD_PARTY_NOTICES.md
+            Engine/Runtime/Prism/assets/fonts/LICENSE-Inter.txt
+            Engine/Runtime/Prism/assets/fonts/LICENSE-DejaVu.txt
             Engine/Runtime/RHI/Shader/built_in
             Engine/Runtime/Engine/Internal/engine_core.cpp
           sparse-checkout-cone-mode: false
@@ -812,6 +817,11 @@ jobs:
           sparse-checkout: |
             ${{ env.ENGINE_FEED_FILE }}
             Engine/Tools
+            THIRD_PARTY_NOTICES.md
+            Engine/Runtime/UI/assets/fonts/THIRD_PARTY_NOTICES.md
+            Engine/Editor/EditorCore/assets/fonts/THIRD_PARTY_NOTICES.md
+            Engine/Runtime/Prism/assets/fonts/LICENSE-Inter.txt
+            Engine/Runtime/Prism/assets/fonts/LICENSE-DejaVu.txt
             Engine/Runtime/RHI/Shader/built_in
           sparse-checkout-cone-mode: false
       - name: Choose the releases repository
