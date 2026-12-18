@@ -1346,8 +1346,9 @@ class EngineBuilder:
         if not target:
             raise ValueError(f"Target '{target_name}' not found. Registered targets: {list(self.targets.keys())}")
 
-        if macos_runtime_dev and (platform, target_name, configuration) != ("MacOS", "AERuntime", "Debug"):
-            raise RuntimeError("[AEBT] --macos-runtime-dev is only for AERuntime MacOS Debug.")
+        if macos_runtime_dev and (platform != "MacOS" or configuration != "Debug"
+                                  or target_name not in ("AERuntime", "AEPack")):
+            raise RuntimeError("[AEBT] --macos-runtime-dev is only for AERuntime or AEPack MacOS Debug.")
         if platform == "MacOS" and target_name != MACOS_WINDOW_PROBE and not macos_runtime_dev:
             raise RuntimeError("[AEBT] MacOS by default builds AEWindowProbe only; "
                                "Mac editor and export remain disabled. For a developer compile, use --macos-runtime-dev.")
@@ -1362,7 +1363,7 @@ class EngineBuilder:
         # Prepare output directories
         aebt_root = self.repo_root / ".aebt"
         if macos_runtime_dev:
-            print("[AEBT] Experimental macOS runtime compile: no Rust, shipped plugins or export template.")
+            print("[AEBT] Experimental macOS build: no Rust, shipped plugins or automatic export template.")
         obj_dir = aebt_root / "obj" / toolchain.output_dir / configuration
         lib_dir = aebt_root / "lib" / toolchain.output_dir / configuration
         bin_dir = aebt_root / "bin" / toolchain.output_dir / configuration
@@ -1912,7 +1913,7 @@ def main():
     parser.add_argument("platform", nargs="?", default="Linux", help="Platform")
     parser.add_argument("config", nargs="?", default="Debug", help="Configuration")
     parser.add_argument("--macos-runtime-dev", action="store_true",
-                        help="Compile only an experimental AERuntime MacOS Debug (no Rust, shipped plugins or export)")
+                        help="Build experimental AERuntime or AEPack MacOS Debug (no Rust, shipped plugins or automatic export template)")
     parser.add_argument("-j", "--jobs", type=int, default=os.cpu_count() or 4, help="Parallel jobs")
     parser.add_argument("--list-modules", action="store_true", help="List registered modules")
     parser.add_argument("--list-targets", action="store_true", help="List registered targets")

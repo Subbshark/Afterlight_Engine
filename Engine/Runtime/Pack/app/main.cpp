@@ -8,6 +8,7 @@
 #include "android_game_packager.h"
 #include "asset_cooker.h"
 #include "desktop_game_packager.h"
+#include "engine_core.h"
 #include "macos_game_packager.h"
 #include "project_packager.h"
 
@@ -31,6 +32,10 @@ void PrintUsage() {
 } // namespace
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--version") {
+        std::cout << AE::Core::EngineCore::GetEngineVersion().ToString() << '\n';
+        return kSuccessExitCode;
+    }
     AE::Pack::ProjectPackOptions options{};
     bool desktopGame = false;
     bool cookOnly = false;

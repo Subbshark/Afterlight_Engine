@@ -13,6 +13,9 @@ on:
       - 'Engine/Tools/ci/decimal_from_chars_probe.cpp'
       - 'Engine/Tools/ci/macos_fmt_probe.cpp'
       - 'Engine/Tools/ci/verify_cooked_runtime_startup.py'
+      - 'Engine/Tools/ci/verify_macos_development_app.py'
+      - 'Engine/Runtime/Pack/**'
+      - 'Engine/Source/Targets/AEPack.Target.cs'
       - 'Engine/Tools/ci/verify_desktop_export.py'
       - 'Engine/Tools/ci/fixtures/macos-cooked/**'
       - 'Engine/Runtime/Core/Logging/**'
@@ -24,7 +27,7 @@ permissions:
 
 jobs:
   runtime-dev:
-    name: Apple Silicon Debug AERuntime (compile and link only)
+    name: Apple Silicon Debug runtime and development packer
     runs-on: xcode-27
     timeout-minutes: 50
     steps:
@@ -86,3 +89,20 @@ jobs:
           python3 Engine/Tools/ci/verify_cooked_runtime_startup.py \
             --macos-bundle --fixture Engine/Tools/ci/fixtures/macos-cooked \
             --runtime .aebt/bin/MacOS/arm64/runtime-dev/Debug/ae_runtime | tee macos-runtime-cooked-smoke.log
+      - name: Build the opt-in macOS packer
+        run: |
+          set -euo pipefail
+          ./aebt build AEPack MacOS Debug --macos-runtime-dev -j 2
+          packer=.aebt/bin/MacOS/arm64/runtime-dev/Debug/ae_pack
+          test "$(lipo -archs "$packer")" = arm64
+          vtool -show-build "$packer" | tee macos-packer-build-platform.log
+          grep -E '^[[:space:]]*platform[[:space:]]+MACOS$' macos-packer-build-platform.log
+          grep -E '^[[:space:]]*minos[[:space:]]+13\.3(\.0)?$' macos-packer-build-platform.log
+      - name: Export and boot an ad-hoc-signed development app
+        run: |
+          set -euo pipefail
+          directory=.aebt/bin/MacOS/arm64/runtime-dev/Debug
+          python3 Engine/Tools/ci/verify_macos_development_app.py \
+            --runtime "$directory/ae_runtime" --packer "$directory/ae_pack" \
+            --fixture Engine/Tools/ci/fixtures/macos-cooked \
+            --shaders Engine/Runtime/RHI/Shader/built_in | tee macos-development-app-smoke.log

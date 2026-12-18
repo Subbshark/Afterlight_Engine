@@ -127,14 +127,16 @@ class MacOSRuntimeDevTest(unittest.TestCase):
         self.builder = aebt.EngineBuilder(Path(__file__).resolve().parents[2])
         self.builder.discover("MacOS")
 
-    def test_opt_in_is_limited_to_debug_runtime_before_toolchain_setup(self):
+    def test_opt_in_is_limited_to_debug_runtime_and_pack_before_toolchain_setup(self):
         for target, platform, configuration in (("AEditor", "MacOS", "Debug"),
                                                 ("AERuntime", "MacOS", "Release"),
                                                 ("AERuntime", "Linux", "Debug"),
+                                                ("AEPack", "MacOS", "Release"),
+                                                ("AEPack", "Linux", "Debug"),
                                                 ("AEWindowProbe", "MacOS", "Debug")):
             with (self.subTest(target=target, platform=platform, configuration=configuration),
                   mock.patch.object(aebt, "Toolchain") as toolchain):
-                with self.assertRaisesRegex(RuntimeError, "only for AERuntime MacOS Debug"):
+                with self.assertRaisesRegex(RuntimeError, "only for AERuntime or AEPack MacOS Debug"):
                     self.builder.build_target(target, platform, configuration, macos_runtime_dev=True)
                 toolchain.assert_not_called()
 
@@ -143,6 +145,10 @@ class MacOSRuntimeDevTest(unittest.TestCase):
               mock.patch.object(aebt, "Toolchain", side_effect=RuntimeError("native toolchain reached")) as toolchain):
             with self.assertRaisesRegex(RuntimeError, "native toolchain reached"):
                 self.builder.build_target("AERuntime", "MacOS", macos_runtime_dev=True)
+            toolchain.assert_called_once_with("MacOS", macos_runtime_dev=True)
+            toolchain.reset_mock()
+            with self.assertRaisesRegex(RuntimeError, "native toolchain reached"):
+                self.builder.build_target("AEPack", "MacOS", macos_runtime_dev=True)
             toolchain.assert_called_once_with("MacOS", macos_runtime_dev=True)
         with (mock.patch.dict(os.environ, {"AEBT_REQUIRE_RUST": "1"}),
               mock.patch.object(aebt, "Toolchain") as toolchain):
@@ -168,6 +174,12 @@ class MacOSRuntimeDevTest(unittest.TestCase):
         names = {m.name for m in self.builder.resolve_host_modules(target, white_box_tests=False)}
         self.assertTrue({"EngineApp", "Engine", "Window", "RHIOpenGL", "Asset", "Pack", "Prism"} <= names)
         self.assertFalse({"WindowProbeApp", "EditorCore"} & names)
+
+    def test_opted_in_packer_uses_native_pack_not_editor_or_runtime_entry_point(self):
+        target = self.builder.targets["AEPack"]
+        names = {m.name for m in self.builder.resolve_host_modules(target, white_box_tests=False)}
+        self.assertTrue({"PackApp", "Pack", "Engine", "Asset"} <= names)
+        self.assertFalse({"WindowProbeApp", "EditorCore", "EngineApp"} & names)
 
 
 class PluginBoundaryTest(unittest.TestCase):
