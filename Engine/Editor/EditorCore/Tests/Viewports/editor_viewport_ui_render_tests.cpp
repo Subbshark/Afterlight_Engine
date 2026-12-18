@@ -32,7 +32,7 @@ TEST(EditorViewportUi, RetainedOverlayMatchesFullRedraw) {
     prism::RecordingCanvas canvas;
     std::array<std::uint32_t, 16> icon{};
     icon.fill(0xFF00FF00U);
-    for (int frame = 0; frame < 12; ++frame) {
+    for (int frame = 0; frame < 16; ++frame) {
         SCOPED_TRACE(frame);
         const float scale = frame < 8 ? 1.0F : 1.25F;
         retained->setPixelScale(scale);
@@ -41,14 +41,18 @@ TEST(EditorViewportUi, RetainedOverlayMatchesFullRedraw) {
         canvas.beginFrame();
         canvas.clear(prism::Color(20, 21, 22));
         canvas.fillRect({0, 0, 200, 120}, prism::Color(30, 40, 50));
-        canvas.fillRaw({32, 10, 144, 96}, 0U);
+        // Move each divider in and back out, keeping the backing texture
+        // fixed. The edges cross translucent geometry at fractional DPI.
+        const float width = frame == 12 ? 95.0F : 144.0F;
+        const float height = frame == 14 ? 72.0F : 96.0F;
+        canvas.fillRaw({32, 10, width, height}, 0U);
         if (frame == 7) {
             icon[3] ^= 0x00FFFFFFU;
         }
         canvas.pushClip({0, 0, 32, 120});
         canvas.blitBlend(icon.data(), 4, 4, 4, {6, 30, 16, 16});
         canvas.popClip();
-        canvas.pushClip({32, 10, frame == 5 ? 90.0F : 144.0F, 96});
+        canvas.pushClip({32, 10, frame == 5 ? 90.0F : width, height});
         canvas.fillCircle({frame < 2 ? 54.0F : 78.0F, 80}, 16, prism::Color(90, 130, 255, 170));
         if (frame != 4) {
             canvas.fillRect({66, 40, frame == 3 ? 48.0F : 92.0F, 78}, prism::Color(255, 255, 255, 64));
