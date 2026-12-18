@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include <cstdlib>
+#include <limits>
 #include "../Internal/BlueprintNodeIcons.h"
+#include "../Internal/GpuDamage.h"
 #include <prism/Application.h>
 #include <prism/Commands.h>
 #include <prism/Containers.h>
@@ -478,6 +480,105 @@ static void testDrawList(Application& app) {
   (void)buildGpuFrame(dl, tiny, gf2);
   CHECK(gf2.indices.size() % 3 == 0);
   app.setRenderBackend(nullptr);
+}
+
+static void testGpuDamage() {
+  SECTION("retained_gpu_damage");
+  GlyphAtlas atlas;
+  RecordingCanvas canvas;
+  canvas.resize(400, 200);
+  const auto makeFrame = [&](float x, bool box, float scale) {
+    canvas.beginFrame();
+    canvas.clear(Color(20, 21, 22));
+    canvas.fillRect({0, 0, 400, 200}, Color(30, 40, 50));
+    canvas.text(*theme().ui, {5, 5}, "Panel", Color(255, 255, 255));
+    canvas.fillRaw({40, 20, 300, 150}, 0);
+    canvas.pushClip({40, 20, 300, 150});
+    canvas.fillCircle({x, 64}, 8, Color(90, 130, 255, 180));
+    if (box) canvas.fillRect({270, 116, 90, 72}, Color(255, 255, 255, 64));
+    canvas.popClip();
+    GpuFrame f;
+    CHECK(buildGpuFrame(canvas.list(), atlas, f, scale));
+    return f;
+  };
+  auto before = makeFrame(80, true, 1.5f);
+  CHECK(before.batches.size() == 4);
+  if (before.batches.size() != 4 || before.vertices.empty()) return;
+  CHECK(before.batches[1].texture == GpuBatch::Texture::Atlas); // solid and glyphs share a draw
+  CHECK(before.batches[2].replace && !before.batches[3].replace);
+  CHECK(detail::frameDamage(before, before).count == 0);
+  auto after = makeFrame(88, false, 1.5f);
+  const auto moved = detail::frameDamage(before, after);
+  CHECK(!moved.full && moved.count == 2);
+  const auto covers = [](const detail::GpuDamage& d, int x, int y) {
+    for (size_t i = 0; i < d.count; ++i) {
+      const auto& r = d.rects[i];
+      if (x >= r.x0 && y >= r.y0 && x < r.x1 && y < r.y1) return true;
+    }
+    return false;
+  };
+  CHECK(covers(moved, 109, 96) && covers(moved, 143, 96)); // both pad footprints
+  CHECK(covers(moved, 509, 254) && !covers(moved, 510, 254)); // removed box, clipped
+  CHECK(!covers(moved, 300, 160));
+  CHECK(detail::frameDamage(before, makeFrame(80, true, 1.0f)).full);
+  after = before;
+  after.vertices.back().color ^= 1U;
+  CHECK(covers(detail::frameDamage(before, after), 506, 179)); // whole triangle, not just the changed corner
+  after.vertices.back().x = std::numeric_limits<float>::infinity();
+  CHECK(detail::frameDamage(before, after).full);
+  after = before;
+  after.batches.back().texture = GpuBatch::Texture::Image;
+  after.batches.back().image = 1;
+  const std::array<uint8_t, 2> otherImage{1, 0}, usedImage{0, 1};
+  CHECK(detail::frameDamage(after, after, otherImage).count == 0);
+  const auto refreshed = detail::frameDamage(after, after, usedImage);
+  CHECK(!refreshed.full && covers(refreshed, 506, 179) && !covers(refreshed, 24, 17));
+  after = before;
+  after.batches.back().sw -= 30;
+  CHECK(covers(detail::frameDamage(before, after), 509, 230));
+  after = before;
+  after.batches.front().clearColor = Color(1, 2, 3);
+  CHECK(detail::frameDamage(before, after).full);
+  after.batches.erase(after.batches.begin());
+  CHECK(detail::frameDamage(after, after).full);
+  detail::GpuDamage scattered;
+  for (int x = 0; x < 4; ++x) CHECK(scattered.add({10*x, 0, 10*x + 2, 2}));
+  CHECK(!scattered.add({80, 0, 82, 2}));
+  CHECK(scattered.add({1, 0, 31, 2}) && scattered.count == 1);
+
+  std::vector<GpuVertex> original(203);
+  auto edits = original;
+  CHECK(detail::changedVertices(original, edits).count == 0);
+  edits[76].x += 1.0f;
+  edits[133].color ^= 1U;
+  const auto range = detail::changedVertices(original, edits);
+  CHECK(range.first > 0 && range.first <= 76 && range.first + range.count > 133);
+  CHECK(range.first + range.count < edits.size());
+  edits = original;
+  edits.resize(207);
+  const auto added = detail::changedVertices(original, edits);
+  CHECK(added.first == 203 && added.count == 4);
+  CHECK(detail::changedVertices(edits, original).count == 0);
+
+  const auto cutout = [&](Rect view, uint32_t value) {
+    canvas.beginFrame();
+    canvas.clear(Color(20, 21, 22));
+    canvas.fillRaw(view, value);
+    canvas.pushClip(view);
+    canvas.fillCircle({220, 64}, 8, Color(90, 130, 255, 180));
+    canvas.popClip();
+    GpuFrame f;
+    CHECK(buildGpuFrame(canvas.list(), atlas, f));
+    return f;
+  };
+  const auto hole = cutout({40, 10, 300, 150}, 0);
+  const auto divider = detail::frameDamage(hole, cutout({52, 10, 288, 150}, 0));
+  CHECK(!divider.full && divider.count == 1);
+  CHECK(covers(divider, 40, 64) && covers(divider, 51, 64) && !covers(divider, 52, 64));
+  CHECK(!covers(divider, 220, 64)); // Unchanged overlay inside both clips.
+  const auto footer = detail::frameDamage(hole, cutout({40, 10, 300, 165}, 0));
+  CHECK(covers(footer, 150, 160) && !covers(footer, 150, 159));
+  CHECK(covers(detail::frameDamage(hole, cutout({40, 10, 300, 150}, 0xff000000U)), 150, 80));
 }
 
 static void testFrameArena() {
@@ -5305,6 +5406,7 @@ int main(int argc, char** argv) {
   testDocking(app);
   testToastsAndTimers(app, *plat);
   testDrawList(app);
+  testGpuDamage();
   testFrameArena();
   testThreadingContract(app);
   testBrushesAndGradients();
