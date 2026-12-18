@@ -803,7 +803,10 @@ class EngineBuilder:
                 for p in (bp_dir / sub).rglob("*.cpp")
                 if p.name != "blueprint_compiler_main.cpp"
             ]
+            runtime_inc = self.repo_root / "Engine" / "Runtime"
+            decimal_header = runtime_inc / "Core" / "Strings" / "Expose" / "decimal_from_chars.h"
             bp_incs = [
+                runtime_inc,
                 bp_dir / "Compiler" / "Frontend",
                 bp_dir / "Compiler" / "Intermediate",
                 bp_dir / "Compiler" / "Backend",
@@ -815,7 +818,8 @@ class EngineBuilder:
             rebuild_aebc = not aebc_exe.exists()
             if not rebuild_aebc:
                 aebc_mtime = aebc_exe.stat().st_mtime
-                if aebc_main.stat().st_mtime > aebc_mtime or any(s.stat().st_mtime > aebc_mtime for s in bp_srcs):
+                if any(src.stat().st_mtime > aebc_mtime
+                       for src in (aebc_main, decimal_header, *bp_srcs)):
                     rebuild_aebc = True
 
             if rebuild_aebc and aebc_main.exists():
