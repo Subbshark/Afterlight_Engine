@@ -434,6 +434,11 @@ jobs:
           "${RUNNER_TEMP}/cooked/ae_runtime" --headless --project "${RUNNER_TEMP}/cooked/sample.aeproject" --frames 3
           python3 Engine/Tools/ci/verify_desktop_export.py --package "${pkg}" \
             --workload .aebt/bin/Linux/Release/ae_asset_workload
+      - name: Verify the tracked Android device-smoke fixture still loads
+        run: |
+          python3 Engine/Tools/ci/verify_cooked_runtime_startup.py \
+            --fixture Samples/CookedRuntimeSmoke \
+            --runtime "${RUNNER_TEMP}/linux-engine-extracted/ae_runtime"
       - name: Verify Android APK and App Bundle export from the Linux engine archive
         run: |
           python3 Engine/Tools/ci/verify_android_game_export.py \

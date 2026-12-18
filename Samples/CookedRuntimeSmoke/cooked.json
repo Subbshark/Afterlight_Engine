@@ -4,13 +4,13 @@
   "assetBudgetBytes": 134217728,
   "runtimeFiles": [
     "content/main.asset",
-    "content/surface.astd",
     "content/surface.asset",
+    "content/surface.astd",
     "sample.aeproject",
     ".aeassetdb",
     "cooked.json"
   ],
-  "sourceBytes": 1496,
-  "cookedBytes": 1716,
+  "sourceBytes": 1584,
+  "cookedBytes": 1636,
   "files": 3
 }
