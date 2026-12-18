@@ -162,6 +162,27 @@ touch consumption and pause/surface recovery. It is a correctness check, not phy
 memory or frame-rate certification. See `Engine/Tools/performance/ASSET_WORKLOAD.md` for the
 cooking profiles, residency budget contract and repeatable RAM/loading measurements.
 
+## Smoke-test an exported game on a dedicated test device
+
+Use a disposable, side-by-side QA application ID. The smoke driver installs or upgrades that
+package on the specified device; it never uninstalls or clears app data. Unlike the sample-cube
+lane, the game lane checks its manifest before ADB, observes logs only from the launched process,
+and does not require a blue pixel, clear device logs, or use debuggable-only `run-as`.
+
+```sh
+python3 Engine/Tools/android/smoke_runtime.py --adb "$ANDROID_HOME/platform-tools/adb" \
+  --aapt2 "$ANDROID_HOME/build-tools/35.0.0/aapt2" --serial "$QA_DEVICE_SERIAL" \
+  --apk Game-arm64-v8a.apk --exported-game-id dev.subbshark.echorelay.touchqa \
+  --report android-smoke.json --screenshot android-smoke.png
+```
+
+This records the artifact hash, package version, Android API and page size, native cooked-load
+and frame markers, and pause/resume and visible-screen smoke. Use `--game-tap X Y` only for a safe
+coordinate on a dedicated device; this verifies native delivery, not the game's response.
+A tester still completes the real objective and validates multitouch, saves, upgrade, interruptions,
+and sustained performance separately. For Echo Relay, verify a cold loading screen, TRANSMIT and
+AMBER advancing Relay A to Relay B, a wrong-answer retry, and the checkpoint after reopening.
+
 ## Export a project from the desktop editor (Android ARM64)
 
 Stage a matching runtime kit from a **Release AEAndroid** build, using the same

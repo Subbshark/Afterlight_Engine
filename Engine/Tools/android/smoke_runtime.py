@@ -1,16 +1,34 @@
 #!/usr/bin/env python3
 """Exercise the native runtime on an already booted Android test device/emulator."""
 import argparse
+import hashlib
 import json
 import math
 import os
 from pathlib import Path
+import re
 import subprocess
 import struct
 import time
 
 # The runtime APK's package and the activity it starts in (Engine/App/Android/AndroidManifest.xml).
-RUNTIME_ACTIVITY = 'com.afterlight.runtime/com.afterlight.app.AEActivity'
+RUNTIME_PACKAGE = 'com.afterlight.runtime'
+RUNTIME_ACTIVITY_CLASS = 'com.afterlight.app.AEActivity'
+APP_ID = re.compile(r'[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+')
+
+def validate_exported_game_badging(badging, expected_package):
+    package = re.search(r"^package: name='([^']+)' versionCode='([0-9]+)'", badging, re.M)
+    activity = re.search(r"^launchable-activity: name='([^']+)'", badging, re.M)
+    if not APP_ID.fullmatch(expected_package) or expected_package == RUNTIME_PACKAGE:
+        raise ValueError('Use a distinct exported game application ID, not the engine sample ID')
+    if not package or package[1] != expected_package:
+        raise ValueError('APK application ID does not match the requested QA game')
+    if not activity or activity[1] != RUNTIME_ACTIVITY_CLASS:
+        raise ValueError('APK does not launch the Afterlight runtime activity')
+    if not re.search(r"^native-code: 'arm64-v8a' *$", badging, re.M):
+        raise ValueError('Expected a single-ABI ARM64 game APK')
+    return int(package[2])
+
 
 
 def main():
@@ -22,14 +40,35 @@ def main():
     parser.add_argument('--timeout', type=float, default=120)
     parser.add_argument('--screenshot', type=Path)
     parser.add_argument('--expect-cooked-project', action='store_true')
+    parser.add_argument('--exported-game-id', help='Expected application ID of a disposable ARM64 game export')
+    parser.add_argument('--aapt2', help='Android build-tools aapt2; required with --exported-game-id')
+    parser.add_argument('--game-tap', type=int, nargs=2, metavar=('X', 'Y'),
+                        help='Optional safe touch location in the authored game, in physical screenshot pixels')
     parser.add_argument('--memory-report', type=Path)
     parser.add_argument('--label', default='', help='Name for annotations, e.g. demo or cooked')
     args = parser.parse_args()
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error('--timeout must be positive')
+    exported_game = args.exported_game_id is not None
+    if exported_game != bool(args.aapt2):
+        parser.error('--exported-game-id and --aapt2 must be supplied together')
+    if exported_game and args.expect_cooked_project:
+        parser.error('--expect-cooked-project is for the blue-cube fixture; use --exported-game-id instead')
+    if args.game_tap is not None and (not exported_game or min(args.game_tap) < 0):
+        parser.error('--game-tap requires --exported-game-id and nonnegative coordinates')
+    package_name = args.exported_game_id if exported_game else RUNTIME_PACKAGE
+    activity = f'{package_name}/{RUNTIME_ACTIVITY_CLASS}'
+    paths = [path.resolve() for path in (args.apk, args.report, args.screenshot, args.memory_report)
+             if path is not None]
+    if len(set(paths)) != len(paths):
+        parser.error('APK and evidence outputs must have distinct paths')
     args.report.unlink(missing_ok=True)
     report = {'passed': False, 'checks': [], 'device': args.serial,
               'performance_verified': False}
+    report['application_id'] = package_name
+    report['gameplay_verified'] = False
+    pid = None
+    verified_artifact = not exported_game
     label = args.label or args.apk.name
 
     def annotate(level, message):
@@ -49,7 +88,7 @@ def main():
 
     def process_is_running():
         try:
-            return bool(adb('shell', 'pidof', 'com.afterlight.runtime').strip())
+            return bool(adb('shell', 'pidof', package_name).strip())
         except (subprocess.SubprocessError, OSError):
             return False
 
@@ -59,7 +98,10 @@ def main():
                               timeout=args.timeout if timeout is None else timeout).stdout.decode(errors='replace')
 
     def logs():
-        return adb('logcat', '-d', '-s', 'AfterlightEngine:I', '*:S')
+        if exported_game and pid is None:
+            return ''
+        selector = (f'--pid={pid}',) if exported_game else ()
+        return adb('logcat', '-d', *selector, '-s', 'AfterlightEngine:I', '*:S')
 
     def wait_for(marker, minimum=1):
         deadline = time.monotonic() + args.timeout
@@ -108,19 +150,10 @@ def main():
         parsed. Format 1 is RGBA_8888 and 2 is RGBX_8888; anything else, or a header that does not
         match the payload size, means this device's screencap is not something we can read.
         """
-        raw = subprocess.run([args.adb, '-s', args.serial, 'exec-out', 'screencap'],
-                             capture_output=True, check=True, timeout=30).stdout
-        if len(raw) < 12:
+        frame = sample_screen()
+        if frame is None:
             return None
-        width, height, pixel_format = struct.unpack_from('<III', raw)
-        header = len(raw) - width * height * 4
-        if width <= 0 or height <= 0 or pixel_format not in (1, 2) or header not in (12, 16):
-            return None
-
-        def sample(x, y):
-            offset = header + (y * width + x) * 4
-            return raw[offset], raw[offset + 1], raw[offset + 2]
-
+        width, height, sample = frame
         grid = []
         for row in range(1, 11):
             for column in range(1, 11):
@@ -137,7 +170,7 @@ def main():
         any threshold. Contrast can: a frame with geometry in it has pixels that differ from the
         background, an empty one does not. So the check asks for range, not for brightness.
 
-        The cooked sample has one more property worth asserting - its cube is blue - so a cooked run
+        The blue-cube fixture has one more property worth asserting - its cube is blue - so that run
         also requires the centre pixel to stay blue-dominant. That is the check the sample exists
         for, and it is skipped for the demo, whose scene is a neutral default cube.
         """
@@ -172,32 +205,67 @@ def main():
 
     def assert_no_failure_marker():
         text = logs()
-        if 'AE_ANDROID_FAILED' in text:
-            reason = next(line for line in text.splitlines() if 'AE_ANDROID_FAILED' in line)
+        failure_tokens = ('AE_ANDROID_FAILED', 'AE_ANDROID_COOKED_PROJECT_REJECTED', 'AE_ANDROID_LEVEL_REJECTED')
+        reason = next((line for line in text.splitlines() if any(token in line for token in failure_tokens)), None)
+        if reason is not None:
             raise RuntimeError('The runtime reported a startup failure: ' + reason.strip())
         report['checks'].append('AE_ANDROID_NO_FAILURE')
 
     try:
+        if exported_game:
+            digest = hashlib.sha256()
+            with args.apk.open('rb') as apk_file:
+                for chunk in iter(lambda: apk_file.read(1024 * 1024), b''):
+                    digest.update(chunk)
+            report['apk_sha256'] = digest.hexdigest()
+            badging = subprocess.run([args.aapt2, 'dump', 'badging', str(args.apk.resolve())],
+                                     check=True, capture_output=True, text=True,
+                                     timeout=30).stdout
+            report['version_code'] = validate_exported_game_badging(badging, package_name)
+            verified_artifact = True
         if adb('shell', 'getprop', 'sys.boot_completed').strip() != '1':
             report['blocked'] = 'Android boot has not completed'
             return 2
         adb('install', '--no-incremental', '-r', str(args.apk.resolve()), timeout=max(60, args.timeout))
-        adb('shell', 'am', 'force-stop', 'com.afterlight.runtime')
-        # Fresh test log for this dedicated device session.
-        adb('logcat', '-c')
-        adb('shell', 'am', 'start', '-n', RUNTIME_ACTIVITY)
+        adb('shell', 'am', 'force-stop', package_name)
+        if not exported_game:
+            # Fresh test log for the dedicated engine sample CI session only.
+            adb('logcat', '-c')
+        adb('shell', 'am', 'start', '-n', activity)
+        if exported_game:
+            deadline = time.monotonic() + args.timeout
+            while time.monotonic() < deadline:
+                try:
+                    value = adb('shell', 'pidof', package_name).strip()
+                    if value.isascii() and value.isdecimal():
+                        pid = int(value)
+                        break
+                except subprocess.CalledProcessError:
+                    pass
+                time.sleep(0.25)
+            if pid is None:
+                raise RuntimeError('Exported game process did not stay up after launch')
+            report['device_model'] = adb('shell', 'getprop', 'ro.product.model').strip()
+            report['android_sdk'] = adb('shell', 'getprop', 'ro.build.version.sdk').strip()
+            report['page_size_bytes'] = adb('shell', 'getconf', 'PAGE_SIZE').strip()
         wait_for('AE_ANDROID_INITIALIZED')
-        if args.expect_cooked_project:
+        if args.expect_cooked_project or exported_game:
             wait_for('AE_ANDROID_COOKED_PROJECT_LOADED')
         wait_for('AE_ANDROID_RENDERED')
-        adb('shell', 'input', 'swipe', '160', '300', '160', '300', '1500')
-        wait_for('AE_ANDROID_TOUCH action=0')
-        wait_for('AE_ANDROID_TOUCH action=1')
-        wait_for('AE_ANDROID_TOUCH_APPLIED active=1')
-        wait_for('AE_ANDROID_TOUCH_APPLIED active=0')
+        if not exported_game or args.game_tap is not None:
+            x, y = args.game_tap if exported_game else (160, 300)
+            if exported_game:
+                screen = sample_screen()
+                if screen is None or not (x < screen[0] and y < screen[1]):
+                    raise RuntimeError('Game tap must be inside the readable device screen')
+            adb('shell', 'input', 'swipe', str(x), str(y), str(x), str(y), '1500')
+            wait_for('AE_ANDROID_TOUCH action=0')
+            wait_for('AE_ANDROID_TOUCH action=1')
+            wait_for('AE_ANDROID_TOUCH_APPLIED active=1')
+            wait_for('AE_ANDROID_TOUCH_APPLIED active=0')
         adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
         wait_for('AE_ANDROID_PAUSED')
-        adb('shell', 'am', 'start', '-n', RUNTIME_ACTIVITY)
+        adb('shell', 'am', 'start', '-n', activity)
         wait_for('AE_ANDROID_RESUMED', 2)
         text = wait_for('AE_ANDROID_RENDERED', 2)
         if text.count('AE_ANDROID_INITIALIZED') != 1:
@@ -209,7 +277,7 @@ def main():
         # away it must come back, and either way the resumed scene has to draw again (the wait above
         # is what proves the drawing).
         if 'AE_ANDROID_SURFACE_DETACHED' in text:
-            if 'AE_ANDROID_SURFACE_ATTACHED' not in text:
+            if text.rfind('AE_ANDROID_SURFACE_ATTACHED') <= text.rfind('AE_ANDROID_SURFACE_DETACHED'):
                 raise RuntimeError('The surface was detached on pause and never reattached')
             report['checks'].append('AE_ANDROID_SURFACE_ATTACHED')
         else:
@@ -217,7 +285,7 @@ def main():
         assert_no_failure_marker()
         wait_for_screen_with_content()
         if args.memory_report:
-            memory = adb('shell', 'dumpsys', 'meminfo', 'com.afterlight.runtime')
+            memory = adb('shell', 'dumpsys', 'meminfo', package_name)
             if 'TOTAL' not in memory:
                 raise RuntimeError('Native process memory report unavailable')
             args.memory_report.parent.mkdir(parents=True, exist_ok=True)
@@ -233,21 +301,22 @@ def main():
         if args.expect_cooked_project:
             # The extracted content is replaced on process startup; application data must survive.
             marker = 'files/user-data/cooked-smoke-marker'
-            adb('shell', 'run-as', 'com.afterlight.runtime', 'touch', marker)
-            adb('shell', 'am', 'force-stop', 'com.afterlight.runtime')
-            adb('shell', 'am', 'start', '-n', RUNTIME_ACTIVITY)
+            adb('shell', 'run-as', package_name, 'touch', marker)
+            adb('shell', 'am', 'force-stop', package_name)
+            adb('shell', 'am', 'start', '-n', activity)
             wait_for('AE_ANDROID_COOKED_PROJECT_LOADED', 2)
             wait_for('AE_ANDROID_RENDERED', 3)
-            adb('shell', 'run-as', 'com.afterlight.runtime', 'cat', marker)
+            adb('shell', 'run-as', package_name, 'cat', marker)
             report['checks'].append('AE_ANDROID_PERSISTENT_DATA_PRESERVED')
-        adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
-        wait_for('AE_ANDROID_DESTROYED')
+        if not exported_game:
+            adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+            wait_for('AE_ANDROID_DESTROYED')
         report['passed'] = True
         annotate('notice', f'passed {len(report["checks"])} checks, screen lit')
         return 0
-    except (subprocess.SubprocessError, OSError, RuntimeError) as error:
+    except (subprocess.SubprocessError, OSError, RuntimeError, ValueError) as error:
         report['error'] = str(error)
-        running = process_is_running()
+        running = process_is_running() if verified_artifact else False
         report['process_running'] = running
         try:
             report['native_log_tail'] = logs()[-6000:]
