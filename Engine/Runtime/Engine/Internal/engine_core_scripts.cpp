@@ -1560,7 +1560,15 @@ void EngineCore::FillScriptServices() {
     };
     s.loadSlot = [this, blueprintSaveFiles](const std::string& slot) {
         const std::string path = SaveSlotPath(slot);
-        const std::optional<std::vector<std::byte>> bytes = path.empty() ? std::nullopt : blueprintSaveFiles().ReadFile(path);
+        if (path.empty()) {
+            return false;
+        }
+        const Asset::IFileSystem& files = blueprintSaveFiles();
+        // An unused slot is normal on a clean install. ReadFile reports missing files as errors.
+        if (!files.HasFile(path)) {
+            return false;
+        }
+        const std::optional<std::vector<std::byte>> bytes = files.ReadFile(path);
         if (!bytes.has_value()) {
             return false;
         }

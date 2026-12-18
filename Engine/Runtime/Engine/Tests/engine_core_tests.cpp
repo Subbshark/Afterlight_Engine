@@ -6635,8 +6635,20 @@ TEST(EngineCoreTest, BlueprintSavesStayInUserDataAcrossPackageReplacement) {
         ASSERT_TRUE(game.Load());
         game.TickFrame();
         ScriptServices& script = game.GetScriptServices();
-        ASSERT_TRUE(script.saveSlot);
+        ASSERT_TRUE(script.saveSlot && script.loadSlot);
         script.gameData["checkpoint"] = "player";
+        auto memorySink = std::make_unique<Debug::MemorySink>();
+        Debug::MemorySink* const memorySinkPtr = memorySink.get();
+        game.GetServices().GetLogger().AddSink(std::move(memorySink));
+        EXPECT_FALSE(script.loadSlot("Relay"));
+        EXPECT_EQ(script.gameData.at("checkpoint"), "player");
+        EXPECT_FALSE(std::filesystem::exists(userSave));
+        const auto firstLaunchMessages = memorySinkPtr->GetMessages();
+        EXPECT_FALSE(std::any_of(firstLaunchMessages.begin(), firstLaunchMessages.end(),
+            [](const Debug::LogMessage& message) {
+                return message.message.find("no mount resolves virtual path") != std::string::npos &&
+                       message.message.find("Saved/Relay.aesave") != std::string::npos;
+            }));
         ASSERT_TRUE(script.saveSlot("Relay"));
         EXPECT_TRUE(std::filesystem::is_regular_file(userSave));
         EXPECT_FALSE(std::filesystem::exists(firstPackage / "Saved"));
