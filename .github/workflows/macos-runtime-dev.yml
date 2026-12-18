@@ -7,6 +7,8 @@ on:
       - '.github/workflows/macos-runtime-dev.yml'
       - 'Engine/Tools/AEBT/**'
       - 'Engine/Runtime/RHI/OpenGL/**'
+      - 'Engine/Runtime/Core/Strings/**'
+      - 'Engine/Tools/ci/decimal_from_chars_probe.cpp'
   workflow_dispatch:
 
 permissions:
@@ -15,7 +17,6 @@ permissions:
 jobs:
   runtime-dev:
     name: Apple Silicon Debug AERuntime (compile and link only)
-    # Xcode 16.4 lacks the floating-point std::from_chars overloads used by AERuntime.
     runs-on: xcode-27
     timeout-minutes: 50
     steps:
@@ -28,21 +29,17 @@ jobs:
           test "$(uname -m)" = arm64
           xcodebuild -version
           xcrun --sdk macosx --show-sdk-version
-          # Fail before downloading or compiling the full engine if the selected
-          # toolchain cannot link the float and double overloads at our minimum OS.
-          cat > "$RUNNER_TEMP/afterlight-charconv.cpp" <<'CPP'
-          #include <charconv>
-          int main() {
-              const char input[] = "1.25";
-              float f = 0;
-              double d = 0;
-              const auto a = std::from_chars(input, input + 4, f, std::chars_format::general);
-              const auto b = std::from_chars(input, input + 4, d, std::chars_format::general);
-              return a.ptr != input + 4 || b.ptr != input + 4 || f != 1.25f || d != 1.25;
-          }
-          CPP
+          # Check the actual fallback at the supported deployment target before the full build.
+          dependency="$RUNNER_TEMP/fast_float-8.3.3.tar.gz"
+          curl --fail --location --silent --show-error --retry 3 \
+            https://codeload.github.com/fastfloat/fast_float/tar.gz/refs/tags/v8.3.3 -o "$dependency"
+          echo "4dd695f051893c8218faf2ed9871fa4a4990aa6aee2d3190ed7bfa2e83092245  $dependency" | shasum -a 256 -c
+          mkdir -p ThirdParty/fast_float
+          tar -xzf "$dependency" --strip-components 1 -C ThirdParty/fast_float
           xcrun clang++ -std=c++20 -arch arm64 -mmacosx-version-min=13.3 \
-            "$RUNNER_TEMP/afterlight-charconv.cpp" -o "$RUNNER_TEMP/afterlight-charconv"
+            -DAE_DECIMAL_FROM_CHARS_USE_FAST_FLOAT=1 \
+            -IEngine/Runtime -IThirdParty/fast_float/include \
+            Engine/Tools/ci/decimal_from_chars_probe.cpp -o "$RUNNER_TEMP/afterlight-charconv"
           "$RUNNER_TEMP/afterlight-charconv"
           python3 -m unittest discover -s Engine/Tools -p 'test_aebt.py'
       - name: Compile and link without shipping plugins or export templates

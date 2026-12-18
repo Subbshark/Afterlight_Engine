@@ -134,7 +134,7 @@ PLATFORM_QUALIFIERS = {
 # Only developer lanes exist on macOS; neither produces an editor or export template.
 MACOS_WINDOW_PROBE = "AEWindowProbe"
 MACOS_DEPLOYMENT_TARGET = "13.0"
-# The full runtime uses libc++'s floating-point <charconv> API (Apple requires 13.3).
+# Keep the established developer runtime floor; decimal parsing has a header-only compatibility path.
 MACOS_RUNTIME_DEV_DEPLOYMENT_TARGET = "13.3"
 BUILD_PLATFORMS = ("Linux", "Windows", "Android", "MacOS")
 
@@ -1061,6 +1061,10 @@ class EngineBuilder:
             ("basis_universal", "https://github.com/BinomialLLC/basis_universal.git", "v2_50", "transcoder/basisu_transcoder.h"),
         ]
         
+        if toolchain.is_macos and macos_runtime_dev:
+            deps.append(("fast_float", "https://github.com/fastfloat/fast_float.git", "v8.3.3",
+                         "include/fast_float/fast_float.h"))
+
         for name, url, tag, check_file in deps:
             # The Mac pilot links only Window and its small dependency closure.
             if toolchain.is_macos and not macos_runtime_dev and name not in ("nlohmann_json", "fmt"):
@@ -1438,6 +1442,7 @@ class EngineBuilder:
             self.repo_root / "ThirdParty" / "googletest" / "googlemock" / "include",
             self.repo_root / "ThirdParty" / "nlohmann_json" / "include",
             self.repo_root / "ThirdParty" / "fmt" / "include",
+            self.repo_root / "ThirdParty" / "fast_float" / "include",
             self.repo_root / "ThirdParty" / "spirv-reflect",
             self.repo_root / "ThirdParty" / "vulkan-headers" / "include",
             self.repo_root / "ThirdParty" / "ufbx",
@@ -1530,6 +1535,8 @@ class EngineBuilder:
             "FMT_HEADER_ONLY=1",
             f'AE_SOURCE_DIR="{self.repo_root}"'
         ]
+        if toolchain.is_macos and macos_runtime_dev:
+            base_defs.append("AE_DECIMAL_FROM_CHARS_USE_FAST_FLOAT=1")
 
         if configuration == "Sanitizers":
             base_cflags += ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]

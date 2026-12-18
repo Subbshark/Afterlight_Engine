@@ -17,10 +17,16 @@ otool -L "$runtime"
 
 The workflow **macOS experimental runtime compile** runs this lane for the
 candidate commit. It checks arm64 Mach-O, a macOS 13.3 deployment target, system
-library dependencies only, and that the loader reaches the CLI. The 13.3 floor
-is for the runtime's floating-point `<charconv>` use; the standalone window
-probe retains its existing 13.0 build floor. See [Apple's C++ availability
-table](https://developer.apple.com/xcode/cpp/).
+library dependencies only, and that the loader reaches the CLI. The standalone
+window probe retains its existing 13.0 build floor.
+
+The guarded runtime uses the header-only
+[fast_float v8.3.3](https://github.com/fastfloat/fast_float/tree/v8.3.3) decimal
+parser so floating-point parsing does not import libc++ symbols that require
+macOS 26. CI checks the pinned source archive and compiles a parser probe at
+the 13.3 target. This adds no dynamic library. The dependency includes a
+[Boost Software License](https://github.com/fastfloat/fast_float/blob/v8.3.3/LICENSE-BOOST);
+include its notice when distributing a future runtime package.
 
 A green workflow says nothing about a visible frame or an authored game.
 Next verify a real saved level with a bounded headless launch and then a

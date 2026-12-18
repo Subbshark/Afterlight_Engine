@@ -14,13 +14,14 @@ permissions:
 jobs:
   iphoneos-build:
     name: Compile and link an unsigned arm64 iPhoneOS probe
-    runs-on: macos-15
+    runs-on: xcode-27
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
       - name: Build with the device SDK and verify executable platform
         run: |
           set -euo pipefail
+          xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
           derived="$RUNNER_TEMP/afterlight-ios-metal-probe"
           project=Engine/Tools/ios/probe/AEIOSMetalProbe.xcodeproj
