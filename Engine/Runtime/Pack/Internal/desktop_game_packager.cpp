@@ -248,6 +248,12 @@ DesktopGamePackageResult PackageDesktopGame(const DesktopGamePackageOptions& opt
         CopyRegularFile(runtime, game / launcher);
         fs::permissions(game / launcher, fs::status(runtime).permissions());
         CopyTree(shaders, game / "shaders", stop);
+        // Older or source-built runtime installations may not carry packaged notice files.
+        const auto noticeDirectory = runtimeDirectory / "AfterlightNotices";
+        if (fs::exists(noticeDirectory)) {
+            if (fs::is_symlink(noticeDirectory)) throw std::runtime_error("Unsupported linked notices directory.");
+            CopyTree(noticeDirectory, game / "AfterlightNotices", stop);
+        }
         if (fs::is_directory(runtimeDirectory / "lib")) CopyTree(runtimeDirectory / "lib", game / "lib", stop);
 #if defined(_WIN32)
         for (const auto& file : fs::directory_iterator(runtimeDirectory)) {

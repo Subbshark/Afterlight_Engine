@@ -33,6 +33,11 @@ def verify(archive: Path, workload: Path, scratch: Path, verify_bundle: bool = F
     source = tree_hashes(project_root)
     pack = installed / ("ae_pack" + suffix)
     template = installed / "ExportTemplates" / "android-arm64-v8a"
+    notice_path = "assets/AfterlightNotices/THIRD_PARTY_NOTICES.md"
+    notice_source = template / notice_path
+    require(notice_source.is_file(), "Android export template is missing runtime notices")
+    notices = notice_source.read_bytes()
+    require(bool(notices), "Android runtime notices are empty")
     args = ("--android-game", "--template", template, "--project", project_root / "sample.aeproject",
             "--output", output, "--application-id", "com.afterlight.ci.game", "--startup-level", "main.asset")
     run(pack, *args, cwd=scratch, env=env)
@@ -41,6 +46,7 @@ def verify(archive: Path, workload: Path, scratch: Path, verify_bundle: bool = F
     require(tree_hashes(project_root) == source, "Android export modified the authoring project")
     with zipfile.ZipFile(apk) as package:
         names = set(package.namelist())
+        require(package.read(notice_path) == notices, "APK changed or omitted runtime notices")
         native = "lib/arm64-v8a/libae_android.so"
         require({native, "assets/shaders/basic_3d.glsl", "assets/project-files.txt",
                  "assets/afterlight-cooked-game.required",
@@ -84,6 +90,7 @@ def verify(archive: Path, workload: Path, scratch: Path, verify_bundle: bool = F
             "Bundle export changed the source project or test key")
     with zipfile.ZipFile(bundle) as package:
         names = set(package.namelist())
+        require(package.read("base/" + notice_path) == notices, "App Bundle changed or omitted runtime notices")
         require("base/manifest/AndroidManifest.xml" in names and "base/dex/classes.dex" in names
                 and "base/lib/arm64-v8a/libae_android.so" in names and "base/resources.pb" in names,
                 "Bundle is missing its manifest, Android code, native runtime or resources")
@@ -109,6 +116,7 @@ def verify(archive: Path, workload: Path, scratch: Path, verify_bundle: bool = F
     bundle_tools = sdk / "build-tools" / "36.0.0"
     split = scratch / "verify-split.apk"
     saw_native = False
+    saw_notices = False
     with zipfile.ZipFile(apk_set) as split_archive:
         for name in split_archive.namelist():
             if not name.endswith(".apk"):
@@ -117,11 +125,15 @@ def verify(archive: Path, workload: Path, scratch: Path, verify_bundle: bool = F
             run(bundle_tools / ("zipalign" + suffix), "-c", "-P", "16", "4", split, cwd=scratch, env=env)
             run(java, "-jar", bundle_tools / "lib/apksigner.jar", "verify", split, cwd=scratch, env=env)
             with zipfile.ZipFile(split) as apk_zip:
+                if notice_path in apk_zip.namelist():
+                    saw_notices = True
+                    require(apk_zip.read(notice_path) == notices, "APK split changed runtime notices")
                 native = "lib/arm64-v8a/libae_android.so"
                 if native in apk_zip.namelist():
                     saw_native = True
                     require(apk_zip.getinfo(native).compress_type == zipfile.ZIP_STORED, "Split runtime is compressed")
     require(saw_native, "No generated split contains the ARM64 runtime")
+    require(saw_notices, "No generated split contains the runtime notices")
     before_bundle = tree_hashes(bundle_output)
     run(pack, *bundle_args, cwd=scratch, env=env, code=3)
     require(tree_hashes(bundle_output) == before_bundle, "Second export replaced an App Bundle")

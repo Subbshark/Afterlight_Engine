@@ -7,6 +7,7 @@ import hashlib
 import json
 import shutil
 import struct
+import sys
 import tempfile
 from pathlib import Path
 
@@ -17,6 +18,8 @@ ABI = "arm64-v8a"
 LIB = "libae_android.so"
 TEMPLATE = "android-arm64-v8a"
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from package_notices import stage_notices  # noqa: E402
 
 
 def require_arm64_library(path: Path) -> None:
@@ -80,6 +83,7 @@ def stage(sdk: Path, native: Path, output_root: Path, already_stripped: bool = F
         shutil.copy2(manifest, template / "AndroidManifest.xml")
         assets = template / "assets"
         shutil.copytree(build.REPO_ROOT.joinpath(*build.BUILT_IN_SHADERS), assets / "shaders")
+        stage_notices(build.REPO_ROOT, assets)
         # Only runtime plugins belong to the shipped game. Fail on an incomplete runtime plugin.
         plugins = native.parent / "Plugins"
         plugin_bin = scratch / "runtime-only"

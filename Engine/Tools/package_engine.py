@@ -29,6 +29,8 @@ import tarfile
 import tempfile
 from pathlib import Path
 
+from package_notices import stage_notices
+
 PACKAGE_PREFIX = "afterlight-engine-"
 PACKAGE_EXTENSION = ".aepackage"  # a gzip-compressed tar archive
 CHECKSUM_SUFFIX = ".sha256"
@@ -374,6 +376,7 @@ def stage_engine(bin_dir: Path, target: str, version: str, channel: str, stage: 
     else:
         stage_files(bin_dir, target, EXECUTABLE_STEMS, DATA_DIRECTORIES, stage)
         stage_shaders(stage)
+    stage_notices(REPO_ROOT, stage)
     manifest = {
         "format": MANIFEST_FORMAT,
         "schemaVersion": MANIFEST_SCHEMA_VERSION,

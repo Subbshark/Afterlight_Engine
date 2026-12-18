@@ -117,6 +117,10 @@ def verify(archive: Path, workload: Path, scratch: Path) -> None:
     for stem in ("ae_editor", "ae_runtime", "ae_pack", "ae_asset_workload"):
         require(not (game / (stem + suffix)).exists(), f"Unexpected tool in export: {stem}")
     require(not (game / "prism_assets").exists(), "Unexpected editor assets")
+    notice = Path("AfterlightNotices/THIRD_PARTY_NOTICES.md")
+    require((engine / notice).is_file() and (game / notice).is_file()
+            and tree_hashes(engine / notice.parent) == tree_hashes(game / notice.parent),
+            "Standalone export did not preserve its installed engine notices")
 
     shipped = sorted((engine / "Plugins").glob("*/*.plugin"))
     require(bool(shipped), "No bundled plugins to exercise")

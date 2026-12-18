@@ -102,6 +102,16 @@ TEST_F(DesktopGamePackagerTest, PublishesStandaloneLayoutAndOnlyOverridesTheExpo
     EXPECT_EQ(exported.package->startupScenePath, fs::path("alternate.asset"));
 }
 
+TEST_F(DesktopGamePackagerTest, CarriesEngineNoticesInTheStandaloneDistribution) {
+    const auto notices = options.runtimeExecutablePath.parent_path() / "AfterlightNotices";
+    fs::create_directory(notices);
+    std::ofstream(notices / "THIRD_PARTY_NOTICES.md") << "fixture notices";
+    const auto result = PackageDesktopGame(options);
+    ASSERT_TRUE(result.IsSuccess()) << result.message;
+    std::ifstream exported(options.outputDirectory / "AfterlightNotices/THIRD_PARTY_NOTICES.md", std::ios::binary);
+    EXPECT_EQ(std::string(std::istreambuf_iterator<char>(exported), {}), "fixture notices");
+}
+
 TEST_F(DesktopGamePackagerTest, ExistingOrRacingDestinationIsNeverReplaced) {
     fs::create_directory(options.outputDirectory);
     EXPECT_FALSE(PackageDesktopGame(options).IsSuccess());
