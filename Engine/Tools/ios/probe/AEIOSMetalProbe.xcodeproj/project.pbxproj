@@ -99,7 +99,7 @@
                 INFOPLIST_FILE = Info.plist;
                 OTHER_LDFLAGS = (
                     "$(inherited)", "-framework", UIKit, "-framework", MetalKit,
-                    "-framework", Metal, "-framework", QuartzCore,
+                    "-framework", Metal, "-framework", QuartzCore, "-framework", CoreGraphics,
                 );
                 PRODUCT_BUNDLE_IDENTIFIER = dev.afterlight.ios-metal-probe;
                 PRODUCT_NAME = AEIOSMetalProbe;
