@@ -21,6 +21,12 @@ on:
       - 'Engine/Runtime/Core/Logging/**'
       - 'Engine/Runtime/Networking/**'
   workflow_dispatch:
+    inputs:
+      runner:
+        description: Standard Apple Silicon runner image
+        type: choice
+        options: [macos-26, xcode-27]
+        default: macos-26
 
 permissions:
   contents: read
@@ -28,7 +34,7 @@ permissions:
 jobs:
   runtime-dev:
     name: Apple Silicon Debug runtime and development packer
-    runs-on: xcode-27
+    runs-on: ${{ inputs.runner || 'macos-26' }}
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@v5
