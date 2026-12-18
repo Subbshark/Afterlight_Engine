@@ -54,6 +54,7 @@
 #include "i_audio_source_system.h"
 #include "log_sink.h"
 #include "logger.h"
+#include "logging_macros.h"
 #include "i_input_system.h"
 #include "mouse_button.h"
 #include "aabb.h"
@@ -1024,7 +1025,9 @@ TEST(EngineCoreTest, LoopStages_ExecuteInDocumentedOrder) {
 
     auto memorySink = std::make_unique<Debug::MemorySink>();
     Debug::MemorySink* const memorySinkPtr = memorySink.get();
-    engine.GetServices().GetLogger().AddSink(std::move(memorySink));
+    Debug::ILogger& logger = engine.GetServices().GetLogger();
+    logger.SetMinLevel(Debug::LogLevel::Trace);
+    logger.AddSink(std::move(memorySink));
 
     engine.TickFrame();
 
@@ -1043,8 +1046,14 @@ TEST(EngineCoreTest, LoopStages_ExecuteInDocumentedOrder) {
         }
     }
 
+#if AE_COMPILED_LOG_LEVEL > 0
+    // Shipping intentionally strips frame traces; the tick must still advance.
+    EXPECT_TRUE(stageOrder.empty());
+#else
     const std::vector<std::string> expectedOrder{"BeginFrame", "Update", "LateUpdate", "Render", "EndFrame"};
     EXPECT_EQ(stageOrder, expectedOrder);
+#endif
+    EXPECT_EQ(engine.GetFrameStats().frameNumber, 1U);
 
     engine.Shutdown();
 }
@@ -1781,7 +1790,9 @@ TEST(EngineCoreTest, Renderer3D_ReachableAfterInit_NoActiveCameraStillNoOps) {
 
     auto memorySink = std::make_unique<Debug::MemorySink>();
     Debug::MemorySink* const memorySinkPtr = memorySink.get();
-    engine.GetServices().GetLogger().AddSink(std::move(memorySink));
+    Debug::ILogger& logger = engine.GetServices().GetLogger();
+    logger.SetMinLevel(Debug::LogLevel::Trace);
+    logger.AddSink(std::move(memorySink));
 
     engine.TickFrame();
 
@@ -1790,7 +1801,14 @@ TEST(EngineCoreTest, Renderer3D_ReachableAfterInit_NoActiveCameraStillNoOps) {
         std::any_of(messages.begin(), messages.end(), [](const Debug::LogMessage& message) {
             return message.message.starts_with("Render (no-op)");
         });
+#if AE_COMPILED_LOG_LEVEL > 0
+    EXPECT_FALSE(foundNoOpTrace);
+#else
     EXPECT_TRUE(foundNoOpTrace);
+#endif
+    EXPECT_EQ(engine.GetActiveCamera(), Scene::kInvalidEntity);
+    EXPECT_EQ(engine.GetServices().GetRenderSystem().GetFrameIndex(), 0U);
+    EXPECT_EQ(engine.GetFrameStats().frameNumber, 1U);
 
     engine.Shutdown();
 }
