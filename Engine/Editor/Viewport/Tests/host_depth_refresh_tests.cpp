@@ -5,6 +5,18 @@
 namespace ae::render {
 namespace {
 
+TEST(HostDepthRefresh, SplitterDragDefersReadbacksUntilTheNewExtentRepeats) {
+    HostDepthExtent extent;
+    EXPECT_FALSE(extent.ObserveResize(640, 360));
+    for (int width = 641; width <= 700; ++width) {
+        EXPECT_TRUE(extent.ObserveResize(width, 360));
+    }
+    EXPECT_TRUE(extent.ObserveResize(700, 359));
+    EXPECT_TRUE(extent.ObserveResize(640, 360));
+    EXPECT_FALSE(extent.ObserveResize(640, 360));
+    EXPECT_FALSE(extent.ObserveResize(640, 360));
+}
+
 TEST(HostDepthRefresh, MissingOrResizedSnapshotCanPrimeThePbosImmediately) {
     for (std::uint64_t frame = 1; frame <= 32; ++frame) {
         EXPECT_TRUE(ShouldExportHostDepth(false, false, false, frame));

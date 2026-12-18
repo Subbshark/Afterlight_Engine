@@ -17,6 +17,7 @@
 #include "quaternion.h"
 #include "ae/camera/orbit_camera.h"
 #include "ae/gizmo/gizmo_geometry.h"
+#include "ae/render/host_depth_refresh.h"
 #include "ae/render/selection_outline_renderer.h"
 #include "ae/render/shader_program.h"
 #include "vector3.h"
@@ -283,6 +284,7 @@ private:
         std::uint64_t targetGeneration = 0U;
     };
     std::array<HostDepthReadback, 2> m_hostDepthReadbacks{};
+    ae::render::HostDepthExtent m_hostDepthExtent;
     int m_hostDepthWidth = 0;
     int m_hostDepthHeight = 0;
     std::uint64_t m_hostDepthTargetGeneration = 0U;

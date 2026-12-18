@@ -526,6 +526,13 @@ std::uint64_t ViewportSurface::EndPassAndResolve(const int width, const int heig
             glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(previousFbos.read));
         }
     };
+#if defined(AE_GL_ES)
+    // Only colour leaves this pass. The next pass clears the private depth
+    // renderbuffer, so mobile GPUs can discard these tiles without storing them.
+    constexpr GLenum transientAttachments[] = {GL_DEPTH_ATTACHMENT, GL_STENCIL_ATTACHMENT};
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, ActiveDrawFbo());
+    glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 2, transientAttachments);
+#endif
     if (m_msaaFbo != 0U) {
         glBindFramebuffer(GL_READ_FRAMEBUFFER, m_msaaFbo);
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, m_sceneFbo);

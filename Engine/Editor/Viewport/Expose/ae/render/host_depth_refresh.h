@@ -5,6 +5,20 @@
 
 namespace ae::render {
 
+/// A transfer started for a transient splitter size is usually obsolete by the
+/// next frame. Prime on first use and resume once the new render extent repeats.
+struct HostDepthExtent final {
+    int width = 0;
+    int height = 0;
+
+    [[nodiscard]] constexpr bool ObserveResize(int nextWidth, int nextHeight) noexcept {
+        const bool changed = width > 0 && height > 0 && (width != nextWidth || height != nextHeight);
+        width = nextWidth;
+        height = nextHeight;
+        return changed;
+    }
+};
+
 /// A matching depth snapshot is an occlusion aid for editor gizmos, not the rendered scene.
 /// Budget exports in rendered viewport frames, including when a stationary finger is held.
 [[nodiscard]] constexpr bool ShouldExportHostDepth(bool hasUsableSnapshot, bool viewChanged,
