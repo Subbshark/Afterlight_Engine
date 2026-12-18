@@ -193,3 +193,34 @@ within Vault takeoff gap (default 0.10 m). A farther attempt leaves the controll
 and press Interact again. Mantle and airborne
 Catch keep their own gates. This is a start gate, not an input buffer or a
 promise of contact timing within a specific animation.
+
+### Optional low-vault handoff to locomotion
+
+For a controller-driven player, use a **Physics** Animation Driver with **In
+Place** root motion, turn on **Locomotion handoff** on Adaptive Traversal, and wire the graph as:
+
+```text
+non-looping Vault Clip -> Adaptive Traversal -> True
+existing locomotion graph (for example PoseDrive) -> False
+True/False -> Blend by Bool -> Output
+```
+
+Give the outer **Blend by Bool** a dedicated **Script Bool** parameter, initially
+false; the engine owns this parameter. Set the entry and return fades for the
+character and clips. While the route owns the capsule, the vault clip follows
+the checked route clock. The last authored sample is evaluated on touchdown.
+On the next animation step the existing locomotion branch runs on normal time.
+A refused or blocked vault leaves locomotion in charge and does not advance a
+partial traversal clip. Keep the locomotion graph's existing desired movement/
+gait inputs and, for frame matching within PoseDrive, its live pose and trajectory
+query bindings. If **False** connects directly to a playback source such as
+PoseDrive, **Query fresh locomotion pose** optionally reseeds that source once
+after a successful vault so it sees the live return query instead of the
+pre-vault clip cursor. Leave it off for a graph that should resume its previous
+playback state. The handoff does not choose a sprint clip or author IK contacts;
+it does not remove slides authored into clips or alter collision rules.
+
+Direct `Adaptive Traversal -> Output` graphs retain their original behavior.
+The optional outer handoff currently applies only to the single low-vault clip
+input, not to the mantle clip-selector layout or Catch. Collision clearance is
+not proof of hand/foot contact for an arbitrary action clip.

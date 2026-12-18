@@ -12,6 +12,8 @@ namespace AE::MotionWarping::Nodes {
 namespace {
 uint32_t DescribeVault(void*, const AeGraphNodeView*, char* out, uint32_t cap) {
     return Copy(
+        "bool\tlocomotion_handoff\tLocomotion handoff\tOpt in to an outer Blend by Bool with vault as True and locomotion as False\t0\t1\t1\t0\t\n"
+        "bool\trequery_locomotion\tQuery fresh locomotion pose\tReseed a direct playback source once after low-vault touchdown\t0\t1\t1\t0\t\n"
         "number\treach\tProbe reach (m)\tHow far the character looks for a barrier\t0.05\t2\t0.01\t0.8\t\n"
         "number\tvault_takeoff_gap\tVault takeoff gap (m)\tMaximum capsule distance to start a vault; probe reach can stay farther\t0.02\t0.24\t0.01\t0.10\t\n"
         "number\tmin_height\tMin height (m)\tBelow this it is not a vault\t0.1\t1.35\t0.01\t0.30\t\n"

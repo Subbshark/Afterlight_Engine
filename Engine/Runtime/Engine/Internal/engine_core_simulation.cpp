@@ -203,6 +203,7 @@
 #include "character_controller.h"
 #include "character_world_query.h"
 #include "low_vault.h"
+#include "low_vault_handoff.h"
 #include "mantle_contact.h"
 #include "mantle_root_route.h"
 #include "predicted_character_component.h"
@@ -272,6 +273,9 @@ struct VaultGraphNodes {
     const Scene::AnimationGraphNode* clip;
     const Scene::AnimationGraphNode* mantle{};
     std::string_view selectMantle{};
+    // Optional graph-authored handoff. Direct legacy traversal has no switch.
+    const Scene::AnimationGraphNode* handoff{};
+    const Scene::AnimationGraphNode* requerySource{};
 };
 
 std::optional<VaultGraphNodes> FindLowVaultNodes(const Scene::AnimationGraphComponent& tree) {
@@ -286,7 +290,22 @@ std::optional<VaultGraphNodes> FindLowVaultNodes(const Scene::AnimationGraphComp
     });
     if (out == tree.nodes.end() || out->inputs.size() != 1) return std::nullopt;
     const auto* vault = locate(out->inputs.front());
+    const Scene::AnimationGraphNode* handoff = nullptr;
+    const auto declaredBool = [&](const Scene::AnimationGraphNode& node) {
+        return !node.parameter.empty() && std::any_of(tree.parameters.begin(), tree.parameters.end(), [&](const auto& p) {
+            return p.name == node.parameter && p.type == Scene::AnimationParameterType::Bool
+                && p.source == Scene::AnimationParameterSource::Script;
+        });
+    };
+    if (vault && vault->kind == K::BlendByBool && vault->inputs.size() == 2 &&
+        vault->inputs[0] != vault->inputs[1] && locate(vault->inputs[1]) && declaredBool(*vault)) {
+        handoff = vault;
+        vault = locate(handoff->inputs[0]);
+    }
     if (!vault || vault->kind != K::External || vault->inputs.size() != 1) return std::nullopt;
+    if (handoff && std::none_of(vault->externalParameters.begin(), vault->externalParameters.end(), [](const auto& p) {
+            return p.name == "locomotion_handoff" && p.kind != Scene::AnimationExternalValueKind::Text && p.value >= .5F;
+        })) return std::nullopt;
     const auto type = Scene::AnimationExternalNodes().Find(vault->externalType);
     if (!type || !type->CanPlanCharacterRoute()) return std::nullopt;
     const auto* input = locate(vault->inputs.front());
@@ -294,7 +313,19 @@ std::optional<VaultGraphNodes> FindLowVaultNodes(const Scene::AnimationGraphComp
         return clip && clip->kind == K::Clip && !clip->loop && clip->startSeconds == 0
             && clip->speed == 1 && clip->parameter.empty();
     };
-    if (valid(input)) return VaultGraphNodes{vault,type,input};
+    if (valid(input)) {
+        const Scene::AnimationGraphNode* requerySource = nullptr;
+        if (handoff && std::any_of(vault->externalParameters.begin(), vault->externalParameters.end(), [](const auto& p) {
+                return p.name == "requery_locomotion" && p.kind != Scene::AnimationExternalValueKind::Text && p.value >= .5F;
+            })) {
+            const auto* ground = locate(handoff->inputs[1]);
+            if (ground && ground->kind == K::External && ground->inputs.empty()) requerySource = ground;
+        }
+        return VaultGraphNodes{vault,type,input,nullptr,{},handoff,requerySource};
+    }
+    // The opt-in handoff currently supports low vaults only. Authored mantle
+    // root fitting and contact use a different policy; leave those graphs alone.
+    if (handoff) return std::nullopt;
     // Optional clip branch: True is mantle, False is vault. Choice is latched before playback.
     if (!input || input->kind != K::BlendByBool || input->inputs.size() != 2 ||
         input->fadeSeconds != 0.F || input->fadeBackSeconds != 0.F ||
@@ -1290,7 +1321,20 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
                 return Scene::ResolveAnimationSceneGripTarget(*m_entityManager, skeletonEntity, prop, preferMesh,
                     *m_assetManager, *m_assetDatabase);
             };
-            const auto vaultNodes = FindLowVaultNodes(tree);
+            auto vaultNodes = FindLowVaultNodes(tree);
+            if (vaultNodes && vaultNodes->handoff && mixer.rootMotion != Scene::AnimationRootMotionMode::InPlace) {
+                // The handoff is for controller-driven graphs. In other driver
+                // modes, use ordinary graph playback and its root-motion policy.
+                const auto* handoff = vaultNodes->handoff;
+                static_cast<void>(Scene::SetAnimationGraphParameter(tree, handoff->parameter, 0.F));
+                if (tree.nodeStates.size() == tree.nodes.size()) {
+                    auto& state = tree.nodeStates[static_cast<std::size_t>(handoff-tree.nodes.data())];
+                    state.started = true;
+                    state.blendAt.x = 0.F;
+                }
+                tree.lowVault = {};
+                vaultNodes.reset();
+            }
             if (vaultNodes) {
                 auto& v = tree.lowVault;
                 const auto policy=vaultNodes->type->RoutePolicy(*vaultNodes->node);
@@ -1315,6 +1359,17 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
                 if (!eligible || (v.actor != Scene::kInvalidEntity &&
                                  (v.actor != actor || (v.clip != vaultNodes->clip->clip &&
                                    (!allowMantle || v.clip != vaultNodes->mantle->clip))))) v = {};
+                const auto resetTraversalClocks = [&] {
+                    if (!vaultNodes->handoff) {
+                        tree.nodeStates.clear();
+                        return;
+                    }
+                    // Keep PoseDrive/locomotion and the outer blend alive across
+                    // interact presses. Only a successfully acquired clip re-seeks.
+                    if (tree.nodeStates.size() != tree.nodes.size()) return;
+                    for (const auto* node : {vaultNodes->node, vaultNodes->clip})
+                        tree.nodeStates[static_cast<std::size_t>(node - tree.nodes.data())] = {};
+                };
                 if (eligible && m_inputSystem) {
                     const bool held = m_inputSystem->IsActionHeld(Gameplay::kInteractAction)
                         || m_inputSystem->IsKeyDown(Input::KeyCode::E);
@@ -1323,7 +1378,7 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
                     if (fresh && v.phase != V::Flying) {
                         v = {};
                         v.pressed = true;
-                        tree.nodeStates.clear();
+                        if (!vaultNodes->handoff) resetTraversalClocks();
                         if (trace) {
                             *trace = {};
                             trace->sourceType = vaultNodes->node->externalType;
@@ -1527,6 +1582,7 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
                                     if (gripRefused)
                                         AE_INFO("Mantle grip refused: invalid markers, wrist mapping, contact surface or reach");
                                     if (proposal) {
+                                        if (vaultNodes->handoff) resetTraversalClocks();
                                         v = *proposal;
                                         v.actor = actor;
                                         const bool climbing = v.support == v.obstacle;
@@ -1553,8 +1609,8 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
                         }
                     }
                 }
-                if (v.phase == V::Blocked && v.poseTime > 0) {
-                    tree.nodeStates.clear();
+                if (v.phase == V::Blocked && v.poseTime > 0 && !vaultNodes->handoff) {
+                    resetTraversalClocks();
                     v.poseTime = 0;
                 }
                 const bool usingMantle = allowMantle && v.clip == vaultNodes->mantle->clip && v.phase != V::Blocked;
@@ -1565,8 +1621,35 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
                       *std::min(1.F,v.time/v.duration) : 0.F;
                 auto traversalMixer = mixer;
                 if (usingMantle && !v.mantleRoute.empty()) traversalMixer.rootMotion = Scene::AnimationRootMotionMode::Off;
+                const bool useHandoff = vaultNodes->handoff != nullptr;
+                // First evaluate the final authored pose on the landing tick;
+                // start the locomotion clock on the next tick, not when an
+                // arbitrary clip timeout expires or while still traversing.
+                const auto poseStep = LowVault::HandoffClock(v.phase, useHandoff, v.poseTime, nextPose,
+                    animDeltaSeconds * mixer.speedScale);
+                if (useHandoff) {
+                    if (vaultNodes->requerySource && v.phase == V::Landed && !poseStep.takeTraversalPose &&
+                        tree.nodeStates.size() == tree.nodes.size() &&
+                        std::any_of(tree.parameters.begin(), tree.parameters.end(), [&](const auto& p) {
+                            return p.name == vaultNodes->handoff->parameter && p.value >= .5F;
+                        })) {
+                        // Reseed only the chosen locomotion playback source. The
+                        // graph fade and final traversal sample stay untouched.
+                        const auto index = static_cast<std::size_t>(vaultNodes->requerySource - tree.nodes.data());
+                        tree.nodeStates[index] = {};
+                    }
+                    static_cast<void>(Scene::SetAnimationGraphParameter(tree, vaultNodes->handoff->parameter,
+                        poseStep.takeTraversalPose ? 1.F : 0.F));
+                    if ((!eligible || v.phase == V::Blocked) && tree.nodeStates.size() == tree.nodes.size()) {
+                        // A rejected or interrupted route may not keep advancing
+                        // an outgoing traversal clip, or leak its events.
+                        auto& state = tree.nodeStates[static_cast<std::size_t>(vaultNodes->handoff - tree.nodes.data())];
+                        state.started = true;
+                        state.blendAt.x = 0.F;
+                    }
+                }
                 const bool posed = Scene::StepSkeletalAnimationGraph(tree,clipFor,
-                    std::max(0.F,nextPose-v.poseTime),skeleton,traversalMixer,liveOwner,resolvePrimitive);
+                    poseStep.deltaSeconds,skeleton,traversalMixer,liveOwner,resolvePrimitive);
                 if (posed && usingMantle && !v.mantleRoute.empty() && v.mantleRootBone < skeleton.pose.size()) {
                     // The checked capsule route already consumed this channel.
                     skeleton.pose[v.mantleRootBone].position = v.mantleRootRest;
@@ -1585,7 +1668,11 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
                     }
                 }
                 if (posed && posedSkeletonSet.insert(skeletonEntity).second) posedSkeletons.push_back(skeletonEntity);
-                continue;  // Only the swept vault owns travel; a rejected vault has no root motion or clip events.
+                if (useHandoff && !poseStep.takeTraversalPose && posed) {
+                    const std::vector<std::string> firedEvents = tree.firedEvents;
+                    raiseAnimationEvents(entity, mixer.target, firedEvents);
+                }
+                continue;  // Controller owns locomotion; swept traversal alone owns vault travel.
             }
             if (tree.traversalDebug.state != Scene::TraversalDebugState::None) tree.traversalDebug = {};
             const bool posed = Scene::StepSkeletalAnimationGraph(tree, clipFor, animDeltaSeconds * mixer.speedScale,
@@ -1938,7 +2025,8 @@ void EngineCore::SyncCharacterControllers(const float fixedDeltaTimeSeconds) {
                 Scene::ResolvePossessedPlayer(*m_entityManager) == v.actor &&
                 !m_entityManager->HasComponent<Scene::PredictedCharacterComponent>(v.actor) &&
                 driver && driver->active && driver->processCallback == Scene::AnimationProcessCallback::Physics &&
-                nodes && (v.clip == nodes->clip->clip || (nodes->mantle && v.clip == nodes->mantle->clip));
+                nodes && (!nodes->handoff || driver->rootMotion == Scene::AnimationRootMotionMode::InPlace) &&
+                (v.clip == nodes->clip->clip || (nodes->mantle && v.clip == nodes->mantle->clip));
             if (!valid) { interrupt(tree,"Traversal driver or character changed"); return; }
             const auto [slot, added] = flights.try_emplace(v.actor,&tree);
             if (!added) {
