@@ -7,6 +7,8 @@ on:
       - '.github/workflows/macos-runtime-dev.yml'
       - 'Engine/Tools/AEBT/**'
       - 'Engine/Runtime/RHI/OpenGL/**'
+      - 'Engine/Runtime/RHI/RHI/**'
+      - 'Engine/Runtime/RHI/Vulkan/**'
       - 'Engine/Runtime/Core/Strings/**'
       - 'Engine/Tools/ci/decimal_from_chars_probe.cpp'
       - 'Engine/Tools/ci/macos_fmt_probe.cpp'
