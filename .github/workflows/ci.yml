@@ -526,8 +526,16 @@ jobs:
       - name: Install host Android export tools
         shell: pwsh
         run: |
-          & (Join-Path $env:ANDROID_HOME 'cmdline-tools/latest/bin/sdkmanager.bat') 'build-tools;35.0.0' 'platforms;android-35'
+          & (Join-Path $env:ANDROID_HOME 'cmdline-tools/latest/bin/sdkmanager.bat') 'build-tools;35.0.0' 'platforms;android-35' 'build-tools;36.0.0' 'platforms;android-36'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $jar = Join-Path $env:RUNNER_TEMP 'bundletool-all-1.18.2.jar'
+          curl.exe --fail --location --silent --show-error --retry 3 https://github.com/google/bundletool/releases/download/1.18.2/bundletool-all-1.18.2.jar -o $jar
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $hash = (Get-FileHash -LiteralPath $jar -Algorithm SHA256).Hash
+          if ($hash -ne '378b5434cd1378bef6b2bc527b8c7f0ff2584b273830335bce54d6d0813c8584') {
+            throw 'bundletool SHA-256 mismatch'
+          }
+          "AFTERLIGHT_BUNDLETOOL_JAR=$jar" >> $env:GITHUB_ENV
       - name: Package the engine
         shell: msys2 {0}
         run: |
@@ -552,11 +560,12 @@ jobs:
           python Engine/Tools/ci/verify_desktop_export.py \
             --package dist/afterlight-engine-*-windows.aepackage \
             --workload "$bin/ae_asset_workload.exe"
-      - name: Verify an Android test APK from the Windows engine archive
+      - name: Verify Android APK and App Bundle export from the Windows engine archive
         shell: msys2 {0}
         run: |
           python Engine/Tools/ci/verify_android_game_export.py \
-            --package dist/afterlight-engine-*-windows.aepackage --workload .aebt/bin/Windows/Release/ae_asset_workload.exe
+            --package dist/afterlight-engine-*-windows.aepackage --workload .aebt/bin/Windows/Release/ae_asset_workload.exe \
+            --verify-bundle
       - name: Hand the release files to the publish job or PR package job
         if: success()
         uses: actions/upload-artifact@v4
