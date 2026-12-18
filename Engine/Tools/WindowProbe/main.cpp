@@ -9,6 +9,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <memory>
 #include <string>
 #include <string_view>
 
@@ -17,6 +18,9 @@
 #include <GL/glcorearb.h>
 
 #include "event_system.h"
+#include "log_level.h"
+#include "log_sink.h"
+#include "logger.h"
 #include "shader_cross_compiler.h"
 #include "window_desc.h"
 #include "window_manager.h"
@@ -197,6 +201,11 @@ int main(const int argc, char** argv) {
         return kInvalidArguments;
     }
 
+    // No EngineCore owns a logger in this standalone probe. Keep the underlying
+    // GLFW/WindowManager errors visible instead of assuming every failure is headless.
+    AE::Debug::Logger logger;
+    logger.Init(AE::Debug::LogLevel::Info);
+    logger.AddSink(std::make_unique<AE::Debug::ConsoleSink>());
     AE::Events::EventSystem events;
     AE::Window::WindowDesc desc;
     desc.title = "Afterlight native window prerequisite";
@@ -208,7 +217,13 @@ int main(const int argc, char** argv) {
     desc.vsyncEnabled = false;
     AE::Window::WindowManager window(events, desc);
     if (!window.IsValid()) {
-        std::cerr << "Afterlight failed to create its GLFW window. Run in a graphical session.\n";
+        const char* description = nullptr;
+        const int error = glfwGetError(&description);
+        std::cerr << "Afterlight failed to create its GLFW window";
+        if (error != GLFW_NO_ERROR) {
+            std::cerr << " (" << error << "): " << (description == nullptr ? "unknown error" : description);
+        }
+        std::cerr << "\n";
         return kWindowOrFramebufferUnavailable;
     }
 
