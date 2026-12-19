@@ -84,7 +84,6 @@
 #include "health.h"
 #include "player_3d.h"
 #include "two_bone_ik_3d.h"
-#include "full_body_ik_3d.h"
 #include "ragdoll_3d.h"
 #include "visibility_region_3d.h"
 #include "world_environment_3d.h"
@@ -3709,81 +3708,6 @@ void DeclareTwoBoneIK(std::vector<TypeMetadataEntry>& entries) {
             }));
 }
 
-/// FullBodyIK3D: the whole skeleton solved at once so several limbs share one answer. The root
-/// bone pair is the same index-or-name reference the chain carries, the effectors are a list of
-/// bone/target/weight pulls drawn by their own drawer, and the solver's budget is authored as
-/// three numbers rather than discovered by a profiler. The answers the solve writes back each
-/// pass - did it run, did it converge, what the budget cost - are runtime state, so an author can
-/// see what a solve did without a debugger.
-void DeclareFullBodyIK(std::vector<TypeMetadataEntry>& entries) {
-    using A = FullBodyIK3DComponent;
-    const auto entityReference = [](TypeMetadataProperty property) {
-        property.flags = TypeMetadataPropertyFlags::EntityReference;
-        return property;
-    };
-    AddValidated<FullBodyIK3DComponent, &IsFullBodyIK3DObjectComponentValid>(
-        entries,
-        MakeEntry("component.full_body_ik_3d", "FullBodyIK3DComponent", "FullBodyIK3D", kSectionOrderTypeSpecific,
-            {
-                entityReference(WithTooltip(Declare<&A::skeleton>("skeleton", "Skeleton",
-                                                                       kPropertyTypeEntity),
-                                               "The object whose skeleton this solve poses. Empty leaves "
-                                               "the pose exactly as the animation wrote it.")),
-                WithTooltip(Declare<&A::enabled>("enabled", "Enabled", kPropertyTypeBool),
-                               "Off stops solving without removing the object."),
-                WithCustomDrawer(
-                    WithTooltip(Declare<&A::effectors>("effectors", "Effectors", "FullBodyIKEffectors"),
-                                   "Where each limb should end up, and how hard it pulls. Sweeps run in "
-                                   "list order, so an earlier effector is answered first."),
-                    "full-body-effectors"),
-                InGroup(WithTooltip(Declare<&A::rootBoneName>("rootBoneName", "Root Bone",
-                                                                      kPropertyTypeString),
-                                          "The joint the solve pivots around and may translate - the "
-                                          "hips. Every effector must sit in this bone's subtree."),
-                           "Root"),
-                InGroup(WithTooltip(Declare<&A::rootBoneIndex>("rootBoneIndex", "Root Index",
-                                                                        kPropertyTypeUInt32),
-                                          "The root bone's index in the skeleton. 4294967295 means \"ask "
-                                          "the name\"; any other value wins over it when it names a real bone."),
-                           "Root"),
-                InGroup(WithTooltip(WithRange(Declare<&A::maxIterations>("maxIterations",
-                                                                                     "Max Iterations",
-                                                                                     kPropertyTypeUInt32),
-                                                       1.0, 64.0, 1.0),
-                                          "How many full sweeps over every effector the solve may run. "
-                                          "The cap is what makes the frame's cost bounded."),
-                           "Solver"),
-                InGroup(WithTooltip(WithRange(Declare<&A::toleranceMetres>("toleranceMetres",
-                                                                                       "Tolerance (m)",
-                                                                                       kPropertyTypeFloat),
-                                                       0.000001, 1.0, 0.0001),
-                                          "How close an effector has to land before it counts as placed."),
-                           "Solver"),
-                InGroup(WithTooltip(WithRange(Declare<&A::rootTranslationWeight>(
-                                                           "rootTranslationWeight", "Root Translation",
-                                                           kPropertyTypeFloat),
-                                                       0.0, 1.0, 0.05),
-                                          "How much of the average pull each iteration may spend moving "
-                                          "the root instead of bending joints. 0 pins the character in "
-                                          "place; 1 lets it step toward its targets."),
-                           "Solver"),
-                InGroup(WithTooltip(WithRange(Declare<&A::maxJointStepRadians>(
-                                                           "maxJointStepRadians", "Max Joint Step (rad)",
-                                                           kPropertyTypeFloat),
-                                                       0.017453292519943295, 3.14159265358979323846, 0.017453292519943295),
-                                          "The most any one joint may rotate in a single sweep. A hard "
-                                          "pull arrives over a few frames instead of snapping through "
-                                          "a fold in one."),
-                           "Solver"),
-                InGroup(DeclareRuntimeState<&A::solved>("solved", "Solved", kPropertyTypeBool), "State"),
-                InGroup(DeclareRuntimeState<&A::converged>("converged", "Converged", kPropertyTypeBool),
-                           "State"),
-                InGroup(DeclareRuntimeState<&A::iterationsUsed>("iterationsUsed", "Iterations Used",
-                                                                      kPropertyTypeUInt32),
-                           "State"),
-            }));
-}
-
 /// Ragdoll3D: articulated passive, active-motor, and partial-subtree ragdoll driving a Skeleton3D.
 void DeclareRagdoll3D(std::vector<TypeMetadataEntry>& entries) {
     using R = Ragdoll3DComponent;
@@ -4377,7 +4301,6 @@ void DeclareObjectCommon(std::vector<TypeMetadataEntry>& entries) {
     DeclareSkeleton(entries);
     DeclareBoneAttachment(entries);
     DeclareTwoBoneIK(entries);
-    DeclareFullBodyIK(entries);
     DeclareRagdoll3D(entries);
     DeclareObjectCommon(entries);
 

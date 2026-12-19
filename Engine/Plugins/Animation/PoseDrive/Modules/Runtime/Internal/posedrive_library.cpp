@@ -173,6 +173,12 @@ std::int64_t LibraryEntry::NearestRow(const std::uint32_t clip, const double tim
 
 LibraryResult PoseDatabaseLibrary::Add(std::string id, std::shared_ptr<const PoseDatabase> database,
                                        const std::span<const LibraryClip> clips, const std::span<const LibraryCategory> categories) {
+    return Add(std::move(id),std::move(database),clips,categories,{});
+}
+
+LibraryResult PoseDatabaseLibrary::Add(std::string id, std::shared_ptr<const PoseDatabase> database,
+    const std::span<const LibraryClip> clips, const std::span<const LibraryCategory> categories,
+    const std::span<const TurnPreset> presets) {
     if (id.empty()) {
         return Fail(LibraryCode::EmptyId, "A database needs a name.");
     }
@@ -181,6 +187,7 @@ LibraryResult PoseDatabaseLibrary::Add(std::string id, std::shared_ptr<const Pos
         return made;
     }
     std::lock_guard lock(m_mutex);
+    entry.turnPresets.assign(presets.begin(),presets.end());
     if (!m_entries.emplace(std::move(id), std::make_shared<const LibraryEntry>(std::move(entry))).second) {
         return Fail(LibraryCode::DuplicateId, "A database with that name is in the library already.");
     }
@@ -189,6 +196,12 @@ LibraryResult PoseDatabaseLibrary::Add(std::string id, std::shared_ptr<const Pos
 
 LibraryResult PoseDatabaseLibrary::Replace(const std::string& id, std::shared_ptr<const PoseDatabase> database,
                                            const std::span<const LibraryClip> clips, const std::span<const LibraryCategory> categories) {
+    return Replace(id,std::move(database),clips,categories,{});
+}
+
+LibraryResult PoseDatabaseLibrary::Replace(const std::string& id, std::shared_ptr<const PoseDatabase> database,
+    const std::span<const LibraryClip> clips, const std::span<const LibraryCategory> categories,
+    const std::span<const TurnPreset> presets) {
     LibraryEntry entry;
     if (LibraryResult made = MakeEntry(std::move(database), clips, categories, entry); !made.IsOk()) {
         return made;
@@ -198,6 +211,7 @@ LibraryResult PoseDatabaseLibrary::Replace(const std::string& id, std::shared_pt
     if (found == m_entries.end()) {
         return Fail(LibraryCode::NotLoaded, "There is no database of that name to replace.");
     }
+    entry.turnPresets.assign(presets.begin(),presets.end());
     found->second = std::make_shared<const LibraryEntry>(std::move(entry));
     return LibraryResult{LibraryCode::Ok, {}};
 }

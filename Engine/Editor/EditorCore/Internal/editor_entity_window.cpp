@@ -1453,4 +1453,35 @@ void Editor::TickEntitySimulation(const double deltaSeconds) {
     }
 }
 
+void Editor::TickEntityPosePreview(const double deltaSeconds) {
+    if (!m_entityEditSession.has_value() || GetEntitySimulationState() == EntitySimulationState::Running) {
+        return;
+    }
+    const EntityDocumentScope scope(*this);
+    if (!scope.Active()) {
+        return;
+    }
+    Scene::IEntityManager& entities = m_services->GetEntityManager();
+    Scene::ISceneGraph& sceneGraph = m_services->GetSceneGraph();
+    bool ragdollPreview = false;
+    if (deltaSeconds > 0.0) {
+        entities.ForEach<Scene::Ragdoll3DComponent>(
+            [&ragdollPreview](const Scene::Entity, const Scene::Ragdoll3DComponent& ragdoll) {
+                ragdollPreview |= ragdoll.enabled && ragdoll.editorPreviewSimulating;
+            });
+    }
+    if (ragdollPreview) {
+        sceneGraph.Update(entities);
+        const float stepDt = static_cast<float>(std::min(deltaSeconds, 0.05));
+        static_cast<void>(Scene::UpdateRagdoll3DObjects(entities, stepDt, /*editorPreviewOnly=*/true,
+                                                        /*fallbackFloorPlaneY=*/0.0F));
+    }
+    // The graph or sequencer has already written this preview frame's pose. Ordinary and held
+    // poses also need to resolve attachment edits, including on the first (zero-delta) frame.
+    const auto attachments = Scene::SyncBoneAttachment3DObjects(entities, sceneGraph);
+    if (ragdollPreview || attachments.bound != 0U) {
+        sceneGraph.Update(entities);
+    }
+}
+
 } // namespace AE::Editor

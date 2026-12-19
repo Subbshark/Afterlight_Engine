@@ -1,0 +1,120 @@
+--- a/Engine/Runtime/Component/Expose/animation_graph_component.h
++++ b/Engine/Runtime/Component/Expose/animation_graph_component.h
+@@ -624,6 +624,16 @@
+     float horizontalStart{}, horizontalEnd{}, riseEnd{}, descentStart{};
+     [[nodiscard]] bool operator==(const AnimationRouteCurve&) const = default;
+ };
++// Ground-route foot plants are visual runtime state, never a support reservation.
++struct AnimationRouteFoot final {
++    double begin{}, end{};
++    Math::Vector3 anchor{};
++    std::optional<double> sample;
++    float surfaceY{};
++    Entity support = kInvalidEntity;
++    bool released{};
++    [[nodiscard]] bool operator==(const AnimationRouteFoot&) const = default;
++};
+ struct AnimationLowVault final {
+     Entity actor = kInvalidEntity;
+     Entity obstacle = kInvalidEntity;
+@@ -634,6 +644,8 @@
+     // Optional authored grip, in clip-normalized time and static world-space wrist frames.
+     float gripStart{}, gripEnd{}, gripBlend{};
+     std::array<MantleHand,2> gripHands{};
++    Entity footContactRig = kInvalidEntity;
++    std::array<AnimationRouteFoot,2> footContacts{};
+     std::vector<MantleRootKey> mantleRoute;
+     AnimationRouteCurve routeCurve;
+     std::uint32_t mantleRootBone = kMaximumAnimationGraphNodes;
+--- a/Engine/Runtime/Engine/Internal/engine_core_simulation.cpp
++++ b/Engine/Runtime/Engine/Internal/engine_core_simulation.cpp
+@@ -205,6 +205,7 @@
+ #include "low_vault.h"
+ #include "mantle_contact.h"
+ #include "airborne_ledge_catch.h"
++#include "traversal_foot_contact.h"
+ #include "mantle_root_route.h"
+ #include "predicted_character_component.h"
+ #include "interaction_area.h"
+@@ -1761,6 +1762,81 @@
+                             AE_INFO("Mantle stopped: wrist contact became unreachable");
+                         }
+                     }
++                    // Visual-only contact on the existing swept ground route. Catch and
++                    // landed/locomotion pose ownership stay with their original paths.
++                    if (eligible && !v.airborneCatch && v.phase == V::Flying) {
++                        if (v.footContactRig != skeletonEntity) {
++                            v.footContactRig = skeletonEntity;
++                            v.footContacts = {};
++                        }
++                        const auto& take = *(usingMantle ? mantle : clip);
++                        const auto applyFoot = [&](std::size_t index,std::string_view plant,
++                            std::string_view release,std::string_view toePrefix) {
++                            using namespace TraversalFootContact;
++                            auto& saved = v.footContacts[index];
++                            const auto window = WindowAt(take.events,take.durationSeconds,nextPose,plant,release);
++                            // Require an explicit release before the clip hands off. The older
++                            // runtime does not own a grounded settle or a pull-up animation.
++                            if (!window || window->end >= take.durationSeconds) {
++                                saved = {};
++                                return;
++                            }
++                            std::string_view toeName;
++                            for (const auto& event:take.events) {
++                                if (!std::string_view(event.eventId).starts_with(toePrefix)) continue;
++                                if (!toeName.empty() || event.eventId.size() == toePrefix.size()) {
++                                    toeName = {};
++                                    break;
++                                }
++                                toeName = std::string_view(event.eventId).substr(toePrefix.size());
++                            }
++                            Chain leg;
++                            bool mapped = !toeName.empty() &&
++                                Scene::TryFindSkeletonBoneIndex(skeleton,toeName,leg.toe);
++                            const auto parent = [&](std::uint32_t bone,std::uint32_t& result) {
++                                const auto p = skeleton.bones[bone].parentIndex;
++                                if (p < 0 || static_cast<std::uint32_t>(p) >= bone) return false;
++                                result = static_cast<std::uint32_t>(p);
++                                return true;
++                            };
++                            mapped = mapped && parent(leg.toe,leg.ankle) &&
++                                parent(leg.ankle,leg.knee) && parent(leg.knee,leg.hip) &&
++                                skeleton.bones[leg.hip].parentIndex >= 0;
++                            const auto frame = mapped && posed ? currentWorld(skeletonEntity) : std::nullopt;
++                            State state{{saved.begin,saved.end},saved.anchor,saved.sample,saved.surfaceY,
++                                saved.support,saved.released};
++                            const Scene::ObjectWorldFrame world = frame
++                                ? Scene::ObjectWorldFrame{frame->worldPosition,frame->worldRotation,frame->worldScale}
++                                : Scene::ObjectWorldFrame{};
++                            static_cast<void>(Apply(skeleton,world,leg,state,window,nextPose,v.support,
++                                frame.has_value() && PoseContact::Uniform(world.scale),
++                                [&](Math::Vector3 from,float depth)->std::optional<SupportHit> {
++                                    if (!m_raycastSystem || !IsStaticSurface(*m_entityManager,v.support) ||
++                                        !m_entityManager->HasComponent<Scene::ColliderComponent>(v.support))
++                                        return {};
++                                    const auto shape = Scene::ResolveCharacterShapeEntity(*m_entityManager,*m_sceneGraph,actor);
++                                    if (shape == Scene::kInvalidEntity ||
++                                        !m_entityManager->HasComponent<Scene::ColliderComponent>(shape)) return {};
++                                    const auto& bodyShape = m_entityManager->GetComponent<Scene::ColliderComponent>(shape);
++                                    const auto& floorShape = m_entityManager->GetComponent<Scene::ColliderComponent>(v.support);
++                                    if (bodyShape.disabled || floorShape.disabled ||
++                                        (bodyShape.collisionMask & floorShape.collisionLayer) == 0U ||
++                                        (floorShape.collisionMask & bodyShape.collisionLayer) == 0U) return {};
++                                    const std::array ignored{shape};
++                                    const auto hit = m_raycastSystem->Raycast(*m_entityManager,
++                                        Physics::RaycastQuery{{from,{0,-1,0}},depth,bodyShape.collisionMask,actor,ignored});
++                                    if (!hit) return {};
++                                    return SupportHit{hit->entity,hit->point,hit->normal};
++                                }));
++                            saved = {state.window.begin,state.window.end,state.anchor,state.previousSample,
++                                state.surfaceY,state.support,state.released};
++                        };
++                        applyFoot(0,"Traversal Plant Left","Traversal Release Left","Traversal Toe Left:");
++                        applyFoot(1,"Traversal Plant Right","Traversal Release Right","Traversal Toe Right:");
++                    } else {
++                        v.footContacts = {};
++                        v.footContactRig = Scene::kInvalidEntity;
++                    }
+                     if (posed && posedSkeletonSet.insert(skeletonEntity).second) posedSkeletons.push_back(skeletonEntity);
+                     continue;  // Only the swept vault owns travel; a rejected vault has no root motion or clip events.
+                 }

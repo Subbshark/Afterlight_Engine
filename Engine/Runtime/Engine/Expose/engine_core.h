@@ -50,6 +50,7 @@
 #include "input_map_document.h"
 #include "engine_config.h"
 #include "raycast_audio_occlusion.h"
+#include "character_animation_motion.h"
 #include "engine_services.h"
 #include "document_scene.h"
 #include "i_editor_viewport_host.h"
@@ -683,7 +684,8 @@ private:
     /// and ceiling state written back. An entity missing a ColliderComponent, or whose optional
     /// Rigid3DComponent isn't kinematic, is skipped - this function never adds or removes
     /// components.
-    void SyncCharacterControllers(float fixedDeltaTimeSeconds);
+    using ControllerAnimationSamples = std::unordered_map<Scene::Entity, Scene::CharacterAnimationMotion>;
+    void SyncCharacterControllers(float fixedDeltaTimeSeconds, ControllerAnimationSamples& samples);
     /// Moves every Kinematic3D object by its authored target velocity - eased by its interpolation,
     /// through the world rather than around it, pushing the rigid bodies it walks into. Runs before
     /// the character step, so a character standing on a platform is carried the same step the
@@ -694,7 +696,7 @@ private:
     /// (`physicsStep` true: the fixed step; false: once per frame), writing into each one's target
     /// object - the set target, or the object's parent - through its transform. Clips load
     /// asynchronously; until one is ready its player waits. Runs only while the simulation runs.
-    void SyncAnimation(float deltaSeconds, bool physicsStep);
+    void SyncAnimation(float deltaSeconds, bool physicsStep, const ControllerAnimationSamples* samples = nullptr);
 
     /// Puts every ticking BoneAttachment3D on its bone, through
     /// Scene::SyncBoneAttachment3DObjects() - that function owns the resolution rules (which

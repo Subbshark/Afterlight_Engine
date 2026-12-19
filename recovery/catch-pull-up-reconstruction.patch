@@ -1,0 +1,675 @@
+--- a/Engine/Runtime/Component/Expose/animation_graph_component.h
++++ b/Engine/Runtime/Component/Expose/animation_graph_component.h
+@@ -652,6 +652,11 @@
+     Math::Vector3 mantleRootRest{};
+     // Airborne acquisition uses the existing reservation, but never a floor landing.
+     bool airborneCatch{};
++    bool pullUp{}, pullUpJumpHeld{};
++    Math::Vector3 catchForward{};
++    double pullUpHold{}, pullUpEnd{}, pullUpSettle{}, pullUpHandsRelease{};
++    float pullUpHandoff{};
++    std::vector<AnimationGraphSlotBone> pullUpExitPose;
+     float catchEntrySlope{};
+     std::vector<AnimationGraphSlotBone> catchEntryPose, catchPose;
+     bool pressed{};
+--- a/Engine/Runtime/Engine/Internal/engine_core_simulation.cpp
++++ b/Engine/Runtime/Engine/Internal/engine_core_simulation.cpp
+@@ -206,6 +206,7 @@
+ #include "mantle_contact.h"
+ #include "airborne_ledge_catch.h"
+ #include "traversal_foot_contact.h"
++#include "catch_pull_up.h"
+ #include "mantle_root_route.h"
+ #include "predicted_character_component.h"
+ #include "interaction_area.h"
+@@ -1335,11 +1336,18 @@
+                 if (!eligible || (v.actor != Scene::kInvalidEntity &&
+                                  (v.actor != actor || (v.clip != vaultNodes->clip->clip &&
+                                    (!allowMantle || v.clip != vaultNodes->mantle->clip))))) v = {};
++                bool pullRequest=false, interactFresh=false;
+                 if (eligible && m_inputSystem) {
+                     const bool held = m_inputSystem->IsActionHeld(Gameplay::kInteractAction)
+                         || m_inputSystem->IsKeyDown(Input::KeyCode::E);
+                     const bool fresh = held && !v.pressed;
++                    interactFresh=fresh;
+                     v.pressed = held;
++                    const auto input = Gameplay::CollectGameplayInput(*m_inputSystem);
++                    const bool jumpHeld = m_inputSystem->IsActionHeld(Gameplay::kJumpAction) ||
++                        m_inputSystem->IsKeyDown(Input::KeyCode::Space);
++                    pullRequest = CatchPullUp::WantsStart(v.phase,v.pullUpJumpHeld,jumpHeld,-input.move.z);
++                    v.pullUpJumpHeld = jumpHeld;
+                     if (fresh && v.phase == V::Hanging) {
+                         v = {};
+                         v.phase = V::Blocked;
+@@ -1443,6 +1451,8 @@
+                                 trial.start=trial.expected=center;
+                                 trial.landing=*end;
+                                 trial.airborneCatch=trial.pressed=true;
++                                trial.pullUpJumpHeld=jumpHeld;
++                                trial.catchForward=forward;
+                                 trial.phase=V::Flying;
+                                 trial.duration=kArrivalSeconds;
+                                 const float correctionSq=Math::LengthSquared(shift);
+@@ -1710,6 +1720,252 @@
+                         }
+                     }
+                 }
++                const auto applyStance = [&](const Asset::AnimationClipAsset& take,float sampleTime,
++                    bool posed,bool pull) {
++                    if (v.footContactRig != skeletonEntity) {
++                        v.footContactRig = skeletonEntity;
++                        v.footContacts = {};
++                    }
++                    const auto applyFoot = [&](std::size_t index,std::string_view plant,
++                        std::string_view release,std::string_view toePrefix) {
++                        using namespace TraversalFootContact;
++                        auto& saved = v.footContacts[index];
++                        const auto window = WindowAt(take.events,take.durationSeconds,sampleTime,plant,release);
++                        // Require an explicit release before the clip hands off. The older
++                        // runtime does not own a grounded settle or a pull-up animation.
++                        if (!window || (!pull && window->end >= take.durationSeconds)) {
++                            saved = {};
++                            return;
++                        }
++                        std::string_view toeName;
++                        for (const auto& event:take.events) {
++                            if (!std::string_view(event.eventId).starts_with(toePrefix)) continue;
++                            if (!toeName.empty() || event.eventId.size() == toePrefix.size()) {
++                                toeName = {};
++                                break;
++                            }
++                            toeName = std::string_view(event.eventId).substr(toePrefix.size());
++                        }
++                        Chain leg;
++                        bool mapped = !toeName.empty() &&
++                            Scene::TryFindSkeletonBoneIndex(skeleton,toeName,leg.toe);
++                        const auto parent = [&](std::uint32_t bone,std::uint32_t& result) {
++                            const auto p = skeleton.bones[bone].parentIndex;
++                            if (p < 0 || static_cast<std::uint32_t>(p) >= bone) return false;
++                            result = static_cast<std::uint32_t>(p);
++                            return true;
++                        };
++                        mapped = mapped && parent(leg.toe,leg.ankle) &&
++                            parent(leg.ankle,leg.knee) && parent(leg.knee,leg.hip) &&
++                            skeleton.bones[leg.hip].parentIndex >= 0;
++                        const auto frame = mapped && posed ? currentWorld(skeletonEntity) : std::nullopt;
++                        State state{{saved.begin,saved.end},saved.anchor,saved.sample,saved.surfaceY,
++                            saved.support,saved.released};
++                        const Scene::ObjectWorldFrame world = frame
++                            ? Scene::ObjectWorldFrame{frame->worldPosition,frame->worldRotation,frame->worldScale}
++                            : Scene::ObjectWorldFrame{};
++                        static_cast<void>(Apply(skeleton,world,leg,state,window,sampleTime,v.support,
++                            frame.has_value() && PoseContact::Uniform(world.scale),
++                            [&](Math::Vector3 from,float depth)->std::optional<SupportHit> {
++                                if (!m_raycastSystem || !IsStaticSurface(*m_entityManager,v.support) ||
++                                    !m_entityManager->HasComponent<Scene::ColliderComponent>(v.support))
++                                    return {};
++                                const auto shape = Scene::ResolveCharacterShapeEntity(*m_entityManager,*m_sceneGraph,actor);
++                                if (shape == Scene::kInvalidEntity ||
++                                    !m_entityManager->HasComponent<Scene::ColliderComponent>(shape)) return {};
++                                const auto& bodyShape = m_entityManager->GetComponent<Scene::ColliderComponent>(shape);
++                                const auto& floorShape = m_entityManager->GetComponent<Scene::ColliderComponent>(v.support);
++                                if (bodyShape.disabled || floorShape.disabled ||
++                                    (bodyShape.collisionMask & floorShape.collisionLayer) == 0U ||
++                                    (floorShape.collisionMask & bodyShape.collisionLayer) == 0U) return {};
++                                const std::array ignored{shape};
++                                const auto hit = m_raycastSystem->Raycast(*m_entityManager,
++                                    Physics::RaycastQuery{{from,{0,-1,0}},depth,bodyShape.collisionMask,actor,ignored});
++                                if (!hit) return {};
++                                return SupportHit{hit->entity,hit->point,hit->normal};
++                            }));
++                        saved = {state.window.begin,state.window.end,state.anchor,state.previousSample,
++                            state.surfaceY,state.support,state.released};
++                    };
++                    if (pull) {
++                        applyFoot(0,"Pull Up Plant Left","Pull Up Release Left","Pull Up Toe Left:");
++                        applyFoot(1,"Pull Up Plant Right","Pull Up Release Right","Pull Up Toe Right:");
++                    } else {
++                        applyFoot(0,"Traversal Plant Left","Traversal Release Left","Traversal Toe Left:");
++                        applyFoot(1,"Traversal Plant Right","Traversal Release Right","Traversal Toe Right:");
++                    }
++                };
++                if (eligible && catchOnly && v.airborneCatch && !v.pullUp && v.phase == V::Hanging &&
++                    m_inputSystem && pullRequest && !interactFresh) {
++                    const auto timing = hold ? CatchPullUp::ReadTiming(clip->events,clip->durationSeconds,*hold)
++                                             : std::nullopt;
++                    auto& entities=*m_entityManager;
++                    const auto tryPullUp = [&] {
++                        if (!timing || !m_raycastSystem || !m_collisionSystem ||
++                            !IsStaticSurface(entities,v.support) || !entities.HasComponent<Scene::ColliderComponent>(v.support))
++                            return false;
++                        m_sceneGraph->Update(entities);
++                        const auto frame=currentWorld(skeletonEntity);
++                        const auto pawn=currentWorld(actor);
++                        const auto shape=Scene::ResolveCharacterShapeEntity(entities,*m_sceneGraph,actor);
++                        if (!frame || !pawn || !PoseContact::Uniform(frame->worldScale) ||
++                            shape == Scene::kInvalidEntity || !entities.HasComponent<Scene::ColliderComponent>(shape) ||
++                            Math::Dot(Math::RotateVector(pawn->worldRotation,{0,0,-1}),v.catchForward) < .985F)
++                            return false;
++                        const auto& body=entities.GetComponent<Scene::CharacterControllerComponent>(actor);
++                        const auto& capsule=entities.GetComponent<Scene::ColliderComponent>(shape);
++                        const auto& ledge=entities.GetComponent<Scene::ColliderComponent>(v.support);
++                        if (body.grounded || body.motionMode!=Scene::CharacterMotionMode::Grounded ||
++                            body.upDirection.y<=.99999F || capsule.disabled || ledge.disabled ||
++                            capsule.shapeType != Scene::ColliderShapeType::Capsule ||
++                            ledge.shapeType != Scene::ColliderShapeType::Box ||
++                            (capsule.collisionLayer & ledge.collisionMask) == 0U ||
++                            (ledge.collisionLayer & capsule.collisionMask) == 0U)
++                            return false;
++                        Physics::CharacterWorldQuery world(entities,*m_collisionSystem,actor,shape);
++                        const auto start=world.GetCenter();
++                        if (!world.IsMovableCharacter() ||
++                            Math::LengthSquared(start-v.expected) >= LowVault::kSkin*LowVault::kSkin) return false;
++                        const auto& rootName=policy.rootBone;
++                        std::uint32_t root{};
++                        if (!Scene::TryFindSkeletonBoneIndex(skeleton,rootName,root) || skeleton.bones[root].parentIndex>=0)
++                            return false;
++                        const auto track=std::ranges::find_if(clip->bones,[&](const auto& bone){return bone.bone==rootName;});
++                        if (track==clip->bones.end() || track->samples.size()<2 ||
++                            track->samples.size()>512 || track->samples.front().timeSeconds>timing->hold ||
++                            track->samples.back().timeSeconds<timing->end) return false;
++                        const auto worldOffset = [&](Math::Vector3 p) {
++                            return Math::RotateVector(frame->worldRotation,p*frame->worldScale.x);
++                        };
++                        std::vector<Scene::MantleRootKey> raw;
++                        raw.push_back({0.F,worldOffset(Scene::SampleAnimationTrack(track->samples,timing->hold).position)});
++                        for (const auto& sample:track->samples)
++                            if (sample.timeSeconds>timing->hold && sample.timeSeconds<timing->end)
++                                raw.push_back({static_cast<float>((sample.timeSeconds-timing->hold)/(timing->end-timing->hold)),
++                                    worldOffset(sample.pose.position)});
++                        raw.push_back({1.F,worldOffset(Scene::SampleAnimationTrack(track->samples,timing->end).position)});
++                        auto lip=(v.gripHands[0].position+v.gripHands[1].position)*.5F;
++                        lip.y-=AirborneLedgeCatch::kWristLift;
++                        const auto half=world.GetHalfExtents();
++                        auto path=CatchPullUp::FitRoute(world,raw,*timing,start,v.catchForward,half,lip);
++                        if (!path) return false;
++                        const auto landed=path->back().center;
++                        const auto floor=world.Sweep(landed,{0,-4*LowVault::kSkin,0},.001F);
++                        if (!floor || floor->entity!=v.support || floor->normal.y<.99F) return false;
++                        const std::array ignored{shape};
++                        const auto down = [&](Math::Vector3 from,float depth) {
++                            return m_raycastSystem->Raycast(entities,
++                                Physics::RaycastQuery{{from,{0,-1,0}},depth,capsule.collisionMask,actor,ignored});
++                        };
++                        if (!CatchPullUp::SupportsFootprint(landed,half,lip.y,v.support,down)) return false;
++                        // Preflight early contact while still hanging. A take whose hands
++                        // cannot follow its root path should not detach an existing hold.
++                        Scene::AnimationLowVault planned;
++                        planned.mantleRoute=*path;
++                        auto checkMixer=mixer;
++                        checkMixer.rootMotion=Scene::AnimationRootMotionMode::Off;
++                        const Scene::ObjectWorldFrame rigFrame{frame->worldPosition,frame->worldRotation,frame->worldScale};
++                        std::array<PoseContact::Lock,2> locks;
++                        for (std::size_t i=0;i<locks.size();++i) {
++                            const auto& h=v.gripHands[i];
++                            locks[i]={h.shoulder,h.elbow,h.wrist,h.position,h.rotation};
++                        }
++                        for (int i=0;i<=8;++i) {
++                            const auto elapsed=static_cast<float>((timing->handsRelease-timing->hold)*i/8.);
++                            const auto phase=elapsed/static_cast<float>(timing->settle-timing->hold);
++                            auto moved=rigFrame;
++                            moved.position+=LowVault::At(planned,phase)-start;
++                            Scene::AnimationGraphComponent sampler;
++                            sampler.nodes[1]=*vaultNodes->clip;
++                            sampler.nodes[1].id=2U;
++                            auto sampled=skeleton;
++                            if (!Scene::StepSkeletalAnimationGraph(sampler,clipFor,timing->hold+elapsed,sampled,checkMixer))
++                                return false;
++                            sampled.pose[root].position=skeleton.bones[root].localPosition;
++                            if (!PoseContact::Apply(sampled,moved,locks,CatchPullUp::HandWeight(elapsed,*timing)))
++                                return false;
++                        }
++                        v.pullUp=true;
++                        v.phase=V::Flying;
++                        v.start=v.expected=start;
++                        v.landing=landed;
++                        v.time=0.F;
++                        v.duration=static_cast<float>(timing->settle-timing->hold);
++                        v.pullUpHold=timing->hold;
++                        v.pullUpEnd=timing->end;
++                        v.pullUpSettle=timing->settle;
++                        v.pullUpHandsRelease=timing->handsRelease;
++                        v.mantleRoute=std::move(*path);
++                        v.mantleRootBone=root;
++                        v.mantleRootRest=skeleton.bones[root].localPosition;
++                        if (trace) {
++                            trace->state=Scene::TraversalDebugState::Flying;
++                            trace->start=trace->reached=start;
++                            trace->path.clear();
++                            for (const auto& key:v.mantleRoute) trace->path.push_back(key.center);
++                            trace->landingCenter=landed;
++                            trace->reason="Authored Catch pull-up";
++                        }
++                        return true;
++                    };
++                    if (!tryPullUp()) AE_INFO("Traversal pull-up refused; keep ledge hang");
++                }
++                if (eligible && v.pullUp && (v.phase == V::Flying || v.phase == V::Landed)) {
++                    const auto frame = currentWorld(skeletonEntity);
++                    const auto original=skeleton.pose;
++                    Scene::AnimationGraphComponent sampler;
++                    sampler.nodes[1]=*vaultNodes->clip;
++                    sampler.nodes[1].id=2U;
++                    auto pullMixer=mixer;
++                    pullMixer.rootMotion=Scene::AnimationRootMotionMode::Off;
++                    const auto sampleTime=std::min(v.pullUpSettle,v.pullUpHold+v.time);
++                    const CatchPullUp::Timing timing{v.pullUpHold,v.pullUpEnd,v.pullUpSettle,v.pullUpHandsRelease};
++                    bool posed=frame && v.mantleRootBone<skeleton.bones.size() &&
++                        Scene::StepSkeletalAnimationGraph(sampler,clipFor,sampleTime,skeleton,pullMixer);
++                    if (posed) {
++                        skeleton.pose[v.mantleRootBone].position=v.mantleRootRest;
++                        const float grip=CatchPullUp::HandWeight(v.time,timing);
++                        if (grip>0.F) {
++                            std::array<PoseContact::Lock,2> locks;
++                            for (std::size_t i=0;i<locks.size();++i) {
++                                const auto& h=v.gripHands[i];
++                                locks[i]={h.shoulder,h.elbow,h.wrist,h.position,h.rotation};
++                            }
++                            posed=PoseContact::Apply(skeleton,
++                                {frame->worldPosition,frame->worldRotation,frame->worldScale},locks,grip);
++                        }
++                    }
++                    if (posed) {
++                        applyStance(*clip,static_cast<float>(sampleTime),true,true);
++                        if (v.phase==V::Landed) {
++                            const auto& body=m_entityManager->GetComponent<Scene::CharacterControllerComponent>(actor);
++                            const auto movement=m_inputSystem ? Gameplay::CollectGameplayInput(*m_inputSystem) : Gameplay::GameplayInput{};
++                            const float speedSq=body.realVelocity.x*body.realVelocity.x+body.realVelocity.z*body.realVelocity.z;
++                            if (!body.grounded || speedSq>.0025F ||
++                                Math::LengthSquared(movement.move)>.04F || movement.jumpPressed) {
++                                v.pullUp=false;
++                                v.phase=V::Blocked;
++                                v.pullUpHandoff=0.F;
++                                v.pullUpExitPose.clear();
++                                v.pullUpExitPose.reserve(skeleton.pose.size());
++                                for (const auto& bone:skeleton.pose)
++                                    v.pullUpExitPose.push_back({bone.position,bone.rotation,bone.scale});
++                                v.footContacts={};
++                            }
++                        }
++                        tree.rootMotionDelta={};
++                        tree.firedEvents.clear();
++                        if (posedSkeletonSet.insert(skeletonEntity).second) posedSkeletons.push_back(skeletonEntity);
++                        continue;
++                    }
++                    skeleton.pose=original;
++                    v.pullUp=false;
++                    v.phase=V::Blocked;
++                    if (trace) {
++                        trace->state=Scene::TraversalDebugState::Interrupted;
++                        trace->reason="Pull-up pose or original hand contact became invalid";
++                    }
++                }
+                 if (eligible && v.airborneCatch && (v.phase == V::Flying || v.phase == V::Hanging)) {
+                     const auto frame = currentWorld(skeletonEntity);
+                     const auto oldPose=skeleton.pose;
+@@ -1762,78 +2018,9 @@
+                             AE_INFO("Mantle stopped: wrist contact became unreachable");
+                         }
+                     }
+-                    // Visual-only contact on the existing swept ground route. Catch and
+-                    // landed/locomotion pose ownership stay with their original paths.
+-                    if (eligible && !v.airborneCatch && v.phase == V::Flying) {
+-                        if (v.footContactRig != skeletonEntity) {
+-                            v.footContactRig = skeletonEntity;
+-                            v.footContacts = {};
+-                        }
+-                        const auto& take = *(usingMantle ? mantle : clip);
+-                        const auto applyFoot = [&](std::size_t index,std::string_view plant,
+-                            std::string_view release,std::string_view toePrefix) {
+-                            using namespace TraversalFootContact;
+-                            auto& saved = v.footContacts[index];
+-                            const auto window = WindowAt(take.events,take.durationSeconds,nextPose,plant,release);
+-                            // Require an explicit release before the clip hands off. The older
+-                            // runtime does not own a grounded settle or a pull-up animation.
+-                            if (!window || window->end >= take.durationSeconds) {
+-                                saved = {};
+-                                return;
+-                            }
+-                            std::string_view toeName;
+-                            for (const auto& event:take.events) {
+-                                if (!std::string_view(event.eventId).starts_with(toePrefix)) continue;
+-                                if (!toeName.empty() || event.eventId.size() == toePrefix.size()) {
+-                                    toeName = {};
+-                                    break;
+-                                }
+-                                toeName = std::string_view(event.eventId).substr(toePrefix.size());
+-                            }
+-                            Chain leg;
+-                            bool mapped = !toeName.empty() &&
+-                                Scene::TryFindSkeletonBoneIndex(skeleton,toeName,leg.toe);
+-                            const auto parent = [&](std::uint32_t bone,std::uint32_t& result) {
+-                                const auto p = skeleton.bones[bone].parentIndex;
+-                                if (p < 0 || static_cast<std::uint32_t>(p) >= bone) return false;
+-                                result = static_cast<std::uint32_t>(p);
+-                                return true;
+-                            };
+-                            mapped = mapped && parent(leg.toe,leg.ankle) &&
+-                                parent(leg.ankle,leg.knee) && parent(leg.knee,leg.hip) &&
+-                                skeleton.bones[leg.hip].parentIndex >= 0;
+-                            const auto frame = mapped && posed ? currentWorld(skeletonEntity) : std::nullopt;
+-                            State state{{saved.begin,saved.end},saved.anchor,saved.sample,saved.surfaceY,
+-                                saved.support,saved.released};
+-                            const Scene::ObjectWorldFrame world = frame
+-                                ? Scene::ObjectWorldFrame{frame->worldPosition,frame->worldRotation,frame->worldScale}
+-                                : Scene::ObjectWorldFrame{};
+-                            static_cast<void>(Apply(skeleton,world,leg,state,window,nextPose,v.support,
+-                                frame.has_value() && PoseContact::Uniform(world.scale),
+-                                [&](Math::Vector3 from,float depth)->std::optional<SupportHit> {
+-                                    if (!m_raycastSystem || !IsStaticSurface(*m_entityManager,v.support) ||
+-                                        !m_entityManager->HasComponent<Scene::ColliderComponent>(v.support))
+-                                        return {};
+-                                    const auto shape = Scene::ResolveCharacterShapeEntity(*m_entityManager,*m_sceneGraph,actor);
+-                                    if (shape == Scene::kInvalidEntity ||
+-                                        !m_entityManager->HasComponent<Scene::ColliderComponent>(shape)) return {};
+-                                    const auto& bodyShape = m_entityManager->GetComponent<Scene::ColliderComponent>(shape);
+-                                    const auto& floorShape = m_entityManager->GetComponent<Scene::ColliderComponent>(v.support);
+-                                    if (bodyShape.disabled || floorShape.disabled ||
+-                                        (bodyShape.collisionMask & floorShape.collisionLayer) == 0U ||
+-                                        (floorShape.collisionMask & bodyShape.collisionLayer) == 0U) return {};
+-                                    const std::array ignored{shape};
+-                                    const auto hit = m_raycastSystem->Raycast(*m_entityManager,
+-                                        Physics::RaycastQuery{{from,{0,-1,0}},depth,bodyShape.collisionMask,actor,ignored});
+-                                    if (!hit) return {};
+-                                    return SupportHit{hit->entity,hit->point,hit->normal};
+-                                }));
+-                            saved = {state.window.begin,state.window.end,state.anchor,state.previousSample,
+-                                state.surfaceY,state.support,state.released};
+-                        };
+-                        applyFoot(0,"Traversal Plant Left","Traversal Release Left","Traversal Toe Left:");
+-                        applyFoot(1,"Traversal Plant Right","Traversal Release Right","Traversal Toe Right:");
+-                    } else {
++                    if (eligible && !v.airborneCatch && v.phase == V::Flying)
++                        applyStance(*(usingMantle ? mantle : clip),nextPose,posed,false);
++                    else {
+                         v.footContacts = {};
+                         v.footContactRig = Scene::kInvalidEntity;
+                     }
+@@ -1921,6 +2108,25 @@
+             }();
+             const bool posed = Scene::StepGroundedAnimationGraph(tree, clipFor, animDeltaSeconds * mixer.speedScale,
+                 skeleton, mixer, liveOwner, resolvePrimitive, groundFrame ? &*groundFrame : nullptr);
++            if (posed && !tree.lowVault.pullUpExitPose.empty()) {
++                auto& v=tree.lowVault;
++                if (v.pullUpExitPose.size()==skeleton.pose.size()) {
++                    constexpr float blendSeconds=.16F;
++                    v.pullUpHandoff=std::min(blendSeconds,v.pullUpHandoff+animDeltaSeconds);
++                    const float alpha=LowVault::Ease(v.pullUpHandoff/blendSeconds);
++                    for (std::size_t i=0;i<skeleton.pose.size();++i) {
++                        const auto& a=v.pullUpExitPose[i];
++                        auto& b=skeleton.pose[i];
++                        b.position=a.position+(b.position-a.position)*alpha;
++                        b.scale=a.scale+(b.scale-a.scale)*alpha;
++                        Math::Quaternion rotation{};
++                        if (Math::TrySlerp(a.rotation,b.rotation,alpha,rotation)) b.rotation=rotation;
++                    }
++                    if (alpha==1.F) v.pullUpExitPose.clear();
++                } else {
++                    v.pullUpExitPose.clear();
++                }
++            }
+             if (posed && posedSkeletonSet.insert(skeletonEntity).second) {
+                 posedSkeletons.push_back(skeletonEntity);
+             }
+@@ -2294,13 +2500,15 @@
+             // Give the pose pass one tick exactly at full plant before allowing any lift.
+             const float plant = v.gripStart*v.duration;
+             if (v.time < plant && next > plant) next = plant;
+-            auto end = v.airborneCatch ? AirborneLedgeCatch::CenterAt(v,next/v.duration)
++            auto end = v.airborneCatch && !v.pullUp ? AirborneLedgeCatch::CenterAt(v,next/v.duration)
+                                        : LowVault::At(v,next/v.duration);
+-            const bool catchArrival=v.airborneCatch && next >= v.duration;
+-            const bool arrival = !v.airborneCatch && next >= v.duration;
++            const bool catchArrival=v.airborneCatch && !v.pullUp && next >= v.duration;
++            const bool arrival = (!v.airborneCatch || v.pullUp) && next >= v.duration;
+             // Confirm the actual full-body landing after the final flight segment. The short
+             // checked descent ends above the floor by its collision skin, not by a teleport.
+-            const auto support = arrival ? world.Sweep(end,{0,-3*LowVault::kSkin,0},.001F) : std::nullopt;
++            const bool restingPull = v.pullUp && next >= static_cast<float>(v.pullUpEnd-v.pullUpHold);
++            const auto support = arrival || restingPull ? world.Sweep(end,{0,-(v.pullUp ? 4.F : 3.F)*LowVault::kSkin,0},.001F)
++                                                       : std::nullopt;
+             if (support && support->entity == v.support && support->normal.y > .99F) end.y -= support->travel;
+             const auto move = end-actual;
+             Math::Vector3 localMove = move;
+@@ -2320,7 +2528,7 @@
+                 }
+             }
+             const auto catchContactsStillSupported = [&] {
+-                if (!v.airborneCatch) return true;
++                if (!v.airborneCatch || (v.pullUp && v.pullUpHold+next>=v.pullUpHandsRelease)) return true;
+                 if (drive.grounded || shape == Scene::kInvalidEntity || !m_raycastSystem ||
+                     !IsStaticSurface(*m_entityManager,v.obstacle) ||
+                     !m_entityManager->HasComponent<Scene::ColliderComponent>(shape)) return false;
+@@ -2335,13 +2543,33 @@
+                 }
+                 return true;
+             };
++            const auto pullFootprintStillSupported = [&] {
++                if (!restingPull) return true;
++                if (shape == Scene::kInvalidEntity || !m_raycastSystem ||
++                    !m_entityManager->HasComponent<Scene::ColliderComponent>(shape) ||
++                    !IsStaticSurface(*m_entityManager,v.support) ||
++                    !m_entityManager->HasComponent<Scene::ColliderComponent>(v.support)) return false;
++                const auto& capsule=m_entityManager->GetComponent<Scene::ColliderComponent>(shape);
++                const auto& ledge=m_entityManager->GetComponent<Scene::ColliderComponent>(v.support);
++                if (capsule.disabled || ledge.disabled || ledge.shapeType!=Scene::ColliderShapeType::Box ||
++                    (capsule.collisionLayer & ledge.collisionMask)==0U ||
++                    (ledge.collisionLayer & capsule.collisionMask)==0U) return false;
++                const std::array ignored{shape};
++                const auto down = [&](Math::Vector3 from,float depth) {
++                    return m_raycastSystem->Raycast(*m_entityManager,
++                        Physics::RaycastQuery{{from,{0,-1,0}},depth,capsule.collisionMask,entity,ignored});
++                };
++                const float top=(v.gripHands[0].position.y+v.gripHands[1].position.y)*.5F
++                    -AirborneLedgeCatch::kWristLift;
++                return CatchPullUp::SupportsFootprint(end,world.GetHalfExtents(),top,v.support,down);
++            };
+             if (shape != Scene::kInvalidEntity && world.IsMovableCharacter() && parentOK && Math::IsFinite(localMove) &&
+                 drive.motionMode == Scene::CharacterMotionMode::Grounded && drive.upDirection.y > .99999F &&
+-                catchContactsStillSupported() &&
++                catchContactsStillSupported() && pullFootprintStillSupported() &&
+                 Math::LengthSquared(actual-v.expected) < LowVault::kSkin*LowVault::kSkin &&
+                 m_entityManager->HasComponent<Scene::TransformComponent>(entity) &&
+                 m_entityManager->IsAlive(v.obstacle) && m_entityManager->IsAlive(v.support) &&
+-                (!arrival || (support && support->entity == v.support && support->normal.y > .99F)) &&
++                (!(arrival || restingPull) || (support && support->entity == v.support && support->normal.y > .99F)) &&
+                 LowVault::Clear(world,actual,end,trace ? &trace->blockedCenter : nullptr)) {
+                 auto t = m_entityManager->GetComponent<Scene::TransformComponent>(entity);
+                 t.localPosition += localMove;
+diff --git a/Engine/Runtime/Engine/Internal/catch_pull_up.h b/Engine/Runtime/Engine/Internal/catch_pull_up.h
+new file mode 100644
+index 0000000..0b689d0
+--- /dev/null
++++ b/Engine/Runtime/Engine/Internal/catch_pull_up.h
+@@ -0,0 +1,91 @@
++// Copyright (c) 2026 Westward Studio. All Rights Reserved.
++#pragma once
++
++#include "airborne_ledge_catch.h"
++
++namespace AE::Core::CatchPullUp {
++struct Timing {
++    double hold{}, end{}, settle{}, handsRelease{};
++};
++
++template<class Events>
++[[nodiscard]] std::optional<Timing> ReadTiming(const Events& events,double duration,double hold) {
++    if (!(hold > 0. && hold < duration && duration <= 30.) || events.size() > 4096) return {};
++    std::optional<double> end,settle,release;
++    for (const auto& event:events) {
++        auto* marker = event.eventId == "Pull Up End" ? &end :
++            event.eventId == "Pull Up Settle" ? &settle :
++            event.eventId == "Pull Up Hands Release" ? &release : nullptr;
++        if (!marker) continue;
++        if (*marker || !(event.timeSeconds > hold && event.timeSeconds <= duration)) return {};
++        *marker=event.timeSeconds;
++    }
++    if (!end || !(*end-hold >= .15 && *end-hold <= 4.)) return {};
++    const auto tail=settle.value_or(*end);
++    if (!(tail >= *end && tail-*end <= 1.)) return {};
++    const auto hands=release.value_or(hold+std::min(.45,(*end-hold)*.60));
++    if (!(hands > hold && hands <= *end)) return {};
++    return Timing{hold,*end,tail,hands};
++}
++
++[[nodiscard]] inline bool WantsStart(Scene::LowVaultPhase phase,bool wasHeld,bool held,float forward) noexcept {
++    return phase == Scene::LowVaultPhase::Hanging && !wasHeld && held &&
++        std::isfinite(forward) && forward > .2F;
++}
++
++[[nodiscard]] inline float HandWeight(float elapsed,const Timing& timing) noexcept {
++    return 1.F-LowVault::Ease(elapsed/static_cast<float>(timing.handsRelease-timing.hold));
++}
++
++// Validate the authored translational root samples and fit only the last bit
++// of vertical registration to the real surface. No synthetic ascent path.
++[[nodiscard]] inline std::optional<std::vector<Scene::MantleRootKey>> FitRoute(
++    const Scene::ICharacterWorldQuery& world, std::span<const Scene::MantleRootKey> raw,
++    const Timing& timing, Math::Vector3 start, Math::Vector3 forward,
++    Math::Vector3 half, Math::Vector3 lip) {
++    if (raw.size() < 2 || raw.size() > 512 || !(timing.settle >= timing.end && timing.end > timing.hold) ||
++        raw.front().phase != 0.F || raw.back().phase != 1.F ||
++        !Math::IsFinite(start) || !Math::IsFinite(forward) || !Math::IsFinite(half) ||
++        !Math::IsFinite(lip) || !(half.x > 0.F && half.y > 0.F && half.z > 0.F)) return {};
++    const auto offset=raw.back().center-raw.front().center;
++    const auto end=start+offset;
++    const float targetY=lip.y+half.y+2*LowVault::kSkin;
++    const float yFit=targetY-end.y;
++    const float advance=Math::Dot(end-lip,forward);
++    const float radius=std::max(half.x,half.z);
++    if (!Math::IsFinite(offset) || !(offset.y > .2F && offset.y < 2.5F) ||
++        !(advance >= radius*.8F && advance < 1.5F) || std::abs(yFit) > .12F) return {};
++    const float active=static_cast<float>((timing.end-timing.hold)/(timing.settle-timing.hold));
++    std::vector<Scene::MantleRootKey> checked;
++    checked.reserve(raw.size()+1);
++    float previous=-1.F;
++    for (const auto& key:raw) {
++        if (!(key.phase > previous && key.phase <= 1.F)) return {};
++        previous=key.phase;
++        const auto delta=key.center-raw.front().center;
++        auto center=start+delta;
++        center.y+=yFit*LowVault::Ease(key.phase);
++        if (!Math::IsFinite(center) || Math::LengthSquared(delta)>9.F ||
++            (key.phase > 0.F && !LowVault::Clear(world,checked.back().center,center))) return {};
++        checked.push_back({key.phase*active,center});
++    }
++    if (active < 1.F) checked.push_back({1.F,checked.back().center});
++    return checked;
++}
++
++template<class Probe>
++[[nodiscard]] bool SupportsFootprint(Math::Vector3 center,Math::Vector3 half,float top,
++    Scene::Entity support,Probe&& probeDown) {
++    if (support==Scene::kInvalidEntity || !Math::IsFinite(center) ||
++        !Math::IsFinite(half) || !std::isfinite(top) || !(half.x>0.F && half.z>0.F)) return false;
++    for (const auto& offset:std::array{Math::Vector3{half.x*.8F,0,0},Math::Vector3{-half.x*.8F,0,0},
++        Math::Vector3{0,0,half.z*.8F},Math::Vector3{0,0,-half.z*.8F}}) {
++        auto point=center+offset;
++        point.y=top+.08F;
++        const auto hit=probeDown(point,.16F);
++        if (!hit || hit->entity!=support || !std::isfinite(hit->normal.y) || hit->normal.y<.99F ||
++            !std::isfinite(hit->point.y) || std::abs(hit->point.y-top)>.02F) return false;
++    }
++    return true;
++}
++} // namespace AE::Core::CatchPullUp
+diff --git a/Engine/Runtime/Engine/Tests/catch_pull_up_tests.cpp b/Engine/Runtime/Engine/Tests/catch_pull_up_tests.cpp
+new file mode 100644
+index 0000000..eafc109
+--- /dev/null
++++ b/Engine/Runtime/Engine/Tests/catch_pull_up_tests.cpp
+@@ -0,0 +1,94 @@
++// Copyright (c) 2026 Westward Studio. All Rights Reserved.
++#include "../Internal/catch_pull_up.h"
++#include <gtest/gtest.h>
++
++namespace AE::Core {
++namespace {
++using namespace CatchPullUp;
++using Phase=Scene::LowVaultPhase;
++struct Event { std::string_view eventId; double timeSeconds; };
++constexpr Timing timing{1.4,3.05,3.42,1.85};
++constexpr Scene::Entity ledge{1,2};
++
++TEST(CatchPullUp, RequiresFreshJumpAndPositiveForwardOnlyDuringHang) {
++    EXPECT_TRUE(WantsStart(Phase::Hanging,false,true,1.F));
++    EXPECT_FALSE(WantsStart(Phase::Flying,false,true,1.F));
++    EXPECT_FALSE(WantsStart(Phase::Hanging,true,true,1.F));
++    EXPECT_FALSE(WantsStart(Phase::Hanging,false,false,1.F));
++    EXPECT_FALSE(WantsStart(Phase::Hanging,false,true,0.F));
++    EXPECT_FALSE(WantsStart(Phase::Hanging,false,true,-1.F));
++}
++
++TEST(CatchPullUp, ClipsWithoutValidAuthoredAscentDoNotOptIn) {
++    EXPECT_FALSE(ReadTiming(std::array{Event{"Unrelated",1.9}},3.5,1.4));
++    EXPECT_FALSE(ReadTiming(std::array{Event{"Pull Up End",1.39}},3.5,1.4));
++    EXPECT_FALSE(ReadTiming(std::array{Event{"Pull Up End",3.05},Event{"Pull Up End",3.1}},3.5,1.4));
++    EXPECT_FALSE(ReadTiming(std::array{Event{"Pull Up End",3.05},Event{"Pull Up Settle",2.9}},3.5,1.4));
++    const auto value=ReadTiming(std::array{Event{"Pull Up End",3.05},Event{"Pull Up Settle",3.42}},3.5,1.4);
++    ASSERT_TRUE(value);
++    EXPECT_DOUBLE_EQ(value->end,3.05);
++    EXPECT_DOUBLE_EQ(value->settle,3.42);
++    EXPECT_FLOAT_EQ(HandWeight(0.F,*value),1.F);
++    EXPECT_NEAR(HandWeight(.225F,*value),.5F,1.e-5F);
++    EXPECT_FLOAT_EQ(HandWeight(.5F,*value),0.F);
++}
++
++class World final : public Scene::ICharacterWorldQuery {
++public:
++    bool ceiling = false;
++    Math::Vector3 GetCenter() const override { return {}; }
++    std::vector<Scene::CharacterSlideCollision> GetOverlapsAt(const Math::Vector3&) const override { return {}; }
++    std::optional<Scene::CharacterSlideCollision> Sweep(const Math::Vector3& a,const Math::Vector3& d,float) const override {
++        if (!ceiling || a.y+d.y <= .4F) return {};
++        Scene::CharacterSlideCollision hit;
++        hit.position=a+d*.5F;
++        return hit;
++    }
++    Math::Vector3 GetSurfaceVelocity(Scene::Entity) const override { return {}; }
++    std::optional<Math::Vector3> TryGetEntityCenter(Scene::Entity) const override { return {}; }
++};
++
++TEST(CatchPullUp, KeepsTheAuthoredLiftAndStopsCapsuleDuringSettle) {
++    World world;
++    constexpr Math::Vector3 start{0,0,.35F}, forward{0,0,-1}, half{.25F,.65F,.25F}, lip{0,.5F,0};
++    const std::array raw{Scene::MantleRootKey{0.F,{}},Scene::MantleRootKey{.4F,{0,.95F,0}},
++        Scene::MantleRootKey{1.F,{0,1.15F,-.7F}}};
++    const auto path=FitRoute(world,raw,timing,start,forward,half,lip);
++    ASSERT_TRUE(path);
++    ASSERT_EQ(path->size(),4U);
++    EXPECT_EQ(path->front().center,start);
++    EXPECT_NEAR((*path)[1].center.y,.95F+.016F*LowVault::Ease(.4F),.0001F);
++    EXPECT_NEAR(path->back().center.y,1.166F,.0001F);
++    EXPECT_FLOAT_EQ(path->back().phase,1.F);
++    EXPECT_EQ((*path)[2].center,path->back().center);
++    EXPECT_LT((*path)[2].phase,1.F);
++    world.ceiling=true;
++    EXPECT_FALSE(FitRoute(world,raw,timing,start,forward,half,lip));
++}
++
++TEST(CatchPullUp, RefusesToManufactureRootDisplacementForMismatchedClip) {
++    World world;
++    constexpr Math::Vector3 start{0,0,.35F}, forward{0,0,-1}, half{.25F,.65F,.25F}, lip{0,.5F,0};
++    EXPECT_FALSE(FitRoute(world,std::array{Scene::MantleRootKey{0.F,{}},
++        Scene::MantleRootKey{1.F,{0,.70F,-.7F}}},timing,start,forward,half,lip));
++    EXPECT_FALSE(FitRoute(world,std::array{Scene::MantleRootKey{0.F,{}},
++        Scene::MantleRootKey{1.F,{0,1.15F,-.40F}}},timing,start,forward,half,lip));
++}
++
++TEST(CatchPullUp, TinyOrChangedTopCannotPassWithOnlyCentreSupport) {
++    struct Hit { Scene::Entity entity; Math::Vector3 point,normal; };
++    constexpr Math::Vector3 center{0,1,-.4F},half{.25F,.65F,.25F};
++    float width=.4F;
++    const auto probe=[&](Math::Vector3 p,float)->std::optional<Hit>{
++        if (std::abs(p.x)>width) return {};
++        return Hit{ledge,{p.x,.5F,p.z},{0,1,0}};
++    };
++    EXPECT_TRUE(SupportsFootprint(center,half,.5F,ledge,probe));
++    width=.10F;
++    EXPECT_FALSE(SupportsFootprint(center,half,.5F,ledge,probe));
++    width=.4F;
++    EXPECT_FALSE(SupportsFootprint(center,half,.55F,ledge,probe));
++    EXPECT_FALSE(SupportsFootprint(center,half,.5F,Scene::Entity{2,1},probe));
++}
++} // namespace
++} // namespace AE::Core

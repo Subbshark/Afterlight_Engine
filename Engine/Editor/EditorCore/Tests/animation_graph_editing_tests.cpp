@@ -5,6 +5,8 @@
 
 #include <gtest/gtest.h>
 
+#include "animation_clip_asset.h"
+#include "animation_graph.h"
 #include "animation_graph_editing.h"
 #include "../Internal/shell/anim_graph/editor_animation_target_rotation.h"
 
@@ -91,6 +93,87 @@ TEST(AnimationGraphEditingTest, ExternalSettingsPreservePlaybackButClipAndWireEd
     after.nodes.back().externalType = "example.other_modifier";
     UpdateAnimationGraphPlaybackAfterEdit(before, after);
     EXPECT_TRUE(after.nodeStates.empty());
+}
+
+TEST(AnimationGraphEditingTest, EditingValuesAndApplyingUndoDoNotRewindTheLiveSkeletalPose) {
+    Scene::AnimationGraphComponent live;
+    const std::uint32_t modifier = AddAnimationGraphNode(live.nodes, Kind::ModifyBone, {});
+    ASSERT_NE(modifier, 0U);
+    ASSERT_TRUE(ConnectAnimationGraphNodes(live.nodes, modifier, 0U, 2U));
+    ASSERT_TRUE(ConnectAnimationGraphNodes(live.nodes, 1U, 0U, modifier));
+    live.nodes[1].clip = Asset::AssetGuid{42};
+    live.nodes[1].loop = false;
+    live.nodes.back().bones = {"Head"};
+    live.nodes.back().target = {0, 1, 0};
+    live.nodes.back().alphaParameter = "Weight";
+    live.parameters.push_back({"Weight", Scene::AnimationParameterType::Float, 0.25F});
+
+    Scene::Skeleton3DComponent skeleton;
+    skeleton.bones.emplace_back().name = "Head";
+    Asset::AnimationClipAsset clip;
+    clip.durationSeconds = 2.0;
+    Asset::AnimationAssetSample end;
+    end.timeSeconds = clip.durationSeconds;
+    end.pose.position.x = 2.0F;
+    clip.bones.push_back({"Head", {Asset::AnimationAssetSample{}, end}});
+    clip.events = {{0.65, "check"}};
+    const Scene::AnimationClipResolver resolve = [&clip](const Asset::AssetGuid guid) {
+        return guid == Asset::AssetGuid{42} ? &clip : nullptr;
+    };
+    ASSERT_TRUE(Scene::StepSkeletalAnimationGraph(live, resolve, 0.5F, skeleton));
+    ASSERT_EQ(skeleton.pose.size(), 1U);
+    EXPECT_NEAR(skeleton.pose[0].position.x, 0.5F, 1e-5F);
+    EXPECT_NEAR(skeleton.pose[0].position.y, 0.25F, 1e-5F);
+
+    Scene::AnimationGraphComponent original;
+    CopyAnimationGraphSettings(live, original);
+    EXPECT_TRUE(original.nodeStates.empty()) << "Undo snapshots are authored data only";
+    auto edited = original;
+    edited.nodes.back().target.y = 2.0F;
+    edited.parameters.front().value = 0.75F;
+    EXPECT_TRUE(HasCompatibleAnimationGraphPlayback(original, edited));
+    CopyAnimationGraphSettings(edited, live);
+    UpdateAnimationGraphPlaybackAfterEdit(original, live);
+    EXPECT_DOUBLE_EQ(live.nodeStates[1].timeSeconds, 0.5);
+
+    // The same zero-time evaluation used by a paused preview updates the pose, but never
+    // rewinds the authored clip or consumes its next event from the live graph.
+    auto held = live;
+    ASSERT_TRUE(Scene::StepSkeletalAnimationGraph(held, resolve, 0.0F, skeleton));
+    EXPECT_NEAR(skeleton.pose[0].position.x, 0.5F, 1e-5F);
+    EXPECT_NEAR(skeleton.pose[0].position.y, 1.5F, 1e-5F);
+    EXPECT_DOUBLE_EQ(live.nodeStates[1].timeSeconds, 0.5);
+    EXPECT_TRUE(live.firedEvents.empty());
+    ASSERT_TRUE(Scene::StepSkeletalAnimationGraph(live, resolve, 0.25F, skeleton));
+    EXPECT_NEAR(skeleton.pose[0].position.x, 0.75F, 1e-5F);
+    EXPECT_NEAR(skeleton.pose[0].position.y, 1.5F, 1e-5F);
+    EXPECT_EQ(live.firedEvents, std::vector<std::string>{"check"});
+
+    CopyAnimationGraphSettings(original, live);
+    UpdateAnimationGraphPlaybackAfterEdit(edited, live);
+    EXPECT_DOUBLE_EQ(live.nodeStates[1].timeSeconds, 0.75);
+    ASSERT_TRUE(Scene::StepSkeletalAnimationGraph(live, resolve, 0.25F, skeleton));
+    EXPECT_NEAR(skeleton.pose[0].position.x, 1.0F, 1e-5F);
+    EXPECT_NEAR(skeleton.pose[0].position.y, 0.25F, 1e-5F);
+    EXPECT_TRUE(live.firedEvents.empty()) << "Undo must not replay a clip event";
+}
+
+TEST(AnimationGraphEditingTest, LookAtAimEditsAndGraphLayoutKeepClocks) {
+    Scene::AnimationGraphComponent before;
+    const std::uint32_t lookAt = AddAnimationGraphNode(before.nodes, Kind::LookAt, {});
+    ASSERT_NE(lookAt, 0U);
+    ASSERT_TRUE(ConnectAnimationGraphNodes(before.nodes, lookAt, 0U, 2U));
+    ASSERT_TRUE(ConnectAnimationGraphNodes(before.nodes, 1U, 0U, lookAt));
+    before.nodeStates.resize(before.nodes.size());
+    before.nodeStates[1].timeSeconds = 1.25;
+    auto after = before;
+    after.nodes.back().target = {1, 2, 3};
+    after.nodes.back().clampDegrees = 75.0F;
+    after.nodes.back().bones = {"Head"};
+    after.nodes.back().position = {42, 18};
+    after.nodes.back().name = "Head Aim";
+    UpdateAnimationGraphPlaybackAfterEdit(before, after);
+    EXPECT_EQ(after.nodeStates, before.nodeStates);
 }
 
 TEST(AnimationGraphEditingTest, AddsObjectsWithTheSlotsTheirKindNeeds) {

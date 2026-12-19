@@ -25,6 +25,22 @@ constexpr float kStep = 1.0F / 60.0F;
     return CharacterMoveOutcome{false, {0.0F, 1.0F, 0.0F}, false};
 }
 
+TEST(CharacterBodyMotionTest, StockStopForecastMatchesFutureDiscreteSteps) {
+    for (const float dt : {1.F/30,1.F/60,1.F/120,1.F/15}) {
+        Scene::CharacterControllerComponent body;
+        body.builtInMovement = true;
+        body.grounded = true;
+        body.velocity = {3.F,0.F,4.F};
+        const auto forecast = PredictStockGroundStopDistance(5.F,dt);
+        float moved = 0.F;
+        for (int i=0;i<300;++i) {
+            static_cast<void>(StepCharacterIntent(body,{},kGravity,dt));
+            moved += std::hypot(body.velocity.x,body.velocity.z) * dt;
+        }
+        EXPECT_NEAR(moved,forecast,1e-5F);
+    }
+}
+
 TEST(CharacterBodyMotionTest, AJumpReachesItsHeightWhateverTheGravity) {
     for (const float gravityScale : {0.5F, 1.0F, 3.0F}) {
         CharacterControllerComponent c = OnFloor();

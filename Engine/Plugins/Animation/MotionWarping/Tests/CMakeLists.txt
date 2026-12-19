@@ -6,6 +6,7 @@ get_filename_component(AE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../../.." ABSO
 add_subdirectory("${AE_ROOT}/ThirdParty/googletest" googletest EXCLUDE_FROM_ALL)
 add_executable(MotionWarpingTests
     motion_warp_solver_tests.cpp
+    vault_takeoff_gate_tests.cpp
     motion_warp_node_tests.cpp
     ../Runtime/Internal/motion_warp_solver.cpp
     ../Runtime/Internal/root_route_solver.cpp

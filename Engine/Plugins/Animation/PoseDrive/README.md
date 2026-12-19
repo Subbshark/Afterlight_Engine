@@ -140,10 +140,10 @@ through the same frames more slowly, rather than replaying the start event.
 
 Pose Search opens a separate desktop window. On Android it uses an editor page on the existing app surface, not a second Activity. **File > Close Pose Search** returns to the previous view and prompts before discarding unsaved changes. Opening a database asset itself still opens the Database editor.
 
-### Movement Stop distance entry (opt-in)
+### Movement Stop (opt-in)
 
 Pose Search still chooses the clip. For a grounded, non-looping **in-place**
-stop, the optional **Movement Stop entry** field picks a better **entry frame**
+stop, the optional **Movement Stop** field picks a better **entry frame**
 from the controller's predicted metres remaining. It does not move the controller.
 
 Use `clip ID; distance parameter; seconds:metres pairs`, for example
@@ -158,40 +158,217 @@ Use `clip ID; distance parameter; seconds:metres pairs`, for example
   sampled database frame. The example is not a per-rig default.
 
 While unconfigured, when the chosen clip doesn't match, or for out-of-range
-and missing inputs, PoseDrive uses its ordinary chosen entry. It does not
-force distance zero, select another clip, seek on every tick, or adjust
-playback after entry. The host retains its existing rules for blends and
+and missing inputs, PoseDrive uses its ordinary chosen entry. The three-part
+form is entry only. For optional continuous matching on Graph v7, insert a
+maximum follow rate (0.01–16) before the curve, for example:
+`jog_stop@12345; StopDistance; 2; 0:1.8, 0.5:0.6, 1:0`.
+Update the prediction each physics step. The stop can slow or catch up without
+seeking; if the revised distance would rewind the pose, it holds instead.
+Invalid inputs or the end of the authored window return to ordinary playback.
+Older hosts retain entry-only behavior. The host retains its existing rules for blends and
 events; clip events earlier than the chosen entry are not replayed. Put
 mandatory gameplay triggers outside any portion that the stop can skip.
 Use Foot Plant after pose modifiers where contact correction is needed.
 
+### Movement Start: additional setup and examples
+
+Use a non-looping **in-place forward start** in the pose database. Pose Search
+chooses the clip as usual. The optional **Movement Start** field then
+drives that clip's playback rate without resetting its clock, fade, or events:
+
+`clip ID; forward distance parameter; max play rate; source seconds:metres pairs`
+
+For example, `jog_start@12345; StartTravel; 3; 0:0, 0.25:0.3, 0.75:1.2`.
+Use the exact built clip ID and your own measured profile. Both seconds and
+distance must increase starting at zero. End the profile at the authored
+handoff, no later than the last sampled clip frame. The max rate is explicit
+(0.01–16), and zero movement can hold the animation. A shorter path goes
+through the same frames more slowly. A start accepted late but still inside the
+authored window samples the beginning before catching up at the configured cap
+so earlier events are not skipped by a seek.
+
+- Bind a script-sourced Float to cumulative actual forward **metres** since
+  the start request. Sample the grounded controller's post-movement world
+  displacement, projected onto the start direction. Do not use input speed,
+  raw acceleration, or total distance since the level loaded. Reset it at each
+  start, and set it negative for teleport, airborne, turn or rejected starts.
+- Use the normal PoseDrive transition/requirements to choose the jog;
+  put Stride Warp downstream to manage moving strides. This setting does not
+  add transitions or change actor or capsule motion.
+- Missing, decreasing or invalid input releases to normal playback; no
+  backward seek is issued. The setting is inactive for a different or looping
+  clip. Older Graph hosts retain ordinary playback. Graph service v7 adds a
+  size-gated rate-only request; it does not change existing requests.
+
+
+### Movement Auto Setup
+
+On a Pose Search node, select one locomotion **Pose database** and set
+**Movement Input → Auto (Player Controller)**. Pick one or more non-looping,
+in-place movement clips in that database. This does not require a Blueprint
+or graph parameters to drive the three movement actions.
+
+- **Movement Start** matches its clip to distance actually travelled in the
+  initial requested direction. Supply an increasing source-time-to-metres
+  curve starting at `0:0`.
+- **Movement Stop** uses the same grounded braking policy as the controller,
+  then follows the estimated remaining distance without rewinding the clip.
+  Supply a decreasing source-time-to-remaining-metres curve ending at zero.
+- **Movement Pivot** uses the measured and requested direction from the same
+  physics step. Set both left/right clips and the authored release time.
+  This simple preset is for side cuts. For a full angle range use **Movement Turn Profiles** below.
+
+Use a **Physics** Animation Driver on the stock Player's rig with gameplay
+movement active and root motion not applied to the controller. Auto targets
+flat static ground. A missing controller sample, airborne/blocked movement,
+or a discontinuity won't start an Auto clip. Custom controllers may continue
+using **Manual**. Existing graphs stay in Manual until explicitly switched;
+switching back restores their saved manual settings. The node shows invalid
+clip/curve settings and reports the controller status while playing.
+The Auto input needs a Graph v9 engine and matching PoseDrive plugin.
+
+### Movement Turn Profiles (0° to 180°)
+
+Use the same Pose Search Auto setup. Under **Walk Turn Profiles**,
+**Run Turn Profiles**, or **Sprint Turn Profiles**, enter one or more
+non-overlapping angle/speed windows for the clips in this database.
+When any profile is supplied, it takes over from the simple Auto Pivot fields;
+if all are empty, the saved Auto Pivot still works. Manual graphs are unchanged.
+
+`min angle; max angle; min m/s; max m/s; left clip ID; right clip ID; plant seconds; release seconds`
+
+For a running cut with no brake-plant timing, you can append two optional
+columns: `leftTravel;rightTravel`. Each is a comma-separated `seconds:metres`
+curve of cumulative planar distance from the original take, starting at
+`0:0` and ending at that row's release time. Use `-` to keep the ordinary
+clock on one side. Pose Search uses the distance the controller actually
+covered to set playback rate, capped by **Turn rate cap**. This does not change the
+controller trajectory or guarantee foot contact if the authored and actual
+turn paths diverge. Older hosts without rate-only playback keep the ordinary
+clock. Existing eight-column profiles and braking pivots are unchanged.
+
+**Reusable Turn Profiles.** In the Pose Database editor, open **Clips →
+Auto Setup Turn…** after building the database. Name a profile, choose
+Walk/Run/Sprint and its angle/speed window, then pick the in-place playback
+cuts and corresponding original travelling takes. The originals supply
+measurement only. Enter their crop starts, a shared release time measured
+from each crop start, moving joint and source up axis. The release must
+fit both playback clips; the tool never changes contact markers. A blank
+source leaves ordinary timing on that side.
+
+Use **Preview profile** then **Add to Pose Database**. Reuse that name to add
+another angle/speed window or gait. Exact replacement is opt-in; overlaps
+are refused. Undo reverses the unsaved edit, and **Save** publishes it to
+Pose Search without rebuilding the unchanged search index. On a Pose Search
+node using that database and **Auto (Player Controller)**, select it in
+**Turn Profile**. This hides the long turn fields without altering their saved
+values. Choose **Legacy node settings** to use the original per-node setup;
+Movement Start and Stop are independent of the picker.
+
+Separate profiles in a field with `|`. For example, in **Run Turn Profiles**:
+
+`35; 115; 1.8; 4.8; Cut_L@123; Cut_R@124; 0; 0.42 | 115; 180; 1.8; 4.8; Reverse_L@125; Reverse_R@126; 0.18; 0.64`
+
+Use your own clip IDs and calibrate speeds/times to the character. Lowest
+boundaries are inclusive, highest are exclusive, except 180° itself is included.
+At 0° or any unassigned range, ordinary Pose Search continues; author small-angle
+turn clips only if you want a discrete transition there. **Turn rearm angle** must
+be lower than the smallest assigned angle. The fixed **Rear seam side** chooses
+one side near 180° so tiny changes in input do not switch the clip. Set **plant**
+to 0 for an ordinary cut. For a rear clip (window starting at 90° or higher),
+a positive plant time uses measured braking to advance the clip toward that time,
+then plays the authored push-off. It does not rewind or change the Player's
+velocity. Place **Foot Plant** after Pose Search and author the matching foot
+contact markers if you want a world-space foot lock. Turn profiles alone do not
+lock feet, synthesize clips, or author the post-turn locomotion coverage.
+
+When releasing movement during a profiled turn, **Turn settle (s)** controls
+the visual handoff from the last sampled pose. Zero inherits the node's
+**Blend** time; a zero Blend cuts. The controller starts braking the same
+step with or without this feature. Before the plant, it leaves the turn's
+pose without completing the reversal. After the plant, it carries a small
+amount of the just-sampled rotation and fades only the authored contact
+that was active at release. The outgoing clip cannot fire push-off events
+after this switch. Physical foot locking still needs a terminal **Foot Plant**
+node with matching `FootPlant_L/R` and `FootRelease_L/R` markers and a
+reachable floor contact. With Graph v11, the displayed heading stays where
+the turn was interrupted through both Stop and Idle. New movement eases
+back to the locomotion graph's facing. This is a visual yaw adjustment for
+the live grounded stock controller with root motion off; no collider, camera
+or root displacement changes. The host prefers a recognized hips bone,
+then a configured root-motion bone, then a unique rig root. Older hosts
+retain their original playback (v10 pose settle or v9 blend).
+
+### Movement Turn Profiles (explicit graph inputs)
+
+For profiled turns rather than the single side cut below, begin the same
+**Movement Pivot / Turn Profiles** field with:
+
+`profiles; current velocity; desired velocity; grounded; rearm degrees; rear seam degrees; Left or Right; maximum rate`
+
+Bind current and desired Vector3s in the same **fixed planar frame** across
+the turn (world X/Z works). Current must report achieved motion; desired is
+the requested motion. Bind a grounded boolean. These are opt-in graph
+inputs: the node does not automatically read the controller or write movement,
+facing or root motion. Existing simple pivot fields are unchanged.
+
+Follow the inputs with one or more non-overlapping angle/speed profile rows
+separated by `|`. Each profile row is:
+
+`Walk, Run or Sprint; min angle; max angle; min m/s; max m/s; left clip ID; right clip ID; plant seconds; release seconds`
+
+For example: `profiles; CurrentVelocity; DesiredVelocity; IsGrounded; 25; 8; Left; 4 | Run; 35; 115; 1.8; 4.8; Cut_L; Cut_R; 0; .42 | Run; 115; 180; 1.8; 4.8; Reverse_L; Reverse_R; .18; .64`.
+All windows are lower-inclusive and upper-exclusive, except 180° itself is
+included. Give each side its own native non-looping, non-mirrored clip at
+source speed; profile clips cannot also be Movement Start or Stop takes.
+Different gait fields still cannot overlap: gait labels the row while
+approach speed selects it, not a hidden gait state. Rear seam chooses a fixed
+side near 180°. The rearm angle must be below every configured minimum.
+
+A zero plant time plays an ordinary authored cut. On a host with rate-only
+playback, a positive plant time in a rear window drives the clip clock forward
+with measured braking until the plant, then restores the authored playback
+rate. Older hosts play the clip normally. The turn exits on release, missing
+ground/input, reversal of the requested exit, a replaced clip or a clock
+discontinuity. If it owned a rate, it restores the rate without seeking and
+lets ordinary Pose Search choose again. This does not implement foot locks,
+pose settle, heading preservation, controller travel matching, or automatic
+database-authored turn presets.
+
 ### Movement Pivot (opt-in)
 
-Pivot chooses a left or right cut while the character is grounded and already
-moving. It is not Turn in Place, an airborne turn, or a 180° reversal. Include
-authored non-looping, in-place left and right cuts in the database alongside
-ordinary locomotion. Use different clips for each direction and do not reuse a
-Movement Start or Movement Stop clip as a pivot.
+A grounded change of direction while already moving. This is not the
+stationary **Planted Turn** node. Assign left and right non-looping,
+in-place cut clips in the PoseDrive database, authored with a braking
+step, a planted change of direction and a push-off. This version
+supports a 90°-style cut window, not a 180° reversal.
 
-Set **Movement Pivot** to:
+In the **Movement Pivot** field, enter:
 
 `current; desired; grounded; left clip; right clip; release seconds; min speed; enter angle; rearm angle; max angle`
 
 Example: `ActualVelocity; DesiredVelocity; Grounded; CutLeft@123; CutRight@456; 0.42; 0.8; 60; 35; 120`.
 
-- Supply measured current and requested velocities as Vector3s in the same
-  frame (+X right, +Z forward), in metres per second. Y is ignored. Supply the
-  controller's Grounded number/switch. The selector does not create these inputs.
-- Use the actual database clip IDs. The release time needs to fit inside both
-  sampled takes and should match the authored push-off. Configured pivot clips
-  are excluded from ordinary searches; selection stops issuing requests once
-  the cut begins, so the existing host owns its playback clock.
-- During the cut, a short stop in measured speed does not throw the animation
-  away. Loss of ground, missing movement intent or stale clip time lets
-  ordinary Pose Search resume. Real and requested motion must realign inside
-  the rearm angle before another cut can trigger. If no ordinary clip is
-  eligible, the host's existing non-looping playback completes on its own.
-- This selector does not modify character trajectory, physics, root motion,
-  clip speed continuity or foot contact. No Movement Start, Movement Stop,
-  Terrain Foot IK, Foot Plant or new Graph API is required. Those features can
-  be integrated separately; combine them only after testing the same fixture.
+- Supply real post-movement velocity and requested velocity as Vector3s in
+  a shared controller frame (+X right, +Z forward) and metres/second. Y is
+  ignored. Bind Grounded to the engine's graph number or supply a 0/1 Float.
+  A stationary camera/facing turn alone is not a movement pivot.
+- Use the exact built clip IDs (name plus decimal GUID for normal builds).
+  Mark the authored push-off/release in both clips at the configured seconds;
+  it must be within the sampled database. A missing clip, unmet clip
+  requirement or incompatible asset falls back to ordinary Pose Search.
+- PoseDrive plays the designated side from its first frame and holds the
+  selection through release, even if current speed dips during braking. It
+  cancels on loss of ground, invalid input or no movement request. Real and
+  desired headings have to align within the rearm angle before another cut.
+  Movement Start/Stop do not take over during the held pivot.
+- Keep the controller in charge of travel. Foot Plant, when used, stays
+  directly before **Output**, with authored plant and release events. The
+  pivot selector does not solve contact, animate feet on its own, query ground
+  geometry, or modify the collider. Use a flat-ground fixture first.
+
+Design references: Epic's [Game Animation Sample](https://dev.epicgames.com/documentation/unreal-engine/game-animation-sample-project-in-unreal-engine)
+uses current/future direction divergence for pivot selection and prevents a
+start from interrupting the pivot. Observed [90° cutting biomechanics](https://pmc.ncbi.nlm.nih.gov/articles/PMC10895398/)
+support separate approach braking and final contact; the example graph
+thresholds are tuning values, not biomechanics constants.

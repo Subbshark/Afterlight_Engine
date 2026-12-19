@@ -1533,79 +1533,6 @@ template <typename VectorT>
     return value;
 }
 
-[[nodiscard]] nlohmann::json ToJson(const FullBodyIK3DComponent& value) {
-    nlohmann::json effectors = nlohmann::json::array();
-    for (const FullBodyIKEffector& effector : value.effectors) {
-        effectors.push_back({{"boneIndex", effector.boneIndex},
-                             {"boneName", effector.boneName},
-                             {"targetPosition", ToJson(effector.targetPosition)},
-                             {"positionWeight", effector.positionWeight}});
-    }
-    return {{"rootBoneIndex", value.rootBoneIndex},
-            {"rootBoneName", value.rootBoneName},
-            {"effectors", std::move(effectors)},
-            {"maxIterations", value.maxIterations},
-            {"toleranceMetres", value.toleranceMetres},
-            {"rootTranslationWeight", value.rootTranslationWeight},
-            {"maxJointStepRadians", value.maxJointStepRadians},
-            {"enabled", value.enabled}};
-}
-
-[[nodiscard]] FullBodyIK3DComponent FullBodyIK3DObjectFromJson(const nlohmann::json& json) {
-    FullBodyIK3DComponent value;
-    // The references themselves are left unset here: they are file-local ids in the document, and
-    // the load pass below turns them into entities. An id this file does not contain leaves that
-    // reference inert rather than pointing at whatever entity shares the id elsewhere.
-    value.rootBoneIndex = json.value("rootBoneIndex", kInvalidSkeletonBoneIndex);
-    value.rootBoneName = json.value("rootBoneName", std::string{});
-    const auto effectors = json.find("effectors");
-    if (effectors != json.end() && effectors->is_array()) {
-        for (const nlohmann::json& entry : *effectors) {
-            FullBodyIKEffector effector;
-            effector.boneIndex = entry.value("boneIndex", kInvalidSkeletonBoneIndex);
-            effector.boneName = entry.value("boneName", std::string{});
-            effector.targetPosition = Vector3FromJson(entry.at("targetPosition"));
-            effector.positionWeight = entry.value("positionWeight", 1.0F);
-            value.effectors.push_back(std::move(effector));
-        }
-    }
-    value.maxIterations = json.value("maxIterations", FullBodyIK3DComponent{}.maxIterations);
-    value.toleranceMetres = json.value("toleranceMetres", FullBodyIK3DComponent{}.toleranceMetres);
-    value.rootTranslationWeight =
-        json.value("rootTranslationWeight", FullBodyIK3DComponent{}.rootTranslationWeight);
-    value.maxJointStepRadians =
-        json.value("maxJointStepRadians", FullBodyIK3DComponent{}.maxJointStepRadians);
-    value.enabled = json.value("enabled", true);
-    return value;
-}
-
-/// The load-side half of every reference a solve has: an authored file-local id becomes the entity
-/// it names, and one that names nothing in this file stays the sentinel - which the solver reads as
-/// "the authored target position is what I solve toward". Effector targets resolve inside their own
-/// entries so one gone target leaves that limb inert instead of shifting every other one.
-[[nodiscard]] FullBodyIK3DComponent FullBodyIK3DComponentWithResolvedReferences(
-    const nlohmann::json& json, const std::unordered_map<std::uint32_t, Entity>& localIdToEntity) {
-    FullBodyIK3DComponent value = FullBodyIK3DObjectFromJson(json);
-    const auto resolve = [&json, &localIdToEntity](const char* key) {
-        const std::uint32_t localId =
-            json.value(key, std::numeric_limits<std::uint32_t>::max());
-        const auto found = localIdToEntity.find(localId);
-        return found != localIdToEntity.end() ? found->second : kInvalidEntity;
-    };
-    value.skeleton = resolve("skeletonLocalId");
-    const auto effectors = json.find("effectors");
-    if (effectors != json.end() && effectors->is_array()) {
-        for (std::size_t index = 0U; index < value.effectors.size() && index < effectors->size(); ++index) {
-            const std::uint32_t localId =
-                (*effectors)[index].value("targetLocalId", std::numeric_limits<std::uint32_t>::max());
-            const auto found = localIdToEntity.find(localId);
-            value.effectors[index].target =
-                found != localIdToEntity.end() ? found->second : kInvalidEntity;
-        }
-    }
-    return value;
-}
-
 [[nodiscard]] nlohmann::json ToJson(const Ragdoll3DComponent& value) {
     nlohmann::json bonesJson = nlohmann::json::array();
     for (const RagdollBoneSetup& bone : value.bones) {
@@ -2906,7 +2833,7 @@ void ReadColliderPayload(const nlohmann::json& json, ColliderComponent& collider
         // - Entity references (the registrations never see the file-local id tables, and the
         //   bespoke *LocalId keys have no generic spelling yet): AnimationDriver, BoneAttachment3D,
         //   Hitbox3D, Hurtbox3D, InteractionArea3D, Projectile3D, RayCast3D (plus its exclusions
-        //   list), TwoBoneIK3D, FullBodyIK3D (per-effector target local ids), Cinematic (parallel
+        //   list), TwoBoneIK3D, Cinematic (parallel
 //   cut-camera and animation-target local ids;
 //   unresolvable keys drop on load). Unlock: metadata-driven remap plumbed through Save/Load.
         // - Custom JSON shapes (nested objects, derived counts, dynamic lists): AnimationGraph,
@@ -3265,14 +3192,6 @@ void ReadColliderPayload(const nlohmann::json& json, ColliderComponent& collider
                 }
                 return value;
             }, IsTwoBoneIK3DObjectComponentValid));
-        table.emplace("FullBodyIK3DComponent", MakeRegistration<FullBodyIK3DComponent>(
-            [](const nlohmann::json& json) {
-                const FullBodyIK3DComponent value = FullBodyIK3DObjectFromJson(json);
-                if (!IsFullBodyIK3DObjectComponentValid(value)) {
-                    throw std::runtime_error("Invalid FullBodyIK3DComponent payload");
-                }
-                return value;
-            }, IsFullBodyIK3DObjectComponentValid));
         table.emplace("Ragdoll3DComponent", MakeRegistration<Ragdoll3DComponent>(
             [](const nlohmann::json& json) {
                 const Ragdoll3DComponent value = Ragdoll3DObjectFromJson(json);
@@ -3992,31 +3911,6 @@ void EntityRefsToLocalIds(nlohmann::json& value, const std::unordered_map<Entity
                 componentsJson[*name]["targetLocalId"] = localIdOf(chain.target);
                 componentsJson[*name]["poleLocalId"] = localIdOf(chain.poleTarget);
             }
-            if (type == std::type_index(typeid(FullBodyIK3DComponent))) {
-                // A solve's skeleton and every effector's target are entity references like a
-                // chain's, written as file-local ids and resolved back on load. Effector targets
-                // ride inside their own entries so one unresolvable id leaves that limb inert
-                // instead of shifting every other one.
-                const FullBodyIK3DComponent& solve =
-                    entityManager.GetComponent<FullBodyIK3DComponent>(entity);
-                const auto localIdOf = [&entityToLocalId](const Entity referenced) {
-                    std::uint32_t localId = std::numeric_limits<std::uint32_t>::max();
-                    if (referenced != kInvalidEntity) {
-                        const auto found = entityToLocalId.find(referenced);
-                        if (found != entityToLocalId.end()) {
-                            localId = found->second;
-                        }
-                    }
-                    return localId;
-                };
-                componentsJson[*name]["skeletonLocalId"] = localIdOf(solve.skeleton);
-                nlohmann::json& effectorsJson = componentsJson[*name]["effectors"];
-                if (effectorsJson.is_array() && effectorsJson.size() == solve.effectors.size()) {
-                    for (std::size_t index = 0U; index < solve.effectors.size(); ++index) {
-                        effectorsJson[index]["targetLocalId"] = localIdOf(solve.effectors[index].target);
-                    }
-                }
-            }
             if (type == std::type_index(typeid(Ragdoll3DComponent))) {
                 const Ragdoll3DComponent& ragdoll =
                     entityManager.GetComponent<Ragdoll3DComponent>(entity);
@@ -4570,11 +4464,6 @@ void RollbackRestoredEntities(IEntityManager& entityManager, std::vector<Entity>
                 if (CanonicalComponentName(componentName) == "TwoBoneIK3DComponent") {
                     entityManager.AddComponent<TwoBoneIK3DComponent>(
                         entity, TwoBoneIK3DComponentWithResolvedReferences(componentJson, localIdToEntity));
-                    continue;
-                }
-                if (CanonicalComponentName(componentName) == "FullBodyIK3DComponent") {
-                    entityManager.AddComponent<FullBodyIK3DComponent>(
-                        entity, FullBodyIK3DComponentWithResolvedReferences(componentJson, localIdToEntity));
                     continue;
                 }
                 if (CanonicalComponentName(componentName) == "Ragdoll3DComponent") {

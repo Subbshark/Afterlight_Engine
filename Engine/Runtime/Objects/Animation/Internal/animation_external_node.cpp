@@ -110,6 +110,8 @@ std::vector<AnimationExternalField> ParseAnimationExternalFields(const std::stri
             field.kind = AnimationExternalField::Kind::Bone;
         } else if (column[0] == "text") {
             field.kind = AnimationExternalField::Kind::Text;
+        } else if (column[0] == "hidden") {
+            field.kind = AnimationExternalField::Kind::Hidden;
         } else if (column[0] == "choice") {
             field.kind = AnimationExternalField::Kind::Choice;
         } else {
@@ -189,7 +191,8 @@ AnimationExternalValueKind StoredKind(const AnimationExternalField::Kind kind) {
         case AnimationExternalField::Kind::Bool: return AnimationExternalValueKind::Bool;
         case AnimationExternalField::Kind::Bone:
         case AnimationExternalField::Kind::Text:
-        case AnimationExternalField::Kind::Choice: break;
+        case AnimationExternalField::Kind::Choice:
+        case AnimationExternalField::Kind::Hidden: break;
     }
     return AnimationExternalValueKind::Text;
 }
@@ -248,7 +251,7 @@ bool InitializeAnimationExternalNode(AnimationGraphNode& node, const std::string
         const std::vector<AnimationExternalField> fields = DescribeAnimationExternalNode(node);
         bool added = false;
         for (const AnimationExternalField& field : fields) {
-            if (FindSetting(node, field) == nullptr) {
+            if (field.kind != AnimationExternalField::Kind::Hidden && FindSetting(node, field) == nullptr) {
                 added = SetAnimationExternalSetting(node, field, field.defaultNumber, field.defaultText) || added;
             }
         }

@@ -16,29 +16,66 @@
 
 namespace AE::Editor {
 
-void UpdateAnimationGraphPlaybackAfterEdit(const Scene::AnimationGraphComponent& before,
-                                           Scene::AnimationGraphComponent& after) {
-    const bool sameGraphSettings =
-        before.sequencer == after.sequencer && before.montageSequencer == after.montageSequencer &&
-        before.parameters == after.parameters && before.comments == after.comments;
-    const bool sameNodesExceptExternalSettings = sameGraphSettings && std::ranges::equal(
-        before.nodes, after.nodes, [](const Scene::AnimationGraphNode& oldNode,
-                                     const Scene::AnimationGraphNode& newNode) {
-            if (oldNode == newNode) {
+bool HasCompatibleAnimationGraphPlayback(const Scene::AnimationGraphComponent& before,
+                                         const Scene::AnimationGraphComponent& after) {
+    if (before.sequencer != after.sequencer || before.montageSequencer != after.montageSequencer) {
+        return false;
+    }
+    return std::ranges::equal(before.nodes, after.nodes, [](const Scene::AnimationGraphNode& a,
+                                                            const Scene::AnimationGraphNode& b) {
+        using Kind = Scene::AnimationGraphNodeKind;
+        if (a.id != b.id || a.kind != b.kind || a.inputs != b.inputs) {
+            return false;
+        }
+        switch (a.kind) {
+            case Kind::Clip:
+                // The identity or intended starting position of a playing clip changed.
+                return a.clip == b.clip && a.startSeconds == b.startSeconds;
+            case Kind::BlendSpace1D:
+            case Kind::BlendSpace2D:
+                // Phase is cached per clip slot. Coordinates and rates can change live; a new
+                // asset or reordered slot must never inherit another clip's clock.
+                return std::ranges::equal(a.blendPoints, b.blendPoints, {}, &Scene::AnimationBlendPoint::clip,
+                                          &Scene::AnimationBlendPoint::clip);
+            case Kind::StateMachine: {
+                if (a.entryState != b.entryState) {
+                    return false;
+                }
+                // A previously active state might cease to be playable. Rate, transitions and
+                // other per-state values are read on each step and needn't rewind the graph.
+                const Scene::AnimationStateSettings defaults;
+                for (std::size_t slot = 0; slot < a.inputs.size(); ++slot) {
+                    const auto& oldState = slot < a.stateSettings.size() ? a.stateSettings[slot] : defaults;
+                    const auto& newState = slot < b.stateSettings.size() ? b.stateSettings[slot] : defaults;
+                    if (oldState.kind != newState.kind || oldState.aliasOf != newState.aliasOf) {
+                        return false;
+                    }
+                }
                 return true;
             }
-            if (oldNode.kind != Scene::AnimationGraphNodeKind::External ||
-                newNode.kind != Scene::AnimationGraphNodeKind::External) {
-                return false;
-            }
-            Scene::AnimationGraphNode withNewSettings = oldNode;
-            withNewSettings.externalParameters = newNode.externalParameters;
-            withNewSettings.externalSceneTarget = newNode.externalSceneTarget;
-            return withNewSettings == newNode;
-        });
-    if (!sameNodesExceptExternalSettings) {
+            case Kind::External:
+                // The runtime reloads only this plugin instance when its settings change.
+                return a.externalType == b.externalType;
+            default:
+                return true;
+        }
+    });
+}
+
+void UpdateAnimationGraphPlaybackAfterEdit(const Scene::AnimationGraphComponent& before,
+                                           Scene::AnimationGraphComponent& after) {
+    if (!HasCompatibleAnimationGraphPlayback(before, after)) {
         after.nodeStates.clear();
     }
+}
+
+void CopyAnimationGraphSettings(const Scene::AnimationGraphComponent& source,
+                                Scene::AnimationGraphComponent& target) {
+    target.sequencer = source.sequencer;
+    target.montageSequencer = source.montageSequencer;
+    target.parameters = source.parameters;
+    target.nodes = source.nodes;
+    target.comments = source.comments;
 }
 
 namespace {

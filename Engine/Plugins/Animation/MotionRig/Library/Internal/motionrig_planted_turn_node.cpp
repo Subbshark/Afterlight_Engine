@@ -47,11 +47,11 @@ PlantedTurnSettings ReadTurnSettings(const AeGraphNodeView *node) {
     return s;
 }
 const char *InvalidTurnSettings(const PlantedTurnSettings &s) {
-    const std::string *names[]{&s.pelvis, &s.target, &s.thigh[0], &s.shin[0], &s.foot[0],
+    const std::string *names[]{&s.pelvis, &s.thigh[0], &s.shin[0], &s.foot[0],
                                &s.thigh[1], &s.shin[1], &s.foot[1]};
     for (std::size_t i = 0; i < std::size(names); ++i) {
         if (names[i]->empty())
-            return "Choose the pelvis, both direct leg chains and a separate target bone.";
+            return "Choose the pelvis and both direct leg chains.";
         for (std::size_t j = 0; j < i; ++j)
             if (*names[i] == *names[j])
                 return "Choose distinct bones for the planted turn.";
@@ -103,17 +103,17 @@ uint32_t ExplainTurn(void *, void *raw, char *out, uint32_t capacity) {
             ? "Stationary turn step evaluated; the supporting ankle stays planted."
             : "Pelvis turn evaluated; input ankle transforms preserved.", out, capacity);
     case SolveStatus::Clamped: return Copy("Turn limited by stance, leg reach or moving input feet.", out, capacity);
+    case SolveStatus::MissingTarget:
+        return Copy("Connect Look At directly to Planted Turn and give Look At an active target.", out, capacity);
     case SolveStatus::InvalidSkeleton:
-        return Copy("Use two distinct thigh-to-shin-to-ankle chains and a target outside the pelvis subtree.", out, capacity);
+        return Copy("Use direct leg chains, aim a head/torso bone, and keep bone targets outside the pelvis subtree.", out, capacity);
     default:
         return Copy(DescribeStatus(static_cast<TurnInstance *>(raw)->status.load()), out, capacity);
     }
 }
 uint32_t DescribeTurn(void *, const AeGraphNodeView *, char *out, uint32_t capacity) {
     return Copy(
-        "bone\tpelvis\tPelvis\tJoint above both leg chains; may be the skeleton root\t\t\t\t\thips\n"
-        "bone\ttarget_bone\tLook target\tShare the Look At control bone; keep it outside the pelvis subtree\t\t\t\t\tLookAt_Target\n"
-        "bone\tstabilize\tPreserve look bone\tOptional head orientation from a preceding Look At\t\t\t\t\t\n"
+        "bone\tpelvis\tPelvis\tJoint above both legs. Connect Look At directly to share its target and preserve its aim\t\t\t\t\thips\n"
         "bone\tthigh_l\tLeft thigh\tFirst joint of the left leg chain\t\t\t\t\tupperleg_l\n"
         "bone\tshin_l\tLeft shin\tDirect child of left thigh\t\t\t\t\tlowerleg_l\n"
         "bone\tfoot_l\tLeft ankle\tDirect child of left shin; its input frame stays planted\t\t\t\t\tfoot_l\n"

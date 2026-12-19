@@ -78,6 +78,21 @@ TEST(TwoBoneIK3DTest, SolvesTheElbowOntoTheTargetWithBothBonesAtTheirOwnLength) 
     EXPECT_NEAR(Math::Length(placedEnd - target), 0.0F, kEpsilon) << "the effector lands on the target";
 }
 
+TEST(TwoBoneIK3DTest, ApplyingTheLocalRotationsReachesTheReportedEndpoint) {
+    const TwoBoneIKChain chain{{0.0F, 1.0F, 0.0F}, {0.0F, 2.0F, 0.0F}, {0.0F, 3.0F, 0.0F}, {}, {}, {}};
+    const Math::Vector3 target{1.5F, 1.0F, 0.0F};
+    const std::optional<TwoBoneIKSolution> solution = SolveTwoBoneIK(chain, target, {});
+    ASSERT_TRUE(solution.has_value());
+    // Compose the solved local rotations with the chain offsets.
+    const Math::Quaternion rotLower = solution->rootLocalRotation; // parent rotation is identity
+    const Math::Quaternion rotMiddle = Math::Multiply(rotLower, solution->middleLocalRotation);
+    const Math::Vector3 middlePos = chain.root + Math::RotateVector(rotLower, {0.0F, 1.0F, 0.0F});
+    const Math::Vector3 handPos = middlePos + Math::RotateVector(rotMiddle, {0.0F, 1.0F, 0.0F});
+    EXPECT_NEAR(handPos.x, target.x, 1e-4) << "solve said end=(" << solution->endPosition.x << ","
+                                           << solution->endPosition.y << ")";
+    EXPECT_NEAR(handPos.y, target.y, 1e-4);
+}
+
 TEST(TwoBoneIK3DTest, PicksTheSideOfTheTargetLineThePoleNames) {
     // The joint's circle is a whole circle of answers; the pole is what turns it into one. Both runs
     // are handed the same target and the same pose, so the only difference between them is which

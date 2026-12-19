@@ -19,6 +19,10 @@ struct CharacterMotionInput final {
     [[nodiscard]] bool operator==(const CharacterMotionInput&) const = default;
 };
 
+// Sum of future grounded brake steps, measured from this completed step.
+[[nodiscard]] float PredictStockGroundStopDistance(float speed, float seconds) noexcept;
+[[nodiscard]] bool StockGroundHasMove(const Math::Vector3& requested) noexcept;
+
 /// The part of a Character3D's step that decides where it wants to go, before any collision:
 /// steering (full on the floor or while floating, Air Control of it in the air), jumping (with the
 /// Jump Buffer and Coyote Time windows) and gravity. Updates `c.velocity`, the buffer and the

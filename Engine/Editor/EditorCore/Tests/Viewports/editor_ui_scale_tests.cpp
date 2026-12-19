@@ -77,6 +77,19 @@ TEST(EditorUiScaleTest, PointerAndRenderTargetMathUsesTheRealScaleBelowOneHundre
     EXPECT_FLOAT_EQ(PixelsPerUnit(50.0F), 8.0F);
 }
 
+TEST(EditorUiScaleTest, TouchRigGizmoMatchesUniversalAndKeepsAUsableTargetWithADock) {
+    constexpr float projectedMoveLength = .162F;
+    EXPECT_FLOAT_EQ(ResolveTouchRigGizmoSize(1.0F, 950.0F, 520.0F), 1.3F);
+    EXPECT_FLOAT_EQ(ResolveTouchRigGizmoSize(1.6F, 950.0F, 520.0F), 1.6F * 1.3F);
+
+    constexpr float dockedHeight = 200.0F;
+    EXPECT_NEAR(projectedMoveLength * dockedHeight * ResolveTouchRigGizmoSize(1.0F, 950.0F, dockedHeight),
+                72.0F, 1e-3F);
+    constexpr float narrowWidth = 110.0F;
+    EXPECT_NEAR(projectedMoveLength * dockedHeight * ResolveTouchRigGizmoSize(1.0F, narrowWidth, dockedHeight),
+                1.3F * projectedMoveLength * dockedHeight, 1e-3F);
+}
+
 TEST(EditorUiScaleTest, NonsenseInputsFallBackAndTheResultIsBounded) {
     EXPECT_FLOAT_EQ(ResolveUiScale(0.0F, 1.0F, 1920, 1080, true, false), 1.0F);
     EXPECT_FLOAT_EQ(ResolveUiScale(-3.0F, 1.0F, 1920, 1080, true, false), 1.0F);

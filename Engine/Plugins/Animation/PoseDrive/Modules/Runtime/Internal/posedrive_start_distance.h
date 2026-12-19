@@ -1,35 +1,22 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #pragma once
 
-#include <algorithm>
-#include <array>
-#include <cmath>
-#include <cstddef>
-#include <locale>
-#include <optional>
-#include <sstream>
-#include <string>
-#include <string_view>
+#include "posedrive_stop_distance.h"
 
 namespace AE::PoseDrive {
 
 class StartDistanceProfile final {
 public:
-    [[nodiscard]] static std::string_view Trim(std::string_view text) noexcept {
-        constexpr std::string_view spaces = " \t\r\n";
-        const auto start = text.find_first_not_of(spaces);
-        return start == std::string_view::npos ? std::string_view{} : text.substr(start, text.find_last_not_of(spaces) - start + 1U);
-    }
     [[nodiscard]] static std::optional<StartDistanceProfile> Parse(std::string_view text) {
         StartDistanceProfile profile;
-        while (!StartDistanceProfile::Trim(text).empty()) {
+        while (!StopDistanceProfile::Trim(text).empty()) {
             if (profile.m_count == profile.m_keys.size()) return std::nullopt;
             const auto end = text.find(',');
             const auto item = text.substr(0, end);
             const auto split = item.find(':');
             if (split == std::string_view::npos) return std::nullopt;
             Key key;
-            if (!Read(item.substr(0, split), key.seconds) || !Read(item.substr(split + 1), key.metres)) return std::nullopt;
+            if (!StopDistanceProfile::Read(item.substr(0, split), key.seconds) || !StopDistanceProfile::Read(item.substr(split + 1), key.metres)) return std::nullopt;
             if (profile.m_count == 0) {
                 if (key.seconds != 0.0 || key.metres != 0.0) return std::nullopt;
             } else {
@@ -39,7 +26,7 @@ public:
             profile.m_keys[profile.m_count++] = key;
             if (end == std::string_view::npos) break;
             text.remove_prefix(end + 1U);
-            if (StartDistanceProfile::Trim(text).empty()) return std::nullopt;
+            if (StopDistanceProfile::Trim(text).empty()) return std::nullopt;
         }
         if (profile.m_count < 2U) return std::nullopt;
         return profile;
@@ -57,14 +44,6 @@ public:
         if (right == end) return EndSeconds();
         const Key& left = *(right - 1);
         return std::lerp(left.seconds, right->seconds, (metres - left.metres) / (right->metres - left.metres));
-    }
-
-    [[nodiscard]] static bool Read(std::string_view text, double& value) {
-        text = StartDistanceProfile::Trim(text);
-        if (text.empty()) return false;
-        std::istringstream input{std::string(text)};
-        input.imbue(std::locale::classic());
-        return static_cast<bool>(input >> value) && input.eof() && std::isfinite(value) && value >= 0.0;
     }
 
 private:
@@ -86,12 +65,12 @@ struct StartDistanceSettings final {
         for (auto& token : tokens) {
             const auto split = text.find(';');
             if (split == std::string_view::npos) return std::nullopt;
-            token = StartDistanceProfile::Trim(text.substr(0, split));
+            token = StopDistanceProfile::Trim(text.substr(0, split));
             if (token.empty()) return std::nullopt;
             text.remove_prefix(split + 1);
         }
         double maxRate = 0.0;
-        if (!StartDistanceProfile::Read(tokens[2], maxRate) || maxRate < 0.01 || maxRate > 16.0) return std::nullopt;
+        if (!StopDistanceProfile::Read(tokens[2], maxRate) || maxRate < 0.01 || maxRate > 16.0) return std::nullopt;
         const auto profile = StartDistanceProfile::Parse(text);
         if (!profile) return std::nullopt;
         return StartDistanceSettings{std::string(tokens[0]), std::string(tokens[1]), maxRate, *profile};

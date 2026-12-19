@@ -13,6 +13,8 @@
 #include "animation_graph.h"
 #include "animation_graph_component.h"
 #include "skeleton_3d.h"
+#include "character_animation_motion.h"
+#include "quaternion.h"
 
 namespace AE::Scene {
 namespace {
@@ -249,6 +251,232 @@ TEST_F(AnimationExternalNodeTest, RateOnlyHoldsThenAdvancesWithoutSeekingOrResta
 // A planted marker moves backwards in the in-place clip in proportion to
 // authored travel. Play it on two measured paths and compare world drift.
 TEST_F(AnimationExternalNodeTest, RateControlledStartMatchesAPlantedPointAtTwoMovementSpeeds) {
+    const double authoredSpeed = 1.6;
+    high.bones[1].samples.back().pose.position.z = -static_cast<float>(authoredSpeed);
+    for (const float travelSpeed : {0.8F, 2.4F}) {
+        for (const bool match : {false, true}) {
+            ResetAnimationGraph(graph);
+            AnimationExternalNodes().Unregister("test.scripted");
+            Register([=](const int step, const AnimationExternalContext&) -> std::optional<AnimationExternalPlayback> {
+                if (step == 0) return AnimationExternalPlayback{Asset::AssetGuid{8U}, 0.0, 0.0F, false, 0.0F};
+                if (step == 1 || match) {
+                    const float speed = match ? static_cast<float>(travelSpeed / authoredSpeed) : 1.0F;
+                    return AnimationExternalPlayback{Asset::AssetGuid{8U}, 0.0, speed, false, 0.0F, true};
+                }
+                return std::nullopt;
+            });
+            constexpr float dt = 1.0F / 60.0F;
+            ASSERT_TRUE(Step(dt));
+            float worst = 0.0F;
+            for (int i = 1; i <= 20; ++i) {
+                ASSERT_TRUE(Step(dt));
+                const float actorDistance = static_cast<float>(i) * dt * travelSpeed;
+                const float footWorld = actorDistance + skeleton.pose[1].position.z;
+                worst = std::max(worst, std::abs(footWorld));
+            }
+            if (match) EXPECT_LT(worst, 0.0001F);
+            else EXPECT_GT(worst, 0.2F);
+        }
+    }
+}
+
+
+
+TEST_F(AnimationExternalNodeTest, InterruptingAClipFadeKeepsTheDisplayedPose) {
+    high.events = {{0.15, "discarded_push"}};
+    Register([](int step, const AnimationExternalContext&) -> std::optional<AnimationExternalPlayback> {
+        if (step == 0) return AnimationExternalPlayback{Asset::AssetGuid{7U}};
+        if (step == 1 || step == 3) return AnimationExternalPlayback{Asset::AssetGuid{8U}, 0, 1.F, false, .4F};
+        if (step == 2) return AnimationExternalPlayback{Asset::AssetGuid{7U}, 0, 1.F, false, .4F};
+        return std::nullopt;
+    });
+    ASSERT_TRUE(Step(.1F));
+    ASSERT_TRUE(Step(.1F));
+    EXPECT_NEAR(HandHeight(),1.5F,1e-5F);
+    ASSERT_TRUE(Step(0.F)); // interrupt the fade without giving the new one time to move
+    EXPECT_NEAR(HandHeight(),1.5F,1e-5F);
+    EXPECT_TRUE(graph.firedEvents.empty());
+    ASSERT_TRUE(Step(0.F)); // a second interruption is continuous too
+    EXPECT_NEAR(HandHeight(),1.5F,1e-5F);
+    ASSERT_TRUE(Step(.4F));
+    EXPECT_NEAR(HandHeight(),3.F,1e-5F);
+}
+
+TEST_F(AnimationExternalNodeTest, ExplicitSettleDoesNotAdvanceTheDiscardedPose) {
+    low.bones[1].samples.back().pose.position.y = 5.F;
+    low.events = {{.25, "discarded_push"}};
+    Register([](int step, const AnimationExternalContext&) -> std::optional<AnimationExternalPlayback> {
+        if (step == 0) return AnimationExternalPlayback{Asset::AssetGuid{7U}};
+        if (step == 2) {
+            AnimationExternalPlayback stop{Asset::AssetGuid{8U}, 0, 0.F, false, .4F};
+            stop.poseSettle = true;
+            return stop;
+        }
+        return std::nullopt;
+    });
+    ASSERT_TRUE(Step(.1F));
+    ASSERT_TRUE(Step(.1F));
+    const float shown = HandHeight();
+    ASSERT_TRUE(Step(0.F));
+    EXPECT_NEAR(HandHeight(),shown,1e-5F);
+    ASSERT_TRUE(Step(.1F));
+    EXPECT_GT(HandHeight(),shown);
+    EXPECT_LT(HandHeight(),3.F);
+    EXPECT_TRUE(graph.firedEvents.empty());
+    ASSERT_TRUE(Step(.4F));
+    EXPECT_NEAR(HandHeight(),3.F,1e-5F);
+}
+
+TEST_F(AnimationExternalNodeTest, PlantedSettleCarriesOnlyTheOutgoingSupportUntilItsFade) {
+    struct ContactProbe final : IAnimationExternalNodeType {
+        struct Instance final : IAnimationExternalNodeInstance {
+            explicit Instance(AnimationFootWeights& weights) : seen(weights) {}
+            AnimationFootWeights& seen;
+            std::unique_ptr<IAnimationExternalInstance> Clone() const override {
+                return std::make_unique<Instance>(seen);
+            }
+            bool IsPoseModifier() const noexcept override { return true; }
+            std::optional<AnimationExternalPlayback> Step(const AnimationExternalContext&) override { return std::nullopt; }
+            void ModifyPose(const AnimationExternalContext& c, std::span<const SkeletonBone>,
+                            std::span<Core::TransformPose>) override { seen = c.contacts; }
+        };
+        explicit ContactProbe(AnimationFootWeights& weights) : seen(weights) {}
+        AnimationFootWeights& seen;
+        std::string_view TypeName() const noexcept override { return "test.contacts"; }
+        std::string Validate(const AnimationGraphNode&) const override { return {}; }
+        bool WantsFootContact() const noexcept override { return true; }
+        bool IsPoseModifier() const noexcept override { return true; }
+        std::unique_ptr<IAnimationExternalNodeInstance> Create(const AnimationGraphNode&) const override {
+            return std::make_unique<Instance>(seen);
+        }
+    };
+    struct ProbeScope final {
+        ~ProbeScope() { AnimationExternalNodes().Unregister("test.contacts"); }
+    } cleanup;
+    AnimationFootWeights weights;
+    ASSERT_TRUE(AnimationExternalNodes().Register(std::make_shared<ContactProbe>(weights)));
+    graph.nodes[0].inputs = {3U};
+    graph.nodes.push_back(Node(3U,Kind::External,{2U}));
+    graph.nodes.back().externalType = "test.contacts";
+    low.events = {{.02,"FootPlant_L"},{.13,"FootRelease_L"},{.14,"FootPlant_R"},{.90,"FootRelease_R"}};
+    // The incoming stop has no contact track. Known outgoing swing must
+    // still be zero while settling so the terminal solver can keep its lock.
+    Register([](int step, const AnimationExternalContext&) -> std::optional<AnimationExternalPlayback> {
+        if (step == 0) return AnimationExternalPlayback{Asset::AssetGuid{7U},.04,1.F,false};
+        if (step == 1) {
+            AnimationExternalPlayback stop{Asset::AssetGuid{8U},0,1.F,false,.4F};
+            stop.poseSettle = stop.plantedSettle = true;
+            return stop;
+        }
+        return std::nullopt;
+    });
+    const Entity player{1U,1U};
+    const AnimationGroundFrame floor{};
+    AnimationDriverComponent mixer;
+    mixer.processCallback = AnimationProcessCallback::Physics;
+    const auto step = [&](float dt) {
+        return StepGroundedAnimationGraph(graph,clipFor,dt,skeleton,mixer,player,{},&floor);
+    };
+    ASSERT_TRUE(step(.02F));
+    EXPECT_EQ(weights.left,1.F);
+    EXPECT_EQ(weights.right,0.F);
+    ASSERT_TRUE(step(.1F)); // outgoing clip would now have swapped feet
+    EXPECT_GT(weights.left,.5F);
+    EXPECT_EQ(weights.right,0.F);
+    ASSERT_TRUE(step(.15F));
+    EXPECT_GT(weights.left,0.F);
+    EXPECT_LT(weights.left,.5F);
+    EXPECT_EQ(weights.right,0.F);
+    ASSERT_TRUE(step(.16F));
+    EXPECT_EQ(weights.left,-1.F);
+    EXPECT_EQ(weights.right,-1.F);
+}
+
+TEST_F(AnimationExternalNodeTest, StopKeepsTheDisplayedHeadingThroughIdleWithoutGroundProbes) {
+    skeleton.bones[1].name = "Hips";
+    for (auto* clip : {&low,&high}) clip->bones[1].bone = "Hips";
+    Math::Quaternion rigBasis, yawed;
+    ASSERT_TRUE(Math::TryMakeAxisAngle({1,0,0},-1.5707963F,rigBasis)); // Z-up import
+    ASSERT_TRUE(Math::TryMakeAxisAngle({0,0,1},2.23F,yawed));
+    for (auto& key : low.bones[1].samples) key.pose.rotation = yawed;
+    Register([](int step, const AnimationExternalContext&) -> std::optional<AnimationExternalPlayback> {
+        if (step == 0) return AnimationExternalPlayback{Asset::AssetGuid{7U}};
+        if (step == 1) {
+            AnimationExternalPlayback stop{Asset::AssetGuid{8U},0,1.F,false,.25F};
+            stop.poseSettle = stop.keepSettleFacing = true;
+            return stop;
+        }
+        // Seek into the same rest-facing asset, as an idle search may do.
+        if (step == 4) return AnimationExternalPlayback{Asset::AssetGuid{8U},.3,1.F,false,.1F};
+        return std::nullopt;
+    });
+    CharacterAnimationMotion motion;
+    motion.grounded = true;
+    motion.forward = {0,0,-1};
+    motion.right = {1,0,0};
+    motion.source = Entity{7,1};
+    AnimationDriverComponent mixer;
+    mixer.processCallback = AnimationProcessCallback::Physics;
+    const auto step = [&](float dt) {
+        motion.seconds = dt;
+        ++motion.sequence;
+        EXPECT_TRUE(StepControllerAnimationGraph(graph,clipFor,dt,skeleton,mixer,motion.source,{},nullptr,&motion,&rigBasis));
+        const auto model = Math::Multiply(skeleton.pose[0].rotation,skeleton.pose[1].rotation);
+        return Math::RotateVector(Math::Multiply(rigBasis,model),{0,1,0});
+    };
+    const auto target = step(.05F);
+    motion.braking = true;
+    for (int i = 0; i < 12; ++i) {
+        const auto actual = step(.05F);
+        EXPECT_NEAR(actual.x,target.x,1e-4F);
+        EXPECT_NEAR(actual.z,target.z,1e-4F);
+        EXPECT_EQ(graph.rootMotionDelta,Math::Vector3{});
+    }
+    EXPECT_NEAR(HandHeight(),3.F,1e-5F); // the stop pose did blend in
+    motion.braking = false;
+    const auto firstMove = step(.025F);
+    EXPECT_GT(Math::Dot(firstMove,target),.99F);
+    for (int i = 0; i < 5; ++i) step(.05F);
+    const auto locomotion = step(.05F);
+    EXPECT_NEAR(locomotion.x,0.F,1e-4F);
+    EXPECT_NEAR(locomotion.z,-1.F,1e-4F);
+}
+
+TEST_F(AnimationExternalNodeTest, RateOnlyHoldsThenAdvancesWithoutSeekingOrRestartingFadeAndEventsAfterIntegration) {
+    high.events = {{0.1, "first"}, {0.35, "first_plant"}};
+    Register([](const int step, const AnimationExternalContext&) -> std::optional<AnimationExternalPlayback> {
+        if (step == 0) return AnimationExternalPlayback{Asset::AssetGuid{7U}};
+        if (step == 1) return AnimationExternalPlayback{Asset::AssetGuid{8U}, 0.0, 1.0F, false, 0.2F};
+        if (step == 2) return AnimationExternalPlayback{Asset::AssetGuid{8U}, 0.9, 0.0F, true, 1.0F, true};
+        if (step == 3) return AnimationExternalPlayback{Asset::AssetGuid{99U}, 0.9, 10.0F, true, 1.0F, true};
+        if (step == 4) return AnimationExternalPlayback{Asset::AssetGuid{8U}, 0.0, 3.0F, true, 1.0F, true};
+        if (step == 5) return AnimationExternalPlayback{Asset::AssetGuid{8U}, 0.0, -1.0F, true, 1.0F, true};
+        return std::nullopt;
+    });
+    ASSERT_TRUE(Step());
+    ASSERT_TRUE(Step());
+    EXPECT_NEAR(HandHeight(), 2.0F, 1e-5F);
+    EXPECT_EQ(graph.firedEvents, (std::vector<std::string>{"first"}));
+    ASSERT_TRUE(Step());
+    EXPECT_NEAR(HandHeight(), 3.0F, 1e-5F);
+    EXPECT_NEAR(graph.nodeStates[1].externalTimeSeconds, 0.1, 1e-5);
+    EXPECT_TRUE(graph.firedEvents.empty());
+    EXPECT_FALSE(graph.nodeStates[1].externalLoop);
+    ASSERT_TRUE(Step());
+    EXPECT_EQ(graph.nodeStates[1].externalClip.value, 8U);
+    EXPECT_NEAR(graph.nodeStates[1].externalTimeSeconds, 0.1, 1e-5);
+    ASSERT_TRUE(Step());
+    EXPECT_NEAR(graph.nodeStates[1].externalTimeSeconds, 0.4, 1e-5);
+    EXPECT_EQ(graph.firedEvents, (std::vector<std::string>{"first_plant"}));
+    ASSERT_TRUE(Step());
+    EXPECT_NEAR(graph.nodeStates[1].externalTimeSeconds, 0.7, 1e-5);
+    EXPECT_TRUE(graph.firedEvents.empty());
+}
+
+
+// A planted marker moves backwards in the in-place clip in proportion to
+// authored travel. Play it on two measured paths and compare world drift.
+TEST_F(AnimationExternalNodeTest, RateControlledStartMatchesAPlantedPointAtTwoMovementSpeedsAfterIntegration) {
     const double authoredSpeed = 1.6;
     high.bones[1].samples.back().pose.position.z = -static_cast<float>(authoredSpeed);
     for (const float travelSpeed : {0.8F, 2.4F}) {

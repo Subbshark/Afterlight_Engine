@@ -2,6 +2,8 @@
 #include "ae_plugin.hpp"
 #include "orientation_warp_solver.h"
 #include "stride_warp_node.h"
+#include "procedural_lean_node.h"
+#include "foot_plant_node.h"
 
 #include <algorithm>
 #include <atomic>
@@ -245,7 +247,11 @@ int Initialize() {
     type.quickSetup = Setup;
     if (graph->registerNodeType(ae::Plugin::Host(), &type) != AE_OK) return 1;
     const auto stride = MakeStrideWarpNode();
-    return graph->registerNodeType(ae::Plugin::Host(), &stride) == AE_OK ? 0 : 1;
+    if (graph->registerNodeType(ae::Plugin::Host(), &stride) != AE_OK) return 1;
+    const auto lean = MakeProceduralLeanNode();
+    if (graph->registerNodeType(ae::Plugin::Host(), &lean) != AE_OK) return 1;
+    const auto plant = MakeFootPlantNode();
+    return graph->registerNodeType(ae::Plugin::Host(), &plant) == AE_OK ? 0 : 1;
 }
 void Shutdown() {}
 const char* const capabilities[]{AE_CAPABILITY_RUNTIME_GRAPH};
