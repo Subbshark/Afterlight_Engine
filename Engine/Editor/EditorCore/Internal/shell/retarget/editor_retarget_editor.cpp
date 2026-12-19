@@ -402,10 +402,7 @@ prism::Ref<prism::Widget> EditorRetargetWindow::BuildToolbar() {
     m_undo->setTooltip("Put the last run's originals back");
     m_undo->onClick = [this] { static_cast<void>(m_editor.UndoLastRetarget()); };
     row->add(m_undo, Centre());
-    auto bar = prism::make<prism::Border>();
-    bar->setBackground(prism::ThemeColor(&prism::Theme::header));
-    bar->setChild(row);
-    return bar;
+    return row;
 }
 
 // --------------------------------------------------------------------------------------- refresh

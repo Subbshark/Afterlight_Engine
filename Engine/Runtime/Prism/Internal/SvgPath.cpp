@@ -1,4 +1,5 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
+#include "Core/Strings/Expose/decimal_from_chars.h"
 #include "prism/SvgPath.h"
 #include <cctype>
 #include <charconv>
@@ -155,7 +156,7 @@ bool readFloat(std::string_view s, size_t& i, float& out) {
   }
   std::string_view sub = s.substr(start, i - start);
   float val = 0.0f;
-  auto res = std::from_chars(sub.data(), sub.data() + sub.size(), val);
+  auto res = AE::Core::DecimalFromChars(sub.data(), sub.data() + sub.size(), val);
   if (res.ec == std::errc{}) {
     out = val;
     return true;

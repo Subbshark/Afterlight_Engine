@@ -77,7 +77,8 @@ EditorDetails::PickerSpec EditorDetails::PickerSpecFor(const std::vector<std::st
         spec.title = "Material";
         spec.listed = {".astd", ".ashd"};
         spec.loadable = spec.listed;
-        spec.assetKinds = {Asset::AssetKind::Material, Asset::AssetKind::Shader};
+        // Authoring .ashd graphs are unwrapped text, not binary Shader assets.
+        spec.assetKinds = {Asset::AssetKind::Material};
         spec.newMaterial = true;
     } else if (has(".texture")) {
         spec.title = "Texture";
@@ -145,12 +146,21 @@ Asset::AssetGuid EditorDetails::PublishPicked(const std::filesystem::path& absol
     if (HasExtension(kImageSources, absolute)) {
         return m_editor.PublishTextureSource(absolute);
     }
-    if (Asset::ExpectedAssetKindForPath(absolute) == Asset::AssetKind::Shader) {
-        return MaterialForGraph(absolute);
-    }
     const Asset::AssetGuid guid = m_editor.m_services->GetAssetDatabase().Register(absolute);
     m_editor.RefreshProjectFileIndex();
     return guid;
+}
+
+Asset::AssetGuid EditorDetails::PublishPickedMaterial(const std::filesystem::path& absolute) {
+    const auto kind = Asset::ExpectedAssetKindForPath(absolute);
+    if (kind == Asset::AssetKind::Material) {
+        return PublishPicked(absolute);
+    }
+    if (!kind && Asset::NormalizeAssetPathExtension(absolute) == "ashd") {
+        return MaterialForGraph(absolute);
+    }
+    m_editor.m_contentStatusMessage = "That file is not a Material asset or material graph.";
+    return {};
 }
 
 Asset::AssetGuid EditorDetails::MaterialForGraph(const std::filesystem::path& graphPath) {

@@ -315,16 +315,22 @@ TEST_F(VfxGpuEmitterBuffersTest, RefusesGrowthAfterSeedingWithoutLosingGpuOwnedP
 
 TEST_F(VfxGpuEmitterBuffersTest, CpuToGpuMigrationUploadsSnapshotBeforeCommittingOwnership) {
     VFX::VfxWorld world;
-    const Asset::ParticleSystemAsset sparks =
-        VFX::CreateParticleTemplate(VFX::ParticleTemplateKind::Sparks);
-    const VFX::VfxHandle handle = world.SpawnFromAsset("gpu-migration-test", sparks);
+    Asset::ParticleSystemAsset asset =
+        VFX::CreateParticleTemplate(VFX::ParticleTemplateKind::Empty);
+    // The GPU's supported point-spawn program uses the CPU's default attributes.
+    asset.emitters[0].particleSpawn.clear();
+    const VFX::VfxHandle handle = world.SpawnFromAsset("gpu-migration-test", asset);
     ASSERT_TRUE(handle.IsValid());
-    world.Tick(1.0F / 30.0F);
+    world.Tick(0.25F);
 
     VFX::VfxInstance* const instance = world.TryGetInstance(handle);
     ASSERT_NE(instance, nullptr);
     ASSERT_GT(instance->GetEmitterCount(), 0U);
-    ASSERT_GT(instance->GetEmitterState(0U).liveCount, 0U);
+    const VFX::VfxEmitterState& cpuState = instance->GetEmitterState(0U);
+    ASSERT_GT(cpuState.liveCount, 0U);
+    ASSERT_TRUE(cpuState.velX.empty());
+    ASSERT_TRUE(cpuState.rotation.empty());
+    ASSERT_TRUE(cpuState.spin.empty());
     ASSERT_TRUE(instance->GetSimulationOwnership().TryGet(0U)->CanSimulateCpu());
 
     VfxGpuEmitterBuffers buffers(device);
@@ -342,8 +348,19 @@ TEST_F(VfxGpuEmitterBuffersTest, CpuToGpuMigrationUploadsSnapshotBeforeCommittin
     ASSERT_TRUE(device.ReadbackBuffer(
         buffers.GetCurrentCounterBuffer(),
         std::span<std::byte>{reinterpret_cast<std::byte*>(&counters), sizeof(counters)}));
-    EXPECT_EQ(counters.liveCount, instance->GetEmitterState(0U).liveCount);
-    EXPECT_EQ(counters.nextParticleId, instance->GetEmitterState(0U).nextId);
+    EXPECT_EQ(counters.liveCount, cpuState.liveCount);
+    EXPECT_EQ(counters.nextParticleId, cpuState.nextId);
+
+    std::vector<VfxGpuParticleState> uploaded(cpuState.liveCount);
+    ASSERT_TRUE(device.ReadbackBuffer(
+        buffers.GetCurrentParticleBuffer(), std::as_writable_bytes(std::span{uploaded})));
+    for (std::size_t index = 0U; index < uploaded.size(); ++index) {
+        EXPECT_EQ(uploaded[index].id, cpuState.id[index]);
+        EXPECT_EQ(uploaded[index].seed, cpuState.seed[index]);
+        EXPECT_FLOAT_EQ(uploaded[index].velocityX, 0.0F);
+        EXPECT_FLOAT_EQ(uploaded[index].rotationRadians, 0.0F);
+        EXPECT_FLOAT_EQ(uploaded[index].spinRadiansPerSecond, 0.0F);
+    }
 }
 
 

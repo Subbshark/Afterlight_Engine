@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 
+#include "Core/Strings/Expose/decimal_from_chars.h"
 #include "core_variant.h"
 
 #include <algorithm>
@@ -151,7 +152,7 @@ static_assert(IsTableInEnumeratorOrder(), "kVariantTypeInfo must list every type
         return VariantConversion{Variant::MakeInt(parsed), true};
     }
     double parsed = 0.0;
-    const std::from_chars_result result = std::from_chars(begin, end, parsed);
+    const std::from_chars_result result = AE::Core::DecimalFromChars(begin, end, parsed);
     if (result.ec != std::errc{} || result.ptr != end) {
         return std::nullopt;
     }

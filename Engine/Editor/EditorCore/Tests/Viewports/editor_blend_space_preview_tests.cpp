@@ -7,6 +7,7 @@
 
 #include <gtest/gtest.h>
 
+#include "Support/headless_prism_test_host.h"
 #include "Support/test_scratch.h"
 #include "anim_graph/editor_anim_graph_panel.h"
 #include "anim_graph/editor_blend_space_view.h"
@@ -68,6 +69,8 @@ TEST_P(BlendSpacePreviewTest, DraggingUpdatesTheBlendWithoutPausingOrRewinding) 
     engine.Init();
     ASSERT_TRUE(engine.Load());
     {
+        ::AE::Tests::HeadlessPrismTestHost uiHost;
+        ASSERT_TRUE(uiHost.Init());
         Editor editor(engine.GetServices(), scratch / "main.aescene", 100U, &engine);
         editor.SetDocumentSceneFactory([&engine] { return engine.CreateDocumentScene(); });
         editor.Init();

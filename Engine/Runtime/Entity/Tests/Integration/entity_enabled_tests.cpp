@@ -6,6 +6,7 @@
 #include "entity_manager.h"
 #include "event_system.h"
 #include "memory_manager.h"
+#include "platform.h"
 
 namespace AE::Scene::Tests {
 namespace {
@@ -45,8 +46,18 @@ TEST_F(EntityEnabledTest, SetEntityEnabled_IsIdempotent) {
 TEST_F(EntityEnabledTest, StaleHandle_AssertsInDebugAndFailsClosedInRelease) {
     const Entity entity = entityManager.CreateEntity();
     entityManager.DestroyEntity(entity);
+#if AE_DEBUG
     EXPECT_DEATH({ static_cast<void>(IsEntityEnabled(entityManager, entity)); }, "");
     EXPECT_DEATH({ SetEntityEnabled(entityManager, entity, false); }, "");
+#else
+    const Entity live = entityManager.CreateEntity();
+    ASSERT_FALSE(entityManager.IsAlive(entity));
+    ASSERT_TRUE(IsEntityEnabled(entityManager, live));
+    EXPECT_FALSE(IsEntityEnabled(entityManager, entity));
+    SetEntityEnabled(entityManager, entity, false);
+    EXPECT_FALSE(entityManager.IsAlive(entity));
+    EXPECT_TRUE(IsEntityEnabled(entityManager, live));
+#endif
 }
 
 } // namespace

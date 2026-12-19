@@ -26,11 +26,11 @@ PoseTakedownAsset MakeAsset() {
 
 } // namespace
 
-TEST(PoseTakedownAssetTest, ARegisteredExtensionMapsToItsKind) {
-    EXPECT_EQ(ExpectedAssetKindForExtension("aetakedown"), AssetKind::PoseTakedown);
-    EXPECT_TRUE(IsCookableNativeEnvelopeExtension(".AETAKEDOWN"));
-    EXPECT_EQ(ClassifyImportSourceKindForExtension("aetakedown"), AssetImportSourceKind::PoseTakedownEnvelope);
-    EXPECT_EQ(AssetImportSourceKindLabel(AssetImportSourceKind::PoseTakedownEnvelope), "poseTakedownEnvelope");
+TEST(PoseTakedownAssetTest, SharedExtensionUsesTypedEnvelopeIdentity) {
+    EXPECT_EQ(CanonicalAssetExtensionForKind(AssetKind::PoseTakedown), "asset");
+    EXPECT_FALSE(ExpectedAssetKindForExtension("asset").has_value());
+    EXPECT_TRUE(IsCookableNativeEnvelopeExtension(".ASSET"));
+    EXPECT_EQ(ClassifyImportSourceKindForExtension("asset"), AssetImportSourceKind::GenericAssetEnvelope);
 }
 
 TEST(PoseTakedownAssetTest, SaveThenLoadRoundTripsTheText) {
@@ -38,6 +38,7 @@ TEST(PoseTakedownAssetTest, SaveThenLoadRoundTripsTheText) {
     std::filesystem::remove(path);
     const PoseTakedownAsset original = MakeAsset();
     ASSERT_TRUE(SavePoseTakedownAsset(original, path));
+    EXPECT_EQ(ExpectedAssetKindForPath(path), AssetKind::PoseTakedown);
     PoseTakedownAsset reloaded;
     ASSERT_TRUE(LoadPoseTakedownAsset(path, reloaded));
     EXPECT_EQ(reloaded, original);

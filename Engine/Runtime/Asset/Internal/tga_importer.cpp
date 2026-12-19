@@ -27,8 +27,8 @@ constexpr std::string_view kTgaTemporarySuffix = ".ae_tga_tmp";
 [[nodiscard]] bool ImportTgaSource(const std::filesystem::path& sourcePath,
                                       const std::filesystem::path& destinationPath,
                                       const AssetImportSettings& settings) {
-    if (destinationPath.extension() != ".aetex" && destinationPath.extension() != ".atex") {
-        AE_ERROR("TgaImporter: destination \"{}\" must use the .aetex extension", destinationPath.string());
+    if (!Detail::CanPublishNativeImport(destinationPath, AssetKind::Texture,
+                                        kTgaImporterName)) {
         return false;
     }
     std::vector<std::byte> sourceBytes;

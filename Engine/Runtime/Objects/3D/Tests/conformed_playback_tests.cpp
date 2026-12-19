@@ -163,5 +163,23 @@ TEST(ConformedPlaybackTest, HipsHeightIsMeasuredAboveTheLowestFoot) {
     EXPECT_FALSE(Retarget::ConformedPlayback::DrivesTranslation("Prop_R"));
 }
 
+TEST(ConformedPlaybackTest, HipsHeightSupportsLegacyAndCanonicalNamesAndIgnoresIKTargets) {
+    // The root is elevated from the world origin. The lower toe, not the origin or a nearby
+    // IK target, determines hips height for either naming convention.
+    std::vector<Retarget::RestBoneView> rig{
+        {"Root", -1, {0.0F, 5.0F, 0.0F}, {}},
+        {"Hips", 0, {0.0F, 2.0F, 0.0F}, {}},
+        {"Foot_L", 1, {0.0F, -1.0F, 0.0F}, {}},
+        {"Toe_R", 1, {0.0F, -1.4F, 0.0F}, {}},
+        {"AEI_IKFoot_LE", 0, {0.0F, -10.0F, 0.0F}, {}},
+    };
+    EXPECT_NEAR(Retarget::ConformedHipsHeight(rig), 1.4F, 1e-5F);
+    rig[1].name = "AE_Hips_CE";
+    rig[3].name = "AE_Toe_RE";
+    EXPECT_NEAR(Retarget::ConformedHipsHeight(rig), 1.4F, 1e-5F);
+    rig[2].name = "AE_Foot_LE";
+    EXPECT_NEAR(Retarget::ConformedHipsHeight(rig), 1.4F, 1e-5F);
+}
+
 } // namespace
 } // namespace AE::Scene

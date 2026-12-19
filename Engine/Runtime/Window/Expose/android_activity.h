@@ -41,6 +41,9 @@ struct AndroidStoragePaths final {
 /// True while an external hardware mouse, touchpad, or non-virtual alphabetic keyboard is attached.
 [[nodiscard]] bool HasAndroidHardwareInput(ANativeActivity* activity);
 
+/// Resolves the exported game's Java loading window after the first presented frame or a fatal error.
+void ReportAndroidGameStartup(ANativeActivity* activity, bool presented);
+
 /// True when the app currently has permission to read/write shared public external storage.
 [[nodiscard]] bool HasAndroidAllFilesAccess(ANativeActivity* activity);
 

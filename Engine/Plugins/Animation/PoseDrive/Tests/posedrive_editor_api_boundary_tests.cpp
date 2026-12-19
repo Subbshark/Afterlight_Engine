@@ -7,13 +7,15 @@
 
 #include <gtest/gtest.h>
 
+#include "Support/test_scratch.h"
+
 namespace {
 
 /// The plugin's own code - the runtime core and the library - is built the way an outside plugin is, and may include
 /// its own headers, the plugin SDK's `ae_*` headers, the standard library and nlohmann/json. AEBT compiles it against
 /// those include paths alone; this keeps a header that happens to be found some other way out of it.
 TEST(PoseDriveApiBoundary, ThePluginsOwnCodeIncludesNothingOfTheEngine) {
-    const std::filesystem::path modules = std::filesystem::path(__FILE__).parent_path().parent_path() / "Modules";
+    const std::filesystem::path modules = AE::Tests::RepositoryRoot() / "Engine/Plugins/Animation/PoseDrive" / "Modules";
     std::set<std::string> own;
     for (const char* module : {"Runtime", "Library"}) {
         for (const auto& entry : std::filesystem::recursive_directory_iterator(modules / module)) {

@@ -54,6 +54,7 @@
 #include "i_audio_source_system.h"
 #include "log_sink.h"
 #include "logger.h"
+#include "logging_macros.h"
 #include "i_input_system.h"
 #include "mouse_button.h"
 #include "aabb.h"
@@ -80,6 +81,7 @@
 #include "mesh_asset.h"
 #include "scene_capture_component.h"
 #include "texture_asset.h"
+#include "shader_asset.h"
 #include "camera_component.h"
 #include "canvas_component.h"
 #include "hierarchy_component.h"
@@ -133,6 +135,7 @@
 #include "engine_project_settings.h"
 #include "config_manager.h"
 #include "particle_system_asset.h"
+#include "vfx_program.h"
 #include "vfx_templates.h"
 
 namespace AE::Core::Tests {
@@ -1022,7 +1025,9 @@ TEST(EngineCoreTest, LoopStages_ExecuteInDocumentedOrder) {
 
     auto memorySink = std::make_unique<Debug::MemorySink>();
     Debug::MemorySink* const memorySinkPtr = memorySink.get();
-    engine.GetServices().GetLogger().AddSink(std::move(memorySink));
+    Debug::ILogger& logger = engine.GetServices().GetLogger();
+    logger.SetMinLevel(Debug::LogLevel::Trace);
+    logger.AddSink(std::move(memorySink));
 
     engine.TickFrame();
 
@@ -1041,8 +1046,14 @@ TEST(EngineCoreTest, LoopStages_ExecuteInDocumentedOrder) {
         }
     }
 
+#if AE_COMPILED_LOG_LEVEL > 0
+    // Shipping intentionally strips frame traces; the tick must still advance.
+    EXPECT_TRUE(stageOrder.empty());
+#else
     const std::vector<std::string> expectedOrder{"BeginFrame", "Update", "LateUpdate", "Render", "EndFrame"};
     EXPECT_EQ(stageOrder, expectedOrder);
+#endif
+    EXPECT_EQ(engine.GetFrameStats().frameNumber, 1U);
 
     engine.Shutdown();
 }
@@ -1248,7 +1259,7 @@ TEST(EngineCoreTest, TypedAEEnvelopeImporters_ComposedAndReachableAfterInit) {
     config.assetDatabaseFilePath = root / "ae_engine_core_typed_envelope_tests.aeassetdb";
 
     constexpr std::array<std::string_view, 4> kTypedEnvelopeExtensions = {
-        ".aemodel", ".aetex", ".aeshader", ".aemat"};
+        ".asset", ".asset", ".ashd", ".astd"};
     struct Cleanup final {
         std::filesystem::path database;
         std::array<std::filesystem::path, 4> sources;
@@ -1268,10 +1279,32 @@ TEST(EngineCoreTest, TypedAEEnvelopeImporters_ComposedAndReachableAfterInit) {
         const std::string suffix(kTypedEnvelopeExtensions[index]);
         cleanup.sources[index] = root / ("ae_engine_core_typed_source_" + std::to_string(index) + suffix);
         cleanup.destinations[index] = root / ("ae_engine_core_typed_dest_" + std::to_string(index) + suffix);
-        std::ofstream source(cleanup.sources[index], std::ios::binary | std::ios::trunc);
-        ASSERT_TRUE(source.is_open());
-        source << "typed envelope composition proof";
     }
+
+    Asset::MeshAsset mesh;
+    auto vertex = [](const float x, const float y) {
+        Asset::MeshVertex v{};
+        v.position = {x, y, 0.F};
+        v.normal = {0.F, 0.F, 1.F};
+        return v;
+    };
+    mesh.vertices = {vertex(0.F, 0.F), vertex(1.F, 0.F), vertex(0.F, 1.F)};
+    mesh.indices = {0U, 1U, 2U};
+    mesh.localBounds = Math::Aabb{Math::Vector3{0.F, 0.F, 0.F}, Math::Vector3{1.F, 1.F, 0.F}};
+    ASSERT_TRUE(Asset::SaveMeshAsset(mesh, cleanup.sources[0]));
+
+    Asset::TextureAsset texture;
+    texture.width = texture.height = 1U;
+    texture.pixels.resize(4U, std::byte{255});
+    ASSERT_TRUE(Asset::SaveTextureAsset(texture, cleanup.sources[1]));
+
+    Asset::ShaderAsset shader;
+    shader.sourceCode = "void main() { gl_Position = vec4(0.0); }";
+    ASSERT_TRUE(Asset::SaveShaderAsset(shader, cleanup.sources[2]));
+    ASSERT_TRUE(Asset::SaveMaterialAsset(Asset::MaterialAsset{}, cleanup.sources[3]));
+
+    constexpr std::array kinds{Asset::AssetKind::Mesh, Asset::AssetKind::Texture,
+                               Asset::AssetKind::Shader, Asset::AssetKind::Material};
 
     EngineCore engine(config);
     engine.Init();
@@ -1284,6 +1317,9 @@ TEST(EngineCoreTest, TypedAEEnvelopeImporters_ComposedAndReachableAfterInit) {
             importer.Import(cleanup.sources[index], cleanup.destinations[index], assetDatabase);
         ASSERT_NE(guid, Asset::kInvalidAssetGuid) << kTypedEnvelopeExtensions[index];
         EXPECT_EQ(assetDatabase.Resolve(guid), cleanup.destinations[index]);
+        const auto envelope = Asset::ReadAeFile(cleanup.destinations[index]);
+        ASSERT_TRUE(envelope);
+        EXPECT_EQ(envelope->first.assetType, kinds[index]);
     }
 
     engine.Shutdown();
@@ -1354,8 +1390,8 @@ TEST(EngineCoreTest, AnimationAssetLoader_RegisteredAndReachableThroughBuiltInPi
     EngineConfig config = MakeTestConfig();
     const std::filesystem::path root = ::AE::Tests::ScratchRoot();
     config.assetDatabaseFilePath = root / "ae_engine_core_animation_asset_tests.aeassetdb";
-    const std::filesystem::path sourcePath = root / "ae_engine_core_animation_asset_tests_source.aeanim";
-    const std::filesystem::path destinationPath = root / "ae_engine_core_animation_asset_tests_dest.aeanim";
+    const std::filesystem::path sourcePath = root / "ae_engine_core_animation_asset_tests_source.acast";
+    const std::filesystem::path destinationPath = root / "ae_engine_core_animation_asset_tests_dest.acast";
     std::filesystem::remove(config.assetDatabaseFilePath);
     std::filesystem::remove(sourcePath);
     std::filesystem::remove(destinationPath);
@@ -1412,7 +1448,7 @@ TEST(EngineCoreTest, DataTablePipeline_RegisteredAndReachableThroughServicesAfte
     const std::filesystem::path root = ::AE::Tests::ScratchRoot();
     config.assetDatabaseFilePath = root / "ae_engine_core_data_table_tests.aeassetdb";
     const std::filesystem::path sourcePath = root / "ae_engine_core_data_table_tests.csv";
-    const std::filesystem::path destinationPath = root / "ae_engine_core_data_table_tests.aetable";
+    const std::filesystem::path destinationPath = root / "ae_engine_core_data_table_tests.asset";
     std::filesystem::remove(config.assetDatabaseFilePath);
     std::filesystem::remove(sourcePath);
     std::filesystem::remove(destinationPath);
@@ -1754,7 +1790,9 @@ TEST(EngineCoreTest, Renderer3D_ReachableAfterInit_NoActiveCameraStillNoOps) {
 
     auto memorySink = std::make_unique<Debug::MemorySink>();
     Debug::MemorySink* const memorySinkPtr = memorySink.get();
-    engine.GetServices().GetLogger().AddSink(std::move(memorySink));
+    Debug::ILogger& logger = engine.GetServices().GetLogger();
+    logger.SetMinLevel(Debug::LogLevel::Trace);
+    logger.AddSink(std::move(memorySink));
 
     engine.TickFrame();
 
@@ -1763,7 +1801,14 @@ TEST(EngineCoreTest, Renderer3D_ReachableAfterInit_NoActiveCameraStillNoOps) {
         std::any_of(messages.begin(), messages.end(), [](const Debug::LogMessage& message) {
             return message.message.starts_with("Render (no-op)");
         });
+#if AE_COMPILED_LOG_LEVEL > 0
+    EXPECT_FALSE(foundNoOpTrace);
+#else
     EXPECT_TRUE(foundNoOpTrace);
+#endif
+    EXPECT_EQ(engine.GetActiveCamera(), Scene::kInvalidEntity);
+    EXPECT_EQ(engine.GetServices().GetRenderSystem().GetFrameIndex(), 0U);
+    EXPECT_EQ(engine.GetFrameStats().frameNumber, 1U);
 
     engine.Shutdown();
 }
@@ -2036,8 +2081,27 @@ TEST(EngineCoreTest, ExtendedInputServices_ReachableAndUpdatedThroughEngineCore)
     engine.Shutdown();
 }
 
+/// Exercise the project clip resolver as well as the audio mixer; an empty clip is rejected.
+bool WriteIntegrationAudioProject(EngineConfig& config) {
+    config.projectRootDirectory = AE::Tests::MakeTestCaseDirectory("audio-project");
+    config.projectContentRoot = config.projectRootDirectory / "content";
+    if (!std::filesystem::create_directory(config.projectContentRoot)) {
+        return false;
+    }
+    Asset::AudioAsset clip;
+    clip.channels = 1U;
+    clip.sampleRate = 48000U;
+    clip.samples.resize(4800U);
+    for (std::size_t i = 0; i < clip.samples.size(); ++i) {
+        clip.samples[i] = (i % 120U < 60U) ? 0.1F : -0.1F;
+    }
+    return Asset::SaveAudioAsset(clip, config.projectContentRoot / "test-tone.asset");
+}
+
 TEST(EngineCoreTest, AudioSystem_ReachableAndFunctionalAfterInit) {
-    EngineCore engine(MakeTestConfig());
+    EngineConfig config = MakeTestConfig();
+    ASSERT_TRUE(WriteIntegrationAudioProject(config));
+    EngineCore engine(config);
     engine.Init();
     ASSERT_TRUE(engine.Load());
 
@@ -2045,6 +2109,8 @@ TEST(EngineCoreTest, AudioSystem_ReachableAndFunctionalAfterInit) {
 
     Audio::AudioSourceDesc desc;
     desc.spatial = false;
+    desc.looping = true;
+    desc.audioAssetPath = "test-tone.asset";
     const Audio::VoiceHandle source = audioSystem.CreateSource(desc);
     ASSERT_NE(source, Audio::kInvalidVoiceHandle);
     ASSERT_TRUE(audioSystem.Play(source));
@@ -2057,12 +2123,16 @@ TEST(EngineCoreTest, AudioSystem_ReachableAndFunctionalAfterInit) {
 }
 
 TEST(EngineCoreTest, AudioStreamAndPcmEffects_ReachableThroughEngineServices) {
-    EngineCore engine(MakeTestConfig());
+    EngineConfig config = MakeTestConfig();
+    ASSERT_TRUE(WriteIntegrationAudioProject(config));
+    EngineCore engine(config);
     engine.Init();
     ASSERT_TRUE(engine.Load());
 
     Audio::IAudioSystem& audioSystem = engine.GetServices().GetAudioSystem();
-    const Audio::VoiceHandle source = audioSystem.CreateSource(Audio::AudioSourceDesc{});
+    Audio::AudioSourceDesc desc;
+    desc.audioAssetPath = "test-tone.asset";
+    const Audio::VoiceHandle source = audioSystem.CreateSource(desc);
     ASSERT_NE(source, Audio::kInvalidVoiceHandle);
 
     ASSERT_TRUE(audioSystem.ResetSourceStream(source, 8U, false));
@@ -3720,6 +3790,7 @@ TEST(EngineCoreTest, CheckpointManager_AutoSavesAfterConfiguredInterval_TickFram
 
 TEST(EngineCoreTest, EditorSceneAudioStartsOnPlayStopsAndRestartsOnReplay) {
     EngineConfig config = MakeTestConfig();
+    ASSERT_TRUE(WriteIntegrationAudioProject(config));
     config.sceneAudioRequiresPlaySession = true;
     EngineCore engine(config);
     engine.Init();
@@ -3729,6 +3800,8 @@ TEST(EngineCoreTest, EditorSceneAudioStartsOnPlayStopsAndRestartsOnReplay) {
     const Scene::Entity emitter = entities.CreateEntity();
     services.GetSceneGraph().AttachTransform(entities, emitter, Scene::TransformComponent{});
     Scene::AudioSourceComponent source{};
+    source.audioAssetPath = "test-tone.asset";
+    source.looping = true;
     source.playOnAwake = true;
     entities.AddComponent<Scene::AudioSourceComponent>(emitter, source);
     const auto playing = [&] {
@@ -6541,6 +6614,65 @@ TEST(EngineCoreTest, VfxRuntime_ParticleEmitterWithSystemAssetPathSpawnsInVfxWor
     engine.Shutdown();
 }
 
+TEST(EngineCoreTest, BlueprintSavesStayInUserDataAcrossPackageReplacement) {
+    const std::filesystem::path scratch = AE::Tests::MakeTestCaseDirectory("blueprint-save-upgrade");
+    const auto userData = scratch / "profile";
+    const auto firstPackage = scratch / "game-v1";
+    const auto secondPackage = scratch / "game-v2";
+    const auto shippedSave = secondPackage / "Saved" / "Relay.aesave";
+    const auto userSave = userData / "saves" / "blueprint" / "Relay.aesave";
+    std::filesystem::create_directories(firstPackage);
+    std::filesystem::create_directories(shippedSave.parent_path());
+    std::ofstream(shippedSave) << "AESAVE 1\ncheckpoint\tshipped\n";
+
+    EngineConfig config = MakeTestConfig();
+    config.userDataDirectoryPath = userData;
+    config.saveDirectoryPath = userData / "saves";
+    config.projectRootDirectory = firstPackage;
+    {
+        EngineCore game(config);
+        game.Init();
+        ASSERT_TRUE(game.Load());
+        game.TickFrame();
+        ScriptServices& script = game.GetScriptServices();
+        ASSERT_TRUE(script.saveSlot && script.loadSlot);
+        script.gameData["checkpoint"] = "player";
+        auto memorySink = std::make_unique<Debug::MemorySink>();
+        Debug::MemorySink* const memorySinkPtr = memorySink.get();
+        game.GetServices().GetLogger().AddSink(std::move(memorySink));
+        EXPECT_FALSE(script.loadSlot("Relay"));
+        EXPECT_EQ(script.gameData.at("checkpoint"), "player");
+        EXPECT_FALSE(std::filesystem::exists(userSave));
+        const auto firstLaunchMessages = memorySinkPtr->GetMessages();
+        EXPECT_FALSE(std::any_of(firstLaunchMessages.begin(), firstLaunchMessages.end(),
+            [](const Debug::LogMessage& message) {
+                return message.message.find("no mount resolves virtual path") != std::string::npos &&
+                       message.message.find("Saved/Relay.aesave") != std::string::npos;
+            }));
+        ASSERT_TRUE(script.saveSlot("Relay"));
+        EXPECT_TRUE(std::filesystem::is_regular_file(userSave));
+        EXPECT_FALSE(std::filesystem::exists(firstPackage / "Saved"));
+        game.Shutdown();
+    }
+
+    ASSERT_GT(std::filesystem::remove_all(firstPackage), 0U);
+    config.projectRootDirectory = secondPackage;
+    EngineCore upgraded(config);
+    upgraded.Init();
+    ASSERT_TRUE(upgraded.Load());
+    upgraded.TickFrame();
+    ScriptServices& script = upgraded.GetScriptServices();
+    ASSERT_TRUE(script.slotExists && script.loadSlot && script.deleteSlot);
+    EXPECT_TRUE(script.slotExists("Relay"));
+    ASSERT_TRUE(script.loadSlot("Relay"));
+    EXPECT_EQ(script.gameData.at("checkpoint"), "player");
+    ASSERT_TRUE(script.deleteSlot("Relay"));
+    EXPECT_FALSE(script.slotExists("Relay"));
+    EXPECT_FALSE(script.loadSlot("Relay"));
+    EXPECT_TRUE(std::filesystem::is_regular_file(shippedSave));
+    upgraded.Shutdown();
+}
+
 TEST(EngineCoreTest, VfxRuntime_EffectsAScriptStartsFollowTheirObjectAndEndWithTheGameAndTheLevel) {
     const std::filesystem::path scratchDir = AE::Tests::MakeTestCaseDirectory("engine_vfx_script_effects");
     Asset::ParticleSystemAsset sparks = VFX::CreateParticleTemplate(VFX::ParticleTemplateKind::Sparks);
@@ -6770,22 +6902,21 @@ TEST(EngineCoreTest, WindowedMode_VfxSpritesRenderAdditiveAlphaSoftAndTemplateLe
         ASSERT_FALSE(layeredSmoke.emitters.empty());
         Asset::ParticleEmitterAsset& smokeEm = layeredSmoke.emitters[0];
         smokeEm.maxParticles = 400U;
-        smokeEm.emitterUpdate.clear();
-        {
-            Asset::ParticleModule burst;
-            burst.id = 1U;
-            burst.type = Asset::ParticleModuleType::SpawnBurst;
-            burst.floats["Time"] = MakeConstFloatInput(0.0F);
-            burst.ints["Count"] = 45;
-            burst.ints["Cycles"] = 1;
-            smokeEm.emitterUpdate.push_back(burst);
+        // Keep the template's existing SpawnRate ID. Assigning ID 2 to a new rate
+        // collides with its ShapeCone module and prevents the emitter from compiling.
+        auto rate = std::find_if(smokeEm.emitterUpdate.begin(), smokeEm.emitterUpdate.end(),
+            [](const Asset::ParticleModule& module) {
+                return module.type == Asset::ParticleModuleType::SpawnRate;
+            });
+        ASSERT_NE(rate, smokeEm.emitterUpdate.end());
+        rate->floats["Rate"] = MakeConstFloatInput(60.0F);
 
-            Asset::ParticleModule rate;
-            rate.id = 2U;
-            rate.type = Asset::ParticleModuleType::SpawnRate;
-            rate.floats["Rate"] = MakeConstFloatInput(60.0F);
-            smokeEm.emitterUpdate.push_back(rate);
-        }
+        Asset::ParticleModule burst =
+            Asset::MakeDefaultParticleModule(1'000U, Asset::ParticleModuleType::SpawnBurst);
+        burst.floats["Time"] = MakeConstFloatInput(0.0F);
+        burst.ints["Count"] = 45;
+        burst.ints["Cycles"] = 1;
+        smokeEm.emitterUpdate.push_back(std::move(burst));
         for (Asset::ParticleModule& mod : smokeEm.particleSpawn) {
             if (mod.type == Asset::ParticleModuleType::InitialSize) {
                 mod.vectors["Size"] =
@@ -6815,6 +6946,10 @@ TEST(EngineCoreTest, WindowedMode_VfxSpritesRenderAdditiveAlphaSoftAndTemplateLe
             }
         }
 
+        VFX::ParticleProgram smokeProgram;
+        std::vector<VFX::ParticleCompileMessage> smokeMessages;
+        ASSERT_TRUE(VFX::CompileParticleEmitter(layeredSmoke, 0U, smokeProgram, smokeMessages))
+            << (smokeMessages.empty() ? "" : smokeMessages.front().text);
         const std::filesystem::path smokePath = scratchDir / "AlphaSmoke.aefx";
         ASSERT_TRUE(Asset::SaveParticleSystemAsset(layeredSmoke, smokePath));
 
@@ -7140,9 +7275,9 @@ TEST(EngineCoreTest, Plugins_TheProjectsPluginsAreFoundLoadedAndTheSwitchedOffOn
     // The valid fixture declares "ae.test-plugin"; the second folder uses the same library under that id
     // but is switched off, so it is never opened.
     std::filesystem::copy_file(std::filesystem::path{AE_TEST_PLUGIN_VALID_PATH}, loaded / "plugin.bin");
-    std::ofstream(loaded / "plugin.json") << manifest("ae.test-plugin");
+    std::ofstream(loaded / "plugin.plugin") << manifest("ae.test-plugin");
     std::filesystem::copy_file(std::filesystem::path{AE_TEST_PLUGIN_BAD_PROTOCOL_PATH}, off / "plugin.bin");
-    std::ofstream(off / "plugin.json") << manifest("ae.switched-off");
+    std::ofstream(off / "plugin.plugin") << manifest("ae.switched-off");
     std::ofstream(project / "Plugins" / "plugins.json") << R"({"disabled":["ae.switched-off"]})";
 
     EngineConfig config = MakeTestConfig();
@@ -7170,7 +7305,7 @@ TEST(EngineCoreTest, Plugins_OptInEnabledByDefaultFalsePersistsAcrossRestart) {
     std::filesystem::create_directories(optInDir);
     const std::string platform(Plugins::PluginManager::CurrentPlatform());
     std::filesystem::copy_file(std::filesystem::path{AE_TEST_PLUGIN_VALID_PATH}, optInDir / "plugin.bin");
-    std::ofstream(optInDir / "plugin.json")
+    std::ofstream(optInDir / "plugin.plugin")
         << R"({"id":"ae.test-plugin","version":"1.0.0","enabledByDefault":false,"libraries":{")"
         << platform << R"(":"plugin.bin"}})";
     std::ofstream(project / "Plugins" / "plugins.json")

@@ -26,11 +26,11 @@ PoseTraversalAsset MakeAsset() {
 
 } // namespace
 
-TEST(PoseTraversalAssetTest, ARegisteredExtensionMapsToItsKind) {
-    EXPECT_EQ(ExpectedAssetKindForExtension("aetraversal"), AssetKind::PoseTraversal);
-    EXPECT_TRUE(IsCookableNativeEnvelopeExtension(".AETRAVERSAL"));
-    EXPECT_EQ(ClassifyImportSourceKindForExtension("aetraversal"), AssetImportSourceKind::PoseTraversalEnvelope);
-    EXPECT_EQ(AssetImportSourceKindLabel(AssetImportSourceKind::PoseTraversalEnvelope), "poseTraversalEnvelope");
+TEST(PoseTraversalAssetTest, SharedExtensionUsesTypedEnvelopeIdentity) {
+    EXPECT_EQ(CanonicalAssetExtensionForKind(AssetKind::PoseTraversal), "asset");
+    EXPECT_FALSE(ExpectedAssetKindForExtension("asset").has_value());
+    EXPECT_TRUE(IsCookableNativeEnvelopeExtension(".ASSET"));
+    EXPECT_EQ(ClassifyImportSourceKindForExtension("asset"), AssetImportSourceKind::GenericAssetEnvelope);
 }
 
 TEST(PoseTraversalAssetTest, SaveThenLoadRoundTripsTheText) {
@@ -38,6 +38,7 @@ TEST(PoseTraversalAssetTest, SaveThenLoadRoundTripsTheText) {
     std::filesystem::remove(path);
     const PoseTraversalAsset original = MakeAsset();
     ASSERT_TRUE(SavePoseTraversalAsset(original, path));
+    EXPECT_EQ(ExpectedAssetKindForPath(path), AssetKind::PoseTraversal);
     PoseTraversalAsset reloaded;
     ASSERT_TRUE(LoadPoseTraversalAsset(path, reloaded));
     EXPECT_EQ(reloaded, original);

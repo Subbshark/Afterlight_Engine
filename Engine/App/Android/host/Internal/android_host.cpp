@@ -315,6 +315,11 @@ void HandleTouch(ActivityState& state, const AInputEvent* const event) {
     }
     case AMOTION_EVENT_ACTION_UP: {
         const std::int32_t prevButtons = touch.mouseButtonMask;
+        if (touch.button == GLFW_MOUSE_BUTTON_LEFT && actionIndex < pointerCount) {
+            // The OS can coalesce motion; use the actual lift location, not the last MOVE.
+            touch.lastX = AMotionEvent_getX(event, actionIndex);
+            touch.lastY = AMotionEvent_getY(event, actionIndex);
+        }
         ReleaseGestureButton(touch);
         PublishTouchContacts(event, touch, -1, true);
         touch = TouchGesture{};

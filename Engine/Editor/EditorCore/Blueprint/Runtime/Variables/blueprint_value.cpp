@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 
+#include "Core/Strings/Expose/decimal_from_chars.h"
 #include "blueprint_value.h"
 
 #include <charconv>
@@ -36,7 +37,13 @@ template <typename T>
 [[nodiscard]] std::optional<T> ParseNumber(std::string_view text) {
     text = Trim(text);
     T value{};
-    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+    const auto [end, error] = [&] {
+        if constexpr (std::same_as<T, double>) {
+            return AE::Core::DecimalFromChars(text.data(), text.data() + text.size(), value);
+        } else {
+            return std::from_chars(text.data(), text.data() + text.size(), value);
+        }
+    }();
     if (text.empty() || error != std::errc{} || end != text.data() + text.size()) {
         return std::nullopt;
     }

@@ -197,7 +197,7 @@ void VulkanRenderDevice::DestroyBuffer(const BufferHandle buffer) {
 
 bool VulkanRenderDevice::UpdateBuffer(const BufferHandle buffer,
                                             const std::span<const std::byte> data,
-                                            const std::size_t offset) {
+                                            const std::uint64_t offset) {
     Impl& impl = *m_impl;
     if (!impl.usable) {
         return false;

@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 
+#include "Core/Strings/Expose/decimal_from_chars.h"
 #include "animation_external_node.h"
 
 #include <algorithm>
@@ -82,7 +83,7 @@ std::vector<std::string_view> Split(const std::string_view text, const char sepa
 /// A plain decimal; the fallback when the text is empty or not a finite number.
 float Decimal(const std::string_view text, const float fallback) {
     float value = 0.0F;
-    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+    const auto [end, error] = AE::Core::DecimalFromChars(text.data(), text.data() + text.size(), value);
     return error == std::errc{} && end == text.data() + text.size() && std::isfinite(value) ? value : fallback;
 }
 

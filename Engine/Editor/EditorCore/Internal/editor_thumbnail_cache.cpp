@@ -145,7 +145,9 @@ Editor::AssetTableItemType Editor::GetAssetTableEntryType(
     if (kind.has_value()) {
         switch (*kind) {
             case Asset::AssetKind::Scene: return AssetTableItemType::Scene;
-            case Asset::AssetKind::Prefab: return AssetTableItemType::Prefab;
+            case Asset::AssetKind::Prefab:
+                return extensionType == AssetTableItemType::Blueprint
+                    ? AssetTableItemType::WidgetBlueprint : AssetTableItemType::Prefab;
             case Asset::AssetKind::Bundle: return AssetTableItemType::Bundle;
             case Asset::AssetKind::Mesh: return AssetTableItemType::Mesh;
             case Asset::AssetKind::Texture: return AssetTableItemType::Texture;

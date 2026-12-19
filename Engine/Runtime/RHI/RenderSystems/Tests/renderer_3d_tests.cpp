@@ -2,6 +2,7 @@
 
 
 #include "renderer_3d.h"
+#include "renderer_instancing_test_shaders.h"
 
 #include <algorithm>
 #include <array>
@@ -4356,18 +4357,6 @@ TEST_F(Renderer3DTest, RenderFrameToTarget_UIOverlayPassTargetsTheSameDestinatio
 // instancing must not change what a legacy material does.
 // ---------------------------------------------------------------------------
 
-/// Swaps in a vertex shader that actually implements the instancing contract. The detection is a
-/// source-text check, so the marker tokens are what matter here, not a working shader body - the
-/// Null device never compiles GLSL.
-void UseInstancingAwareShader(Asset::AssetManager& assetManager) {
-    assetManager.RegisterLoader<Asset::ShaderAsset>(
-        [](const std::filesystem::path&, Asset::ShaderAsset& shader) {
-            shader.sourceCode =
-                "void main() { int slot = uInstanceBaseIndex + gl_InstanceID; }";
-            return true;
-        });
-}
-
 TEST_F(Renderer3DTest, RenderFrame_LegacyMaterial_StaysOnThePerObjectPath) {
     // The regression case, stated explicitly rather than left implicit in the other tests: a
     // material that predates the instancing contract must still get one draw call per object.
@@ -4389,7 +4378,7 @@ TEST_F(Renderer3DTest, RenderFrame_LegacyMaterial_StaysOnThePerObjectPath) {
 }
 
 TEST_F(Renderer3DTest, RenderFrame_InstancingAwareMaterial_CollapsesRepeatsIntoOneDraw) {
-    UseInstancingAwareShader(assetManager);
+    UseInstancingTestShaders(assetManager, false);
     const Asset::AssetGuid meshGuid = assetDatabase.Register("renderer3d_instancing_shared.aemodel");
     const Asset::AssetGuid materialGuid = assetDatabase.Register("renderer3d_instancing_shared.aemat");
     const Scene::Entity cameraEntity = MakeCameraEntity();
@@ -4414,7 +4403,7 @@ TEST_F(Renderer3DTest, RenderFrame_InstancingAwareMaterial_CollapsesRepeatsIntoO
 TEST_F(Renderer3DTest, RenderFrame_InstancedDiagnosticsResetBetweenFrames) {
     // The counters are frame-local. If they accumulated, a long-running session would report a
     // growing instanced count for a static scene - a diagnostic that lies slowly.
-    UseInstancingAwareShader(assetManager);
+    UseInstancingTestShaders(assetManager, false);
     const Asset::AssetGuid meshGuid = assetDatabase.Register("renderer3d_instancing_reset.aemodel");
     const Asset::AssetGuid materialGuid = assetDatabase.Register("renderer3d_instancing_reset.aemat");
     const Scene::Entity cameraEntity = MakeCameraEntity();
@@ -4438,7 +4427,7 @@ TEST_F(Renderer3DTest, RenderFrame_SingleInstancingAwareObject_StillDrawsExactly
     // A run of one goes through the instanced path as a one-instance draw rather than through a
     // separate leftover path. Correct either way; this pins which one, so the consumer stays a
     // single loop.
-    UseInstancingAwareShader(assetManager);
+    UseInstancingTestShaders(assetManager, false);
     const Asset::AssetGuid meshGuid = assetDatabase.Register("renderer3d_instancing_single.aemodel");
     const Asset::AssetGuid materialGuid = assetDatabase.Register("renderer3d_instancing_single.aemat");
     const Scene::Entity cameraEntity = MakeCameraEntity();

@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -16,6 +17,7 @@
 #include "asset_importer.h"
 #include "data_table_asset.h"
 #include "data_table_importer.h"
+#include "texture_asset.h"
 
 namespace AE::Asset::Tests {
 namespace {
@@ -103,6 +105,27 @@ TEST(DataTableImporter, RegistersCsvTsvAndJsonImportersWithTypedDestinations) {
     EXPECT_EQ(tsv.GetSnapshot().rows.front().values, json.GetSnapshot().rows.front().values);
     EXPECT_EQ(database.Resolve(csvGuid), files.CsvDestination().lexically_normal());
     EXPECT_EQ(database.GetRegisteredAssets().size(), 3U);
+}
+
+TEST(DataTableImporter, DoesNotOverwriteAnotherAssetKind) {
+    const TemporaryImporterFiles files;
+    WriteText(files.Csv(), "id,damage,enabled,label\nexample,25,true,Example\n");
+    TextureAsset original;
+    original.width = 1U;
+    original.height = 1U;
+    original.pixels.resize(4U, std::byte{255});
+    ASSERT_TRUE(SaveTextureAsset(original, files.CsvDestination()));
+
+    AssetImporter importer;
+    RegisterDataTableImporters(importer);
+    AssetDatabase database;
+    const AssetGuid textureGuid = database.Register(files.CsvDestination());
+    EXPECT_EQ(importer.Import(files.Csv(), files.CsvDestination(), database, MakeSettings()),
+              kInvalidAssetGuid);
+    TextureAsset preserved;
+    ASSERT_TRUE(LoadTextureAsset(files.CsvDestination(), preserved));
+    EXPECT_EQ(preserved.pixels, original.pixels);
+    EXPECT_EQ(database.Resolve(textureGuid), files.CsvDestination().lexically_normal());
 }
 
 TEST(DataTableImporter, RejectsOverCapSourceBeforeTypedParseAndPublish) {

@@ -12,12 +12,32 @@
 #include <string>
 #include <vector>
 
+#include "asset_type_registry.h"
 #include "jpeg_metadata.h"
 #include "png_metadata.h"
 #include "texture_compression.h"
 #include "texture_mipmap.h"
 
 namespace AE::Asset::Detail {
+
+bool CanPublishNativeImport(const std::filesystem::path& destinationPath, const AssetKind kind,
+                            const char* importerName) {
+    const auto extension = CanonicalAssetExtensionForKind(kind);
+    if (!extension || NormalizeAssetPathExtension(destinationPath) != *extension) {
+        AE_ERROR("{}: destination must use the canonical asset extension: {}",
+                 importerName, destinationPath.string());
+        return false;
+    }
+    std::error_code error;
+    const bool alreadyExists = std::filesystem::exists(destinationPath, error);
+    if (error || (alreadyExists && ExpectedAssetKindForPath(destinationPath) != kind)) {
+        AE_ERROR("{}: refusing to replace an unreadable or different asset kind at {}",
+                 importerName, destinationPath.string());
+        return false;
+    }
+    return true;
+}
+
 
 namespace {
 
@@ -192,13 +212,13 @@ AssetGuid ResolveImportedSiblingTextureGuid(const std::filesystem::path& destina
     AssetGuid fallbackGuid = kInvalidAssetGuid;
 
     for (const AssetRecord& record : assetDatabase.GetRegisteredAssets()) {
-        if (record.path.extension() != ".aetex" && record.path.extension() != ".atex") {
-            continue;
-        }
         const std::string recStem = record.path.stem().string();
         const std::string recStemLower = toLower(recStem);
         if (recStemLower != stemLower && recStemLower.find(stemLower) == std::string::npos &&
             stemLower.find(recStemLower) == std::string::npos) {
+            continue;
+        }
+        if (ExpectedAssetKindForPath(record.path) != AssetKind::Texture) {
             continue;
         }
         const std::filesystem::path recParent = record.path.parent_path().lexically_normal();

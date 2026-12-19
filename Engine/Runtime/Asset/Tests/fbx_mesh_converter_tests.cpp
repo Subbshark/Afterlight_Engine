@@ -859,7 +859,7 @@ TEST(FbxMeshConverterTest, WhatIsNotAnFbxWithTrianglesIsRefusedAndLeavesTheMeshA
 
 TEST(FbxMeshConverterTest, TheImporterPublishesAAeModelAndRegistersIt) {
     const std::filesystem::path sourcePath = "ae_fbx_importer_tests_floor.fbx";
-    const std::filesystem::path destinationPath = "ae_fbx_importer_tests_floor.aorm";
+    const std::filesystem::path destinationPath = "ae_fbx_importer_tests_floor.asset";
     std::filesystem::remove(destinationPath);
     {
         const std::string fbx = MakeFbx(kFloorGeometry, kFloorConnections);

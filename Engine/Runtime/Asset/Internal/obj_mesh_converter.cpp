@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 
 
+#include "Core/Strings/Expose/decimal_from_chars.h"
 #include "obj_mesh_converter.h"
 
 #include <algorithm>
@@ -59,8 +60,7 @@ constexpr float kDegenerateTriangleEpsilonSquared = 0.00000001F;
     return value;
 #else
     float value = 0.0F;
-    const auto result = std::from_chars(text.data(), text.data() + text.size(), value,
-                                        std::chars_format::general);
+    const auto result = AE::Core::DecimalFromChars(text.data(), text.data() + text.size(), value);
     if (result.ec != std::errc{} || result.ptr != text.data() + text.size() || !std::isfinite(value)) {
         return std::nullopt;
     }

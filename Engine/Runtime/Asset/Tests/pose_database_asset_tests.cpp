@@ -40,11 +40,11 @@ PoseDatabaseAsset MakeAsset() {
 
 } // namespace
 
-TEST(PoseDatabaseAssetTest, ARegisteredExtensionMapsToItsKind) {
-    EXPECT_EQ(ExpectedAssetKindForExtension("aeposedb"), AssetKind::PoseDatabase);
-    EXPECT_TRUE(IsCookableNativeEnvelopeExtension(".AEPOSEDB"));
-    EXPECT_EQ(ClassifyImportSourceKindForExtension("aeposedb"), AssetImportSourceKind::PoseDatabaseEnvelope);
-    EXPECT_EQ(AssetImportSourceKindLabel(AssetImportSourceKind::PoseDatabaseEnvelope), "poseDatabaseEnvelope");
+TEST(PoseDatabaseAssetTest, SharedExtensionUsesTypedEnvelopeIdentity) {
+    EXPECT_EQ(CanonicalAssetExtensionForKind(AssetKind::PoseDatabase), "asset");
+    EXPECT_FALSE(ExpectedAssetKindForExtension("asset").has_value());
+    EXPECT_TRUE(IsCookableNativeEnvelopeExtension(".ASSET"));
+    EXPECT_EQ(ClassifyImportSourceKindForExtension("asset"), AssetImportSourceKind::GenericAssetEnvelope);
 }
 
 TEST(PoseDatabaseAssetTest, SaveThenLoadRoundTripsEverything) {
@@ -52,6 +52,7 @@ TEST(PoseDatabaseAssetTest, SaveThenLoadRoundTripsEverything) {
     std::filesystem::remove(path);
     const PoseDatabaseAsset original = MakeAsset();
     ASSERT_TRUE(SavePoseDatabaseAsset(original, path));
+    EXPECT_EQ(ExpectedAssetKindForPath(path), AssetKind::PoseDatabase);
     PoseDatabaseAsset reloaded;
     ASSERT_TRUE(LoadPoseDatabaseAsset(path, reloaded));
     EXPECT_EQ(reloaded, original);
