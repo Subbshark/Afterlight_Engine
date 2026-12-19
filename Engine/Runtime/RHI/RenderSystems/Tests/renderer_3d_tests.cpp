@@ -1608,6 +1608,91 @@ TEST_F(Renderer3DTest, RenderFrame_MeshWithExplicitSurfaces_DrawsOneRangePerSurf
     }
 }
 
+TEST_F(Renderer3DTest, RenderFrame_CameraMotionRebindsSharedGeometryAcrossMaterialPipelines) {
+    const Scene::Entity camera = MakeCameraEntity();
+    const auto colored = assetDatabase.Register("renderer3d_motion_color.aemat");
+    const auto floor = MakePrimitiveEntity({}, Scene::PrimitiveMeshComponent{Scene::PrimitiveMeshKind::Plane});
+    Scene::TransformComponent ground;
+    ground.localPosition = Math::Vector3{0.0F, -0.5F, -4.0F};
+    ground.localScale = Math::Vector3{100.0F, 1.0F, 100.0F};
+    sceneGraph.SetLocalTransform(entityManager, floor, ground);
+    // At either heading all five cubes are visible. Front-to-back ordering reverses,
+    // alternating the built-in and assigned materials over the same geometry.
+    for (int i = -2; i <= 2; ++i) {
+        Scene::PrimitiveMeshComponent cube;
+        if (i == -1 || i == 1) cube.materialGuid = colored;
+        MakePrimitiveEntity(Math::Vector3{1.5F * static_cast<float>(i), 0.0F, -12.0F}, cube);
+    }
+    WaitUntilAssetsReady(assetDatabase.Register("renderer3d_motion_unused.aemodel"), colored, false);
+
+    for (const auto profile : {Platform::RendererProfile::Mobile, Platform::RendererProfile::Compatibility}) {
+        renderer3D->SetRendererProfile(profile);
+        ASSERT_TRUE(renderer3D->ResizeTargets(1600U, 720U));
+        PrimeMaterialProgram(*renderer3D, camera);
+        std::vector<float> previousOrder;
+        for (const float yaw : {-0.12F, 0.12F}) {
+            SCOPED_TRACE(yaw);
+            Scene::TransformComponent pose;
+            pose.localPosition = Math::Vector3{yaw, 1.0F, 0.0F};
+            ASSERT_TRUE(Math::TryMakeAxisAngle(Math::Vector3{0.0F, 1.0F, 0.0F}, yaw, pose.localRotation));
+            sceneGraph.SetLocalTransform(entityManager, camera, pose);
+            sceneGraph.Update(entityManager);
+            for (const bool stationary : {false, true}) {
+                SCOPED_TRACE(stationary);
+                renderer3D->RenderFrame(entityManager, camera);
+                const auto& diagnostics = renderer3D->GetLastFrameDiagnostics();
+                ASSERT_EQ(diagnostics.primitiveItemsExtracted, 6U);
+                ASSERT_EQ(diagnostics.primitiveDrawCallsRecorded, 6U);
+                const auto depth = renderer3D->GetLastSceneDepth();
+                ASSERT_TRUE(depth.valid);
+
+                // Model the GL command buffer's VAO switch. Null records DrawIndexed
+                // even when GL would reject it for a missing element buffer.
+                bool inScene = false;
+                PipelineHandle pipeline = kInvalidPipelineHandle;
+                BufferHandle vertex = kInvalidBufferHandle;
+                BufferHandle index = kInvalidBufferHandle;
+                std::vector<float> order;
+                std::size_t draws = 0U;
+                for (const auto& command : renderDevice.GetLastSubmittedCommands()) {
+                    if (const auto* pass = std::get_if<BeginRenderPassCommand>(&command)) {
+                        inScene = pass->desc.depthAttachment == depth.depthTexture &&
+                                  pass->desc.colorAttachment != kInvalidTextureHandle;
+                    }
+                    if (!inScene) continue;
+                    if (const auto* bind = std::get_if<BindPipelineCommand>(&command)) {
+                        if (pipeline != bind->pipeline) {
+                            pipeline = bind->pipeline;
+                            vertex = index = kInvalidBufferHandle;
+                        }
+                    } else if (const auto* vb = std::get_if<BindVertexBufferCommand>(&command)) {
+                        vertex = vb->buffer;
+                    } else if (const auto* ib = std::get_if<BindIndexBufferCommand>(&command)) {
+                        index = ib->buffer;
+                    } else if (const auto* matrix = std::get_if<SetUniformMatrix4x4Command>(&command)) {
+                        if (matrix->name == "uModel" && matrix->value.m[2][3] == -12.0F) {
+                            order.push_back(matrix->value.m[0][3]);
+                        }
+                    } else if (std::holds_alternative<DrawIndexedCommand>(command)) {
+                        EXPECT_NE(vertex, kInvalidBufferHandle) << draws;
+                        EXPECT_NE(index, kInvalidBufferHandle) << draws;
+                        ++draws;
+                    }
+                }
+                EXPECT_EQ(draws, 6U);
+                ASSERT_EQ(order.size(), 5U);
+                if (stationary) {
+                    EXPECT_EQ(order, previousOrder);
+                } else if (!previousOrder.empty()) {
+                    std::reverse(previousOrder.begin(), previousOrder.end());
+                    EXPECT_EQ(order, previousOrder);
+                }
+                previousOrder = order;
+            }
+        }
+    }
+}
+
 TEST_F(Renderer3DTest, RenderFrame_PrimitiveWithAssignedMaterial_ShadesThroughThatMaterialsValues) {
     const Scene::Entity cameraEntity = MakeCameraEntity();
     // The fixture's material loader produces albedo (0.2, 0.4, 0.6), metallic 0.25, roughness 0.75.
