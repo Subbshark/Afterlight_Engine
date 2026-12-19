@@ -79,6 +79,7 @@
 #include "renderer_3d_frame_diagnostics.h"
 #include "shadow_atlas_manager.h"
 #include "built_in_shaders.h"
+#include "shader_cross_compiler.h"
 #include "shader_program_desc.h"
 #include "shader_program.h"
 #include "ui_runtime.h"
@@ -399,13 +400,12 @@ inline constexpr std::size_t kMaximumInstancesPerFrame = 262'144U;
     return false;
 }
 
-/// A decoded project vertex shader opts into direct SSBO instancing via an AE_INSTANCED
-/// variant that reads uInstanceBaseIndex and gl_InstanceID. Its ordinary variant still draws
-/// with the per-object uModel, including while the instanced program compiles or on GLES.
-[[nodiscard]] inline bool VertexSourceSupportsInstancing(const std::string_view source) noexcept {
+/// The optional fork variant must actually advertise a transform buffer. Merely
+/// mentioning an instance index in a conditional does not opt in to batching.
+[[nodiscard]] inline bool HasExplicitInstanceTransformVariant(const std::string_view source) noexcept {
     return VertexSourceHasIdentifier(source, "AE_INSTANCED") &&
-           VertexSourceHasIdentifier(source, "uInstanceBaseIndex") &&
-           VertexSourceHasIdentifier(source, "gl_InstanceID");
+           VertexSourceHasIdentifier(source, "InstanceTransformBlock") &&
+           VertexSourceHasIdentifier(source, "instanceModels");
 }
 
 inline constexpr std::size_t kMaximumParticleGpuDrawCommands = 32'768U;
@@ -512,7 +512,7 @@ struct MaterialGpuResources {
     return resources.program.get();
 }
 
-/// Selects the built-in instanced variant. Never falls back to the non-instanced program:
+/// Selects an instanced variant. Never falls back to the non-instanced program:
 /// doing so would draw every instance with the same uModel and silently overlap the meshes.
 [[nodiscard]] inline Shader::ShaderProgram* MeshColorInstancedProgram(
     const MaterialGpuResources& resources, bool blended) noexcept {
@@ -1146,6 +1146,7 @@ struct FrameUniforms {
     std::array<Math::Vector3, 9U> giShL2{};
     bool giShEnabled = false;
     float reflectionProbeMaxMip = 0.0F;
+    Shader::ShaderProgram* defaultDirectionalProgram = nullptr;
 };
 
 
@@ -1174,6 +1175,7 @@ struct Renderer3D::Impl {
     };
 
     struct SizedTargetSet final {
+        std::uint64_t lastUsed = 0U;
         TextureHandle colorTarget = kInvalidTextureHandle;
         TextureHandle depthTarget = kInvalidTextureHandle;
         std::array<BloomMipTargets, kMaximumBloomMipCount> bloomMipTargets{};
@@ -1193,11 +1195,10 @@ struct Renderer3D::Impl {
         TextureHandle waterBackdropTarget = kInvalidTextureHandle;
     };
 
-    /// Bounded on purpose. A caller that resizes to a genuinely new size every frame - a window
-    /// being dragged - must not accumulate texture sets without limit, so the cache is cleared
-    /// once it exceeds this and rebuilt from the sizes actually in use. Small, because the case
-    /// this serves is a handful of panes, not an arbitrary set of resolutions.
+    /// A bounded working set for split views. A moving divider can introduce
+    /// a new extent every frame while other panes continue to reuse theirs.
     static constexpr std::size_t kMaximumCachedTargetSets = 8U;
+    std::uint64_t targetUseCounter = 0U;
 
     /// Size -> its target set. The ACTIVE set's handles are also mirrored into the colorTarget/
     /// depthTarget/... members below, so every pass that reads them is untouched by this cache.
@@ -1935,6 +1936,7 @@ struct Renderer3D::Impl {
     std::array<std::shared_ptr<Shader::ShaderProgram>, 3U> defaultLitProgramsByProfile{};
     std::array<std::shared_ptr<Shader::ShaderProgram>, 3U> defaultLitBlendedProgramsByProfile{};
     std::array<std::shared_ptr<Shader::ShaderProgram>, 3U> defaultLitEarlyZProgramsByProfile{};
+    std::array<std::shared_ptr<Shader::ShaderProgram>, 3U> defaultDirectionalPrograms{};
     std::array<std::shared_ptr<Shader::ShaderProgram>, 3U> defaultLitInstancedProgramsByProfile{};
     std::array<std::shared_ptr<Shader::ShaderProgram>, 3U> defaultLitInstancedBlendedProgramsByProfile{};
     std::array<std::shared_ptr<Shader::ShaderProgram>, 3U> defaultLitUboInstancedProgramsByProfile{};
@@ -2410,6 +2412,34 @@ struct Renderer3D::Impl {
         return desc;
     }
 
+    // Specialize the common untextured, opaque default material without changing
+    // the shared early-Z program used by assigned materials. Keep the regular
+    // program available while the optional variant links, or if linking fails.
+    [[nodiscard]] Shader::ShaderProgram* ResolveDefaultDirectionalProgram(const LightList& lights) {
+        const auto profile = rendererProfileResolution.effective;
+        if (primitiveItems.empty() || lights.Size() > 1U ||
+            (lights.Size() == 1U && lights[0].type != Scene::LightType::Directional) ||
+            (profile != Platform::RendererProfile::Mobile && profile != Platform::RendererProfile::Compatibility) ||
+            renderDevice.GetBackendName() != "OpenGL" || defaultLitStagesDesc.vertexLayout.empty()) {
+            return nullptr;
+        }
+        auto& program = defaultDirectionalPrograms[static_cast<std::size_t>(profile)];
+        if (!program) {
+            if (std::none_of(primitiveItems.begin(), primitiveItems.end(), [](const PrimitiveRenderItem& item) {
+                    return item.materialGuid == Asset::kInvalidAssetGuid && item.opacity >= 1.0F && !item.overlay;
+                })) {
+                return nullptr;
+            }
+            auto desc = MakeLitStagesDescForProfile(profile);
+            desc.fragmentSource.extraDefines.emplace_back("AE_EARLY_Z", "1");
+            desc.fragmentSource.extraDefines.emplace_back("AE_DEFAULT_DIRECTIONAL", "1");
+            desc.debugName = "BuiltInLit default directional (" +
+                             std::string(Platform::GetRendererProfileName(profile)) + ")";
+            program = shaderManager.CreateProgramFromStages(desc);
+        }
+        return program && program->IsValid() ? program.get() : nullptr;
+    }
+
     [[nodiscard]] static Shader::ShaderProgramDesc ToneMappingDesc() {
         Shader::ShaderProgramDesc toneMappingProgramDesc;
         toneMappingProgramDesc.virtualFilePath = std::string(Shader::BuiltIn::kFullscreenQuadVirtualPath);
@@ -2750,8 +2780,9 @@ struct Renderer3D::Impl {
 
     /// Points the active target members at `set`. Every render pass reads these members, so
     /// switching sets is exactly this and nothing more - the cache is invisible to the passes.
-    void ActivateTargetSet(const SizedTargetSet& set, const std::uint32_t width,
+    void ActivateTargetSet(SizedTargetSet& set, const std::uint32_t width,
                               const std::uint32_t height) noexcept {
+        set.lastUsed = ++targetUseCounter;
         colorTarget = set.colorTarget;
         depthTarget = set.depthTarget;
         bloomMipTargets = set.bloomMipTargets;
@@ -2834,23 +2865,37 @@ struct Renderer3D::Impl {
             return true;
         }
 
-        // Free inactive resize targets before allocating a new size, but keep the active
-        // set until its replacement is ready. On a memory-constrained device, a failed
-        // allocation must not invalidate the frame the editor can still display.
+        // Retire one cold size before allocating. Flushing the entire inactive
+        // cache here made every seventh resize tear down several sets at once
+        // and forced the other panes to reallocate on their next frame.
         if (targetSetCache.size() >= kMaximumCachedTargetSets) {
             const std::pair<std::uint32_t, std::uint32_t> activeKey{targetWidth, targetHeight};
-            for (auto it = targetSetCache.begin(); it != targetSetCache.end();) {
-                if (it->first == activeKey) {
-                    ++it;
-                    continue;
+            auto oldest = targetSetCache.end();
+            for (auto it = targetSetCache.begin(); it != targetSetCache.end(); ++it) {
+                if (it->first != activeKey &&
+                    (oldest == targetSetCache.end() || it->second.lastUsed < oldest->second.lastUsed)) {
+                    oldest = it;
                 }
-                DestroyTargetSet(it->second);
-                it = targetSetCache.erase(it);
+            }
+            if (oldest != targetSetCache.end()) {
+                DestroyTargetSet(oldest->second);
+                targetSetCache.erase(oldest);
             }
         }
 
         std::optional<SizedTargetSet> created = CreateTargetSet(newWidth, newHeight);
         if (!created.has_value()) {
+            // On memory pressure free the other cached sizes for the next
+            // attempt. Keep the current frame usable and do not retry in a loop.
+            const std::pair<std::uint32_t, std::uint32_t> activeKey{targetWidth, targetHeight};
+            for (auto it = targetSetCache.begin(); it != targetSetCache.end();) {
+                if (it->first == activeKey) {
+                    ++it;
+                } else {
+                    DestroyTargetSet(it->second);
+                    it = targetSetCache.erase(it);
+                }
+            }
             AE_WARNING("Renderer3D: adaptive target resize rejected ({}x{}); retaining {}x{}",
                         newWidth, newHeight, targetWidth, targetHeight);
             return false;
@@ -2858,7 +2903,7 @@ struct Renderer3D::Impl {
 
         const auto inserted = targetSetCache.emplace(key, *created);
         ActivateTargetSet(inserted.first->second, newWidth, newHeight);
-        AE_INFO("Renderer3D: adaptive targets resized to {}x{}", targetWidth, targetHeight);
+        AE_TRACE("Renderer3D: adaptive targets resized to {}x{}", targetWidth, targetHeight);
         return true;
     }
 
@@ -3753,9 +3798,24 @@ struct Renderer3D::Impl {
             shaderManager.CreateProgramFromStages(blendedDesc);
 
         const std::string_view vertexSource = vertexShaderAsset->sourceCode;
-        const bool supportsInstancing =
-            renderDevice.GetCapabilities().storageBuffers != RenderFeatureSupport::Unsupported &&
-            VertexSourceSupportsInstancing(vertexSource);
+        const bool vulkan = renderDevice.UsesZeroToOneDepthBuffer() || ClipSpaceYDown();
+        auto dialect = vulkan ? Shader::ShaderTargetDialect::VulkanGlsl450
+                              : Shader::ShaderTargetDialect::OpenGL430;
+#if defined(__ANDROID__)
+        if (renderDevice.GetBackendName() == "OpenGL") dialect = Shader::ShaderTargetDialect::OpenGLES300;
+#endif
+        auto instancing = Shader::VertexInstancing::None;
+        bool explicitVariant = false;
+        if (renderDevice.GetCapabilities().storageBuffers != RenderFeatureSupport::Unsupported) {
+            instancing = Shader::DetectVertexInstancing(vertexSource, dialect);
+            if (instancing == Shader::VertexInstancing::None &&
+                HasExplicitInstanceTransformVariant(vertexSource)) {
+                instancing = Shader::DetectVertexInstancing(
+                    "#define AE_INSTANCED 1\n" + std::string(vertexSource), dialect);
+                explicitVariant = instancing != Shader::VertexInstancing::None;
+            }
+        }
+        const bool supportsInstancing = instancing != Shader::VertexInstancing::None;
         MaterialGpuResources resources{program, supportsInstancing,
                                       material->vertexShader, material->fragmentShader,
                                       material->albedoTexture, material->normalTexture, material->aoTexture,
@@ -3770,16 +3830,20 @@ struct Renderer3D::Impl {
                 desc.debugName += " " + define;
                 return shaderManager.CreateProgramFromStages(desc);
             };
-            resources.instancedProgram = createVariant(programDesc, "AE_INSTANCED");
-            resources.instancedBlendedProgram = createVariant(blendedDesc, "AE_INSTANCED");
-            // Slot 3 is mandatory for GPU compaction: a direct shader would use the wrong
-            // transforms even if DrawIndexedIndirect succeeded. Never compact blended items
-            // because parallel compaction does not preserve their sorted order.
+            resources.instancedProgram = explicitVariant ? createVariant(programDesc, "AE_INSTANCED") : program;
+            resources.instancedBlendedProgram = explicitVariant ? createVariant(blendedDesc, "AE_INSTANCED")
+                                                               : blendedProgram;
+            // A compacted draw must consume the verified slot-3 visibility
+            // buffer. Keep blended draws direct to preserve their sorted order.
             if (programDesc.blendMode == PipelineBlendMode::Opaque &&
-                VertexSourceHasIdentifier(vertexSource, "AE_INDIRECT_INSTANCED") &&
-                VertexSourceHasIdentifier(vertexSource, "visibleIndices")) {
+                instancing == Shader::VertexInstancing::DirectAndIndirect) {
+                auto indirectDesc = programDesc;
+                if (explicitVariant) {
+                    indirectDesc.vertexSource.extraDefines.emplace_back("AE_INSTANCED", "1");
+                    indirectDesc.fragmentSource.extraDefines.emplace_back("AE_INSTANCED", "1");
+                }
                 resources.indirectInstancedProgram =
-                    createVariant(programDesc, "AE_INDIRECT_INSTANCED");
+                    createVariant(std::move(indirectDesc), "AE_INDIRECT_INSTANCED");
             }
         }
         const auto insertResult = materialCache.emplace(guid, std::move(resources));
@@ -5213,7 +5277,10 @@ struct Renderer3D::Impl {
                                       Math::Vector2{frameUniforms.viewportWidth, frameUniforms.viewportHeight});
             }
         }
-        for (std::size_t lightIndex = 0; lightIndex < kMaxLights; ++lightIndex) {
+        // The default directional variant only references uLights[0]. Avoid
+        // looking up and queuing every field of the other light slots.
+        const std::size_t slots = &program == frameUniforms.defaultDirectionalProgram ? 1U : kMaxLights;
+        for (std::size_t lightIndex = 0; lightIndex < slots; ++lightIndex) {
             program.SetInt(uniformNames.lightShadowSlots[lightIndex], frameUniforms.lightShadowSlots[lightIndex]);
             // The shader's light slots are fixed at kMaxLights, but the extracted list only
             // holds live lights — paste a default (intensity 0, contributes nothing) over the
@@ -6290,7 +6357,10 @@ struct Renderer3D::Impl {
                 // linked and not before.
                 const bool isImportedMesh = item.mesh != nullptr;
                 bool blendedVariant = item.opacity < 1.0F || item.overlay;
-                Shader::ShaderProgram* program = MeshColorProgram(*materialResources, blendedVariant);
+                Shader::ShaderProgram* program =
+                    usesDefaultMaterial && !blendedVariant && frameUniforms.defaultDirectionalProgram != nullptr
+                        ? frameUniforms.defaultDirectionalProgram
+                        : MeshColorProgram(*materialResources, blendedVariant);
                 // A program that finished compiling and did not link will never be usable: a built-in primitive
                 // falls back too, or it would simply not be drawn (the strict rule is about a program still
                 // compiling, not one that failed).

@@ -9,6 +9,9 @@
 
 #include "built_in_shaders.h"
 
+#include <array>
+#include <cstddef>
+
 namespace AE::Render::Shader::BuiltIn {
 
 const std::string_view kBasic3DSource = R"GLSLSRC(#version 450 core
@@ -2131,7 +2134,19 @@ void main() {
 #endif
 )GLSLSRC";
 
-const std::string_view kLitShadowed3DSource = R"GLSLSRC(#version 450 core
+namespace {
+// Clang on Android diagnoses a single literal longer than 65536 bytes. Join
+// the two halves at compile time, keeping the same bytes and final terminator.
+template <std::size_t N, std::size_t M>
+[[nodiscard]] consteval auto JoinShaderParts(const char (&first)[N], const char (&second)[M]) noexcept {
+    std::array<char, N + M - 1U> bytes{};
+    auto* out = bytes.data();
+    for (std::size_t i = 0; i < N - 1U; ++i) out[i] = first[i];
+    for (std::size_t i = 0; i < M; ++i) out[N - 1U + i] = second[i];
+    return bytes;
+}
+
+constexpr auto kLitShadowed3DBytes = JoinShaderParts(R"GLSLSRC(#version 450 core
 
 #ifdef VERTEX_SHADER
 layout(location = 0) in vec3 aPosition;
@@ -3411,7 +3426,7 @@ vec4 ComposeOutput(vec3 color, float surfaceOpacity, float indirectWeight) {
     return ComposeFragment(color, surfaceOpacity);
 }
 // One UV set: planar 2D coordinates or normal-weighted triplanar projection.
-struct UvSet {
+)GLSLSRC", R"GLSLSRC(struct UvSet {
     vec2 uv;
     int triplanar;
     vec2 uvX;
@@ -3484,6 +3499,11 @@ vec3 SampleTriplanarNormal(sampler2D normalMap, UvSet set, vec4 transform, float
 // One map read its own way: its UV set, tiling and offset, then the channel, invert and strength
 // (strength 0 is `neutral`: what the material looks like without the map).
 vec4 ReadMap(sampler2D map, UvSet uv1, UvSet uv2, vec4 transform, vec4 control, vec4 neutral) {
+#if defined(AE_DEFAULT_DIRECTIONAL)
+    // The built-in default material binds no maps. Resolve its neutral controls
+    // at compile time so UV transforms and texture samplers drop out together.
+    return neutral;
+#else
     if (control.z >= 0.999) {
         return neutral;
     }
@@ -3506,8 +3526,12 @@ vec4 ReadMap(sampler2D map, UvSet uv1, UvSet uv2, vec4 transform, vec4 control, 
         value.rgb = vec3(1.0) - value.rgb;
     }
     return mix(value, neutral, clamp(control.z, 0.0, 1.0));
+#endif
 }
 vec3 ApplyNormalMap(vec3 geometricNormal, UvSet uv1, UvSet uv2) {
+#if defined(AE_DEFAULT_DIRECTIONAL)
+    return geometricNormal;
+#else
     if (uNormalMapControl.z >= 0.999) {
         return geometricNormal;
     }
@@ -3532,7 +3556,29 @@ vec3 ApplyNormalMap(vec3 geometricNormal, UvSet uv1, UvSet uv2) {
     }
     tangentSpaceNormal.xy *= uNormalScale;
     return SafeNormalize(mat3(tangent, bitangent, geometricNormal) * tangentSpaceNormal);
+#endif
 }
+
+int ActiveLightCount(int limit) {
+#if defined(AE_DEFAULT_DIRECTIONAL)
+    return uActiveLightCount > 0 ? 1 : 0;
+#else
+    return uActiveLightCount < 0 ? 0 : (uActiveLightCount > 0 ? min(uActiveLightCount, limit) : limit);
+#endif
+}
+
+Light ReadLight(int index) {
+#if defined(AE_DEFAULT_DIRECTIONAL)
+    // A constant slot and type allow the compiler to remove local-light
+    // attenuation and atlas lookups. The directional BRDF and shadows stay shared.
+    Light light = uLights[0];
+    light.type = 0;
+    return light;
+#else
+    return uLights[index];
+#endif
+}
+
 #ifdef AE_MATERIAL_GRAPH
 // The material graph's surface frame: the mesh's tangent basis, with the same fallback the normal
 // map uses, so a mesh that carries no tangents still gets a usable frame.
@@ -3661,9 +3707,9 @@ void main() {
     lighting += aeGraph.emissive;
 #endif
 
-    int activeLightCount = uActiveLightCount < 0 ? 0 : (uActiveLightCount > 0 ? min(uActiveLightCount, 4) : 4);
+    int activeLightCount = ActiveLightCount(4);
     for (int lightIndex = 0; lightIndex < activeLightCount; ++lightIndex) {
-        Light light = uLights[lightIndex];
+        Light light = ReadLight(lightIndex);
         if (light.intensity <= 0.0 || (light.cullMask & uMeshRenderLayers) == 0) {
             continue;
         }
@@ -4095,9 +4141,9 @@ void main() {
 #else
         int maxProfileLights = 16;
 #endif
-        int activeLightCount = uActiveLightCount < 0 ? 0 : (uActiveLightCount > 0 ? min(uActiveLightCount, maxProfileLights) : maxProfileLights);
+        int activeLightCount = ActiveLightCount(maxProfileLights);
         for (int lightIndex = 0; lightIndex < activeLightCount; ++lightIndex) {
-            Light light = uLights[lightIndex];
+            Light light = ReadLight(lightIndex);
             if (light.intensity <= 0.0) {
                 continue;
             }
@@ -4279,7 +4325,10 @@ void main() {
 }
 #endif
 #endif
-)GLSLSRC";
+)GLSLSRC");
+} // namespace
+
+const std::string_view kLitShadowed3DSource{kLitShadowed3DBytes.data(), kLitShadowed3DBytes.size() - 1U};
 
 
 

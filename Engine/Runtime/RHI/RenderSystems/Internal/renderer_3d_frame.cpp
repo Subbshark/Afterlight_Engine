@@ -752,6 +752,7 @@ void Renderer3D::RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity
     frameUniforms.skyReflectionGround = m_impl->environmentFrame.reflectionGround;
     frameUniforms.isOrthographic = isOrthographic;
     frameUniforms.activeLightCap = m_impl->activeMaxLightsPerFrame;
+    frameUniforms.defaultDirectionalProgram = m_impl->ResolveDefaultDirectionalProgram(frameUniforms.lights);
     frameUniforms.cameraForward = m_impl->skyCameraForward;
     frameUniforms.clusterNear = m_impl->environmentCameraNear;
     frameUniforms.clusterFar = m_impl->environmentCameraFar;

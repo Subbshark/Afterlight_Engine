@@ -275,13 +275,10 @@ private:
 
     // Details panel follows the selection.
     Scene::Entity m_detailsEntity = Scene::kInvalidEntity;
-    std::uint64_t m_detailsSignature = 0;
     std::string m_detailsFilter;
 
-    // Kinds the Outliner '+' offers (filter #8). Empty set = the default trio.
     /// The kinds placed last from the object menu, newest first.
     std::vector<int> m_recentKinds;
-    bool m_addAllKinds = false;
 
     bool m_dockVisible = true;
 };

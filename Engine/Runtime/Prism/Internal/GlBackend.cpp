@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "prism/GlBackend.h"
 #include "prism/GpuBatch.h"
+#include "GpuDamage.h"
 #include <GL/glcorearb.h>
 #include <algorithm>
 #include <chrono>
@@ -68,7 +69,6 @@ struct GlBackend::Impl {
   // neighbourhood of the full-size image, which aliases when it is shrunk several times over.
   PFNGLGENERATEMIPMAPPROC glGenerateMipmap = nullptr;
   struct ImageUploadCache {
-    const uint32_t* argb = nullptr;
     int width = 0;
     int height = 0;
     uint64_t hash = 0;
@@ -86,9 +86,10 @@ struct GlBackend::Impl {
   GLsizeiptr vboCap = 0, eboCap = 0;
   std::vector<GLuint> imageTex;
   std::vector<ImageUploadCache> imageCache;
+  std::vector<uint8_t> uploadedImages;
   GlyphAtlas atlas;
   uint64_t atlasVersion = 0, atlasGen = 0;
-  GpuFrame frame;
+  GpuFrame frame, previous;
   std::vector<uint32_t> readbuf, flipped;
   size_t drawCalls = 0;
   bool es = false;
@@ -168,6 +169,7 @@ struct GlBackend::Impl {
     if (fbo) glDeleteFramebuffers(1, &fbo);
     colorTex = nextTexture;
     fbo = nextFbo;
+    previous.clear();
     w = width;
     h = height;
     return true;
@@ -275,8 +277,9 @@ void GlBackend::submit(const DrawList& list) {
   const int targetH = list.height > 0 ? std::max(1, int(std::lround(float(list.height) * s))) : 0;
   resize(targetW, targetH);
   if (!g.fbo || targetW != g.w || targetH != g.h) return;
-  buildGpuFrame(list, g.atlas, g.frame, s);
+  const bool complete = buildGpuFrame(list, g.atlas, g.frame, s);
   const GpuFrame& f = g.frame;
+  const bool atlasChanged = g.atlasVersion != g.atlas.version;
 
   g.glBindFramebuffer(GL_FRAMEBUFFER, g.fbo);
   g.glViewport(0, 0, g.w, g.h);
@@ -287,7 +290,7 @@ void GlBackend::submit(const DrawList& list) {
   g.glActiveTexture(GL_TEXTURE0);
 
   g.glBindTexture(GL_TEXTURE_2D, g.atlasTex);
-  if (g.atlasVersion != g.atlas.version) {
+  if (atlasChanged) {
     g.glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     g.glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, g.atlas.size, g.atlas.size, 0, GL_RED, GL_UNSIGNED_BYTE, g.atlas.pixels.data());
     g.atlasVersion = g.atlas.version;
@@ -300,11 +303,12 @@ void GlBackend::submit(const DrawList& list) {
     }
     g.imageCache.push_back({});
   }
+  g.uploadedImages.assign(f.images.size(), 0);
   for (size_t i = 0; i < f.images.size(); i++) {
     const auto& img = f.images[i];
     const uint64_t hash = Impl::hashPixels(img.argb, img.width, img.height);
     auto& cached = g.imageCache[i];
-    if (cached.argb == img.argb && cached.width == img.width && cached.height == img.height && cached.hash == hash) {
+    if (cached.width == img.width && cached.height == img.height && cached.hash == hash) {
       continue;
     }
     g.glBindTexture(GL_TEXTURE_2D, g.imageTex[i]);
@@ -316,43 +320,87 @@ void GlBackend::submit(const DrawList& list) {
       g.glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, img.width, img.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, img.argb);
     }
     if (g.glGenerateMipmap) g.glGenerateMipmap(GL_TEXTURE_2D);
-    cached = {img.argb, img.width, img.height, hash};
+    cached = {img.width, img.height, hash};
+    g.uploadedImages[i] = 1;
+  }
+  // Keep bounded history only for a retained, independently cleared UI layer.
+  // References into the recorder are valid only during this submission.
+  constexpr size_t kMaxHistoryBytes = 4U * 1024U * 1024U;
+  const auto frameBytes = [&f](bool allocated) {
+    const auto bytes = [allocated](const auto& v) { return (allocated ? v.capacity() : v.size()) * sizeof(v.front()); };
+    return bytes(f.vertices) + bytes(f.indices) + bytes(f.batches) + bytes(f.images);
+  };
+  const bool oversized = frameBytes(true) > kMaxHistoryBytes;
+  const bool release = !g.blit && oversized && frameBytes(false) <= kMaxHistoryBytes / 2;
+  g.frame.images.clear();
+  const bool retain = !g.blit && complete && !oversized && !f.batches.empty() &&
+                      f.batches.front().kind == GpuBatch::Kind::Clear;
+  const auto damage = retain && !atlasChanged ? detail::frameDamage(g.previous, f, g.uploadedImages)
+                                             : detail::GpuDamage::fullFrame(f);
+  g.drawCalls = 0;
+  if (damage.count == 0) {
+    g.glDisable(GL_SCISSOR_TEST);
+    g.glDisable(GL_BLEND);
+    return;
   }
 
   g.glBindVertexArray(g.vao);
   g.glBindBuffer(GL_ARRAY_BUFFER, g.vbo);
   const GLsizeiptr vbBytes = GLsizeiptr(f.vertices.size() * sizeof(GpuVertex));
   if (g.glBufferSubData && vbBytes > 0 && vbBytes <= g.vboCap) {
-    g.glBufferSubData(GL_ARRAY_BUFFER, 0, vbBytes, f.vertices.data());
+    const auto upload = damage.full ? detail::VertexUpload{0, f.vertices.size()}
+                                    : detail::changedVertices(g.previous.vertices, f.vertices);
+    if (upload.count != 0) {
+      g.glBufferSubData(GL_ARRAY_BUFFER, GLintptr(upload.first * sizeof(GpuVertex)),
+                        GLsizeiptr(upload.count * sizeof(GpuVertex)), f.vertices.data() + upload.first);
+    }
   } else {
     g.glBufferData(GL_ARRAY_BUFFER, vbBytes, f.vertices.data(), GL_STREAM_DRAW);
     g.vboCap = vbBytes;
   }
   g.glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g.ebo);
   const GLsizeiptr ebBytes = GLsizeiptr(f.indices.size() * sizeof(uint32_t));
-  if (g.glBufferSubData && ebBytes > 0 && ebBytes <= g.eboCap) {
-    g.glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 0, ebBytes, f.indices.data());
-  } else {
-    g.glBufferData(GL_ELEMENT_ARRAY_BUFFER, ebBytes, f.indices.data(), GL_STREAM_DRAW);
-    g.eboCap = ebBytes;
+  if (damage.full || g.previous.indices != f.indices) {
+    if (g.glBufferSubData && ebBytes > 0 && ebBytes <= g.eboCap) {
+      g.glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 0, ebBytes, f.indices.data());
+    } else {
+      g.glBufferData(GL_ELEMENT_ARRAY_BUFFER, ebBytes, f.indices.data(), GL_STREAM_DRAW);
+      g.eboCap = ebBytes;
+    }
   }
 
-  g.drawCalls = 0;
-  for (const GpuBatch& b : f.batches) {
-    if (b.kind == GpuBatch::Kind::Clear) {
-      g.glDisable(GL_SCISSOR_TEST);
-      g.glClearColor(b.clearColor.r / 255.f, b.clearColor.g / 255.f, b.clearColor.b / 255.f, b.clearColor.a / 255.f);
-      g.glClear(GL_COLOR_BUFFER_BIT);
-      continue;
+  for (size_t i = 0; i < damage.count; ++i) {
+    const auto& region = damage.rects[i];
+    for (const GpuBatch& b : f.batches) {
+      if (b.kind == GpuBatch::Kind::Clear) {
+        if (damage.full) {
+          g.glDisable(GL_SCISSOR_TEST);
+        } else {
+          g.glEnable(GL_SCISSOR_TEST);
+          g.glScissor(region.x0, g.h - region.y1, region.x1 - region.x0, region.y1 - region.y0);
+        }
+        g.glClearColor(b.clearColor.r / 255.f, b.clearColor.g / 255.f, b.clearColor.b / 255.f, b.clearColor.a / 255.f);
+        g.glClear(GL_COLOR_BUFFER_BIT);
+        continue;
+      }
+      const auto clip = region.clipped(b);
+      if (b.indexCount == 0 || clip.empty()) continue;
+      g.glEnable(GL_SCISSOR_TEST);
+      g.glScissor(clip.x0, g.h - clip.y1, clip.x1 - clip.x0, clip.y1 - clip.y0);
+      if (b.replace) g.glDisable(GL_BLEND);
+      else { g.glEnable(GL_BLEND); g.glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA); }
+      g.glBindTexture(GL_TEXTURE_2D, b.texture == GpuBatch::Texture::Image ? g.imageTex[size_t(b.image)] : g.atlasTex);
+      g.glDrawElements(GL_TRIANGLES, GLsizei(b.indexCount), GL_UNSIGNED_INT, (void*)(uintptr_t(b.firstIndex) * sizeof(uint32_t)));
+      g.drawCalls++;
     }
-    if (b.indexCount == 0 || b.sw <= 0 || b.sh <= 0) continue;
-    g.glEnable(GL_SCISSOR_TEST);
-    g.glScissor(b.sx, g.h - (b.sy + b.sh), b.sw, b.sh);
-    if (b.replace) g.glDisable(GL_BLEND);
-    else { g.glEnable(GL_BLEND); g.glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA); }
-    g.glBindTexture(GL_TEXTURE_2D, b.texture == GpuBatch::Texture::Image ? g.imageTex[size_t(b.image)] : g.atlasTex);
-    g.glDrawElements(GL_TRIANGLES, GLsizei(b.indexCount), GL_UNSIGNED_INT, (void*)(uintptr_t(b.firstIndex) * sizeof(uint32_t)));
-    g.drawCalls++;
+  }
+  if (retain) {
+    std::swap(g.frame, g.previous);
+  } else {
+    g.previous.clear();
+    // Recover after a large transient frame. Keep reusing the working buffers
+    // while the list itself is large, release them when a small list returns.
+    if (release) g.frame = {};
   }
   g.glDisable(GL_SCISSOR_TEST);
   g.glDisable(GL_BLEND);

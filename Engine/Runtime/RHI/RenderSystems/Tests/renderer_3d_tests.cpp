@@ -35,6 +35,7 @@
 #include "material_graph_editing.h"
 #include "mesh_asset.h"
 #include "shader_asset.h"
+#include "shader_cross_compiler.h"
 #include "texture_asset.h"
 #include "texture_compression.h"
 #include "event_system.h"
@@ -4377,6 +4378,51 @@ TEST_F(Renderer3DTest, RenderFrame_LegacyMaterial_StaysOnThePerObjectPath) {
     EXPECT_EQ(diagnostics.instancedObjectsRecorded, 0U);
 }
 
+TEST_F(Renderer3DTest, VertexInstancing_IgnoresInactiveAndCommentedCode) {
+    using Shader::VertexInstancing;
+    constexpr auto dialect = Shader::ShaderTargetDialect::OpenGL430;
+    EXPECT_EQ(Shader::DetectVertexInstancing(R"(
+// int slot = uInstanceBaseIndex + gl_InstanceID;
+/* int slot = uInstanceBaseIndex + gl_InstanceID; */
+#if 0
+int slot = uInstanceBaseIndex + gl_InstanceID;
+#endif
+#ifdef FRAGMENT_SHADER
+int slot = uInstanceBaseIndex + gl_InstanceID;
+#endif
+void main() {}
+)", dialect), VertexInstancing::None);
+    EXPECT_EQ(Shader::DetectVertexInstancing(R"(
+#if 0
+#ifdef AE_INDIRECT_INSTANCED
+layout(std430, binding = 3) readonly buffer VisibleIndexBlock { uint visibleIndices[]; };
+int slot = uInstanceBaseIndex + int(visibleIndices[gl_InstanceID]);
+#endif
+#endif
+void main() { int slot = uInstanceBaseIndex + gl_InstanceID; }
+)", dialect), VertexInstancing::Direct);
+}
+
+TEST_F(Renderer3DTest, RenderFrame_ConditionalInstanceMarkersDoNotBatchTheOrdinaryShader) {
+    assetManager.RegisterLoader<Asset::ShaderAsset>(
+        [](const std::filesystem::path&, Asset::ShaderAsset& shader) {
+            shader.sourceCode = "void main() {\n#ifdef AE_INSTANCED\n"
+                                "int slot = uInstanceBaseIndex + gl_InstanceID;\n#endif\n}";
+            return true;
+        });
+    const auto meshGuid = assetDatabase.Register("renderer3d_conditional.aemodel");
+    const auto materialGuid = assetDatabase.Register("renderer3d_conditional.aemat");
+    const auto camera = MakeCameraEntity();
+    MakeMeshEntity(Math::Vector3{0.0F, 0.0F, -5.0F}, meshGuid, materialGuid);
+    MakeMeshEntity(Math::Vector3{1.0F, 0.0F, -5.0F}, meshGuid, materialGuid);
+    WaitUntilAssetsReady(meshGuid, materialGuid, false);
+    PrimeMaterialProgram(*renderer3D, camera);
+    renderer3D->RenderFrame(entityManager, camera);
+    const auto diagnostics = renderer3D->GetLastFrameDiagnostics();
+    EXPECT_EQ(diagnostics.meshDrawCallsRecorded, 2U);
+    EXPECT_EQ(diagnostics.instancedDrawCallsRecorded, 0U);
+}
+
 TEST_F(Renderer3DTest, RenderFrame_InstancingAwareMaterial_CollapsesRepeatsIntoOneDraw) {
     UseInstancingTestShaders(assetManager, false);
     const Asset::AssetGuid meshGuid = assetDatabase.Register("renderer3d_instancing_shared.aemodel");
@@ -4397,6 +4443,7 @@ TEST_F(Renderer3DTest, RenderFrame_InstancingAwareMaterial_CollapsesRepeatsIntoO
     // which a draw-call count alone would not.
     EXPECT_EQ(diagnostics.meshDrawCallsRecorded, 1U);
     EXPECT_EQ(diagnostics.instancedDrawCallsRecorded, 1U);
+    EXPECT_EQ(diagnostics.indirectInstancedDrawCallsRecorded, 0U);
     EXPECT_EQ(diagnostics.instancedObjectsRecorded, 4U);
 }
 
@@ -4496,6 +4543,25 @@ TEST_F(Renderer3DTest, ResizeTargets_ManyDistinctSizes_DoesNotGrowWithoutBound) 
     // Live resources are bounded by the cache limit rather than by the number of sizes seen. The
     // exact figure is not the point; that it is far below 24 sets is.
     EXPECT_LT(renderDevice.GetLiveResourceCount(), 24U * 9U);
+}
+
+TEST_F(Renderer3DTest, ResizeTargets_DragKeepsTheCompanionPaneAndRetiresOneColdSizeAtATime) {
+    ASSERT_TRUE(renderer3D->ResizeTargets(320U, 240U));
+    for (std::uint32_t size = 100U; size < 107U; ++size) {
+        ASSERT_TRUE(renderer3D->ResizeTargets(size, size));
+    }
+    const auto liveAtCapacity = renderDevice.GetLiveResourceCount();
+    for (std::uint32_t size = 107U; size < 123U; ++size) {
+        const auto before = renderDevice.GetTextureCreateAttemptCount();
+        ASSERT_TRUE(renderer3D->ResizeTargets(320U, 240U));
+        EXPECT_EQ(renderDevice.GetTextureCreateAttemptCount(), before);
+        ASSERT_TRUE(renderer3D->ResizeTargets(size, size));
+        EXPECT_EQ(renderDevice.GetLiveResourceCount(), liveAtCapacity);
+    }
+    // Returning to the most recent drag extent also hits the cache.
+    const auto before = renderDevice.GetTextureCreateAttemptCount();
+    ASSERT_TRUE(renderer3D->ResizeTargets(121U, 121U));
+    EXPECT_EQ(renderDevice.GetTextureCreateAttemptCount(), before);
 }
 
 TEST_F(Renderer3DTest, ResizeTargets_WhenFullAndAllocationFails_KeepsTheCurrentFrame) {

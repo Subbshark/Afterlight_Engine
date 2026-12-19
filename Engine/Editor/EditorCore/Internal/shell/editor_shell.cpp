@@ -2299,6 +2299,7 @@ void EditorShell::Frame() {
     if (!LevelPanels().empty()) SyncLevelPanels();
 
     const bool occludedByFullPage = m_host.HasOpaqueFullPage();
+    bool renderedAuthoringView = false;
     std::vector<EditorHost::ViewImage> views;
     if (occludedByFullPage || (entityEditorFocused && m_lastView.texture != 0U)) {
         renderView = false;
@@ -2362,6 +2363,7 @@ void EditorShell::Frame() {
                 view.textureHeight = used.y;
                 views.push_back(view);
                 m_lastView = view;
+                renderedAuthoringView = authoring;
             } else {
                 // Failed resize/render can retire the old texture. Do not replay its GL
                 // name on the next warm-up frame or while another editor has focus.
@@ -2369,6 +2371,7 @@ void EditorShell::Frame() {
             }
         }
     }
+    m_viewToolbar.ObserveLevelFrame(frameStart, renderedAuthoringView);
     if (!occludedByFullPage) {
         AppendCameraScreen(m_editor, m_details2, m_cameraScreen.get(), views);
         m_host.Render(views);
