@@ -65,12 +65,31 @@ constexpr std::uint32_t kTestShadowPcfKernelRadius = 1;
 /// The expected SSBO slot where FrustumCullIndirect visible indices are bound.
 constexpr std::uint32_t kExpectedInstanceVisibleIndexSlot = 3U;
 
-/// Swaps in a vertex shader that satisfies the instancing contract (reads uInstanceBaseIndex and gl_InstanceID).
+/// The direct path walks every instance. The indirect path reads the compacted
+/// visible indices prepared by the culling pass from storage binding 3.
 void UseInstancingAwareShader(Asset::AssetManager& assetManager) {
     assetManager.RegisterLoader<Asset::ShaderAsset>(
-        [](const std::filesystem::path&, Asset::ShaderAsset& shader) {
-            shader.sourceCode =
-                "void main() { int slot = uInstanceBaseIndex + gl_InstanceID; }";
+        [](const std::filesystem::path& path, Asset::ShaderAsset& shader) {
+            if (path.filename() == "indirect_instancing_test_fragment.aeshader") {
+                shader.sourceCode = "void main() { }";
+                return true;
+            }
+            shader.sourceCode = R"(
+layout(location = 0) in vec3 aPosition;
+layout(std430, binding = 0) readonly buffer InstanceTransformBlock { mat4 instanceModels[]; };
+layout(std430, binding = 2) readonly buffer InstanceBaseBlock { int uInstanceBaseIndex; };
+#ifdef AE_INDIRECT_INSTANCED
+layout(std430, binding = 3) readonly buffer VisibleIndexBlock { uint visibleIndices[]; };
+#endif
+void main() {
+#ifdef AE_INDIRECT_INSTANCED
+    int slot = uInstanceBaseIndex + int(visibleIndices[gl_InstanceID]);
+#else
+    int slot = uInstanceBaseIndex + gl_InstanceID;
+#endif
+    gl_Position = instanceModels[slot] * vec4(aPosition, 1.0);
+}
+)";
             return true;
         });
 }

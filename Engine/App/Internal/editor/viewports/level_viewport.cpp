@@ -105,6 +105,17 @@ std::uint64_t LevelViewport::Render(const Math::Vector2& availableSize,
     const auto previousFbos = [&] {
         const Core::ScopedDiagnosticSpan overlays(capture, Core::DiagnosticCategory::Render,
                                                  "Level viewport: composite and overlays", 0U, frame);
+        // Read Renderer3D depth before opening the overlay pass so a capture
+        // does not force a mid-pass store and reload on tile-based GPUs.
+        if (overlayState.hostDrawsGizmos && !lookThroughCamera.has_value()) {
+            const Core::ScopedDiagnosticSpan hostDepth(capture, Core::DiagnosticCategory::Render,
+                "Level viewport: editor depth export (CPU submission)", 0U, frame);
+            m_interaction.ExportSceneDepthForHost(m_surface, overlayState, width, height);
+        } else {
+            overlayState.sceneDepth.reset();
+            overlayState.sceneDepthWidth = overlayState.sceneDepthHeight = 0;
+        }
+
         const auto previousFbos = m_surface.BeginPass(width, height);
         const bool neutralMainFallback = !m_surface.HasActiveWorldEnvironment();
         m_surface.RenderPass().RenderBackground(neutralMainFallback);
@@ -119,14 +130,6 @@ std::uint64_t LevelViewport::Render(const Math::Vector2& availableSize,
         overlayState.hoverMask.clear();
         overlayState.hoverMaskWidth = overlayState.hoverMaskHeight = 0;
         m_interaction.ExportGridForHost(m_surface, overlayState, false);
-        if (overlayState.hostDrawsGizmos && !lookThroughCamera.has_value()) {
-            const Core::ScopedDiagnosticSpan hostDepth(capture, Core::DiagnosticCategory::Render,
-                "Level viewport: editor depth export (CPU submission)", 0U, frame);
-            m_interaction.ExportSceneDepthForHost(m_surface, overlayState, width, height);
-        } else {
-            overlayState.sceneDepth.reset();
-            overlayState.sceneDepthWidth = overlayState.sceneDepthHeight = 0;
-        }
 
         if (!m_interaction.IsPreviewingCamera()) {
             m_surface.RenderPass().RenderGrid(m_interaction.Camera(), width, height);

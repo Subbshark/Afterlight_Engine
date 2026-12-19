@@ -94,7 +94,7 @@ namespace {
         "AE_INSTANCED",           "AE_INDIRECT_INSTANCED",    "AE_ALPHA_CUTOUT",
         "AE_TM_LEAN",             "AE_WBOIT",                 "AE_VFX_VERTEX_FALLBACK",
         "AE_VFX_TRANSLUCENT",     "AE_MATERIAL_GRAPH",        "AE_MATERIAL_GRAPH_VERTEX",
-        "AE_GRAPH_WRITES_NORMAL", "AE_TM_SIMPLE",
+        "AE_GRAPH_WRITES_NORMAL", "AE_TM_SIMPLE",              "AE_DEFAULT_DIRECTIONAL",
     };
     for (const std::string_view candidate : kKnownMacros) {
         if (candidate == name) {
@@ -1274,6 +1274,58 @@ struct Segment {
 }
 
 } // namespace
+
+VertexInstancing DetectVertexInstancing(const std::string_view source, const ShaderTargetDialect dialect) {
+    if (dialect == ShaderTargetDialect::OpenGLES300 || !source.contains("gl_InstanceID") ||
+        !source.contains("uInstanceBaseIndex")) {
+        return VertexInstancing::None;
+    }
+    // Match the actual index expression in the active vertex stage. An unresolved
+    // conditional is ambiguous, so keep the per-object path in that case.
+    const auto code = [dialect](std::string_view input) {
+        const auto active = PruneKnownStageConditionals(input, ShaderStage::Vertex, dialect);
+        std::string result;
+        for (std::string_view rest{active}; !rest.empty();) {
+            const auto end = rest.find('\n');
+            const auto line = Trim(rest.substr(0U, end));
+            rest.remove_prefix(end == std::string_view::npos ? rest.size() : end + 1U);
+            if (line.starts_with('#')) {
+                if (TrimLeft(line.substr(1U)).starts_with("if")) return std::string{};
+                continue;
+            }
+            // Separate tokens so names such as my_uInstanceBaseIndex never match.
+            for (std::size_t pos = 0U; pos < line.size();) {
+                const auto start = pos++;
+                if (IsSpace(line[start])) continue;
+                if (IsIdentChar(line[start])) {
+                    while (pos < line.size() && IsIdentChar(line[pos])) ++pos;
+                }
+                result.push_back(' ');
+                result.append(line.substr(start, pos - start));
+            }
+        }
+        return result;
+    };
+    std::string clean = StripComments(source);
+    // Debug defines depend on ShaderManager configuration. Includes can also
+    // change macros before this source reaches the compiler.
+    if (clean.contains("AE_DEBUG") || clean.contains("#include")) return VertexInstancing::None;
+#if defined(__ANDROID__)
+    clean.insert(0U, "#define AE_MOBILE 1\n");
+#endif
+    const auto direct = code(clean);
+    if (!direct.contains(" uInstanceBaseIndex + gl_InstanceID ") || direct.contains(" visibleIndices [")) {
+        return VertexInstancing::None;
+    }
+    if (clean.contains("AE_INDIRECT_INSTANCED")) {
+        const auto indirect = code("#define AE_INDIRECT_INSTANCED 1\n" + clean);
+        if (indirect.contains(" binding = 3 ) readonly buffer VisibleIndexBlock { uint visibleIndices [ ] ;") &&
+            indirect.contains(" uInstanceBaseIndex + int ( visibleIndices [ gl_InstanceID ] )")) {
+            return VertexInstancing::DirectAndIndirect;
+        }
+    }
+    return VertexInstancing::Direct;
+}
 
 ShaderCrossCompileResult TranspileShaderSourceForDialect(const std::string_view singleSource,
                                                                const ShaderStage stage,

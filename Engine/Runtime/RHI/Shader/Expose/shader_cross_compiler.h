@@ -22,6 +22,11 @@ struct ShaderCrossCompileResult final {
     std::string errorMessage;
 };
 
+/// Storage-buffer paths explicitly implemented by an authored vertex shader.
+enum class VertexInstancing : std::uint8_t { None, Direct, DirectAndIndirect };
+
+[[nodiscard]] VertexInstancing DetectVertexInstancing(std::string_view source, ShaderTargetDialect dialect);
+
 /// Translates a single-source AfterlightEngine GLSL shader (supporting `#ifdef VERTEX_SHADER` /
 /// `#ifdef FRAGMENT_SHADER` / compute kernels) into a concrete backend dialect header,
 /// precision qualifiers, and stage macro preamble ready for OpenGL 4.3, OpenGL ES 3.0, or

@@ -128,9 +128,15 @@ struct Builder {
   GpuBatch& batchFor(GpuBatch::Texture tex, int image, bool replace) {
     if (!out.batches.empty()) {
       GpuBatch& b = out.batches.back();
-      if (b.kind == GpuBatch::Kind::Draw && b.texture == tex && b.image == image && b.replace == replace &&
-          b.sx == clip.x0 && b.sy == clip.y0 && b.sw == clip.x1 - clip.x0 && b.sh == clip.y1 - clip.y0)
+      // Only glyphs sample the atlas. Interleaved shapes carry their own mode and
+      // can share that binding without splitting every label from its background.
+      const bool sameBinding = b.texture == tex ||
+          (b.texture != GpuBatch::Texture::Image && tex != GpuBatch::Texture::Image);
+      if (b.kind == GpuBatch::Kind::Draw && sameBinding && b.image == image && b.replace == replace &&
+          b.sx == clip.x0 && b.sy == clip.y0 && b.sw == clip.x1 - clip.x0 && b.sh == clip.y1 - clip.y0) {
+        if (tex == GpuBatch::Texture::Atlas) b.texture = tex;
         return b;
+      }
     }
     GpuBatch b;
     b.texture = tex; b.image = image; b.replace = replace;
