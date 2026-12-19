@@ -55,3 +55,23 @@ a native app: packaging needs a matching macOS/iOS runtime, Apple tooling
 and applicable signing. The editor keeps these targets unavailable until
 there is a native Afterlight runtime and an end-to-end launch test. See
 [the iOS exporter contract](ios/README.md) for the Xcode handoff.
+
+### macOS graphical prerequisite
+
+The hosted PR job always builds the native Apple Silicon window probe. If an
+independent AppKit check reports that the runner cannot select an accelerated
+OpenGL 4.1 pixel format, the job reports **graphics not tested**, not a rendering
+pass. Unexpected probe errors still fail CI. A manual workflow dispatch requires
+graphics and fails if the host cannot run the check.
+
+On a graphical Apple Silicon Mac, from the source root, run:
+
+```sh
+./aebt build AEWindowProbe MacOS Debug
+.aebt/bin/MacOS/arm64/Debug/ae_window_probe \
+  --check-runtime-shaders Engine/Runtime/RHI/Shader/built_in
+```
+
+Require `AE_WINDOW_FRAMEBUFFER_OK` and
+`AE_GL410_COMPATIBILITY_SHADER_PROGRAMS_OK` from that run. These are prerequisites,
+not evidence that an exported game is ready to ship.
