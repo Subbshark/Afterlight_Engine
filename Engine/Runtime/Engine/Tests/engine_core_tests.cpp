@@ -133,6 +133,8 @@
 #include "engine_project_settings.h"
 #include "config_manager.h"
 #include "particle_system_asset.h"
+#include "vfx_instance.h"
+#include "vfx_program.h"
 #include "vfx_templates.h"
 
 namespace AE::Core::Tests {
@@ -6639,6 +6641,81 @@ TEST(EngineCoreTest, VfxRuntime_EffectsAScriptStartsFollowTheirObjectAndEndWithT
     engine.Shutdown();
 }
 
+static Asset::ParticleSystemAsset MakeAlphaSmokeCaptureFixture() {
+    Asset::ParticleSystemAsset layeredSmoke =
+        VFX::CreateParticleTemplate(VFX::ParticleTemplateKind::Smoke);
+    if (layeredSmoke.emitters.empty()) return layeredSmoke;
+    Asset::ParticleEmitterAsset& smokeEm = layeredSmoke.emitters[0];
+    smokeEm.maxParticles = 400U;
+    std::uint32_t nextModuleId = 1U;
+    for (const auto* stage : {&smokeEm.emitterUpdate, &smokeEm.particleSpawn,
+                              &smokeEm.particleUpdate, &smokeEm.render, &smokeEm.detached}) {
+        for (const auto& mod : *stage) {
+            nextModuleId = std::max(nextModuleId, mod.id + 1U);
+        }
+    }
+    smokeEm.emitterUpdate.clear();
+    {
+        Asset::ParticleModule burst;
+        burst.id = nextModuleId++;
+        burst.type = Asset::ParticleModuleType::SpawnBurst;
+        burst.floats["Time"] = MakeConstFloatInput(0.0F);
+        burst.ints["Count"] = 45;
+        burst.ints["Cycles"] = 1;
+        smokeEm.emitterUpdate.push_back(burst);
+
+        Asset::ParticleModule rate;
+        rate.id = nextModuleId;
+        rate.type = Asset::ParticleModuleType::SpawnRate;
+        rate.floats["Rate"] = MakeConstFloatInput(60.0F);
+        smokeEm.emitterUpdate.push_back(rate);
+    }
+    for (Asset::ParticleModule& mod : smokeEm.particleSpawn) {
+        if (mod.type == Asset::ParticleModuleType::InitialSize) {
+            mod.vectors["Size"] =
+                MakeRandomVectorInput(Math::Vector3{0.65F, 0.65F, 0.65F},
+                                         Math::Vector3{1.10F, 1.10F, 1.10F});
+        }
+        if (mod.type == Asset::ParticleModuleType::InitialColor) {
+            mod.colors["Color"] =
+                MakeConstColorInput(Math::Color{0.75F, 0.82F, 0.92F}, 0.75F);
+        }
+    }
+    for (Asset::ParticleModule& mod : smokeEm.particleUpdate) {
+        if (mod.type == Asset::ParticleModuleType::ColorOverLife) {
+            Asset::ParticleGradient grad;
+            grad.stops = {
+                Asset::ParticleGradientStop{0.0F, Math::Color{0.95F, 0.55F, 0.20F}, 0.80F},
+                Asset::ParticleGradientStop{0.5F, Math::Color{0.55F, 0.68F, 0.88F}, 0.65F},
+                Asset::ParticleGradientStop{1.0F, Math::Color{0.25F, 0.32F, 0.45F}, 0.0F},
+            };
+            mod.colors["Color"] = MakeGradientColorInput(grad);
+        }
+    }
+    for (Asset::ParticleModule& mod : smokeEm.render) {
+        if (mod.type == Asset::ParticleModuleType::SpriteRenderer) {
+            mod.ints["Blend"] = 1; // AlphaBlend
+            mod.floats["Emissive"] = MakeConstFloatInput(1.2F);
+        }
+    }
+
+    return layeredSmoke;
+}
+
+TEST(EngineCoreTest, AlphaSmokeCaptureFixtureCompilesAndSpawns) {
+    const auto system = MakeAlphaSmokeCaptureFixture();
+    VFX::ParticleProgram program;
+    std::vector<VFX::ParticleCompileMessage> messages;
+    const bool valid = VFX::CompileParticleEmitter(system, 0U, program, messages);
+    ASSERT_TRUE(valid) << (messages.empty() ? "No diagnostic" : messages.front().text);
+    VFX::VfxInstance instance;
+    ASSERT_TRUE(instance.Initialize(system));
+    for (int i = 0; i < 21; ++i) {
+        instance.Tick(1.0F/60.0F, VFX::VfxOwner{});
+    }
+    EXPECT_GT(instance.GetLiveCount(), 0U);
+}
+
 TEST(EngineCoreTest, WindowedMode_VfxSpritesRenderAdditiveAlphaSoftAndTemplateLevelWithScreenshots) {
     const std::filesystem::path scratchDir = AE::Tests::MakeTestCaseDirectory("engine_vfx_windowed_v3a");
     constexpr std::uint32_t kWinW = 320U;
@@ -6785,56 +6862,12 @@ TEST(EngineCoreTest, WindowedMode_VfxSpritesRenderAdditiveAlphaSoftAndTemplateLe
     //    Rising alpha-blended colored smoke puffs sorted back-to-front by camera depth.
     // -------------------------------------------------------------------------
     {
-        Asset::ParticleSystemAsset layeredSmoke =
-            VFX::CreateParticleTemplate(VFX::ParticleTemplateKind::Smoke);
-        ASSERT_FALSE(layeredSmoke.emitters.empty());
-        Asset::ParticleEmitterAsset& smokeEm = layeredSmoke.emitters[0];
-        smokeEm.maxParticles = 400U;
-        smokeEm.emitterUpdate.clear();
-        {
-            Asset::ParticleModule burst;
-            burst.id = 1U;
-            burst.type = Asset::ParticleModuleType::SpawnBurst;
-            burst.floats["Time"] = MakeConstFloatInput(0.0F);
-            burst.ints["Count"] = 45;
-            burst.ints["Cycles"] = 1;
-            smokeEm.emitterUpdate.push_back(burst);
-
-            Asset::ParticleModule rate;
-            rate.id = 2U;
-            rate.type = Asset::ParticleModuleType::SpawnRate;
-            rate.floats["Rate"] = MakeConstFloatInput(60.0F);
-            smokeEm.emitterUpdate.push_back(rate);
-        }
-        for (Asset::ParticleModule& mod : smokeEm.particleSpawn) {
-            if (mod.type == Asset::ParticleModuleType::InitialSize) {
-                mod.vectors["Size"] =
-                    MakeRandomVectorInput(Math::Vector3{0.65F, 0.65F, 0.65F},
-                                             Math::Vector3{1.10F, 1.10F, 1.10F});
-            }
-            if (mod.type == Asset::ParticleModuleType::InitialColor) {
-                mod.colors["Color"] =
-                    MakeConstColorInput(Math::Color{0.75F, 0.82F, 0.92F}, 0.75F);
-            }
-        }
-        for (Asset::ParticleModule& mod : smokeEm.particleUpdate) {
-            if (mod.type == Asset::ParticleModuleType::ColorOverLife) {
-                Asset::ParticleGradient grad;
-                grad.stops = {
-                    Asset::ParticleGradientStop{0.0F, Math::Color{0.95F, 0.55F, 0.20F}, 0.80F},
-                    Asset::ParticleGradientStop{0.5F, Math::Color{0.55F, 0.68F, 0.88F}, 0.65F},
-                    Asset::ParticleGradientStop{1.0F, Math::Color{0.25F, 0.32F, 0.45F}, 0.0F},
-                };
-                mod.colors["Color"] = MakeGradientColorInput(grad);
-            }
-        }
-        for (Asset::ParticleModule& mod : smokeEm.render) {
-            if (mod.type == Asset::ParticleModuleType::SpriteRenderer) {
-                mod.ints["Blend"] = 1; // AlphaBlend
-                mod.floats["Emissive"] = MakeConstFloatInput(1.2F);
-            }
-        }
-
+        const auto layeredSmoke = MakeAlphaSmokeCaptureFixture();
+        // Catch invalid authoring before a renderer assertion can hide the compile error.
+        VFX::ParticleProgram smokeProgram;
+        std::vector<VFX::ParticleCompileMessage> smokeMessages;
+        const bool smokeValid = VFX::CompileParticleEmitter(layeredSmoke, 0U, smokeProgram, smokeMessages);
+        ASSERT_TRUE(smokeValid) << (smokeMessages.empty() ? "No diagnostic" : smokeMessages.front().text);
         const std::filesystem::path smokePath = scratchDir / "AlphaSmoke.aefx";
         ASSERT_TRUE(Asset::SaveParticleSystemAsset(layeredSmoke, smokePath));
 
@@ -6851,6 +6884,7 @@ TEST(EngineCoreTest, WindowedMode_VfxSpritesRenderAdditiveAlphaSoftAndTemplateLe
 
         engine.TickFrame();
         engine.GetVfxWorld().Tick(0.35F);
+        ASSERT_GT(engine.GetVfxWorld().GetStats().totalLiveParticles, 0U);
 
         std::vector<std::uint8_t> rgba(static_cast<std::size_t>(kWinW) * kWinH * 4U, 0U);
         engine.SetPostRenderCallback([&] {
