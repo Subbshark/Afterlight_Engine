@@ -28,7 +28,7 @@ public:
         };
     }
     Vector3 half{.21F,.81F,.21F};
-    Vector3 center{0,.811F,0};
+    Vector3 center{0,.811F,-.46F};
     bool footing = true;
     std::vector<std::pair<Entity,Aabb>> boxes;
     Vector3 GetCenter() const override { return center; }
@@ -99,6 +99,21 @@ public:
             type->RouteCurve(node),bounds,support,nullptr,trace);
     }
 };
+
+TEST(LowVaultTest, DetectsBeforeStartingAndKeepsTheCharacterOnTheNormalApproach) {
+    for (float depth : {.24F,.55F,.82F}) {
+        VaultWorld world(depth);
+        world.center.z=0.F;
+        Scene::TraversalDebugTrace trace;
+        EXPECT_FALSE(world.Plan({},false,&trace));
+        EXPECT_EQ(trace.state,Scene::TraversalDebugState::Refused);
+        ASSERT_TRUE(trace.obstacleCenter);
+        EXPECT_NEAR(trace.obstacleCenter->z,-.75F-depth*.5F,.001F);
+        EXPECT_TRUE(trace.path.empty());
+        world.center.z=-.46F;
+        EXPECT_TRUE(world.Plan());
+    }
+}
 
 TEST(LowVaultTest, TheSameRouteGeneratorAdaptsToTwoObstacleDepths) {
     const auto thin=VaultWorld(.24F).Plan(), deep=VaultWorld(.82F).Plan();
@@ -425,3 +440,35 @@ TEST(MantleRootRouteTest, SweepsTheClipTrajectoryAndRefusesIfItMovesForwardTooSo
 } // namespace AE::Core
 
 #endif // AE_MOTIONWARPING_LIBRARY_PATH
+
+#include "../Internal/low_vault_handoff.h"
+namespace AE::Core {
+namespace {
+using Scene::LowVaultPhase;
+TEST(LowVaultHandoffClock, KeepsLegacyParkedClock) {
+    const auto parked = LowVault::HandoffClock(LowVaultPhase::Landed, false, .86F, .86F, .016F);
+    EXPECT_FLOAT_EQ(parked.deltaSeconds, 0.F);
+}
+TEST(LowVaultHandoffClock, CompletesFinalSampleBeforeGivingTimeToLocomotion) {
+    const auto first = LowVault::HandoffClock(LowVaultPhase::Flying, true, 0.F, 0.F, .016F);
+    EXPECT_TRUE(first.takeTraversalPose);
+    EXPECT_FLOAT_EQ(first.deltaSeconds, 0.F);
+    const auto fly = LowVault::HandoffClock(LowVaultPhase::Flying, true, .25F, .375F, .016F);
+    EXPECT_TRUE(fly.takeTraversalPose);
+    EXPECT_FLOAT_EQ(fly.deltaSeconds, .125F);
+    const auto touchdown = LowVault::HandoffClock(LowVaultPhase::Landed, true, .75F, .875F, .016F);
+    EXPECT_TRUE(touchdown.takeTraversalPose);
+    EXPECT_FLOAT_EQ(touchdown.deltaSeconds, .125F);
+    const auto grounded = LowVault::HandoffClock(LowVaultPhase::Landed, true, .875F, .875F, .016F);
+    EXPECT_FALSE(grounded.takeTraversalPose);
+    EXPECT_FLOAT_EQ(grounded.deltaSeconds, .016F);
+}
+TEST(LowVaultHandoffClock, RefusedOrInterruptedTraversalDoesNotStallMovement) {
+    for (auto phase : {LowVaultPhase::Idle, LowVaultPhase::Blocked}) {
+        const auto result = LowVault::HandoffClock(phase, true, .25F, 0.F, .016F);
+        EXPECT_FALSE(result.takeTraversalPose);
+        EXPECT_FLOAT_EQ(result.deltaSeconds, .016F);
+    }
+}
+} // namespace
+} // namespace AE::Core

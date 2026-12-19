@@ -68,12 +68,9 @@ enum class SceneObjectKind : std::uint8_t {
     TwoBoneIK3D,
     /// Character3D marked as the possessed player. Appended so no existing kind's value moves.
     Player3D,
-    /// The whole body solved at once so several limbs can share one answer. Appended so no
-    /// existing kind's value moves.
-    FullBodyIK3D,
     /// The sky over a scene: colour source, bands, and the panorama they replace. Appended so no
     /// existing kind's value moves.
-    Sky,
+    Sky = Player3D + 2, // Leave the retired kind value unused for stored Editor preferences.
     /// Plays Motion Montages (attacks, reloads, emotes) on the character it is under, from its
     /// script. Appended so no existing kind's value moves.
     MontageSequencer,

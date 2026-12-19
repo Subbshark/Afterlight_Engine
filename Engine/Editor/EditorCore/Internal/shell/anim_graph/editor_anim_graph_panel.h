@@ -80,6 +80,7 @@ public:
     [[nodiscard]] std::vector<EditorLookAtMarker> LookAtMarkers() const;
     bool SelectLookAtMarker(std::uint32_t node);
     [[nodiscard]] std::optional<Math::Vector3> RigTargetWorld(std::optional<EditorAnimationTargetGuide>& guide) const;
+    [[nodiscard]] std::vector<EditorRigJointGuide> RigJointGuides() const;
     bool BeginRigTargetDrag(bool rotate);
     bool MoveRigTarget(const Math::Vector3& worldDelta);
     bool RotateRigTarget(int worldAxis, float radians);
@@ -124,13 +125,11 @@ private:
     bool EditNode(std::uint32_t id, const std::function<void(Node&)>& change);
     /// A slider or number drag: changes the component live (the preview follows), and the release
     /// records the whole gesture as one undo step.
-    enum class LivePlayback : std::uint8_t { Hold, KeepPlaying };
-    void BeginLiveEdit(const Graph& graph, LivePlayback playback);
-    void LiveNode(std::uint32_t id, const std::function<void(Node&)>& change,
-                  LivePlayback playback = LivePlayback::Hold);
+    void BeginLiveEdit(const Graph& graph);
+    void UpdateLivePreview(const Graph& graph);
+    void LiveNode(std::uint32_t id, const std::function<void(Node&)>& change);
     /// `axis` 0..2 sets that component of a Vector3 parameter; -1 its value.
-    void LiveParameter(std::size_t index, float value, int axis = -1,
-                       LivePlayback playback = LivePlayback::Hold);
+    void LiveParameter(std::size_t index, float value, int axis = -1);
     void CommitLive();
 
     struct RigRotation final {
@@ -152,7 +151,6 @@ private:
         bool canTranslate = true;
     };
     [[nodiscard]] std::optional<RigTarget> SelectedRigTarget(std::optional<EditorAnimationTargetGuide>* guide = nullptr) const;
-    void RefreshHeldRigPose(const Graph& graph);
     std::optional<RigTarget> m_rigDrag;
     bool m_graphShown = false;
 
@@ -212,7 +210,8 @@ private:
     /// A live gesture's starting point (see LiveNode).
     std::optional<Graph> m_liveBefore;
     Scene::Entity m_liveTree = Scene::kInvalidEntity;
-    LivePlayback m_livePlayback = LivePlayback::Hold;
+    // An incomplete or invalid edit keeps the last valid pose; it never reaches the evaluator.
+    bool m_livePreviewSafe = true;
     /// Widgets the refresh keeps current while the preview runs.
     struct ParameterRow final {
         std::string name;

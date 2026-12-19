@@ -28,6 +28,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cctype>
 #include <cmath>
@@ -150,7 +151,6 @@
 #include "csg_shape_3d.h"
 #include "grid_map_3d.h"
 #include "two_bone_ik_3d.h"
-#include "full_body_ik_3d.h"
 #include "skeleton_3d.h"
 #include "animation_graph.h"
 #include "motion_montage.h"
@@ -203,6 +203,7 @@
 #include "character_controller.h"
 #include "character_world_query.h"
 #include "low_vault.h"
+#include "low_vault_handoff.h"
 #include "mantle_contact.h"
 #include "mantle_root_route.h"
 #include "predicted_character_component.h"
@@ -245,7 +246,6 @@
 #include "entity_manager.h"
 #include "bone_attachment_pass.h"
 #include "two_bone_ik_pass.h"
-#include "full_body_ik_pass.h"
 #include "prefab_system.h"
 #include "scene_graph.h"
 #include "scene_serializer.h"
@@ -272,6 +272,9 @@ struct VaultGraphNodes {
     const Scene::AnimationGraphNode* clip;
     const Scene::AnimationGraphNode* mantle{};
     std::string_view selectMantle{};
+    // Optional graph-authored handoff. Direct legacy traversal has no switch.
+    const Scene::AnimationGraphNode* handoff{};
+    const Scene::AnimationGraphNode* requerySource{};
 };
 
 std::optional<VaultGraphNodes> FindLowVaultNodes(const Scene::AnimationGraphComponent& tree) {
@@ -286,7 +289,22 @@ std::optional<VaultGraphNodes> FindLowVaultNodes(const Scene::AnimationGraphComp
     });
     if (out == tree.nodes.end() || out->inputs.size() != 1) return std::nullopt;
     const auto* vault = locate(out->inputs.front());
+    const Scene::AnimationGraphNode* handoff = nullptr;
+    const auto declaredBool = [&](const Scene::AnimationGraphNode& node) {
+        return !node.parameter.empty() && std::any_of(tree.parameters.begin(), tree.parameters.end(), [&](const auto& p) {
+            return p.name == node.parameter && p.type == Scene::AnimationParameterType::Bool
+                && p.source == Scene::AnimationParameterSource::Script;
+        });
+    };
+    if (vault && vault->kind == K::BlendByBool && vault->inputs.size() == 2 &&
+        vault->inputs[0] != vault->inputs[1] && locate(vault->inputs[1]) && declaredBool(*vault)) {
+        handoff = vault;
+        vault = locate(handoff->inputs[0]);
+    }
     if (!vault || vault->kind != K::External || vault->inputs.size() != 1) return std::nullopt;
+    if (handoff && std::none_of(vault->externalParameters.begin(), vault->externalParameters.end(), [](const auto& p) {
+            return p.name == "locomotion_handoff" && p.kind != Scene::AnimationExternalValueKind::Text && p.value >= .5F;
+        })) return std::nullopt;
     const auto type = Scene::AnimationExternalNodes().Find(vault->externalType);
     if (!type || !type->CanPlanCharacterRoute()) return std::nullopt;
     const auto* input = locate(vault->inputs.front());
@@ -294,7 +312,19 @@ std::optional<VaultGraphNodes> FindLowVaultNodes(const Scene::AnimationGraphComp
         return clip && clip->kind == K::Clip && !clip->loop && clip->startSeconds == 0
             && clip->speed == 1 && clip->parameter.empty();
     };
-    if (valid(input)) return VaultGraphNodes{vault,type,input};
+    if (valid(input)) {
+        const Scene::AnimationGraphNode* requerySource = nullptr;
+        if (handoff && std::any_of(vault->externalParameters.begin(), vault->externalParameters.end(), [](const auto& p) {
+                return p.name == "requery_locomotion" && p.kind != Scene::AnimationExternalValueKind::Text && p.value >= .5F;
+            })) {
+            const auto* ground = locate(handoff->inputs[1]);
+            if (ground && ground->kind == K::External && ground->inputs.empty()) requerySource = ground;
+        }
+        return VaultGraphNodes{vault,type,input,nullptr,{},handoff,requerySource};
+    }
+    // The opt-in handoff currently supports low vaults only. Authored mantle
+    // root fitting and contact use a different policy; leave those graphs alone.
+    if (handoff) return std::nullopt;
     // Optional clip branch: True is mantle, False is vault. Choice is latched before playback.
     if (!input || input->kind != K::BlendByBool || input->inputs.size() != 2 ||
         input->fadeSeconds != 0.F || input->fadeBackSeconds != 0.F ||
@@ -308,7 +338,7 @@ std::optional<VaultGraphNodes> FindLowVaultNodes(const Scene::AnimationGraphComp
         ? std::optional{VaultGraphNodes{vault,type,clip,mantle,input->parameter}} : std::nullopt;
 }
 
-bool IsStaticVaultSurface(Scene::IEntityManager& world, Scene::Entity surface) {
+bool IsStaticSurface(Scene::IEntityManager& world, Scene::Entity surface) {
     if (!world.IsAlive(surface)) return false;
     for (int i=0; i<32 && surface != Scene::kInvalidEntity; ++i) {
         if (!world.IsAlive(surface) || world.HasComponent<Scene::Rigid3DComponent>(surface) ||
@@ -572,7 +602,7 @@ void EngineCore::SyncVfxRuntime() {
     }
 }
 
-void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep) {
+void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep, const ControllerAnimationSamples* samples) {
     if (!(deltaSeconds >= 0.0F)) {
         return;
     }
@@ -1253,9 +1283,11 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
                                             ? entity : Scene::kInvalidEntity;
         // Parameters fed from the character: the Character Controller on the tree's target or an
         // object above the tree (the character it sits in), searched up.
-        if (std::any_of(tree.parameters.begin(), tree.parameters.end(), [](const Scene::AnimationParameter& p) {
-                return p.source != Scene::AnimationParameterSource::Script;
-            })) {
+        const Scene::CharacterAnimationMotion* controllerMotion = nullptr;
+        const bool feedControllerMotion = samples && physicsStep && liveOwner != Scene::kInvalidEntity &&
+            mixer.rootMotion != Scene::AnimationRootMotionMode::ApplyToTarget;
+        if (feedControllerMotion || std::any_of(tree.parameters.begin(), tree.parameters.end(),
+                [](const Scene::AnimationParameter& p) { return p.source != Scene::AnimationParameterSource::Script; })) {
             const auto findCharacter = [this](Scene::Entity from) {
                 for (int depth = 0; depth < 32 && from != Scene::kInvalidEntity && m_entityManager->IsAlive(from); ++depth) {
                     if (m_entityManager->HasComponent<Scene::CharacterControllerComponent>(from)) {
@@ -1276,6 +1308,8 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
                 const Math::Quaternion facing = m_entityManager->HasComponent<Scene::TransformComponent>(character)
                                                        ? m_entityManager->GetComponent<Scene::TransformComponent>(character).localRotation
                                                        : Math::Quaternion{};
+                if (feedControllerMotion)
+                    if (const auto it = samples->find(character); it != samples->end()) controllerMotion = &it->second;
                 static_cast<void>(Scene::WriteCharacterAnimationParameters(tree, controller.realVelocity, controller.upDirection, facing,
                                                                              controller.grounded));
             }
@@ -1290,7 +1324,20 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
                 return Scene::ResolveAnimationSceneGripTarget(*m_entityManager, skeletonEntity, prop, preferMesh,
                     *m_assetManager, *m_assetDatabase);
             };
-            const auto vaultNodes = FindLowVaultNodes(tree);
+            auto vaultNodes = FindLowVaultNodes(tree);
+            if (vaultNodes && vaultNodes->handoff && mixer.rootMotion != Scene::AnimationRootMotionMode::InPlace) {
+                // The handoff is for controller-driven graphs. In other driver
+                // modes, use ordinary graph playback and its root-motion policy.
+                const auto* handoff = vaultNodes->handoff;
+                static_cast<void>(Scene::SetAnimationGraphParameter(tree, handoff->parameter, 0.F));
+                if (tree.nodeStates.size() == tree.nodes.size()) {
+                    auto& state = tree.nodeStates[static_cast<std::size_t>(handoff-tree.nodes.data())];
+                    state.started = true;
+                    state.blendAt.x = 0.F;
+                }
+                tree.lowVault = {};
+                vaultNodes.reset();
+            }
             if (vaultNodes) {
                 auto& v = tree.lowVault;
                 const auto policy=vaultNodes->type->RoutePolicy(*vaultNodes->node);
@@ -1315,6 +1362,17 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
                 if (!eligible || (v.actor != Scene::kInvalidEntity &&
                                  (v.actor != actor || (v.clip != vaultNodes->clip->clip &&
                                    (!allowMantle || v.clip != vaultNodes->mantle->clip))))) v = {};
+                const auto resetTraversalClocks = [&] {
+                    if (!vaultNodes->handoff) {
+                        tree.nodeStates.clear();
+                        return;
+                    }
+                    // Keep PoseDrive/locomotion and the outer blend alive across
+                    // interact presses. Only a successfully acquired clip re-seeks.
+                    if (tree.nodeStates.size() != tree.nodes.size()) return;
+                    for (const auto* node : {vaultNodes->node, vaultNodes->clip})
+                        tree.nodeStates[static_cast<std::size_t>(node - tree.nodes.data())] = {};
+                };
                 if (eligible && m_inputSystem) {
                     const bool held = m_inputSystem->IsActionHeld(Gameplay::kInteractAction)
                         || m_inputSystem->IsKeyDown(Input::KeyCode::E);
@@ -1323,7 +1381,7 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
                     if (fresh && v.phase != V::Flying) {
                         v = {};
                         v.pressed = true;
-                        tree.nodeStates.clear();
+                        if (!vaultNodes->handoff) resetTraversalClocks();
                         if (trace) {
                             *trace = {};
                             trace->sourceType = vaultNodes->node->externalType;
@@ -1341,13 +1399,13 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
                                 const auto& collider = m_entityManager->GetComponent<Scene::ColliderComponent>(shape);
                                 const auto forward = Math::RotateVector(pose->worldRotation,{0,0,-1});
                                 const auto bounds = [&](Scene::Entity obstruction) -> std::optional<Math::Aabb> {
-                                    if (!IsStaticVaultSurface(*m_entityManager,obstruction)) return std::nullopt;
+                                    if (!IsStaticSurface(*m_entityManager,obstruction)) return std::nullopt;
                                     for (const auto& c : Physics::Detail::BuildColliderWorldAabbCache(*m_entityManager))
                                         if (c.entity == obstruction) return c.worldAabb;
                                     return std::nullopt;
                                 };
                                 const auto support = [&](Scene::Entity surface,Math::Vector3 point,Math::Vector3 half) {
-                                    if (!IsStaticVaultSurface(*m_entityManager,surface)) return false;
+                                    if (!IsStaticSurface(*m_entityManager,surface)) return false;
                                     const std::array ignore{shape};
                                     for (const auto probe : std::array<Math::Vector2,5>{{{0,0},{-.75F,-.75F},
                                                      {-.75F,.75F},{.75F,-.75F},{.75F,.75F}}}) {
@@ -1527,6 +1585,7 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
                                     if (gripRefused)
                                         AE_INFO("Mantle grip refused: invalid markers, wrist mapping, contact surface or reach");
                                     if (proposal) {
+                                        if (vaultNodes->handoff) resetTraversalClocks();
                                         v = *proposal;
                                         v.actor = actor;
                                         const bool climbing = v.support == v.obstacle;
@@ -1553,8 +1612,8 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
                         }
                     }
                 }
-                if (v.phase == V::Blocked && v.poseTime > 0) {
-                    tree.nodeStates.clear();
+                if (v.phase == V::Blocked && v.poseTime > 0 && !vaultNodes->handoff) {
+                    resetTraversalClocks();
                     v.poseTime = 0;
                 }
                 const bool usingMantle = allowMantle && v.clip == vaultNodes->mantle->clip && v.phase != V::Blocked;
@@ -1565,8 +1624,35 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
                       *std::min(1.F,v.time/v.duration) : 0.F;
                 auto traversalMixer = mixer;
                 if (usingMantle && !v.mantleRoute.empty()) traversalMixer.rootMotion = Scene::AnimationRootMotionMode::Off;
+                const bool useHandoff = vaultNodes->handoff != nullptr;
+                // First evaluate the final authored pose on the landing tick;
+                // start the locomotion clock on the next tick, not when an
+                // arbitrary clip timeout expires or while still traversing.
+                const auto poseStep = LowVault::HandoffClock(v.phase, useHandoff, v.poseTime, nextPose,
+                    animDeltaSeconds * mixer.speedScale);
+                if (useHandoff) {
+                    if (vaultNodes->requerySource && v.phase == V::Landed && !poseStep.takeTraversalPose &&
+                        tree.nodeStates.size() == tree.nodes.size() &&
+                        std::any_of(tree.parameters.begin(), tree.parameters.end(), [&](const auto& p) {
+                            return p.name == vaultNodes->handoff->parameter && p.value >= .5F;
+                        })) {
+                        // Reseed only the chosen locomotion playback source. The
+                        // graph fade and final traversal sample stay untouched.
+                        const auto index = static_cast<std::size_t>(vaultNodes->requerySource - tree.nodes.data());
+                        tree.nodeStates[index] = {};
+                    }
+                    static_cast<void>(Scene::SetAnimationGraphParameter(tree, vaultNodes->handoff->parameter,
+                        poseStep.takeTraversalPose ? 1.F : 0.F));
+                    if ((!eligible || v.phase == V::Blocked) && tree.nodeStates.size() == tree.nodes.size()) {
+                        // A rejected or interrupted route may not keep advancing
+                        // an outgoing traversal clip, or leak its events.
+                        auto& state = tree.nodeStates[static_cast<std::size_t>(vaultNodes->handoff - tree.nodes.data())];
+                        state.started = true;
+                        state.blendAt.x = 0.F;
+                    }
+                }
                 const bool posed = Scene::StepSkeletalAnimationGraph(tree,clipFor,
-                    std::max(0.F,nextPose-v.poseTime),skeleton,traversalMixer,liveOwner,resolvePrimitive);
+                    poseStep.deltaSeconds,skeleton,traversalMixer,liveOwner,resolvePrimitive);
                 if (posed && usingMantle && !v.mantleRoute.empty() && v.mantleRootBone < skeleton.pose.size()) {
                     // The checked capsule route already consumed this channel.
                     skeleton.pose[v.mantleRootBone].position = v.mantleRootRest;
@@ -1585,11 +1671,96 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
                     }
                 }
                 if (posed && posedSkeletonSet.insert(skeletonEntity).second) posedSkeletons.push_back(skeletonEntity);
-                continue;  // Only the swept vault owns travel; a rejected vault has no root motion or clip events.
+                if (useHandoff && !poseStep.takeTraversalPose && posed) {
+                    const std::vector<std::string> firedEvents = tree.firedEvents;
+                    raiseAnimationEvents(entity, mixer.target, firedEvents);
+                }
+                continue;  // Controller owns locomotion; swept traversal alone owns vault travel.
             }
             if (tree.traversalDebug.state != Scene::TraversalDebugState::None) tree.traversalDebug = {};
-            const bool posed = Scene::StepSkeletalAnimationGraph(tree, clipFor, animDeltaSeconds * mixer.speedScale,
-                                                                   skeleton, mixer, liveOwner, resolvePrimitive);
+            // Only the gameplay thread resolves a foot modifier's scene. Use the
+            // actual support recorded by MoveAndSlide, never a global physics binding.
+            std::unique_ptr<Physics::IRaycastQuerySession> terrainQuery;
+            const auto groundFrame = [&]() -> std::optional<Scene::AnimationGroundFrame> {
+                using namespace Scene;
+                if (!physicsStep || liveOwner == kInvalidEntity || !(animDeltaSeconds > 0.F) ||
+                    !std::any_of(tree.nodes.begin(), tree.nodes.end(), [](const AnimationGraphNode& node) {
+                        if (node.kind != AnimationGraphNodeKind::External) return false;
+                        const auto type = AnimationExternalNodes().Find(node.externalType);
+                        return type && type->WantsFootContact();
+                    })) return std::nullopt;
+                auto& world = *m_entityManager;
+                Entity target = mixer.target;
+                if (target == kInvalidEntity && world.HasComponent<HierarchyComponent>(entity))
+                    target = world.GetComponent<HierarchyComponent>(entity).parent;
+                // ApplyToTarget changes a non-controller's transform AFTER the
+                // graph. Only a controller target consumes this as next-step velocity.
+                Entity actor = target;
+                for (int i = 0; i < 32 && world.IsAlive(actor) &&
+                     !world.HasComponent<CharacterControllerComponent>(actor); ++i) {
+                    actor = world.HasComponent<HierarchyComponent>(actor)
+                        ? world.GetComponent<HierarchyComponent>(actor).parent : kInvalidEntity;
+                }
+                if (!world.IsAlive(actor) || !world.HasComponent<CharacterControllerComponent>(actor) ||
+                    (mixer.rootMotion == AnimationRootMotionMode::ApplyToTarget && actor != target))
+                    return std::nullopt;
+                const auto& body = world.GetComponent<CharacterControllerComponent>(actor);
+                const auto support = body.platform;
+                if (!body.grounded || body.motionMode != CharacterMotionMode::Grounded ||
+                    body.upDirection.y < .99999F || Math::LengthSquared(body.platformVelocity) > 1.e-8F ||
+                    !IsStaticSurface(world, support) || !world.HasComponent<ColliderComponent>(support))
+                    return std::nullopt;
+                const auto rig = currentWorld(skeletonEntity);
+                if (!rig) return std::nullopt;
+                const auto scale = rig->worldScale;
+                if (!(scale.x > 0.F && std::abs(scale.x - scale.y) <= scale.x * 1.e-5F &&
+                      std::abs(scale.x - scale.z) <= scale.x * 1.e-5F)) return std::nullopt;
+                const auto floor = currentWorld(support);
+                const auto& box = world.GetComponent<ColliderComponent>(support);
+                AnimationGroundFrame frame{skeletonEntity, support, rig->worldPosition, rig->worldRotation,
+                    scale.x, 0.F, {}, {}, animDeltaSeconds, false};
+                if (floor && !box.disabled && box.shapeType == ColliderShapeType::Box &&
+                    body.floorNormal.y >= .99999F &&
+                    std::abs(floor->worldRotation.x) <= 1.e-6F && std::abs(floor->worldRotation.y) <= 1.e-6F &&
+                    std::abs(floor->worldRotation.z) <= 1.e-6F &&
+                    floor->worldScale.x > 0.F && floor->worldScale.y > 0.F && floor->worldScale.z > 0.F) {
+                    const auto p = floor->worldPosition;
+                    const auto h = box.halfExtents * floor->worldScale;
+                    frame.levelBox = true;
+                    frame.groundY = p.y + h.y;
+                    frame.minXZ = {p.x - h.x, p.z - h.z};
+                    frame.maxXZ = {p.x + h.x, p.z + h.z};
+                }
+                const auto shape = Scene::ResolveCharacterShapeEntity(world, *m_sceneGraph, actor);
+                if (m_raycastSystem && world.IsAlive(shape) && world.HasComponent<ColliderComponent>(shape)) {
+                    const auto layers = world.GetComponent<ColliderComponent>(shape).collisionMask;
+                    frame.terrainDown = [this, &terrainQuery, actor, shape, layers](Math::Vector3 from, float distance)
+                        -> std::optional<Scene::AnimationTerrainHit> {
+                        auto& w = *m_entityManager;
+                        if (!terrainQuery) terrainQuery = m_raycastSystem->CreateQuerySession(w);
+                        if (!terrainQuery) return std::nullopt;
+                        const std::array ignore{shape};
+                        const auto hit = terrainQuery->Raycast(
+                            Physics::RaycastQuery{{from,{0,-1,0}}, distance, layers, actor, ignore});
+                        if (!hit || !IsStaticSurface(w, hit->entity) ||
+                            !w.HasComponent<ColliderComponent>(hit->entity)) return std::nullopt;
+                        const auto& surface = w.GetComponent<ColliderComponent>(hit->entity);
+                        // The ray query is exact for these shapes. Refuse fallback AABBs for unknown shapes.
+                        if (surface.shapeType != ColliderShapeType::Box && surface.shapeType != ColliderShapeType::Sphere &&
+                            surface.shapeType != ColliderShapeType::Capsule && surface.shapeType != ColliderShapeType::Heightfield)
+                            return std::nullopt;
+                        return AnimationTerrainHit{hit->entity, hit->point, hit->normal};
+                    };
+                }
+                if (!frame.levelBox && !frame.terrainDown) return std::nullopt;
+                return frame;
+            }();
+            // Stop-facing needs the rig orientation, not floor probes. Supply it
+            // even when the graph has no Foot Plant modifier.
+            const auto rigFrame = controllerMotion && !groundFrame ? currentWorld(skeletonEntity) : std::nullopt;
+            const auto* rigRotation = groundFrame ? &groundFrame->rotation : rigFrame ? &rigFrame->worldRotation : nullptr;
+            const bool posed = Scene::StepControllerAnimationGraph(tree, clipFor, animDeltaSeconds * mixer.speedScale,
+                skeleton, mixer, liveOwner, resolvePrimitive, groundFrame ? &*groundFrame : nullptr, controllerMotion, rigRotation);
             if (posed && posedSkeletonSet.insert(skeletonEntity).second) {
                 posedSkeletons.push_back(skeletonEntity);
             }
@@ -1696,18 +1867,12 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
         };
         m_entityManager->ForEach<Scene::TwoBoneIK3DComponent>(
             [&consider](const Scene::Entity, const Scene::TwoBoneIK3DComponent& chain) { consider(chain.skeleton); });
-        m_entityManager->ForEach<Scene::FullBodyIK3DComponent>(
-            [&consider](const Scene::Entity, const Scene::FullBodyIK3DComponent& solve) { consider(solve.skeleton); });
         for (auto it = m_authoredIkPoses.begin(); it != m_authoredIkPoses.end();) {
             it = !authoredSkeletonSet.contains(it->first) ? m_authoredIkPoses.erase(it) : std::next(it);
         }
         posedSkeletons.insert(posedSkeletons.end(), authoredSkeletons.begin(), authoredSkeletons.end());
     }
     static_cast<void>(Scene::SyncTwoBoneIK3DObjects(*m_entityManager, *m_sceneGraph, posedSkeletons));
-    // The whole-body solve runs after the limb chains: the chains have planted what they were asked
-    // to, and this reconciles those placements with every other pull in one pose. Its report is
-    // discarded for the same reason - a refused solve recorded why in its own runtime fields.
-    static_cast<void>(Scene::SyncFullBodyIK3DObjects(*m_entityManager, *m_sceneGraph, posedSkeletons));
     for (const Scene::Entity skeletonEntity : authoredSkeletons) {
         m_authoredIkPoses[skeletonEntity].written =
             m_entityManager->GetComponent<Scene::Skeleton3DComponent>(skeletonEntity).pose;
@@ -1902,7 +2067,10 @@ void EngineCore::SyncKinematic3DObjects(const float fixedDeltaTimeSeconds) {
     }
 }
 
-void EngineCore::SyncCharacterControllers(const float fixedDeltaTimeSeconds) {
+void EngineCore::SyncCharacterControllers(const float fixedDeltaTimeSeconds, ControllerAnimationSamples& samples) {
+    samples.clear();
+    static std::atomic_uint64_t nextSequence{1};
+    const auto motionSequence = nextSequence.fetch_add(1, std::memory_order_relaxed);
     // Possession is timeless: fill before resolving so a single editor step drives the player
     // even when no variable frame ran Maintain first.
     Scene::MaintainPlayerPossession(*m_entityManager);
@@ -1938,7 +2106,8 @@ void EngineCore::SyncCharacterControllers(const float fixedDeltaTimeSeconds) {
                 Scene::ResolvePossessedPlayer(*m_entityManager) == v.actor &&
                 !m_entityManager->HasComponent<Scene::PredictedCharacterComponent>(v.actor) &&
                 driver && driver->active && driver->processCallback == Scene::AnimationProcessCallback::Physics &&
-                nodes && (v.clip == nodes->clip->clip || (nodes->mantle && v.clip == nodes->mantle->clip));
+                nodes && (!nodes->handoff || driver->rootMotion == Scene::AnimationRootMotionMode::InPlace) &&
+                (v.clip == nodes->clip->clip || (nodes->mantle && v.clip == nodes->mantle->clip));
             if (!valid) { interrupt(tree,"Traversal driver or character changed"); return; }
             const auto [slot, added] = flights.try_emplace(v.actor,&tree);
             if (!added) {
@@ -2060,6 +2229,36 @@ void EngineCore::SyncCharacterControllers(const float fixedDeltaTimeSeconds) {
             auto& moved = m_entityManager->GetComponent<Scene::CharacterControllerComponent>(entity);
             moved.scriptJump = false;
             if (warpStep) moved.velocity.x = moved.velocity.z = 0;
+            if (!warpStep && report.motion.IsAccepted() && moved.builtInMovement &&
+                moved.motionMode == Scene::CharacterMotionMode::Grounded && moved.upDirection.y >= .99999F &&
+                !report.motion.carriedByPlatform && !report.motion.depenetrated && !report.motion.stepUpUsed &&
+                (!moved.grounded || (report.motion.floorNormal.y >= .99999F &&
+                    IsStaticSurface(*m_entityManager, moved.platform))) &&
+                m_entityManager->HasComponent<Scene::PlayerComponent>(entity) &&
+                m_entityManager->HasComponent<Scene::WorldTransformComponent>(entity)) {
+                const auto& t = m_entityManager->GetComponent<Scene::WorldTransformComponent>(entity);
+                auto forward = Math::RotateVector(t.worldRotation, {0,0,-1});
+                forward.y = 0.F;
+                if (Math::LengthSquared(forward) > 1.e-6F) {
+                    forward = Math::Normalize(forward);
+                    auto& sample = samples[entity];
+                    sample.source = entity;
+                    sample.sequence = motionSequence;
+                    sample.seconds = fixedDeltaTimeSeconds;
+                    sample.position = t.worldPosition;
+                    sample.forward = forward;
+                    sample.right = {-forward.z,0.F,forward.x};
+                    sample.travel = report.motion.appliedMotion;
+                    sample.travel.y = 0.F;
+                    sample.actual = sample.travel * (1.F / fixedDeltaTimeSeconds);
+                    sample.desired = {motion.move.x * moved.moveSpeed,0.F,motion.move.z * moved.moveSpeed};
+                    sample.grounded = moved.grounded;
+                    sample.braking = !Physics::StockGroundHasMove(sample.desired);
+                    sample.blocked = report.motion.onWall || report.motion.blocked;
+                    sample.remainingStopMetres = Physics::PredictStockGroundStopDistance(
+                        Math::Length(sample.actual), fixedDeltaTimeSeconds);
+                }
+            }
         }
         if (!report.stepped) {
             continue;

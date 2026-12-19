@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <numbers>
 
 namespace AE::MotionRig {
@@ -29,15 +30,35 @@ SolveStatus ApplyPlantedTurn(AeGraphPose &pose, const PlantedTurnSettings &s, Pl
             state = {};
         return SolveStatus::Disabled;
     }
+    const auto* look = pose.structSize >= offsetof(AeGraphPose, lookTarget) + sizeof(pose.lookTarget)
+        ? pose.lookTarget : nullptr;
+    if (look && (look->structSize < sizeof(AeGraphLookTarget) || look->valid != 1U ||
+                 !Finite(look->position, 3) || !std::isfinite(look->alpha) ||
+                 look->alpha <= 0.F || look->alpha > 1.F)) {
+        if (deltaSeconds > 0.F)
+            state = {};
+        return SolveStatus::MissingTarget;
+    }
+    const float weight = s.weight * (look ? look->alpha : 1.F);
     Frames world{};
     const auto frames = ReadFrames(pose, world);
     if (frames != SolveStatus::Applied)
         return frames;
-    const int pelvis = FindUnique(pose, s.pelvis), target = FindUnique(pose, s.target);
-    if (pelvis < 0 || target < 0)
+    const int pelvis = FindUnique(pose, s.pelvis);
+    const int target = look ? look->targetBone : FindUnique(pose, s.target);
+    if (pelvis < 0)
         return SolveStatus::MissingBone;
-    if (IsInChain(pose, target, pelvis))
+    if (!look && target < 0) {
+        if (deltaSeconds > 0.F)
+            state = {};
+        return SolveStatus::MissingTarget;
+    }
+    if (target < -1 || target >= static_cast<int>(pose.boneCount) ||
+        (target >= 0 && IsInChain(pose, target, pelvis))) {
+        if (deltaSeconds > 0.F)
+            state = {};
         return SolveStatus::InvalidSkeleton;
+    }
 
     struct Leg {
         int thigh, shin, ankle;
@@ -60,8 +81,10 @@ SolveStatus ApplyPlantedTurn(AeGraphPose &pose, const PlantedTurnSettings &s, Pl
     if (IsInChain(pose, legs[0].thigh, legs[1].thigh) || IsInChain(pose, legs[1].thigh, legs[0].thigh))
         return SolveStatus::InvalidSkeleton;
 
-    const int stable = s.stabilize.empty() ? -1 : FindUnique(pose, s.stabilize);
-    if (!s.stabilize.empty() && stable < 0)
+    const int stable = look ? look->aimedBone : (s.stabilize.empty() ? -1 : FindUnique(pose, s.stabilize));
+    if (look && (stable < 0 || stable >= static_cast<int>(pose.boneCount)))
+        return SolveStatus::InvalidSkeleton;
+    if (!look && !s.stabilize.empty() && stable < 0)
         return SolveStatus::MissingBone;
     if (stable >= 0 && (stable == pelvis || !IsInChain(pose, stable, pelvis) ||
         IsInChain(pose, stable, legs[0].thigh) || IsInChain(pose, stable, legs[1].thigh) ||
@@ -71,20 +94,21 @@ SolveStatus ApplyPlantedTurn(AeGraphPose &pose, const PlantedTurnSettings &s, Pl
     const auto &root = world[pelvis];
     const auto flat = [&](V v) { return v - up * Dot(v, up); };
     const V from = Unit(flat(Rotate(root.rotation, localForward)));
-    const V to = Unit(flat(world[target].position - root.position));
+    const V goal = look ? ReadV(look->position) : world[target].position;
+    const V to = Unit(flat(goal - root.position));
     constexpr float rad = std::numbers::pi_v<float> / 180.0F;
     const float heading = std::atan2(Dot(up, Cross(from, to)), Dot(from, to));
     const float magnitude = std::abs(heading);
     const float rear = std::clamp((magnitude - 150.0F * rad) / (29.0F * rad), 0.0F, 1.0F);
     const float rearFade = 1.0F - rear * rear * (3.0F - 2.0F * rear);
     const float contribution = std::max(0.0F, magnitude - s.startDegrees * rad);
-    const float desired = std::copysign(std::min(contribution, s.maxDegrees * rad) * s.weight * rearFade, heading);
+    const float desired = std::copysign(std::min(contribution, s.maxDegrees * rad) * weight * rearFade, heading);
     PlantedTurnState next = state; // A rejected candidate must not advance a step.
     const float dt = std::min(deltaSeconds, 0.1F);
     const float maxChange = dt * s.speedDegrees * rad;
     const auto moveYaw = [&](float previous) {
         return std::clamp(previous + std::clamp(desired - previous, -maxChange, maxChange),
-                          -s.maxDegrees * s.weight * rad, s.maxDegrees * s.weight * rad);
+                          -s.maxDegrees * weight * rad, s.maxDegrees * weight * rad);
     };
     struct AnkleGoal { V position; Q rotation; };
     const std::array<AnkleGoal, 2> incoming{{
@@ -221,7 +245,10 @@ SolveStatus ApplyPlantedTurn(AeGraphPose &pose, const PlantedTurnSettings &s, Pl
     }
 
     const float previous = std::isfinite(next.yaw) ? next.yaw : 0.0F;
-    const float limited = next.swing >= 0 ? next.swingPelvisYaw : moveYaw(previous);
+    // A held Editor preview can recompute the pose without consuming time or
+    // starting/advancing a step. Live evaluation keeps its normal speed limit.
+    const float limited = next.swing >= 0 ? next.swingPelvisYaw
+        : (look && deltaSeconds == 0.F ? desired : moveYaw(previous));
     float yaw = limited;
     if (!canPlant(yaw, feet)) {
         // Start from a known feasible angle before searching toward the

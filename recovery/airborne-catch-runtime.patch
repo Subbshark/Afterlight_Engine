@@ -1,0 +1,375 @@
+diff --git a/Engine/Runtime/Engine/Internal/engine_core_simulation.cpp b/Engine/Runtime/Engine/Internal/engine_core_simulation.cpp
+index 77785ab..dcb488a 100644
+--- a/Engine/Runtime/Engine/Internal/engine_core_simulation.cpp
++++ b/Engine/Runtime/Engine/Internal/engine_core_simulation.cpp
+@@ -205,4 +205,5 @@
+ #include "low_vault.h"
+ #include "mantle_contact.h"
++#include "airborne_ledge_catch.h"
+ #include "mantle_root_route.h"
+ #include "predicted_character_component.h"
+@@ -273,4 +274,5 @@ struct VaultGraphNodes {
+     const Scene::AnimationGraphNode* mantle{};
+     std::string_view selectMantle{};
++    std::string_view selectCatch{};
+ };
+ 
+@@ -287,4 +289,17 @@ std::optional<VaultGraphNodes> FindLowVaultNodes(const Scene::AnimationGraphComp
+     if (out == tree.nodes.end() || out->inputs.size() != 1) return std::nullopt;
+     const auto* vault = locate(out->inputs.front());
++    std::string_view selectCatch;
++    if (vault && vault->kind == K::BlendByBool && vault->inputs.size() == 2 &&
++        vault->fadeSeconds == 0.F && vault->fadeBackSeconds == 0.F &&
++        std::any_of(tree.parameters.begin(),tree.parameters.end(),[&](const auto& p) {
++            return p.name == vault->parameter && p.type == Scene::AnimationParameterType::Bool
++                && p.source == Scene::AnimationParameterSource::Script;
++        })) {
++        // Optional catch-only route: True owns no graph clock; the independently sampled
++        // hold is displayed by the host. False is the normal locomotion/jump graph.
++        if (!locate(vault->inputs[1])) return std::nullopt;
++        selectCatch = vault->parameter;
++        vault = locate(vault->inputs[0]);
++    }
+     if (!vault || vault->kind != K::External || vault->inputs.size() != 1) return std::nullopt;
+     const auto type = Scene::AnimationExternalNodes().Find(vault->externalType);
+@@ -295,5 +310,6 @@ std::optional<VaultGraphNodes> FindLowVaultNodes(const Scene::AnimationGraphComp
+             && clip->speed == 1 && clip->parameter.empty();
+     };
+-    if (valid(input)) return VaultGraphNodes{vault,type,input};
++    if (valid(input)) return VaultGraphNodes{vault,type,input,nullptr,{},selectCatch};
++    if (!selectCatch.empty()) return std::nullopt;
+     // Optional clip branch: True is mantle, False is vault. Choice is latched before playback.
+     if (!input || input->kind != K::BlendByBool || input->inputs.size() != 2 ||
+@@ -1313,4 +1329,7 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
+                     && !m_entityManager->HasComponent<Scene::PredictedCharacterComponent>(actor)
+                     && clip && clip->durationSeconds > 0 && clip->durationSeconds <= 30;
++                const auto hold = clip && !allowMantle
++                    ? AirborneLedgeCatch::HoldSeconds(clip->events,clip->durationSeconds) : std::nullopt;
++                const bool catchOnly = !vaultNodes->selectCatch.empty();
+                 if (!eligible || (v.actor != Scene::kInvalidEntity &&
+                                  (v.actor != actor || (v.clip != vaultNodes->clip->clip &&
+@@ -1321,8 +1340,13 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
+                     const bool fresh = held && !v.pressed;
+                     v.pressed = held;
+-                    if (fresh && v.phase != V::Flying) {
++                    if (fresh && v.phase == V::Hanging) {
++                        v = {};
++                        v.phase = V::Blocked;
++                        v.pressed = true;
++                        if (trace) *trace = {};
++                        AE_INFO("Traversal released airborne ledge");
++                    } else if (fresh && v.phase != V::Flying) {
+                         v = {};
+                         v.pressed = true;
+-                        tree.nodeStates.clear();
+                         if (trace) {
+                             *trace = {};
+@@ -1331,5 +1355,133 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
+                         auto rejection = LowVault::Rejection::Invalid;
+                         const auto& body = m_entityManager->GetComponent<Scene::CharacterControllerComponent>(actor);
+-                        if (body.grounded && body.motionMode == Scene::CharacterMotionMode::Grounded
++                        const auto tryCatch = [&]() -> bool {
++                            using namespace AirborneLedgeCatch;
++                            if (!hold || !policy.plantHands || !mixer.animateRotation ||
++                                body.motionMode != Scene::CharacterMotionMode::Grounded ||
++                                body.upDirection.y <= .99999F || !CanAttempt(body.grounded,body.realVelocity.y) ||
++                                !m_raycastSystem) return false;
++                            m_sceneGraph->Update(*m_entityManager);
++                            const auto shape = Scene::ResolveCharacterShapeEntity(*m_entityManager,*m_sceneGraph,actor);
++                            const auto pose = currentWorld(actor);
++                            const auto frame = currentWorld(skeletonEntity);
++                            if (!pose || !frame || !PoseContact::Uniform(frame->worldScale) ||
++                                shape == Scene::kInvalidEntity ||
++                                !m_entityManager->HasComponent<Scene::ColliderComponent>(shape)) return false;
++                            const auto& collider = m_entityManager->GetComponent<Scene::ColliderComponent>(shape);
++                            if (collider.shapeType != Scene::ColliderShapeType::Capsule ||
++                                Math::RotateVector(pose->worldRotation,{0,1,0}).y <= .99999F) return false;
++                            Physics::CharacterWorldQuery world(*m_entityManager,*m_collisionSystem,actor,shape);
++                            if (!world.IsMovableCharacter()) return false;
++                            const auto center = world.GetCenter();
++                            const auto forward = Math::RotateVector(pose->worldRotation,{0,0,-1});
++                            const auto half = world.GetHalfExtents();
++                            const float radius = std::max(half.x,half.z);
++                            const std::array ignored{shape};
++                            const auto ray = [&](Math::Vector3 from,Math::Vector3 dir,float range) {
++                                return m_raycastSystem->Raycast(*m_entityManager,
++                                    Physics::RaycastQuery{{from,dir},range,collider.collisionMask,actor,ignored});
++                            };
++
++                            Scene::AnimationGraphComponent sampler;
++                            sampler.nodes[1] = *vaultNodes->clip;
++                            sampler.nodes[1].id = 2U;
++                            auto sampled = skeleton;
++                            auto sampleMixer = mixer;
++                            sampleMixer.rootMotion = Scene::AnimationRootMotionMode::Off;
++                            std::uint32_t root{};
++                            if (!Scene::TryFindSkeletonBoneIndex(skeleton,policy.rootBone,root) ||
++                                skeleton.bones[root].parentIndex >= 0 ||
++                                !Scene::StepSkeletalAnimationGraph(sampler,clipFor,*hold,sampled,sampleMixer))
++                                return false;
++                            sampled.pose[root].position=skeleton.bones[root].localPosition;
++                            const auto left=MantleContact::ResolveHand(sampled,policy.wrists[0]);
++                            const auto right=MantleContact::ResolveHand(sampled,policy.wrists[1]);
++                            if (!left || !right || skeleton.pose.size() != sampled.pose.size()) return false;
++                            Scene::AnimationLowVault trial;
++                            trial.gripHands = {*left,*right};
++                            std::array<Scene::ObjectWorldFrame,2> authored;
++                            const Scene::ObjectWorldFrame startFrame{frame->worldPosition,frame->worldRotation,frame->worldScale};
++                            for (std::size_t i=0;i<authored.size();++i)
++                                if (!Scene::TryResolveSkeletonBoneWorldFrame(sampled,trial.gripHands[i].wrist,
++                                    startFrame,authored[i])) return false;
++                            const float wristY=.5F*(authored[0].position.y+authored[1].position.y);
++                            const float wristAboveCenter=wristY-center.y;
++                            for (float lower : {.07F,.17F,.27F,.38F}) {
++                                auto probe=center;
++                                probe.y=wristY-lower;
++                                const auto face=ray(probe,forward,radius+kMaxCorrection+kStandoff);
++                                if (!face || !IsStaticSurface(*m_entityManager,face->entity) ||
++                                    Math::Dot(face->normal,forward) > -.94F ||
++                                    std::abs(face->normal.y)>.10F) continue;
++                                const auto top=ray(face->point+forward*kLipInset+Math::Vector3{0,.49F,0},
++                                                   {0,-1,0},.52F);
++                                if (!top || top->entity!=face->entity || top->normal.y < .97F) continue;
++                                const auto end=FitCenter(center,forward,face->point,radius,top->point.y,wristAboveCenter);
++                                if (!end || !LowVault::Clear(world,center,*end,trace ? &trace->blockedCenter : nullptr))
++                                    continue;
++                                const auto shift=*end-center;
++                                bool both=true;
++                                for (std::size_t i=0;i<authored.size();++i) {
++                                    const auto natural=authored[i].position+shift;
++                                    auto contact=natural+forward*(Math::Dot(face->point-natural,forward)+kLipInset);
++                                    contact.y=top->point.y;
++                                    const auto hit=ray(contact+Math::Vector3{0,.13F,0},{0,-1,0},.23F);
++                                    if (!hit || hit->entity!=face->entity || hit->normal.y<.97F ||
++                                        std::abs(hit->point.y-top->point.y)>.02F) { both=false; break; }
++                                    const auto target=hit->point+Math::Vector3{0,kWristLift,0};
++                                    if (Math::LengthSquared(target-natural) > kMaxCorrection*kMaxCorrection) {
++                                        both=false; break;
++                                    }
++                                    trial.gripHands[i].position=target;
++                                    trial.gripHands[i].rotation=authored[i].rotation;
++                                }
++                                if (!both) continue;
++                                trial.actor=actor;
++                                trial.clip=vaultNodes->clip->clip;
++                                trial.obstacle=trial.support=face->entity;
++                                trial.start=trial.expected=center;
++                                trial.landing=*end;
++                                trial.airborneCatch=trial.pressed=true;
++                                trial.phase=V::Flying;
++                                trial.duration=kArrivalSeconds;
++                                const float correctionSq=Math::LengthSquared(shift);
++                                trial.catchEntrySlope=correctionSq>1.e-6F && Math::IsFinite(body.realVelocity)
++                                    ? std::clamp(Math::Dot(body.realVelocity,shift)*trial.duration/correctionSq,0.F,2.5F)
++                                    : 0.F;
++                                trial.catchEntryPose.clear();
++                                trial.catchPose.clear();
++                                for (const auto& b:skeleton.pose)
++                                    trial.catchEntryPose.push_back({b.position,b.rotation,b.scale});
++                                for (const auto& b:sampled.pose)
++                                    trial.catchPose.push_back({b.position,b.rotation,b.scale});
++                                auto test=sampled;
++                                bool reachable=true;
++                                for (int i=0;i<=12;++i) {
++                                    const float phase=static_cast<float>(i)/12.F;
++                                    trial.time=trial.duration*phase;
++                                    auto moved=startFrame;
++                                    moved.position+=CenterAt(trial,phase)-center;
++                                    if (!ApplyPose(test,moved,trial)) { reachable=false; break; }
++                                }
++                                if (!reachable) continue;
++                                trial.time=0.F;
++                                v=std::move(trial);
++                                if (trace) {
++                                    trace->state=Scene::TraversalDebugState::Flying;
++                                    trace->start=trace->reached=center;
++                                    trace->halfExtents=half;
++                                    trace->obstacleCenter=top->point;
++                                    trace->path={center,*end};
++                                    trace->blockedCenter.reset();
++                                    trace->reason="Airborne ledge catch";
++                                }
++                                AE_INFO("Traversal acquired airborne ledge catch");
++                                return true;
++                            }
++                            return false;
++                        };
++                        if (!body.grounded && tryCatch()) {
++                            // The airborne reservation owns movement; do not enter the floor route.
++                        } else if (!catchOnly && !hold && body.grounded && body.motionMode == Scene::CharacterMotionMode::Grounded
+                             && body.upDirection.y > .99999F) {
+                             m_sceneGraph->Update(*m_entityManager);
+@@ -1528,4 +1680,5 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
+                                         AE_INFO("Mantle grip refused: invalid markers, wrist mapping, contact surface or reach");
+                                     if (proposal) {
++                                        tree.nodeStates.clear();
+                                         v = *proposal;
+                                         v.actor = actor;
+@@ -1546,47 +1699,72 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep)
+                         }
+                         if (v.phase != V::Flying) {
++                            const char* reason = !body.grounded
++                                ? (hold ? "Airborne ledge blocked, out of reach or not descending" : "requires grounded takeoff")
++                                : (hold || catchOnly ? "Catch requires a marked clip and a descending character" : LowVault::Reason(rejection));
+                             if (trace && trace->state == Scene::TraversalDebugState::None) {
+                                 trace->state = Scene::TraversalDebugState::Refused;
+-                                trace->reason = LowVault::Reason(rejection);
++                                trace->reason = reason;
+                             }
+-                            AE_INFO("Traversal refused: {}",LowVault::Reason(rejection));
++                            AE_INFO("Traversal refused: {}",reason);
+                         }
+                     }
+                 }
+-                if (v.phase == V::Blocked && v.poseTime > 0) {
+-                    tree.nodeStates.clear();
+-                    v.poseTime = 0;
+-                }
+-                const bool usingMantle = allowMantle && v.clip == vaultNodes->mantle->clip && v.phase != V::Blocked;
+-                if (!vaultNodes->selectMantle.empty())
+-                    static_cast<void>(Scene::SetAnimationGraphParameter(tree,vaultNodes->selectMantle,usingMantle ? 1.F : 0.F));
+-                const float nextPose = eligible && v.phase != V::Idle && v.phase != V::Blocked && v.duration > 0
+-                    ? static_cast<float>(usingMantle ? mantle->durationSeconds : clip->durationSeconds)
+-                      *std::min(1.F,v.time/v.duration) : 0.F;
+-                auto traversalMixer = mixer;
+-                if (usingMantle && !v.mantleRoute.empty()) traversalMixer.rootMotion = Scene::AnimationRootMotionMode::Off;
+-                const bool posed = Scene::StepSkeletalAnimationGraph(tree,clipFor,
+-                    std::max(0.F,nextPose-v.poseTime),skeleton,traversalMixer,liveOwner,resolvePrimitive);
+-                if (posed && usingMantle && !v.mantleRoute.empty() && v.mantleRootBone < skeleton.pose.size()) {
+-                    // The checked capsule route already consumed this channel.
+-                    skeleton.pose[v.mantleRootBone].position = v.mantleRootRest;
+-                }
+-                v.poseTime = nextPose;
+-                if (posed && usingMantle && v.gripStart > 0 && v.duration > 0 && v.phase == V::Flying) {
++                if (eligible && v.airborneCatch && (v.phase == V::Flying || v.phase == V::Hanging)) {
+                     const auto frame = currentWorld(skeletonEntity);
+-                    if (!frame || !MantleContact::Apply(skeleton,
+-                        {frame->worldPosition,frame->worldRotation,frame->worldScale},v,v.time/v.duration)) {
+-                        v.phase = V::Blocked;
+-                        if (trace) {
+-                            trace->state = Scene::TraversalDebugState::Interrupted;
+-                            trace->reason = "Wrist contact became unreachable";
++                    const auto oldPose=skeleton.pose;
++                    if (frame && AirborneLedgeCatch::ApplyPose(skeleton,
++                        {frame->worldPosition,frame->worldRotation,frame->worldScale},v)) {
++                        tree.firedEvents.clear();
++                        tree.rootMotionDelta={};
++                        if (posedSkeletonSet.insert(skeletonEntity).second) posedSkeletons.push_back(skeletonEntity);
++                        continue;
++                    }
++                    skeleton.pose=oldPose;
++                    v.phase=V::Blocked;
++                    if (trace) {
++                        trace->state=Scene::TraversalDebugState::Interrupted;
++                        trace->reason="Airborne wrist contact became unreachable";
++                    }
++                }
++                if (catchOnly) {
++                    // A refusal or a drop takes the normal animation/event path.
++                    static_cast<void>(Scene::SetAnimationGraphParameter(tree,vaultNodes->selectCatch,0.F));
++                } else {
++                    if (v.phase == V::Blocked && v.poseTime > 0) {
++                        tree.nodeStates.clear();
++                        v.poseTime = 0;
++                    }
++                    const bool usingMantle = allowMantle && v.clip == vaultNodes->mantle->clip && v.phase != V::Blocked;
++                    if (!vaultNodes->selectMantle.empty())
++                        static_cast<void>(Scene::SetAnimationGraphParameter(tree,vaultNodes->selectMantle,usingMantle ? 1.F : 0.F));
++                    const float nextPose = eligible && v.phase != V::Idle && v.phase != V::Blocked && v.duration > 0
++                        ? static_cast<float>(usingMantle ? mantle->durationSeconds : clip->durationSeconds)
++                          *std::min(1.F,v.time/v.duration) : 0.F;
++                    auto traversalMixer = mixer;
++                    if (usingMantle && !v.mantleRoute.empty()) traversalMixer.rootMotion = Scene::AnimationRootMotionMode::Off;
++                    const bool posed = Scene::StepSkeletalAnimationGraph(tree,clipFor,
++                        std::max(0.F,nextPose-v.poseTime),skeleton,traversalMixer,liveOwner,resolvePrimitive);
++                    if (posed && usingMantle && !v.mantleRoute.empty() && v.mantleRootBone < skeleton.pose.size()) {
++                        // The checked capsule route already consumed this channel.
++                        skeleton.pose[v.mantleRootBone].position = v.mantleRootRest;
++                    }
++                    v.poseTime = nextPose;
++                    if (posed && usingMantle && v.gripStart > 0 && v.duration > 0 && v.phase == V::Flying) {
++                        const auto frame = currentWorld(skeletonEntity);
++                        if (!frame || !MantleContact::Apply(skeleton,
++                            {frame->worldPosition,frame->worldRotation,frame->worldScale},v,v.time/v.duration)) {
++                            v.phase = V::Blocked;
++                            if (trace) {
++                                trace->state = Scene::TraversalDebugState::Interrupted;
++                                trace->reason = "Wrist contact became unreachable";
++                            }
++                            AE_INFO("Mantle stopped: wrist contact became unreachable");
+                         }
+-                        AE_INFO("Mantle stopped: wrist contact became unreachable");
+                     }
++                    if (posed && posedSkeletonSet.insert(skeletonEntity).second) posedSkeletons.push_back(skeletonEntity);
++                    continue;  // Only the swept vault owns travel; a rejected vault has no root motion or clip events.
+                 }
+-                if (posed && posedSkeletonSet.insert(skeletonEntity).second) posedSkeletons.push_back(skeletonEntity);
+-                continue;  // Only the swept vault owns travel; a rejected vault has no root motion or clip events.
+             }
+-            if (tree.traversalDebug.state != Scene::TraversalDebugState::None) tree.traversalDebug = {};
++            if (!vaultNodes && tree.traversalDebug.state != Scene::TraversalDebugState::None) tree.traversalDebug = {};
+             // Only the gameplay thread resolves a foot modifier's scene. Use the
+             // actual support recorded by MoveAndSlide, never a global physics binding.
+@@ -2004,5 +2182,5 @@ void EngineCore::SyncCharacterControllers(const float fixedDeltaTimeSeconds) {
+         [&](const Scene::Entity owner, Scene::AnimationGraphComponent& tree) {
+             auto& v = tree.lowVault;
+-            if (v.phase != Scene::LowVaultPhase::Flying) return;
++            if (v.phase != Scene::LowVaultPhase::Flying && v.phase != Scene::LowVaultPhase::Hanging) return;
+             const auto nodes = FindLowVaultNodes(tree);
+             const auto* driver = m_entityManager->HasComponent<Scene::AnimationDriverComponent>(owner)
+@@ -2041,6 +2219,8 @@ void EngineCore::SyncCharacterControllers(const float fixedDeltaTimeSeconds) {
+             const float plant = v.gripStart*v.duration;
+             if (v.time < plant && next > plant) next = plant;
+-            auto end = LowVault::At(v,next/v.duration);
+-            const bool arrival = next >= v.duration;
++            auto end = v.airborneCatch ? AirborneLedgeCatch::CenterAt(v,next/v.duration)
++                                       : LowVault::At(v,next/v.duration);
++            const bool catchArrival=v.airborneCatch && next >= v.duration;
++            const bool arrival = !v.airborneCatch && next >= v.duration;
+             // Confirm the actual full-body landing after the final flight segment. The short
+             // checked descent ends above the floor by its collision skin, not by a teleport.
+@@ -2064,6 +2244,23 @@ void EngineCore::SyncCharacterControllers(const float fixedDeltaTimeSeconds) {
+                 }
+             }
++            const auto catchContactsStillSupported = [&] {
++                if (!v.airborneCatch) return true;
++                if (drive.grounded || shape == Scene::kInvalidEntity || !m_raycastSystem ||
++                    !IsStaticSurface(*m_entityManager,v.obstacle) ||
++                    !m_entityManager->HasComponent<Scene::ColliderComponent>(shape)) return false;
++                const auto mask=m_entityManager->GetComponent<Scene::ColliderComponent>(shape).collisionMask;
++                const std::array ignored{shape};
++                for (const auto& hand:v.gripHands) {
++                    const auto hit=m_raycastSystem->Raycast(*m_entityManager,Physics::RaycastQuery{{
++                        hand.position+Math::Vector3{0,.02F,0},{0,-1,0}},.08F,mask,entity,ignored});
++                    if (!hit || hit->entity!=v.obstacle || hit->normal.y<.97F ||
++                        std::abs(hit->point.y-hand.position.y+AirborneLedgeCatch::kWristLift)>.012F)
++                        return false;
++                }
++                return true;
++            };
+             if (shape != Scene::kInvalidEntity && world.IsMovableCharacter() && parentOK && Math::IsFinite(localMove) &&
+                 drive.motionMode == Scene::CharacterMotionMode::Grounded && drive.upDirection.y > .99999F &&
++                catchContactsStillSupported() &&
+                 Math::LengthSquared(actual-v.expected) < LowVault::kSkin*LowVault::kSkin &&
+                 m_entityManager->HasComponent<Scene::TransformComponent>(entity) &&
+@@ -2075,6 +2272,8 @@ void EngineCore::SyncCharacterControllers(const float fixedDeltaTimeSeconds) {
+                 const auto direction = v.landing-v.start;
+                 const float halfYaw = .5F*std::atan2(-direction.x,-direction.z);
+-                t.localRotation = Math::Multiply(parentInverse,{0,std::sin(halfYaw),0,std::cos(halfYaw)});
+-                t.rotationEditMode = Scene::RotationEditMode::Quaternion;
++                if (!v.airborneCatch) {
++                    t.localRotation = Math::Multiply(parentInverse,{0,std::sin(halfYaw),0,std::cos(halfYaw)});
++                    t.rotationEditMode = Scene::RotationEditMode::Quaternion;
++                }
+                 m_sceneGraph->SetLocalTransform(*m_entityManager,entity,t);
+                 drive.grounded = drive.onWall = drive.isOnCeiling = false;
+@@ -2091,4 +2290,9 @@ void EngineCore::SyncCharacterControllers(const float fixedDeltaTimeSeconds) {
+                 v.time = next;
+                 if (trace) trace->reached = end;
++                if (catchArrival && v.phase != Scene::LowVaultPhase::Hanging) {
++                    v.phase=Scene::LowVaultPhase::Hanging;
++                    if (trace) trace->reason="Hanging on ledge";
++                    AE_INFO("Traversal caught ledge; remains airborne");
++                }
+                 if (arrival) {
+                     m_sceneGraph->Update(*m_entityManager);

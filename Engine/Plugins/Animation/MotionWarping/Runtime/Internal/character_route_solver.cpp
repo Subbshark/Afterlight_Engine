@@ -13,7 +13,8 @@ bool Valid(const CharacterRouteSettings& s) {
         s.landingGap <= .65F && s.overhead >= .05F && s.overhead <= .40F &&
         s.duration >= .40F && s.duration <= 3.F &&
         s.mantleHeight >= s.maxHeight && s.mantleHeight <= 2.5F &&
-        s.mantleDuration >= .40F && s.mantleDuration <= 4.F;
+        s.mantleDuration >= .40F && s.mantleDuration <= 4.F &&
+        s.vaultTakeoffGap >= .02F && s.vaultTakeoffGap <= .24F;
 }
 }
 AeGraphCharacterRoute PlanCharacterRoute(const AeGraphCharacterRouteRequest& r, const CharacterRouteSettings& s) noexcept {
@@ -49,6 +50,12 @@ AeGraphCharacterRoute PlanCharacterRoute(const AeGraphCharacterRouteRequest& r, 
     if (!std::isfinite(height) || height<s.minHeight) return fail(AE_GRAPH_ROUTE_OUTSIDE_REACH);
     const bool mantle=height>s.maxHeight || span>s.maxDepth;
     if (mantle) out.flags|=AE_GRAPH_ROUTE_MANTLE;
+    // A probe may find the obstacle long before the capsule reaches takeoff.
+    // Returning no route here leaves normal movement/animation in charge; never
+    // start a warp or the vault clip just because the long detection sweep hit.
+    if (!mantle && (!std::isfinite(first.travel) || first.travel < 0.F ||
+                    first.travel > s.vaultTakeoffGap))
+        return fail(AE_GRAPH_ROUTE_OUTSIDE_REACH);
     if (mantle && (!r.canMantle || height>s.mantleHeight || span<2*extent(r.half)+s.landingGap))
         return fail(AE_GRAPH_ROUTE_OUTSIDE_REACH);
     const float delta[]{out.obstacleCenter[0]-r.start[0],out.obstacleCenter[1]-r.start[1],

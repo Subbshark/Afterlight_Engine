@@ -2,7 +2,7 @@
   "id": "ae.posewarping",
   "displayName": "Pose Warping",
   "version": "0.1.0",
-  "description": "Warp locomotion pose direction and stride without changing gameplay movement or root motion.",
+  "description": "Warp locomotion pose direction, stride, procedural lean and planted foot contacts without changing gameplay movement or root motion.",
   "category": "Animation",
   "author": "Westward Studio",
   "libraries": {

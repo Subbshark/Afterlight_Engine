@@ -2,6 +2,8 @@
 
 #pragma once
 
+#include "character_animation_motion.h"
+
 #include <array>
 #include <functional>
 #include <optional>
@@ -84,6 +86,20 @@ using AnimationSceneGripTargetResolver = std::function<std::optional<AnimationSc
 [[nodiscard]] bool StepSkeletalAnimationGraphPreview(AnimationGraphComponent& tree, const AnimationClipResolver& clips,
     float deltaSeconds, Skeleton3DComponent& skeleton, const AnimationDriverComponent& mixer = {},
     const AnimationSceneGripTargetResolver& resolvePrimitive = {});
+
+/// Same evaluator with a caller-scoped, immutable live physics snapshot.
+[[nodiscard]] bool StepControllerAnimationGraph(AnimationGraphComponent& tree, const AnimationClipResolver& clips,
+    float deltaSeconds, Skeleton3DComponent& skeleton, const AnimationDriverComponent& mixer, Entity liveOwner,
+    const AnimationSceneGripTargetResolver& resolvePrimitive, const AnimationGroundFrame* ground,
+    const CharacterAnimationMotion* motion);
+[[nodiscard]] bool StepControllerAnimationGraph(AnimationGraphComponent& tree, const AnimationClipResolver& clips,
+    float deltaSeconds, Skeleton3DComponent& skeleton, const AnimationDriverComponent& mixer, Entity liveOwner,
+    const AnimationSceneGripTargetResolver& resolvePrimitive, const AnimationGroundFrame* ground,
+    const CharacterAnimationMotion* motion, const Math::Quaternion* rigWorldRotation);
+
+[[nodiscard]] bool StepGroundedAnimationGraph(AnimationGraphComponent& tree, const AnimationClipResolver& clips,
+    float deltaSeconds, Skeleton3DComponent& skeleton, const AnimationDriverComponent& mixer, Entity liveOwner,
+    const AnimationSceneGripTargetResolver& resolvePrimitive, const AnimationGroundFrame* ground);
 
 /// A Blend Space 1D's weight for each of its (rising) points at `at`: the two either side share it
 /// by distance; before the first or past the last, that end takes everything.

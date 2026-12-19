@@ -444,13 +444,6 @@ def two_bone_ik_3d(ic):
     sphere(ic, 14, 12, 3.4, SILVER)
 
 
-@scene_object("full_body_ik_3d", "FullBodyIK3D", "Animation")
-def full_body_ik_3d(ic):
-    figure(ic, "stand", LIGHT, scale=0.88, joints=True)
-    for cx, cy in ((14, 34), (50, 34)):
-        ic.add(f'<circle cx="{cx}" cy="{cy}" r="5.5" fill="none" stroke="url(#uv_bright)" stroke-width="1.8" stroke-dasharray="3 2"/>')
-
-
 @scene_object("animation_sequencer", "AnimationSequencer", "Animation")
 def animation_sequencer(ic):
     ic.add('<rect x="6" y="14" width="52" height="36" rx="5" fill="url(#uv_dark)" stroke="url(#uv_mid)" stroke-width="1.6"/>')

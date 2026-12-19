@@ -163,7 +163,7 @@ void QuickSetup(const AeGraphSetupRig& rig,QuickSetupKind kind,uint32_t action,A
         Name(plan, "stabilize", head);
         Axis(plan, "up", basis->up);
         Axis(plan, "forward", InverseRotate(m.rig.bones[pelvis].worldRotation,basis->forward));
-        Message(plan,"Mapped legs, pelvis and stance axes. Check your Look At target.");
+        Message(plan,"Mapped legs, pelvis and stance axes. Connect Look At directly before Planted Turn.");
         return;
     }
 

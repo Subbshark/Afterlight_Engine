@@ -28,6 +28,14 @@ extern "C" {
 #define AE_SERVICE_GRAPH "ae.graph.v1"
 #define AE_CAPABILITY_RUNTIME_GRAPH "ae.runtime.graph"
 #define AE_GRAPH_POSE_MODIFIER_VERSION 3u
+#define AE_GRAPH_FOOT_CONTACT_VERSION 4u
+#define AE_GRAPH_TERRAIN_CONTACT_VERSION 5u
+#define AE_GRAPH_JOINT_GUIDES_VERSION 6u
+#define AE_GRAPH_PLAYBACK_RATE_VERSION 7u
+#define AE_GRAPH_LOOK_TARGET_VERSION 8u
+#define AE_GRAPH_CONTROLLER_MOTION_VERSION 9u
+#define AE_GRAPH_POSE_SETTLE_VERSION 10u
+#define AE_GRAPH_SETTLE_FACING_VERSION 11u
 
 /* What a node holds: its settings. Valid for the call it is passed to. */
 typedef struct AeGraphNodeView AeGraphNodeView;
@@ -37,6 +45,17 @@ typedef struct AeGraphStepContext AeGraphStepContext;
 #define AE_GRAPH_SETTING_FLOAT 0
 #define AE_GRAPH_SETTING_BOOL 1
 #define AE_GRAPH_SETTING_TEXT 2
+
+/* Stock controller snapshot. World-space planar metres/seconds and metres.
+ * right/forward form the controller's basis in that same world space.
+ * Only supplied for live fixed-step graphs; pointer is borrowed during step. */
+typedef struct AeGraphControllerMotion {
+    uint32_t structSize;
+    uint32_t grounded, braking, blocked;
+    uint64_t source, sequence;
+    float seconds, remainingStopMetres;
+    float actual[3], desired[3], travel[3], position[3], right[3], forward[3];
+} AeGraphControllerMotion;
 
 typedef struct AeGraphStep {
     uint32_t structSize;
@@ -53,12 +72,26 @@ typedef struct AeGraphStep {
     int32_t isLive;
     uint32_t reserved; /* separates capability bits from legacy tail padding */
     uint32_t playbackCapabilities; /* optional; covered by structSize */
+    const AeGraphControllerMotion* controllerMotion; /* v9 suffix */
 } AeGraphStep;
 
 /* Advertised in AeGraphStep::playbackCapabilities. Set the rate of the same active clip without a seek, restarting
  * its events, changing loop mode or interrupting its existing fade. A stale
  * clip id is ignored. A finite nonnegative speed is required; 0 holds. */
 #define AE_GRAPH_PLAYBACK_RATE_ONLY 1u
+
+/* Version 10: start a visual-only eased handoff from the currently sampled pose.
+ * PLANTED_SETTLE additionally carries bounded pose follow-through and fades the
+ * outgoing authored foot contacts. It requires POSE_SETTLE. Neither flag can be
+ * combined with RATE_ONLY; fadeSeconds controls the settle, with zero a cut. */
+#define AE_GRAPH_PLAYBACK_POSE_SETTLE 2u
+#define AE_GRAPH_PLAYBACK_PLANTED_SETTLE 4u
+
+/* Version 11: with POSE_SETTLE, hold the evaluated skeletal heading through
+ * braking and idle for the live stock controller. Presentation only: do not
+ * rotate the controller, collider, or root displacement. New input releases
+ * the hold over fadeSeconds. Unsupported bindings fall back to pose settle. */
+#define AE_GRAPH_PLAYBACK_KEEP_SETTLE_FACING 8u
 
 /* What a type asks the node to play. */
 typedef struct AeGraphPlayback {
@@ -117,6 +150,46 @@ typedef struct AeGraphTargetMotion {
     float origin[3];
     float signature[9];
 } AeGraphTargetMotion;
+/* Table v4. Immutable snapshot for this evaluation only. No world handles.
+ * owner, skeleton and support are opaque continuity tokens. A null snapshot
+ * means no safe live support (including authoring preview and direct root travel).
+ * Positions are world metres. The support is the top of a static level box.
+ * Each contact is the sampled, blended marker weight (left, right), or -1
+ * for missing / inconsistent timing. Never retain this pointer. */
+typedef struct AeGraphTerrainHit {
+    uint64_t surface;
+    float position[3], normal[3];
+} AeGraphTerrainHit;
+
+typedef struct AeGraphFootContact {
+    uint32_t structSize, version;
+    uint64_t owner, skeleton, support;
+    float position[3], rotation[4], scale; /* skeleton to world, xyzw, uniform */
+    float groundY, minXZ[2], maxXZ[2];
+    float contact[2];
+    float stepSeconds; /* physics clock, independent of clip speed */
+    /* v5 suffix. Only available synchronously inside modifyPose on live physics.
+     * Borrowed, read-only, bounded vertical casts against static exact colliders
+     * using the controller's collision mask. Do not retain or call on another thread.
+     * Returns 1 for a valid static hit, 0 for absent/unsupported/occluded support.
+     * groundY/bounds are only usable when they describe a level box. */
+    const void* terrainContext;
+    int32_t (*terrainDown)(const void*, const float from[3], float distance, AeGraphTerrainHit* hit);
+} AeGraphFootContact;
+
+/* Optional sample from a directly connected built-in Look At node.
+ * Coordinates are in skeleton space, exactly as sampled by Look At before solving.
+ * The record is only valid during modifyPose; valid=0 means a connected but
+ * inactive/unresolved input. Indices refer to AeGraphPose::bones; -1 for a non-bone target. */
+typedef struct AeGraphLookTarget {
+    uint32_t structSize;
+    uint32_t valid;
+    float position[3];
+    int32_t aimedBone;
+    int32_t targetBone;
+    float alpha;
+} AeGraphLookTarget;
+
 typedef struct AeGraphPose {
     uint32_t structSize;
     uint32_t boneCount;
@@ -133,6 +206,10 @@ typedef struct AeGraphPose {
     const AeGraphTargetMesh* targetMesh;
     /* Optional selected-target motion metadata; check structSize. */
     const AeGraphTargetMotion* targetMotion;
+    /* Optional v4 suffix. Check structSize on both records and the table version. */
+    const AeGraphFootContact* footContact;
+    /* v8 suffix. NULL means the pose input is not directly connected to Look At. */
+    const AeGraphLookTarget* lookTarget;
 } AeGraphPose;
 
 /* A saved node of this type still loads, edits and steps, but cannot be added from the new-node palette. */
@@ -141,6 +218,11 @@ typedef struct AeGraphPose {
 /* Pose modifiers may opt to wait until an upstream root warp reached its target.
  * With no upstream warp, the modifier runs normally. */
 #define AE_GRAPH_NODE_WAIT_FOR_ROOT_WARP 2u
+
+/* Opt in only on table v4 or newer. Pose modifier only. */
+#define AE_GRAPH_NODE_FOOT_CONTACT 4u
+/* Requires FOOT_CONTACT too. Opt in only on table v5 or newer. */
+#define AE_GRAPH_NODE_TERRAIN_CONTACT 8u
 
 /* A pose modifier can use skeleton rest transforms when its input has no pose. */
 #define AE_GRAPH_NODE_ACCEPTS_REST_POSE 16u
@@ -319,6 +401,18 @@ typedef struct AeGraphGuideLines {
     AeGraphGuideLine lines[AE_GRAPH_GUIDE_MAX_LINES];
 } AeGraphGuideLines;
 
+/* Read-only overlay edges for procedural joint helpers. Indices reference the
+ * borrowed skeleton passed to jointGuides. The host projects current posed joints.
+ * No graph settings, bones or scene objects are created by this callback. */
+#define AE_GRAPH_MAX_JOINT_GUIDES 32u
+typedef struct AeGraphJointGuide {
+    uint32_t fromBone, toBone, tone; /* AeGraphOverlayTone or AE_GRAPH_GUIDE_DIM */
+} AeGraphJointGuide;
+typedef struct AeGraphJointGuides {
+    uint32_t count;
+    AeGraphJointGuide edges[AE_GRAPH_MAX_JOINT_GUIDES];
+} AeGraphJointGuides;
+
 #define AE_GRAPH_ROUTE_DEBUG 1u
 #define AE_GRAPH_ROUTE_AUTHORED_ROOT 2u
 #define AE_GRAPH_ROUTE_PLANT_HANDS 4u
@@ -445,6 +539,10 @@ typedef struct AeGraphNodeType {
     /* Optional editor-only rotation handle. Return 1 to offer it.
      * Appended to keep existing targetGuide buffers and older plugins compatible. */
     int32_t (*targetGuideRotation)(void* user, const AeGraphNodeView* node, AeGraphTargetRotation* out);
+
+    /* Optional editor-only descriptor. The host zero-initializes out. */
+    void (*jointGuides)(void* user, const AeGraphNodeView* node, const AeGraphPoseBone* bones,
+                        uint32_t boneCount, AeGraphJointGuides* out);
 } AeGraphNodeType;
 
 typedef struct AeGraphService {

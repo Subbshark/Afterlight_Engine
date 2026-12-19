@@ -34,8 +34,8 @@ constexpr std::array<Group, 12> kGroups{{
      7},
     {"Animation",
      {Kind::Skeleton3D, Kind::AnimationSequencer, Kind::AnimationGraph, Kind::MontageSequencer, Kind::BoneAttachment3D,
-      Kind::TwoBoneIK3D, Kind::FullBodyIK3D},
-     7},
+      Kind::TwoBoneIK3D},
+     6},
     {"Gameplay", {Kind::SpawnPoint3D, Kind::InteractionArea3D, Kind::Hitbox3D, Kind::Hurtbox3D, Kind::Projectile3D}, 5},
     {"Navigation", {Kind::NavMeshVolume3D, Kind::NavSeeker3D}, 2},
     {"Audio & VFX", {Kind::AudioSource3D, Kind::ParticleEmitter3D}, 2},
@@ -100,7 +100,6 @@ bool IsObjectOfferedForRoot(const Kind kind, const EntityRoot root) noexcept {
         // A character's own: its rig, its ragdoll, its animation brain, its navigation and its camera arm.
         case Kind::Skeleton3D:
         case Kind::TwoBoneIK3D:
-        case Kind::FullBodyIK3D:
         case Kind::BoneAttachment3D:
         case Kind::Ragdoll3D:
         case Kind::AnimationGraph:
@@ -114,6 +113,9 @@ bool IsObjectOfferedForRoot(const Kind kind, const EntityRoot root) noexcept {
 }
 
 bool IsObjectOffered(const Kind kind, const AddObjectContext context) noexcept {
+    if (Scene::Objects::FindSceneObjectDescriptor(kind) == nullptr) {
+        return false;
+    }
     if (context == AddObjectContext::Entity) {
         // An entity's objects get their behaviour from Blueprints, not script objects.
         return !IsLevelOnly(kind) && kind != Kind::Script;

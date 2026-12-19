@@ -9,7 +9,6 @@
 #include "decal_3d.h"
 #include "directional_light_3d.h"
 #include "fog_volume_3d.h"
-#include "full_body_ik_3d.h"
 #include "gi_probes_3d.h"
 #include "grid_map_3d.h"
 #include "label_3d.h"
