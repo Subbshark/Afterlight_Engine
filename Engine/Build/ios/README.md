@@ -79,7 +79,7 @@ does not create developers, fetch profiles, or upload distributions. See
 and [archive guide](https://developer.apple.com/documentation/xcode/creating-an-archive-of-your-app).
 
 ```sh
-python3 Engine/Tools/ios/export_ipa.py \
+python3 Engine/Build/ios/export_ipa.py \
   --template /path/to/matching-ios-template \
   --engine-revision "$(git rev-parse HEAD)" \
   --cooked-project /path/to/new-cook --output /existing/directory/MyGame.ipa \
@@ -105,4 +105,4 @@ submission path if offered. A simulator app, mocked subprocesses, or a
 successful host-neutral cook is not release acceptance.
 
 Host-neutral exporter regression tests:
-`python3 -m unittest discover -s Engine/Tools/ios -p 'test_*.py'`.
+`python3 -m unittest discover -s Engine/Build/ios -p 'test_*.py'`.

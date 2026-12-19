@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 Westward Studio. All Rights Reserved.
-"""Unit tests for Engine/Tools/package_engine.py."""
+"""Unit tests for Engine/Build/package_engine.py."""
 
 import hashlib
 import json

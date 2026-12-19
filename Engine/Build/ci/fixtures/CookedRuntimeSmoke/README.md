@@ -7,8 +7,8 @@ rendered pixels, native touch, surface recovery, and persistence across restart.
 It was generated through the real authoring/cooking tools, rather than assembled by the APK builder:
 
 ```sh
-build/Engine/Runtime/Pack/ae_asset_workload --create-smoke-fixture /tmp/smoke-source
-build/Engine/Runtime/Pack/ae_pack --cook-only --cook android \
+build/Engine/Build/Pack/ae_asset_workload --create-smoke-fixture /tmp/smoke-source
+build/Engine/Build/Pack/ae_pack --cook-only --cook android \
   --project /tmp/smoke-source/sample.aeproject --output /tmp/smoke-cooked
 ```
 

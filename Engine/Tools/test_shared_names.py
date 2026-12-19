@@ -16,6 +16,7 @@ from pathlib import Path
 TOOLS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TOOLS_DIR.parents[1]
 sys.path.insert(0, str(TOOLS_DIR / "AEBT"))
+sys.path.insert(0, str(REPO_ROOT / "Engine" / "Build"))
 
 import package_engine  # noqa: E402
 import aebt  # noqa: E402
@@ -24,8 +25,8 @@ HEADERS = (
     "Engine/Runtime/Online/Expose/engine_release_feed.h",
     "Engine/Runtime/Online/Expose/engine_library.h",
     "Engine/Runtime/Online/Expose/tar_gz_archive.h",
-    "Engine/Runtime/Pack/Expose/engine_install.h",
-    "Engine/Runtime/Pack/Expose/project_template.h",
+    "Engine/Build/Pack/Expose/engine_install.h",
+    "Engine/Build/Pack/Expose/project_template.h",
     "Engine/Runtime/Platform/Expose/editor_project_package.h",
 )
 TARGETS_DIR = "Engine/Source/Targets"
@@ -124,7 +125,7 @@ class SharedNamesTest(unittest.TestCase):
 
     def test_android_shaders_and_abi_contract(self) -> None:
         # The Android runtime APK and the Android engine package ship the same built-in shader folder.
-        sys.path.insert(0, str(TOOLS_DIR / "android"))
+        sys.path.insert(0, str(REPO_ROOT / "Engine" / "Build" / "android"))
         import build_apk  # noqa: E402
 
         self.assertEqual(package_engine.SHADERS_SOURCE, build_apk.BUILT_IN_SHADERS)
@@ -136,7 +137,7 @@ class SharedNamesTest(unittest.TestCase):
         self.assertIn('#define AE_ANDROID_EDITOR_ENTRY_SYMBOL "AeEditorRun"', abi_header)
         self.assertIn('#define AE_ANDROID_EDITOR_ABI_VERSION_SYMBOL "AeEditorAbiVersion"', abi_header)
         self.assertIn('kEditorAndroidEntryPoint = "AeEditorRun"',
-                      (REPO_ROOT / "Engine/Runtime/Pack/Expose/engine_install.h").read_text(encoding="utf-8"))
+                      (REPO_ROOT / "Engine/Build/Pack/Expose/engine_install.h").read_text(encoding="utf-8"))
         self.assertIn("AeEditorRun(", editor)
         self.assertIn("AeEditorAbiVersion(", editor)
         self.assertEqual(aebt.ANDROID_EDITOR_ENTRY, "AeEditorRun")
@@ -144,7 +145,7 @@ class SharedNamesTest(unittest.TestCase):
 
     def test_android_icon(self) -> None:
         # Every manifest's launcher icon must be among the resources build_apk.py compiles.
-        sys.path.insert(0, str(TOOLS_DIR / "android"))
+        sys.path.insert(0, str(REPO_ROOT / "Engine" / "Build" / "android"))
         import build_apk  # noqa: E402
 
         resources = REPO_ROOT.joinpath(*build_apk.RESOURCES)
@@ -156,7 +157,7 @@ class SharedNamesTest(unittest.TestCase):
             self.assertRegex(manifest, r'android:icon="@mipmap/', f"{app.target} has no launcher icon")
 
     def test_android_apk_versions(self) -> None:
-        sys.path.insert(0, str(TOOLS_DIR / "android"))
+        sys.path.insert(0, str(REPO_ROOT / "Engine" / "Build" / "android"))
         import build_apk  # noqa: E402
 
         version = build_apk.read_source_version("runtime")
@@ -174,7 +175,7 @@ class SharedNamesTest(unittest.TestCase):
                            build_apk.android_version_metadata((0, 1, 1, 0), build_number=1)[0])
 
     def test_android_manifests_lock_landscape(self) -> None:
-        sys.path.insert(0, str(TOOLS_DIR / "android"))
+        sys.path.insert(0, str(REPO_ROOT / "Engine" / "Build" / "android"))
         import build_apk  # noqa: E402
 
         for app in build_apk.APPS.values():

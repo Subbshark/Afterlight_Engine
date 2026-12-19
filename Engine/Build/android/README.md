@@ -10,7 +10,7 @@ NDK 29 is required for the floating-point charconv support used by the engine. A
 through `ANDROID_NDK_HOME`, or `ANDROID_HOME` / `ANDROID_SDK_ROOT` with the NDK installed in it.
 
 ```sh
-python3 Engine/Tools/android/build_apk.py --sdk /path/to/android-sdk --build-dir /tmp/ae-android --abi arm64-v8a
+python3 Engine/Build/android/build_apk.py --sdk /path/to/android-sdk --build-dir /tmp/ae-android --abi arm64-v8a
 adb install -r /tmp/ae-android/ae-runtime-arm64-v8a.apk
 adb shell am start -n com.afterlight.runtime/com.afterlight.app.AEActivity
 ```
@@ -45,7 +45,7 @@ this is a resource policy, not an FPS guarantee or proof of 3 GB device readines
 A reproducible smoke check is available for a booted test emulator/device:
 
 ```sh
-python3 Engine/Tools/android/smoke_runtime.py --adb /path/to/adb --serial emulator-5554 --apk /tmp/ae-android/ae-runtime-x86_64.apk --report /tmp/android-smoke.json --screenshot /tmp/android-runtime.png
+python3 Engine/Build/android/smoke_runtime.py --adb /path/to/adb --serial emulator-5554 --apk /tmp/ae-android/ae-runtime-x86_64.apk --report /tmp/android-smoke.json --screenshot /tmp/android-runtime.png
 ```
 
 It requires actual GLES cube draws, touch receipt and engine consumption, and a pause/resume that
@@ -130,13 +130,13 @@ Two builds exist because those two failures are indistinguishable from a phone:
 
 ```sh
 # The runtime's own touch-cube scene. Black here means the runtime or the driver.
-python3 Engine/Tools/android/build_apk.py --sdk "$ANDROID_HOME" --build-dir /tmp/ae-demo --abi arm64-v8a
+python3 Engine/Build/android/build_apk.py --sdk "$ANDROID_HOME" --build-dir /tmp/ae-demo --abi arm64-v8a
 
-# The same runtime with Samples/CookedRuntimeSmoke packed in. Renders here, black in the demo?
+# The same runtime with Engine/Build/ci/fixtures/CookedRuntimeSmoke packed in. Renders here, black in the demo?
 # That is the content, not the engine.
-python3 Engine/Tools/android/build_apk.py --sdk "$ANDROID_HOME" --build-dir /tmp/ae-cooked \
+python3 Engine/Build/android/build_apk.py --sdk "$ANDROID_HOME" --build-dir /tmp/ae-cooked \
     --native-lib .aebt/bin/Android/arm64-v8a/Release/libae_android.so \
-    --cooked-project Samples/CookedRuntimeSmoke/sample.aeproject --abi arm64-v8a
+    --cooked-project Engine/Build/ci/fixtures/CookedRuntimeSmoke/sample.aeproject --abi arm64-v8a
 ```
 
 `smoke_runtime.py` fails a run whose device screen has no content, and greps for `AE_ANDROID_FAILED`.
@@ -170,7 +170,7 @@ lane, the game lane checks its manifest before ADB, observes logs only from the 
 and does not require a blue pixel, clear device logs, or use debuggable-only `run-as`.
 
 ```sh
-python3 Engine/Tools/android/smoke_runtime.py --adb "$ANDROID_HOME/platform-tools/adb" \
+python3 Engine/Build/android/smoke_runtime.py --adb "$ANDROID_HOME/platform-tools/adb" \
   --aapt2 "$ANDROID_HOME/build-tools/35.0.0/aapt2" --serial "$QA_DEVICE_SERIAL" \
   --apk Game-arm64-v8a.apk --exported-game-id dev.subbshark.echorelay.touchqa \
   --report android-smoke.json --screenshot android-smoke.png
@@ -189,7 +189,7 @@ Stage a matching runtime kit from a **Release AEAndroid** build, using the same
 checkout and version as the editor:
 
 ```sh
-python3 Engine/Tools/android/stage_export_template.py --sdk "$ANDROID_HOME" \
+python3 Engine/Build/android/stage_export_template.py --sdk "$ANDROID_HOME" \
   --native-lib .aebt/bin/Android/arm64-v8a/Release/libae_android.so \
   --output-root Engine/Build/ExportTemplates
 ```

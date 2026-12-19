@@ -2,7 +2,7 @@
 # Copyright (c) 2026 Westward Studio. All Rights Reserved.
 """Builds a AfterlightEngine Android app's native library with AEBT and packages a signed APK, without Gradle.
 
-    python3 Engine/Tools/android/build_apk.py --sdk "$ANDROID_HOME" --build-dir build/android
+    python3 Engine/Build/android/build_apk.py --sdk "$ANDROID_HOME" --build-dir build/android
 
 Each app in APPS names its AEBT target, manifest and the data it ships; every app runs in the
 AEActivity compiled from JAVA_SOURCES, with the resources (launcher icon) under RESOURCES. The APK is signed with a

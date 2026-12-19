@@ -11,7 +11,7 @@ the archive's digest. The names and the manifest match what the Hub reads (Engin
 
 Only regular files and directories are archived, because the Hub refuses anything else.
 
-    python3 Engine/Tools/package_engine.py --bin .aebt/bin/Linux/Release --target linux \\
+    python3 Engine/Build/package_engine.py --bin .aebt/bin/Linux/Release --target linux \\
         --tag v0.2.0 --output dist
 """
 

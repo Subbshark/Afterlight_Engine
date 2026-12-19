@@ -1,5 +1,12 @@
 # Engine/Build
 
+The game packaging source lives here. `Editor/` contains the Package Game window
+and options; `Pack/` contains the native cooker, packagers and launcher support;
+`android/` and `ios/` contain platform exporters and their tests; `ci/` contains
+package verification. See [desktop packaging](PackageGame.md) for the workflow.
+
+`ExportTemplates/` below is a generated staging folder, not committed source.
+
 Generated desktop game export templates are staged here after building `AERuntime`:
 
 | Build | Template directory |
@@ -28,13 +35,18 @@ workflow and includes it in the desktop test archives. The SDK, JDK, Python
 and debug key are not bundled with the kit.
 
 On Windows or Linux, open a saved project and choose **File → Package Game →
-Android**. Install Python 3.10+, JDK 17, and Android SDK Platform 35 plus
-Build Tools 35.0.0. Set `ANDROID_HOME` to that SDK and restart the editor if
-you changed its environment. Use **Refresh** after installing a kit. The
-app uses the saved Android application ID in Project Settings or a
-project-specific test ID. The output is a signed ARM64 **test APK** in a
-new folder, not a Play Store AAB. The editor does not install it on a
-device or upload it.
+Android**. Select the output that matches your goal:
+
+- **Test APK** produces a locally test-signed, installable ARM64 APK. Use
+  Python 3.10+, JDK 17, SDK Platform 35 and Build Tools 35.0.0.
+- **App Bundle (unsigned .aab)** uses SDK Platform 36, Build Tools 36.0.0 and
+  bundletool. See the [App Bundle guide](AndroidAppBundle.md). It cannot be
+  sideloaded, and the editor does not production-sign or upload it.
+
+Set `ANDROID_HOME` and restart the editor if you change its environment. Use
+**Refresh** after installing a kit. Both formats use your saved Android
+application ID or a project-specific test ID. The completed game goes in
+your selected **Output Folder**, not inside the template staging folder.
 
 ## Apple platforms
 
@@ -42,4 +54,4 @@ The asset cooker supports distinct macOS and iOS payloads. This does not make
 a native app: packaging needs a matching macOS/iOS runtime, Apple tooling
 and applicable signing. The editor keeps these targets unavailable until
 there is a native Afterlight runtime and an end-to-end launch test. See
-[the iOS exporter contract](../Tools/ios/README.md) for the Xcode handoff.
+[the iOS exporter contract](ios/README.md) for the Xcode handoff.

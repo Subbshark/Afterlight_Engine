@@ -10,14 +10,14 @@ on:
       - 'Engine/Runtime/RHI/RHI/**'
       - 'Engine/Runtime/RHI/Vulkan/**'
       - 'Engine/Runtime/Core/Strings/**'
-      - 'Engine/Tools/ci/decimal_from_chars_probe.cpp'
-      - 'Engine/Tools/ci/macos_fmt_probe.cpp'
-      - 'Engine/Tools/ci/verify_cooked_runtime_startup.py'
-      - 'Engine/Tools/ci/verify_macos_development_app.py'
-      - 'Engine/Runtime/Pack/**'
+      - 'Engine/Build/ci/decimal_from_chars_probe.cpp'
+      - 'Engine/Build/ci/macos_fmt_probe.cpp'
+      - 'Engine/Build/ci/verify_cooked_runtime_startup.py'
+      - 'Engine/Build/ci/verify_macos_development_app.py'
+      - 'Engine/Build/Pack/**'
       - 'Engine/Source/Targets/AEPack.Target.cs'
-      - 'Engine/Tools/ci/verify_desktop_export.py'
-      - 'Engine/Tools/ci/fixtures/macos-cooked/**'
+      - 'Engine/Build/ci/verify_desktop_export.py'
+      - 'Engine/Build/ci/fixtures/macos-cooked/**'
       - 'Engine/Runtime/Core/Logging/**'
       - 'Engine/Runtime/Networking/**'
   workflow_dispatch:
@@ -56,7 +56,7 @@ jobs:
           xcrun clang++ -std=c++20 -arch arm64 -mmacosx-version-min=13.3 \
             -DAE_DECIMAL_FROM_CHARS_USE_FAST_FLOAT=1 \
             -IEngine/Runtime -IThirdParty/fast_float/include \
-            Engine/Tools/ci/decimal_from_chars_probe.cpp -o "$RUNNER_TEMP/afterlight-charconv"
+            Engine/Build/ci/decimal_from_chars_probe.cpp -o "$RUNNER_TEMP/afterlight-charconv"
           "$RUNNER_TEMP/afterlight-charconv"
           fmt_archive="$RUNNER_TEMP/fmt-12.1.0.tar.gz"
           curl --fail --location --silent --show-error --retry 3 \
@@ -67,7 +67,7 @@ jobs:
           xcrun clang++ -std=c++20 -arch arm64 -mmacosx-version-min=13.3 \
             -DAE_HAS_STD_FORMAT=0 -DFMT_HEADER_ONLY=1 \
             -IEngine/Runtime -IThirdParty/fmt-12.1.0/include \
-            Engine/Tools/ci/macos_fmt_probe.cpp -o "$RUNNER_TEMP/afterlight-fmt"
+            Engine/Build/ci/macos_fmt_probe.cpp -o "$RUNNER_TEMP/afterlight-fmt"
           "$RUNNER_TEMP/afterlight-fmt"
           python3 -m unittest discover -s Engine/Tools -p 'test_aebt.py'
       - name: Compile and link without shipping plugins or export templates
@@ -92,8 +92,8 @@ jobs:
       - name: Boot a relocated cooked fixture in a development app layout
         run: |
           set -euo pipefail
-          python3 Engine/Tools/ci/verify_cooked_runtime_startup.py \
-            --macos-bundle --fixture Engine/Tools/ci/fixtures/macos-cooked \
+          python3 Engine/Build/ci/verify_cooked_runtime_startup.py \
+            --macos-bundle --fixture Engine/Build/ci/fixtures/macos-cooked \
             --runtime .aebt/bin/MacOS/arm64/runtime-dev/Debug/ae_runtime | tee macos-runtime-cooked-smoke.log
       - name: Build the opt-in macOS packer
         run: |
@@ -108,7 +108,7 @@ jobs:
         run: |
           set -euo pipefail
           directory=.aebt/bin/MacOS/arm64/runtime-dev/Debug
-          python3 Engine/Tools/ci/verify_macos_development_app.py \
+          python3 Engine/Build/ci/verify_macos_development_app.py \
             --runtime "$directory/ae_runtime" --packer "$directory/ae_pack" \
-            --fixture Engine/Tools/ci/fixtures/macos-cooked \
+            --fixture Engine/Build/ci/fixtures/macos-cooked \
             --shaders Engine/Runtime/RHI/Shader/built_in | tee macos-development-app-smoke.log

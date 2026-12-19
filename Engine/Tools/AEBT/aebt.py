@@ -1336,7 +1336,7 @@ class EngineBuilder:
                [tp_lib_dir / name / "include" for name, *_ in self.STATIC_IMAGE_LIBRARIES]
 
     def stage_desktop_export_template(self, binary: Path, platform: str, configuration: str) -> None:
-        subprocess.run([sys.executable, str(self.repo_root / "Engine" / "Tools" / "stage_export_template.py"),
+        subprocess.run([sys.executable, str(self.repo_root / "Engine" / "Build" / "stage_export_template.py"),
                         str(binary), str(self.repo_root / "Engine" / "Build" / "ExportTemplates"),
                         platform, configuration], check=True)
 
@@ -1442,6 +1442,7 @@ class EngineBuilder:
 
         # Collect global include paths
         global_includes = [
+            self.repo_root / "Engine" / "Build",
             self.repo_root / "Engine" / "Runtime",
             self.repo_root / "Engine" / "Editor",
             self.repo_root / "Engine" / "Source",
