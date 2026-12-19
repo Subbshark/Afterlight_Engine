@@ -453,6 +453,10 @@ TEST(PoseDriveRuntimeLoading, TheLibraryLoadsTheProjectsBuiltDatabaseForPoseSear
     std::erase_if(automatic.externalParameters, [](const auto& value) { return value.name == "movement.input"; });
     automatic.externalParameters.push_back(text("movement.input", "Auto (Player Controller)"));
     const auto automaticFields = searchType->Fields(automatic);
+    const auto traversalRequest = std::ranges::find(automaticFields, "traversal.request",
+                                                    &Scene::AnimationExternalField::name);
+    ASSERT_NE(traversalRequest, automaticFields.end());
+    EXPECT_EQ(traversalRequest->kind, FieldKind::Text);
     const auto startField = std::ranges::find(automaticFields, "auto.start", &Scene::AnimationExternalField::name);
     const auto manualStop = std::ranges::find(automaticFields, "stop.entry", &Scene::AnimationExternalField::name);
     ASSERT_NE(startField, automaticFields.end());

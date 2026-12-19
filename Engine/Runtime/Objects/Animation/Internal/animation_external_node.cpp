@@ -92,9 +92,15 @@ float Decimal(const std::string_view text, const float fallback) {
 std::vector<AnimationExternalField> ParseAnimationExternalFields(const std::string_view text) {
     constexpr std::size_t kFixedColumns = 9U;
     constexpr std::size_t kMaximumChoices = 256U;
+    // Hidden fields prevent the editor from rendering saved settings as
+    // unknown controls. They never become new settings, so they have a
+    // separate bounded budget and cannot displace visible fields.
+    constexpr std::size_t kMaximumHiddenFields = kMaximumAnimationExternalParameters;
+    std::size_t hiddenCount = 0U;
+    std::size_t visibleCount = 0U;
     std::vector<AnimationExternalField> fields;
     for (const std::string_view line : Split(text, '\n')) {
-        if (fields.size() >= kMaximumAnimationExternalParameters) {
+        if (hiddenCount == kMaximumHiddenFields && visibleCount == kMaximumAnimationExternalParameters) {
             break;
         }
         const std::vector<std::string_view> column = Split(line, '\t');
@@ -117,10 +123,16 @@ std::vector<AnimationExternalField> ParseAnimationExternalFields(const std::stri
         } else {
             continue;
         }
+        const bool hidden = field.kind == AnimationExternalField::Kind::Hidden;
+        if ((hidden && hiddenCount == kMaximumHiddenFields) ||
+            (!hidden && visibleCount == kMaximumAnimationExternalParameters)) {
+            continue;
+        }
         field.name = std::string{column[1]};
         if (std::ranges::any_of(fields, [&field](const AnimationExternalField& other) { return other.name == field.name; })) {
             continue;
         }
+        ++(hidden ? hiddenCount : visibleCount);
         field.label = std::string{column[2]};
         field.tooltip = std::string{column[3]};
         field.minimum = Decimal(column[4], field.minimum);
