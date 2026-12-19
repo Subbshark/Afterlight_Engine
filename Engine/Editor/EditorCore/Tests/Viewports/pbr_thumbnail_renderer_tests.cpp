@@ -5,6 +5,7 @@
 #include <GL/gl.h>
 
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -215,6 +216,49 @@ TEST(PbrThumbnailRendererTest, AssignedGraphDrivesTheMaterialPreviewSurface) {
     GLuint resetGl = static_cast<GLuint>(resetTex);
     glDeleteTextures(1, &resetGl);
 
+    renderer.Shutdown();
+}
+
+TEST(PbrThumbnailRendererTest, UnlitGraphRetainsHdrUntilAcesDisplayTransform) {
+    Events::EventSystem eventSystem;
+    Window::WindowManager windowManager(eventSystem, MakeThumbnailGlWindowDesc());
+    if (!windowManager.IsValid()) {
+        GTEST_SKIP() << "No display available for HDR material preview verification";
+    }
+
+    MaterialThumbnailRenderer renderer;
+    renderer.Initialize();
+    Asset::MaterialGraphAsset graph = Asset::CreateDefaultPbrMaterialGraph();
+    graph.settings.unlit = true;
+    graph.nodes[0].kind = Asset::MaterialGraphNodeKind::ConstantVec3;
+    graph.nodes[0].value = {0.8F, 0.18F, 0.03F, 1.0F};
+    Asset::MaterialGraphNode emission{};
+    emission.id = 4U;
+    emission.kind = Asset::MaterialGraphNodeKind::ConstantVec3;
+    emission.value = {0.6F, 0.0F, 0.0F, 0.0F};
+    graph.nodes.push_back(emission);
+    graph.links.push_back({4U, 0U, 3U, 3U});
+    const auto compiled = Asset::CompileMaterialGraphToGlsl(graph);
+    ASSERT_TRUE(compiled.ok);
+    ASSERT_TRUE(renderer.SetGraphSnippet(compiled.snippet, 0.0F, true));
+
+    // The default studio preview uses ACES followed by the sRGB transfer, not a linear clamp.
+    const auto expected = [](const float hdr) {
+        const float aces = (hdr * (2.51F * hdr + 0.03F)) / (hdr * (2.43F * hdr + 0.59F) + 0.14F);
+        return 255.0F * (1.055F * std::pow(aces, 1.0F / 2.4F) - 0.055F);
+    };
+    constexpr int size = 64;
+    const auto texture = renderer.RenderThumbnail(Asset::MaterialAsset{}, MaterialThumbnailTextures{}, size, size);
+    ASSERT_NE(texture, 0U);
+    const auto pixels = ReadTextureRgba8(texture, size, size);
+    const auto center = static_cast<std::size_t>((size / 2 * size + size / 2) * 4);
+    EXPECT_NEAR(pixels[center + 0], expected(1.4F), 2.0F);
+    EXPECT_NEAR(pixels[center + 1], expected(0.18F), 2.0F);
+    EXPECT_NEAR(pixels[center + 2], expected(0.03F), 2.0F);
+    EXPECT_EQ(pixels[center + 3], 255U);
+    EXPECT_EQ(pixels[3], 0U); // The preview still composites against its own neutral background.
+    const auto glTexture = static_cast<GLuint>(texture);
+    glDeleteTextures(1, &glTexture);
     renderer.Shutdown();
 }
 

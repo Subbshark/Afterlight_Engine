@@ -1139,7 +1139,7 @@ ThumbnailTexture Editor::GetMaterialThumbnail(const std::filesystem::path& relat
             loadSlot(payload->material.aoTexture, false, payload->textures.ao);
             loadSlot(payload->material.emissiveTexture, true, payload->textures.emissive);
             if (cancellation.IsCancellationRequested()) return;
-            if (payload->material.shaderGraph != Asset::kInvalidAssetGuid) {
+            if (Asset::MaterialUsesShaderGraph(payload->material)) {
                 const std::filesystem::path graphPath =
                     ResolveThumbnailAssetPath(contentRoot, database->Resolve(payload->material.shaderGraph));
                 Asset::MaterialGraphAsset graph;

@@ -121,8 +121,7 @@ Authored settings changes recreate only the affected external node. Registry cha
 existing graph recover after plugin reload without resetting its input clip or state machine.
 
 This is not a production or AAA certification. Full editor linking/playback and Android /
-Windows device measurements are still required. A dedicated elbow pole gizmo,
-external camera transform bindings, twist-bone distribution, shoulder/wrist constraints,
+Windows device measurements are still required. External camera transform bindings, twist-bone distribution, shoulder/wrist constraints,
 recoil, aim chains, foot IK and automatic skeleton mapping are subsequent milestones.
 
 ### Viewport reach guide
@@ -136,6 +135,25 @@ the reach line is shown. A dashed warning-colour gap shows when the posed hand d
 requested target, for example at the elbow limits or at partial weight. The target remains
 draggable; the existing shoulder-based IK clamp limits the pose without stretching or
 rewriting the authored target. The head ruler never drives the pose.
+
+#### Hand Anchor elbow pole and own-body clearance
+
+Enable **Use elbow pole point**, then **Edit elbow pole gizmo** to select the elbow
+handle instead of the wrist handle. The shoulder, elbow and wrist helper points
+show the arm's two actual solved segments. Pick an **Elbow frame** if the pole
+should follow a torso bone; otherwise it is in skeleton space (or the anchor's
+space if **Elbow follows anchor** is on). Switch off **Edit elbow pole gizmo** to
+return to the wrist handle without disabling the pole solve. With no point
+enabled the original directional elbow fields still work.
+
+New Hand Anchor nodes enable **Arm body clearance** and **Auto-fit body proxies**.
+For older saved nodes with clearance disabled, enable it explicitly. Empty proxy
+bone fields let the solver estimate body spheres from the rig; the estimate can
+be resized or replaced with exact bone picks and explicit sphere sizes. These are
+bounded head/chest proxies, not collisions against the animated skin triangles.
+The solver turns the elbow around the wrist target at full weight and keeps limb
+lengths fixed; when every elbow bend is obstructed, it reports limited clearance.
+Proxies that cannot be fitted don't block the base arm solve.
 
 #### Head Aim
 
@@ -223,13 +241,22 @@ the arm. Use different proxy settings for different character proportions.
 
 ### Planted Turn
 
-Add **Planted Turn** after **Look At** and before **Hand Anchor** for a
-stationary character. Share one Look At target bone between Planted Turn and
-Look At; it must not move with the pelvis. Set **Preserve look bone** to the
-head to keep the incoming gaze orientation. Pick the pelvis and two direct
-thigh → shin → ankle chains. Use the skeleton's vertical axis and the
-pelvis-local forward axis. With these axes set, the pelvis contributes to
-large turns and eases back toward neutral when the target crosses behind.
+Wire `Idle → Look At → Planted Turn → Output` for a stationary character
+(or leave the Look At pose input empty to author on the rest pose). Connect
+Look At **directly** to Planted Turn: move the single **Fixed point** gizmo on
+Look At, use a Vector3 parameter, or choose an existing bone there. Planted
+Turn uses that same target and retains the orientation of the bone aimed by
+Look At. No helper bone or duplicate target picker is needed. An inactive or
+unresolved directly connected Look At passes the input pose through rather
+than using an unrelated or stale target.
+
+Use **Map Stance** or pick the pelvis and two direct thigh → shin → ankle
+chains, skeleton up and pelvis-local forward. The pelvis shares turns
+beyond **Start yaw** and eases back toward neutral near the rear seam.
+A **Bone** target, if used, must be outside the pelvis subtree. Saved
+`target_bone` and `stabilize` settings still work as a legacy fallback on
+graphs without a direct Look At input. The shared target needs a Graph v8
+host and matching MotionRig plugin; old hosts still load the legacy mode.
 
 The input pose supplies the two ankle frames. With **Step to Turn** off, the
 node preserves both input ankle positions and orientations, changing only
@@ -309,17 +336,24 @@ skinned iris may clip behind its eyelids long before a mathematical bound is rea
 Add `motionrig.adaptive_grip` after any wrist/arm IK. Select only the **Hand**
 bone and drag **Adaptive Grip Sphere** in the Animation Graph preview. Set its
 radius in meters to match the prop. The node opens a clenched pose ahead of
-contact, then curls each detected digit independently against the sphere.
-Steering is eased when the sphere slides across the hand; the thumb has its
-own bend profile for opposition. Named end/tip bones provide a more accurate
-contact capsule when available.
+contact, then fits a virtual flexion hinge and contact capsule at each mapped
+joint. A proximal joint touching the surface does not prevent the remaining
+joints from bending within their own limits. These helpers do not add entities
+or change bone lengths. The hinge direction comes from rest-pose knuckle
+geometry, not the prop, so a target passing behind the hand cannot bend the
+fingers backward. The thumb has a separate opposition direction, and named
+end/tip bones improve distal contact when available.
 The wrist and bone lengths are not changed; drive wrist placement upstream.
 
 Standard thumb/index/middle/ring/pinky (or little) names are detected below
 the selected hand. The node's live explanation lists mapped digits and
 contacts. **Show finger overrides** exposes optional root bone fields for
-unusual rigs. The neutral/open pose comes from the rig's bind pose, so a
-rig authored closed at rest needs an open bind pose for full range.
+unusual rigs. For incomplete maps or unusual wrist axes, enable **Override
+palm direction** and point its XYZ vector toward the palmar side in the hand
+bone's local space. **Curl limit** scales the normal flexion range. The open
+pose comes from the rig's bind pose, so a rig authored closed at rest needs an
+open bind pose for full range. If no pose can clear the prop within the
+limits, the diagnostic reports blocked clearance instead of hyperextending.
 
 For a moving prop at runtime, bind a Vector3 position and optional float
 radius graph parameter, and supply the sphere in skeleton space. This first
@@ -370,3 +404,18 @@ not a continuous sweep. The palm is a set of wrist-to-knuckle capsule proxies,
 not the skinned hand mesh; this does not check the rest of the arm or body.
 A blocked reach, inadequate wrist travel or incompatible hierarchy is reported
 rather than stretching the rig or claiming successful clearance.
+
+### Adaptive Grip joint helpers
+
+Pick the hand bone and connect Adaptive Grip or Prop Grip to the output. The node
+maps the available finger chains, including the thumb, and solves each mapped joint
+within a bounded flexion range. A prop behind an open hand does not pull the fingers
+backward. If an unusual skeleton is mapped incorrectly, choose per-digit root
+overrides or set **Manual palm direction** in the wrist's local space. Joint
+helpers display the existing posed chains in the viewport; no extra bones or
+objects are added to the project.
+
+On a touch editor the selected target uses the regular transform gizmo scale with
+a viewport-relative touch minimum. You can close AnimGraph after selecting the
+node and still drag that target on the same rig. To move the elbow pole, enable
+**Use elbow pole point** and **Edit elbow pole gizmo** before closing the dock.

@@ -100,6 +100,7 @@ namespace AE::PoseDrive {
 // instance's `LastDecision()`.
 
 inline constexpr std::string_view kPoseSearchNodeType = "posedrive.pose_search";
+inline constexpr std::string_view kMotionMatchingNodeType = "posedrive.motion_matching";
 
 /// Why the node did what it did on its last search.
 enum class PoseSearchReason : std::uint8_t {
@@ -225,6 +226,14 @@ struct NodeSetting final {
     std::string text;
 };
 
+// Copied from the public Graph step immediately; no borrowed pointers.
+struct ControllerMotion final {
+    std::uint64_t source = 0, sequence = 0;
+    float seconds = 0.F, remaining = 0.F;
+    bool grounded = false, braking = false, blocked = false;
+    Math::Vector3 actual{}, desired{}, travel{}, position{}, right{}, forward{};
+};
+
 /// What the graph tells the node each step.
 struct StepInput final {
     float deltaSeconds = 0.0F;
@@ -242,6 +251,8 @@ struct StepInput final {
     /// The graph's number parameter of that name (a switch is 0 or 1), or false when it has none.
     std::function<bool(const std::string& name, double& out)> numberParameter;
     bool supportsRateOnly = false;
+    bool supportsPoseSettle = false;
+    std::optional<ControllerMotion> controllerMotion{};
 };
 
 /// What the node asks the graph to play.
@@ -252,6 +263,8 @@ struct Playback final {
     bool loop = false;
     float fadeSeconds = 0.0F;
     bool rateOnly = false;
+    bool poseSettle = false;
+    bool plantedSettle = false;
 };
 
 /// One node of the type. It decides, the graph plays.

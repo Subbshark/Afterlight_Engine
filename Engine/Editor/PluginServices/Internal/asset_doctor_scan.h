@@ -2,6 +2,7 @@
 #pragma once
 
 #include "ae_asset_doctor.h"
+#include "ae_level_assets.h"
 
 #include <array>
 #include <cstddef>
@@ -66,12 +67,20 @@ struct Issue final {
     std::string textureSlot;
 };
 
+struct AssetUse final {
+    Issue owner;
+    std::uint32_t kind = 0U;
+    std::uint32_t references = 1U;
+};
+
 struct Scan final {
     std::uint32_t references = 0U;
     std::uint32_t issues = 0U;
     std::uint32_t materials = 0U;
     std::uint32_t textures = 0U;
     std::vector<Issue> rows;
+    std::vector<AssetUse> uses;
+    std::uint32_t uninspectedMaterials = 0U;
 };
 
 inline std::optional<std::uint64_t> ReadUnsigned(const nlohmann::json& value) {
@@ -136,7 +145,8 @@ inline std::optional<std::vector<Texture>> ReadMaterialTextures(const nlohmann::
 
 template<class Resolve, class ReadMaterial>
 std::optional<Scan> ScanJson(const nlohmann::json& payload, std::size_t capacity, Resolve&& resolve,
-                             ReadMaterial&& readMaterial, const std::stop_token stop = {}) {
+                             ReadMaterial&& readMaterial, const std::stop_token stop = {},
+                             const bool collectUses = false) {
     if (!payload.is_object()) {
         return std::nullopt;
     }
@@ -148,6 +158,27 @@ std::optional<Scan> ScanJson(const nlohmann::json& payload, std::size_t capacity
     std::unordered_set<std::uint32_t> seenIds;
     std::unordered_map<std::uint64_t, Resolution> resolutions;
     std::unordered_map<std::uint64_t, std::optional<std::vector<Texture>>> materials;
+    std::unordered_map<std::uint64_t, std::size_t> meshesByGuid;
+    std::unordered_map<std::uint64_t, std::size_t> texturesByGuid;
+    const auto addUse = [&](std::uint32_t kind, std::uint32_t local, std::size_t field, std::uint64_t guid,
+                            const std::string& name, const Resolution& resolution, std::uint64_t ownerGuid) {
+        if (!collectUses) return;
+        auto& byGuid = kind == AE_ASSET_KIND_MESH ? meshesByGuid : texturesByGuid;
+        const auto [entry, inserted] = byGuid.try_emplace(guid, result.uses.size());
+        if (inserted) {
+            result.uses.push_back({{local, field, guid, name, resolution, ownerGuid, {}, {}}, kind});
+        } else {
+            auto& use = result.uses[entry->second];
+            ++use.references;
+            // Prefer an owner with a name for the optional selection action.
+            if (use.owner.name.empty() && !name.empty()) {
+                use.owner.localId = local;
+                use.owner.field = field;
+                use.owner.name = name;
+                use.owner.ownerGuid = ownerGuid;
+            }
+        }
+    };
     const auto lookup = [&](std::uint64_t guid) -> const Resolution* {
         if (stop.stop_requested()) {
             return nullptr;
@@ -215,7 +246,11 @@ std::optional<Scan> ScanJson(const nlohmann::json& payload, std::size_t capacity
                 return std::nullopt;
             }
             const auto localId = static_cast<std::uint32_t>(*local);
+            if (i == 0U || i == 3U) {
+                addUse(i == 0U ? AE_ASSET_KIND_MESH : AE_ASSET_KIND_TEXTURE, localId, i, *guid, name, *found, *guid);
+            }
             if (found->reason != 0U) {
+                if (field.material) ++result.uninspectedMaterials;
                 addIssue(localId, i, *guid, name, *found, *guid, {}, {});
                 continue;
             }
@@ -231,6 +266,7 @@ std::optional<Scan> ScanJson(const nlohmann::json& payload, std::size_t capacity
                 material = materials.emplace(*guid, std::move(textures)).first;
             }
             if (!material->second) {
+                ++result.uninspectedMaterials;
                 addIssue(localId, i, *guid, name, {AE_ASSET_DOCTOR_UNINSPECTED_MATERIAL, found->path}, *guid, {}, {});
                 continue;
             }
@@ -240,6 +276,7 @@ std::optional<Scan> ScanJson(const nlohmann::json& payload, std::size_t capacity
                 if (target == nullptr) {
                     return std::nullopt;
                 }
+                addUse(AE_ASSET_KIND_TEXTURE, localId, i, texture.guid, name, *target, *guid);
                 if (target->reason != 0U) {
                     addIssue(localId, i, texture.guid, name, *target, *guid, found->path, texture.slot);
                 }

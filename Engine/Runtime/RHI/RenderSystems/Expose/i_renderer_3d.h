@@ -7,9 +7,11 @@
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <string>
 #include <vector>
 
 #include "application_window_settings.h"
+#include "asset_guid.h"
 #include "device_operations.h"
 #include "matrix4x4.h"
 #include "vector3.h"
@@ -113,9 +115,9 @@ struct PostProcessSettings final {
     bool clusteredLightingEnabled = false;
     bool nearestUpscalingEnabled = false;
     bool acesToneMappingEnabled = true;
-    /// 0 = Linear clamp, 1 = ACES filmic, 2 = Soft filmic (default). Setting
+    /// 0 = Linear clamp, 1 = ACES filmic (default), 2 = Soft filmic. Setting
     /// `acesToneMappingEnabled = false` forces mode 0 for backwards compatibility.
-    std::uint32_t toneMappingMethod = 2U;
+    std::uint32_t toneMappingMethod = 1U;
     float sharpeningAmount = 0.0F;
     bool ditheringEnabled = true;
     bool froxelFogEnabled = true;
@@ -413,9 +415,22 @@ struct SceneDepthExport final {
     Math::Matrix4x4 inverseViewProjection{};
 };
 
+// Volatile authoring-only RGB override. The caller scopes its lifetime to the
+// synchronous viewport pass; it is never written to the scene or asset cache.
+struct MaterialColorPreview final {
+    enum class Channel { Albedo, Emission, Rim, GraphParameter };
+    Asset::AssetGuid material{};
+    Channel channel = Channel::Albedo;
+    Asset::AssetGuid graph{};
+    std::string parameter;
+    Math::Vector3 rgb{};
+};
+
 class IRenderer3D {
 public:
     virtual ~IRenderer3D() = default;
+
+    virtual void SetMaterialColorPreview(const MaterialColorPreview* preview) { (void)preview; }
 
     /// Renders the scene as seen by `cameraEntity`: extract -> sort -> record -> submit ->
     /// tone-map to the current backend presentation surface. `cameraEntity` must have both

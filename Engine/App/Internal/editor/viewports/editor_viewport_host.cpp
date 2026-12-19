@@ -59,6 +59,25 @@ struct EditorViewportHost::Impl final {
     std::uint32_t levelHeight = 0U;
     std::uint64_t levelCpuRenderNs = 0U;
 
+    // Document previews own their renderer and can outlive a settings save. Mirror only
+    // the active tone mapper; their own quality preset and studio lighting stay independent.
+    Core::EngineServices& ViewportServices() {
+        auto& services = editor.GetActiveServices();
+        auto& projectRenderer = engine.GetServices().GetRenderer3D();
+        auto& renderer = services.GetRenderer3D();
+        if (&renderer != &projectRenderer) {
+            const auto project = projectRenderer.GetPostProcessSettings();
+            auto preview = renderer.GetPostProcessSettings();
+            if (preview.toneMappingMethod != project.toneMappingMethod ||
+                preview.acesToneMappingEnabled != project.acesToneMappingEnabled) {
+                preview.toneMappingMethod = project.toneMappingMethod;
+                preview.acesToneMappingEnabled = project.acesToneMappingEnabled;
+                renderer.SetPostProcessSettings(preview);
+            }
+        }
+        return services;
+    }
+
     static void ReadLevelDiagnostics(const void* user, AeLevelRenderSnapshot& snapshot) noexcept {
         const auto& self = *static_cast<const Impl*>(user);
         const Core::EngineServices& services = self.editor.GetActiveServices();
@@ -105,7 +124,7 @@ void EditorViewportHost::BindToEditor(Editor::Editor& editor) {
 
     viewports.level = [impl](const Math::Vector2& availableSize, Math::Vector2& outUsedSize,
                              const Editor::Editor::ViewportOverlayState& overlayState) -> std::uint64_t {
-        Core::EngineServices& services = impl->editor.GetActiveServices();
+        Core::EngineServices& services = impl->ViewportServices();
         if (impl->level == nullptr || impl->level->Services() != &services) {
             impl->level.reset();
             impl->level = std::make_unique<LevelViewport>(impl->editor, impl->engine, services);
@@ -126,7 +145,7 @@ void EditorViewportHost::BindToEditor(Editor::Editor& editor) {
 
     viewports.cameraPreview = [impl](const Math::Vector2& availableSize, Math::Vector2& outUsedSize,
                                      const Editor::Editor::ViewportOverlayState& overlayState) -> std::uint64_t {
-        Core::EngineServices& services = impl->editor.GetActiveServices();
+        Core::EngineServices& services = impl->ViewportServices();
         if (impl->cameraPreview == nullptr || impl->cameraPreview->Services() != &services) {
             impl->cameraPreview.reset();
             impl->cameraPreview = std::make_unique<CameraPreviewViewport>(impl->editor, services);
@@ -136,7 +155,7 @@ void EditorViewportHost::BindToEditor(Editor::Editor& editor) {
 
     viewports.entity = [impl](const Math::Vector2& availableSize, Math::Vector2& outUsedSize,
                               const Editor::Editor::ViewportOverlayState& overlayState) -> std::uint64_t {
-        Core::EngineServices& services = impl->editor.GetActiveServices();
+        Core::EngineServices& services = impl->ViewportServices();
         if (impl->entity == nullptr || impl->entity->Services() != &services) {
             impl->entity.reset();
             impl->entity = std::make_unique<EntityViewport>(impl->editor, services);
@@ -146,7 +165,7 @@ void EditorViewportHost::BindToEditor(Editor::Editor& editor) {
 
     viewports.widgetPreview = [impl](const Math::Vector2& availableSize, Math::Vector2& outUsedSize,
                                      const Editor::Editor::ViewportOverlayState& overlayState) -> std::uint64_t {
-        Core::EngineServices& services = impl->editor.GetActiveServices();
+        Core::EngineServices& services = impl->ViewportServices();
         if (impl->widgetPreview == nullptr || impl->widgetPreview->Services() != &services) {
             impl->widgetPreview.reset();
             impl->widgetPreview = std::make_unique<WidgetPreviewViewport>(impl->editor, services);
@@ -156,7 +175,7 @@ void EditorViewportHost::BindToEditor(Editor::Editor& editor) {
 
     viewports.retarget = [impl](const Math::Vector2& availableSize, Math::Vector2& outUsedSize,
                                 const Editor::Editor::ViewportOverlayState& overlayState) -> std::uint64_t {
-        Core::EngineServices& services = impl->editor.GetActiveServices();
+        Core::EngineServices& services = impl->ViewportServices();
         if (impl->retarget == nullptr || impl->retarget->Services() != &services) {
             impl->retarget.reset();
             impl->retarget = std::make_unique<RetargetViewport>(impl->editor, services);
@@ -166,7 +185,7 @@ void EditorViewportHost::BindToEditor(Editor::Editor& editor) {
 
     viewports.montage = [impl](const Math::Vector2& availableSize, Math::Vector2& outUsedSize,
                                const Editor::Editor::ViewportOverlayState& overlayState) -> std::uint64_t {
-        Core::EngineServices& services = impl->editor.GetActiveServices();
+        Core::EngineServices& services = impl->ViewportServices();
         if (impl->montage == nullptr || impl->montage->Services() != &services) {
             impl->montage.reset();
             impl->montage = std::make_unique<MontageViewport>(impl->editor, services);
@@ -176,7 +195,7 @@ void EditorViewportHost::BindToEditor(Editor::Editor& editor) {
 
     viewports.vfx = [impl](const Math::Vector2& availableSize, Math::Vector2& outUsedSize,
                            const Editor::Editor::ViewportOverlayState& overlayState) -> std::uint64_t {
-        Core::EngineServices& services = impl->editor.GetActiveServices();
+        Core::EngineServices& services = impl->ViewportServices();
         if (impl->vfx == nullptr || impl->vfx->Services() != &services) {
             impl->vfx.reset();
             impl->vfx = std::make_unique<VfxViewport>(impl->editor, services);
@@ -186,7 +205,7 @@ void EditorViewportHost::BindToEditor(Editor::Editor& editor) {
 
     viewports.studio = [impl](const Math::Vector2& availableSize, Math::Vector2& outUsedSize,
                               const Editor::Editor::ViewportOverlayState& overlayState) -> std::uint64_t {
-        Core::EngineServices& services = impl->editor.GetActiveServices();
+        Core::EngineServices& services = impl->ViewportServices();
         auto& studio = impl->studios[&services];
         if (studio == nullptr) {
             studio = std::make_unique<MontageViewport>(impl->editor, services, /*directOrbit=*/true);

@@ -48,4 +48,18 @@ inline constexpr float kTouchShortEdgeUnits = 833.0F;
     return std::isfinite(dpiScale) && dpiScale > 0.0F ? std::clamp(dpiScale, 0.25F, 8.0F) : 1.0F;
 }
 
+/// Match the standard Universal gizmo's arm scale for single-op rig handles on touch surfaces.
+/// Keep a useful target when a dock shrinks the viewport, without forcing a fixed-size handle into
+/// a very narrow pane. Projection and touch positions both use layout units, not framebuffer pixels.
+[[nodiscard]] inline float ResolveTouchRigGizmoSize(float preference, float viewWidth, float viewHeight) noexcept {
+    constexpr float kUniversalScale = 1.3F;      // TransformGizmo::length() in Universal mode
+    constexpr float kMoveArmViewFraction = .162F; // TransformGizmo::length() in Move mode
+    constexpr float kTouchArmLength = 72.0F;
+    constexpr float kMaxShortEdgeFraction = .38F;
+    const float normalSize = preference * kUniversalScale;
+    if (viewWidth <= 0.0F || viewHeight <= 0.0F) return normalSize;
+    const float minimumArm = std::min(kTouchArmLength, kMaxShortEdgeFraction * std::min(viewWidth, viewHeight));
+    return std::max(normalSize, minimumArm / (kMoveArmViewFraction * viewHeight));
+}
+
 } // namespace AE::Editor

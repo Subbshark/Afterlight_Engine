@@ -50,17 +50,20 @@ add_library(MotionWarpingLibrary SHARED
 target_include_directories(MotionWarpingLibrary PRIVATE
     "${AE_ROOT}/Engine/PluginSDK/Expose" "${MOTIONWARPING_ROOT}/Runtime/Expose")
 
+# Exercise all pose modifiers through the public plugin boundary.
 set(POSEWARPING_ROOT "${MOTIONRIG_ROOT}/../PoseWarping")
 add_library(PoseWarpingLibrary SHARED
     "${POSEWARPING_ROOT}/Runtime/Internal/orientation_warp_solver.cpp"
     "${POSEWARPING_ROOT}/Runtime/Internal/stride_warp_solver.cpp"
     "${POSEWARPING_ROOT}/Runtime/Internal/procedural_lean_solver.cpp"
+    "${POSEWARPING_ROOT}/Runtime/Internal/foot_plant_solver.cpp"
     "${POSEWARPING_ROOT}/Library/Internal/orientation_warp_node.cpp"
     "${POSEWARPING_ROOT}/Library/Internal/stride_warp_node.cpp"
     "${POSEWARPING_ROOT}/Library/Internal/procedural_lean_node.cpp"
-)
+    "${POSEWARPING_ROOT}/Library/Internal/foot_plant_node.cpp")
 target_include_directories(PoseWarpingLibrary PRIVATE
     "${AE_ROOT}/Engine/PluginSDK/Expose" "${POSEWARPING_ROOT}/Runtime/Expose")
+target_link_options(PoseWarpingLibrary PRIVATE -Wl,--no-undefined)
 
 set(AE_SOURCES
     Engine/Runtime/PluginRuntime/Tests/pose_warping_plugin_tests.cpp
@@ -122,7 +125,7 @@ target_compile_definitions(MotionRigTests PRIVATE AE_BUILD_CONFIGURATION_RELEASE
     AE_MOTIONRIG_LIBRARY_PATH="$<TARGET_FILE:MotionRigLibrary>"
     AE_MOTIONWARPING_LIBRARY_PATH="$<TARGET_FILE:MotionWarpingLibrary>")
 target_link_libraries(MotionRigTests PRIVATE GTest::gtest_main Threads::Threads ${CMAKE_DL_LIBS})
-add_dependencies(MotionRigTests MotionRigLibrary MotionWarpingLibrary)
+add_dependencies(MotionRigTests MotionRigLibrary MotionWarpingLibrary PoseWarpingLibrary)
 enable_testing()
 add_test(NAME MotionRigHeadless COMMAND MotionRigTests)
 

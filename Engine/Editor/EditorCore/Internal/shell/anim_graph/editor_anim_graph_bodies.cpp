@@ -93,6 +93,9 @@ struct ExternalLayout final {
                                                                               : Scene::AnimationExternalField::Kind::Text;
         layout.fields.push_back(std::move(raw));
     }
+    std::erase_if(layout.fields, [](const Scene::AnimationExternalField& field) {
+        return field.kind == Scene::AnimationExternalField::Kind::Hidden;
+    });
     const auto registered = Scene::AnimationExternalNodes().Find(node.externalType);
     layout.rows += layout.fields.size() + (registered &&
         registered->Presentation().target != Scene::AnimationExternalPresentation::Target::None ? 1U : 0U);
@@ -167,11 +170,7 @@ prism::Ref<prism::Widget> EditorAnimGraphPanel::BuildExternalSceneTarget(
         if (target != Scene::kInvalidEntity && !hasSurface(m_editor.m_services->GetEntityManager(), target)) {
             return;
         }
-        if (EditNode(id, [target](Node& n) { n.externalSceneTarget = target; })) {
-            if (const Graph* graph = GraphPtr()) {
-                RefreshHeldRigPose(*graph);
-            }
-        }
+        EditNode(id, [target](Node& n) { n.externalSceneTarget = target; });
     };
     return picker;
 }
@@ -394,12 +393,12 @@ void EditorAnimGraphPanel::SetAxisValue(const Node& node, const bool y, const fl
     if (graph != nullptr && !binding.parameter.empty()) {
         for (std::size_t i = 0U; i < graph->parameters.size(); ++i) {
             if (graph->parameters[i].name == binding.parameter) {
-                LiveParameter(i, value, binding.component, LivePlayback::KeepPlaying);
+                LiveParameter(i, value, binding.component);
                 return;
             }
         }
     }
-    LiveNode(node.id, [value, y](Node& n) { (y ? n.valueY : n.value) = value; }, LivePlayback::KeepPlaying);
+    LiveNode(node.id, [value, y](Node& n) { (y ? n.valueY : n.value) = value; });
 }
 
 prism::Ref<prism::NumberField> EditorAnimGraphPanel::AxisField(const Node& node, const bool y, const bool side) {
@@ -760,8 +759,11 @@ prism::Ref<prism::Widget> EditorAnimGraphPanel::BuildBody(const Node& node) {
                 const std::string label = field.label.empty() ? field.name : field.label;
                 prism::Ref<prism::Widget> control;
                 switch (field.kind) {
+                    case Scene::AnimationExternalField::Kind::Hidden: break;
                     case Scene::AnimationExternalField::Kind::Number: {
-                        auto number = prism::make<prism::NumberField>(Scene::AnimationExternalNumber(node, field), field.step, 2);
+                        const bool contact = type && type->WantsFootContact();
+                        auto number = prism::make<prism::NumberField>(Scene::AnimationExternalNumber(node, field),
+                            field.step, contact && field.step < .01F ? 3 : 2);
                         number->setRange(field.minimum, field.maximum);
                         number->onChange = [this, id, field](const float v) {
                             LiveNode(id, [&field, v](Node& n) { Scene::SetAnimationExternalSetting(n, field, v, {}); });

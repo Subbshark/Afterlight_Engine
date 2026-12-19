@@ -60,7 +60,6 @@ void main() {
 
     /// Resolved viewport surface settings derived from the active effective RendererProfile.
     struct QualityConfig final {
-        float renderScale = 1.0F;
         int msaaSamples = 0;
         int fxaaQuality = 1;
         float casSharpen = 0.20F;
@@ -74,11 +73,10 @@ void main() {
     };
 
     /// Resolves viewport surface settings from the active effective RendererProfile.
-    [[nodiscard]] QualityConfig ResolveQualityConfig(int qualityPreset);
+    [[nodiscard]] QualityConfig ResolveQualityConfig(Platform::RendererProfile effective);
 
-    /// Syncs this surface and `overlayState.resolvedRenderScale` to the renderer's effective profile.
-    void ApplyQualityPreset(int qualityPreset,
-                               const Editor::Editor::ViewportOverlayState& overlayState);
+    /// Applies post-processing and lighting policy, independent of the host's target size.
+    void ApplyQualityPreset();
 
     /// True when the active profile prefers GPU-side selection outlines (avoiding glReadPixels).
     [[nodiscard]] bool PreferGpuSelectionOutline() const noexcept { return m_gpuOutlineOnly; }
@@ -121,7 +119,8 @@ void main() {
         int width,
         int height,
         std::optional<Scene::Entity> lookThroughCamera = std::nullopt,
-        std::optional<Math::Vector2> screenUiExtent = std::nullopt);
+        std::optional<Math::Vector2> screenUiExtent = std::nullopt,
+        const Render::MaterialColorPreview* materialColorPreview = nullptr);
 
     struct FramebufferBindings final {
         GLint draw = 0;

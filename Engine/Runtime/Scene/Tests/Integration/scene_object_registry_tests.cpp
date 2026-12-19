@@ -15,7 +15,7 @@ namespace {
 TEST(SceneObjectRegistryTest, BuiltInDescriptors_AreStableUniqueAndRuntimeBound) {
     const std::span<const SceneObjectDescriptor> descriptors = GetSceneObjectDescriptors();
     // 53 kinds: the 51 an object list offers plus the document's own two structural rows.
-    ASSERT_EQ(descriptors.size(), 53U);
+    ASSERT_EQ(descriptors.size(), 52U);
 
     std::unordered_set<std::string_view> ids;
     for (const SceneObjectDescriptor& descriptor : descriptors) {
@@ -54,7 +54,6 @@ TEST(SceneObjectRegistryTest, RealObjectTypes_AreReachableFromTheAggregateHeader
     static_assert(std::is_class_v<Skeleton3DComponent>);                // Skeleton3D
     static_assert(std::is_class_v<BoneAttachment3DComponent>);          // BoneAttachment3D
     static_assert(std::is_class_v<TwoBoneIK3DComponent>);              // TwoBoneIK3D
-    static_assert(std::is_class_v<FullBodyIK3DComponent>);            // FullBodyIK3D
     static_assert(std::is_class_v<Ragdoll3DComponent>);               // Ragdoll3D
     static_assert(std::is_class_v<SpringArm3DComponent>);               // SpringArm3D
     static_assert(std::is_class_v<Marker3DComponent>);                  // Marker3D

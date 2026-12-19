@@ -312,7 +312,9 @@ void main() {
     }
 #endif
 #ifdef AE_PREVIEW_UNLIT
-    FragColor = vec4(LinearToDisplay(clamp(aeGraph.baseColor + aeGraph.emissive, 0.0, 1.0)), 1.0);
+    // Match the preview studio's default display curve for both lit and unlit graphs.
+    // Keep emission in linear HDR until the same highlight roll-off has been applied.
+    FragColor = vec4(LinearToDisplay(ToneMap(max(aeGraph.baseColor + aeGraph.emissive, vec3(0.0)))), 1.0);
     return;
 #endif
 #endif

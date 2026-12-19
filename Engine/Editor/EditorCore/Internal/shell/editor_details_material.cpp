@@ -41,6 +41,7 @@
 #include <functional>
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -197,7 +198,7 @@ void EditorDetails::AddMaterialSection(const std::filesystem::path& absolutePath
     // the gesture is accepted; only then is the live scene notified.
     Editor& editor = m_editor;
     const auto commit = [&editor, absolutePath](const std::function<bool(Material&)>& change) {
-        return editor.CommitInspectorMaterialEdit(absolutePath, change);
+        return editor.IsAuthoringCommandAllowed() && editor.CommitInspectorMaterialEdit(absolutePath, change);
     };
     const auto edit = [commit](const std::function<void(Material&)>& change) {
         return commit([&](Material& material) {
@@ -237,11 +238,37 @@ void EditorDetails::AddMaterialSection(const std::filesystem::path& absolutePath
         };
         add(label, c, tip);
     };
+    using Preview = Render::MaterialColorPreview;
+    const Asset::AssetGuid materialGuid = editor.m_services != nullptr
+        ? editor.m_services->GetAssetDatabase().Register(absolutePath) : Asset::kInvalidAssetGuid;
+    const auto bindPreview = [&editor, materialGuid](const auto& swatch, Preview::Channel channel,
+                                                      Asset::AssetGuid graph = {}, std::string parameter = {}) {
+        if (materialGuid == Asset::kInvalidAssetGuid) return;
+        auto sample = std::make_shared<Preview>(Preview{materialGuid, channel, graph, std::move(parameter), {}});
+        swatch->onColorPreview = [&editor, sample](const std::optional<prism::Color> color) {
+            if (color && editor.IsAuthoringCommandAllowed()) {
+                const auto rgb = FromColor(*color);
+                sample->rgb = {rgb.r, rgb.g, rgb.b};
+                editor.m_materialColorPreview = sample;
+            } else if (editor.m_materialColorPreview.lock() == sample) {
+                editor.m_materialColorPreview.reset();
+            }
+        };
+    };
+    const auto reportColorSaveError = [] {
+        auto message = prism::make<prism::Label>("The material color was not saved. Check that the material is writable and still available.");
+        prism::showDialog("Color not saved", message, {{"OK", true, nullptr}});
+    };
     const auto color = [&](const char* label, Math::Color Material::*field, const char* tip = "") {
         auto f = prism::make<prism::ColorField>(ToColor(loaded.*field));
+        f->setRgbOnly(true);
+        if (field == &Material::albedoColor) f->setAccessName("Albedo Color");
+        else if (field == &Material::emissiveColor) f->setAccessName("Emission Color");
+        bindPreview(f, field == &Material::albedoColor ? Preview::Channel::Albedo :
+                       field == &Material::emissiveColor ? Preview::Channel::Emission : Preview::Channel::Rim);
         const std::weak_ptr<prism::ColorField> weak = f;
         const auto saved = std::make_shared<prism::Color>(f->color());
-        f->onCommit = [commit, field, weak, saved] {
+        f->onCommit = [commit, field, weak, saved, reportColorSaveError] {
             if (const auto swatch = weak.lock()) {
                 const prism::Color selected = swatch->color();
                 if (selected == *saved) return;
@@ -255,6 +282,7 @@ void EditorDetails::AddMaterialSection(const std::filesystem::path& absolutePath
                     *saved = selected;
                 } else {
                     swatch->setColor(*saved);
+                    reportColorSaveError();
                 }
             }
         };
@@ -517,7 +545,25 @@ void EditorDetails::AddMaterialSection(const std::filesystem::path& absolutePath
     texture("Height Map", &Material::heightTexture, kNoMap);
     slider("Height Scale", &Material::heightScale, 0.0F, 0.25F);
 
-    {
+    if (loaded.kind != Asset::MaterialKind::Shader && Asset::MaterialUsesShaderGraph(loaded)) {
+        auto convert = prism::make<prism::Button>("Convert to Shader Material", prism::Icon::Material,
+                                                  prism::ButtonStyle::Default);
+        convert->onClick = [this, commit] {
+            if (!m_editor.IsAuthoringCommandAllowed()) return;
+            if (!commit([](Material& m) {
+                if (m.kind == Asset::MaterialKind::Shader || !Asset::MaterialUsesShaderGraph(m)) return false;
+                m.kind = Asset::MaterialKind::Shader;
+                m.legacyShaderGraphBinding = false;
+                return true;
+            })) {
+                m_editor.m_contentStatusMessage = "Could not save the Shader Material conversion.";
+            }
+            m_rebuildRequested = true;
+        };
+        add("Legacy shader binding", convert,
+            "This material still renders its older graph. Convert explicitly to edit the graph; the asset and references stay the same.");
+    }
+    if (Asset::MaterialCanAuthorShaderGraph(loaded)) {
         // The material's graph is any .ashd of the project: picked here (like a texture slot), made new
         // beside the material (<name>.ashd, only ever written by the Material Graph Editor's Save, so a
         // material never ends up with a second one), cleared, or opened in its editor.
@@ -530,13 +576,23 @@ void EditorDetails::AddMaterialSection(const std::filesystem::path& absolutePath
         };
         auto pickBtn = prism::make<prism::Button>(graphName(loaded.shaderGraph), prism::Icon::Material, prism::ButtonStyle::Default);
         auto openBtn = prism::make<prism::Button>("Open", prism::Icon::None, prism::ButtonStyle::Default);
+        pickBtn->setAccessName("Shader Graph");
+        openBtn->setAccessName("Open Shader Graph");
         std::weak_ptr<prism::Button> weakPick = pickBtn;
-        const auto useGraph = [this, edit, weakPick, graphName](const std::filesystem::path& graphPath) {
-            if (m_editor.m_services == nullptr) {
+        const auto useGraph = [this, commit, weakPick, graphName](const std::filesystem::path& graphPath) {
+            if (m_editor.m_services == nullptr || !m_editor.IsAuthoringCommandAllowed()) return;
+            Asset::MaterialGraphAsset graph;
+            if (!Asset::LoadMaterialGraphAsset(graphPath, graph)) return;
+            const Asset::AssetGuid graphGuid = m_editor.m_services->GetAssetDatabase().Register(graphPath);
+            if (graphGuid == Asset::kInvalidAssetGuid || !commit([graphGuid](Material& m) {
+                if (!Asset::MaterialCanAuthorShaderGraph(m) || m.shaderGraph == graphGuid) return false;
+                m.shaderGraph = graphGuid;
+                m.autoGraphMaterial = false;
+                return true;
+            })) {
+                m_editor.m_contentStatusMessage = "Could not save the Shader Graph assignment.";
                 return;
             }
-            const Asset::AssetGuid graphGuid = m_editor.m_services->GetAssetDatabase().Register(graphPath);
-            edit([graphGuid](Material& m) { m.shaderGraph = graphGuid; });
             if (auto button = weakPick.lock()) {
                 button->setText(graphName(graphGuid));
             }
@@ -545,6 +601,9 @@ void EditorDetails::AddMaterialSection(const std::filesystem::path& absolutePath
         const auto createBesideMaterial = [this, materialPath = absolutePath, useGraph] {
             const std::filesystem::path graphPath = materialPath.parent_path() / (materialPath.stem().string() + ".ashd");
             std::error_code existsError;
+            Material current;
+            if (!m_editor.IsAuthoringCommandAllowed() || !Asset::LoadMaterialAsset(materialPath, current) ||
+                !Asset::MaterialCanAuthorShaderGraph(current)) return;
             if (!std::filesystem::exists(graphPath, existsError)) {
                 Asset::MaterialGraphAsset fresh = Asset::CreateDefaultPbrMaterialGraph();
                 fresh.name = materialPath.stem().string();
@@ -558,22 +617,26 @@ void EditorDetails::AddMaterialSection(const std::filesystem::path& absolutePath
             useGraph(graphPath);
             static_cast<void>(m_editor.OpenMaterialGraphEditor(graphPath));
         };
-        pickBtn->onClick = [this, edit, weakPick, useGraph, createBesideMaterial, current = loaded.shaderGraph, graphName] {
+        pickBtn->onClick = [this, commit, weakPick, useGraph, createBesideMaterial, current = loaded.shaderGraph, graphName] {
             PickerActions actions;
             actions.current = PathOfGuid(current);
-            actions.empty = [this, edit, weakPick, graphName] {
-                edit([](Material& m) { m.shaderGraph = Asset::AssetGuid{}; });
+            actions.empty = [this, commit, weakPick, graphName] {
+                if (!m_editor.IsAuthoringCommandAllowed()) return;
+                if (!commit([](Material& m) {
+                    if (!Asset::MaterialCanAuthorShaderGraph(m) || m.shaderGraph == Asset::kInvalidAssetGuid) return false;
+                    m.shaderGraph = Asset::kInvalidAssetGuid;
+                    m.autoGraphMaterial = false;
+                    return true;
+                })) {
+                    m_editor.m_contentStatusMessage = "Could not clear the Shader Graph.";
+                    return;
+                }
                 if (auto button = weakPick.lock()) {
                     button->setText(graphName(Asset::AssetGuid{}));
                 }
                 m_rebuildRequested = true;
             };
-            actions.file = [useGraph](const std::filesystem::path& absolute) {
-                Asset::MaterialGraphAsset check;
-                if (Asset::LoadMaterialGraphAsset(absolute, check)) {
-                    useGraph(absolute);
-                }
-            };
+            actions.file = useGraph;
             actions.extras.emplace_back("New Graph", createBesideMaterial);
             if (auto button = weakPick.lock()) {
                 ShowPicker(PickerSpecFor({".shader"}), std::move(actions), button->rect());
@@ -595,7 +658,8 @@ void EditorDetails::AddMaterialSection(const std::filesystem::path& absolutePath
 
     // Graph parameters live on the material. A custom texture slot may also read an
     // explicitly assigned camera in the active document; the image is its fallback.
-    if (loaded.shaderGraph != Asset::kInvalidAssetGuid && m_editor.m_services != nullptr) {
+    if (Asset::MaterialCanAuthorShaderGraph(loaded) && Asset::MaterialUsesShaderGraph(loaded) &&
+        m_editor.m_services != nullptr) {
         const std::filesystem::path graphPath = m_editor.m_services->GetAssetDatabase().Resolve(loaded.shaderGraph);
         Asset::MaterialGraphAsset graph;
         if (!graphPath.empty() && Asset::LoadMaterialGraphAsset(graphPath, graph)) {
@@ -622,9 +686,9 @@ void EditorDetails::AddMaterialSection(const std::filesystem::path& absolutePath
                         // Keep the fields in sync while dragging, but don't rewrite the
                         // material and invalidate its thumbnail for each pointer event.
                         const auto saved = std::make_shared<float>(initial);
-                        const auto commitGraph = [&editor, absolutePath, name, saved](const float v) {
+                        const auto commitGraph = [&editor, absolutePath, name, saved, graph = loaded.shaderGraph](const float v) {
                             if (std::isfinite(v) && v != *saved &&
-                                editor.SetMaterialGraphParameter(absolutePath, name, {v, 0.0F, 0.0F, 0.0F})) {
+                                editor.SetMaterialGraphParameter(absolutePath, name, {v, 0.0F, 0.0F, 0.0F}, graph)) {
                                 *saved = v;
                             }
                         };
@@ -656,11 +720,22 @@ void EditorDetails::AddMaterialSection(const std::filesystem::path& absolutePath
                         add(name.c_str(), row, "Drag the slider or type an exact value. Applies when you release or confirm.");
                     } else {
                         auto field = prism::make<prism::ColorField>(ToColor(Math::Color{shown[0], shown[1], shown[2]}));
+                        field->setRgbOnly(true);
+                        field->setAccessName(name);
+                        bindPreview(field, Preview::Channel::GraphParameter, loaded.shaderGraph, name);
                         const std::weak_ptr<prism::ColorField> weak = field;
-                        field->onCommit = [&editor, absolutePath, name, weak] {
+                        const auto saved = std::make_shared<prism::Color>(field->color());
+                        field->onCommit = [&editor, absolutePath, name, graphGuid = loaded.shaderGraph, weak, saved, reportColorSaveError] {
                             if (const auto swatch = weak.lock()) {
-                                const Math::Color v = FromColor(swatch->color());
-                                editor.SetMaterialGraphParameter(absolutePath, name, {v.r, v.g, v.b, 1.0F});
+                                const prism::Color selected = swatch->color();
+                                if (selected == *saved) return;
+                                const Math::Color v = FromColor(selected);
+                                if (editor.SetMaterialGraphParameter(absolutePath, name, {v.r, v.g, v.b, 1.0F}, graphGuid)) {
+                                    *saved = selected;
+                                } else {
+                                    swatch->setColor(*saved);
+                                    reportColorSaveError();
+                                }
                             }
                         };
                         add(name.c_str(), field, "A value of the graph: this material's own colour for it");

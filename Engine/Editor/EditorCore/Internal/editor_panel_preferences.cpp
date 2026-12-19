@@ -21,12 +21,12 @@ void Editor::OpenProjectSettings() noexcept {
 }
 
 bool Editor::SaveProjectSettings() {
-    Config::SettingsDocument& project = m_services->GetProjectSettings();
+    Config::SettingsDocument& project = m_levelServices->GetProjectSettings();
     const bool saved = !project.IsDirty() || project.Save();
     if (saved) {
         Core::EngineConfig resolvedConfig{};
         Core::ApplyEngineProjectSettings(project, resolvedConfig);
-        Core::ApplyEngineConfigToRenderer3D(resolvedConfig, m_services->GetRenderer3D());
+        Core::ApplyEngineConfigToRenderer3D(resolvedConfig, m_levelServices->GetRenderer3D());
     }
     return saved;
 }

@@ -28,6 +28,7 @@ public:
     AudioSourceSystem& operator=(const AudioSourceSystem&) = delete;
 
     void Sync(Scene::IEntityManager& entityManager, IAudioSystem& audioSystem) override;
+    void Clear(IAudioSystem& audioSystem) override;
     [[nodiscard]] bool PlayEntity(Scene::Entity entity, Scene::IEntityManager& entityManager,
                                      IAudioSystem& audioSystem) override;
     [[nodiscard]] bool StopEntity(Scene::Entity entity, IAudioSystem& audioSystem) override;

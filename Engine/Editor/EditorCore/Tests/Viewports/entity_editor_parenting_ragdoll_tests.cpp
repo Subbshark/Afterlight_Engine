@@ -23,6 +23,8 @@
 #include "scene_component_metadata.h"
 #include "scene_object_type.h"
 #include "skeleton_3d.h"
+#include "transform_component.h"
+#include "world_transform_component.h"
 
 namespace AE::Editor::Tests {
 
@@ -158,6 +160,96 @@ TEST(EntityEditorParentingRagdollTest, CreateDocumentSceneObject_ParentsUnderSel
             EXPECT_EQ(entityEm.GetComponent<Scene::HierarchyComponent>(explicitChild).parent, skeletonEntity);
         }
 
+        ASSERT_TRUE(editor.CloseEntityEditor(false));
+        editor.Shutdown();
+    }
+    engine.Shutdown();
+}
+
+TEST(EntityEditorParentingRagdollTest, BonePickerRebindsAndChildCameraFollowsTheStoppedPreviewPose) {
+    const std::filesystem::path scratch = ::AE::Tests::MakeTestCaseDirectory("entity_editor_attachment_preview");
+    const std::filesystem::path content = scratch / "Content";
+    std::filesystem::create_directories(content);
+
+    Core::EngineCore engine(MakeEntityEditorRagdollTestConfig(scratch, content));
+    engine.Init();
+    ASSERT_TRUE(engine.Load());
+    {
+        Editor editor(engine.GetServices(), scratch / "main.aescene", 100U, &engine);
+        editor.SetDocumentSceneFactory([&engine] { return engine.CreateDocumentScene(); });
+        editor.Init();
+        const auto created = editor.CreateContentCatalogueItem("character", content);
+        ASSERT_TRUE(created.has_value());
+        ASSERT_TRUE(editor.OpenEntityEditor(*created));
+        WaitForEntityEditorReady(editor);
+
+        {
+            const Editor::EntityDocumentScope scope(editor);
+            ASSERT_TRUE(scope.Active());
+            Scene::IEntityManager& entities = editor.GetActiveServices().GetEntityManager();
+            editor.SelectEntity(editor.GetEntityEditorRoot());
+            const auto skeleton = editor.CreateDocumentSceneObject(Scene::Objects::SceneObjectKind::Skeleton3D);
+            ASSERT_NE(skeleton, Scene::kInvalidEntity);
+            PopulateTestHumanoidSkeleton(entities.GetComponent<Scene::Skeleton3DComponent>(skeleton));
+            editor.SelectEntity(skeleton);
+            const auto follower = editor.CreateDocumentSceneObject(Scene::Objects::SceneObjectKind::BoneAttachment3D);
+            ASSERT_NE(follower, Scene::kInvalidEntity);
+            const auto camera = editor.CreateDocumentSceneObject(Scene::Objects::SceneObjectKind::Camera3D, follower);
+            ASSERT_NE(camera, Scene::kInvalidEntity);
+
+            // Legacy data could carry a stale numeric address alongside the intended name.
+            auto& authored = entities.GetComponent<Scene::BoneAttachment3DComponent>(follower);
+            authored.boneName = "head";
+            authored.boneIndex = 0U;
+            editor.SelectEntity(follower);
+            const auto* metadata = Scene::FindSceneComponentMetadata(
+                std::type_index(typeid(Scene::BoneAttachment3DComponent)));
+            ASSERT_NE(metadata, nullptr);
+            const auto field = std::ranges::find(metadata->properties, std::string{"boneName"},
+                                                  &Core::TypeMetadataProperty::name);
+            ASSERT_NE(field, metadata->properties.end());
+            const std::string head = "head";
+            ASSERT_TRUE(EditorAccess::SetSelectedComponentProperty(editor, *metadata, *field, &head))
+                << "Re-selecting the shown name must still retire a stale numeric address.";
+            ASSERT_TRUE(editor.Undo());
+            EXPECT_EQ(entities.GetComponent<Scene::BoneAttachment3DComponent>(follower).boneIndex, 0U);
+            ASSERT_TRUE(editor.Redo());
+            EXPECT_EQ(entities.GetComponent<Scene::BoneAttachment3DComponent>(follower).boneIndex,
+                      Scene::kInvalidSkeletonBoneIndex);
+
+            auto& pose = entities.GetComponent<Scene::Skeleton3DComponent>(skeleton).pose;
+            pose[0].position.y += 0.50F;
+            ASSERT_TRUE(Math::TryMakeAxisAngle({0.0F, 1.0F, 0.0F}, 1.5707963F, pose[3].rotation));
+            EXPECT_EQ(editor.GetEntitySimulationState(), Editor::EntitySimulationState::Stopped);
+            editor.TickEntityPosePreview(0.0);
+            const auto& bound = entities.GetComponent<Scene::BoneAttachment3DComponent>(follower);
+            ASSERT_TRUE(bound.bound);
+            EXPECT_EQ(bound.resolvedBoneIndex, 3U);
+            const auto& cameraWorld = entities.GetComponent<Scene::WorldTransformComponent>(camera);
+            EXPECT_NEAR(cameraWorld.worldPosition.y, 2.29F, 1.0e-4F);
+            const Math::Vector3 facing = Math::RotateVector(cameraWorld.worldRotation, {0.0F, 0.0F, 1.0F});
+            EXPECT_NEAR(facing.x, 1.0F, 1.0e-4F);
+        }
+
+        ASSERT_TRUE(editor.SaveEntityEditor());
+        ASSERT_TRUE(editor.CloseEntityEditor(false));
+        ASSERT_TRUE(editor.OpenEntityEditor(*created));
+        WaitForEntityEditorReady(editor);
+        editor.TickEntityPosePreview(0.0);
+        {
+            const Editor::EntityDocumentScope scope(editor);
+            Scene::IEntityManager& entities = editor.GetActiveServices().GetEntityManager();
+            std::size_t count = 0U;
+            entities.ForEach<Scene::BoneAttachment3DComponent>(
+                [&](Scene::Entity, const Scene::BoneAttachment3DComponent& attachment) {
+                    ++count;
+                    EXPECT_TRUE(entities.HasComponent<Scene::Skeleton3DComponent>(attachment.skeleton));
+                    EXPECT_EQ(attachment.boneName, "head");
+                    EXPECT_EQ(attachment.boneIndex, Scene::kInvalidSkeletonBoneIndex);
+                    EXPECT_EQ(attachment.resolvedBoneIndex, 3U);
+                });
+            EXPECT_EQ(count, 1U);
+        }
         ASSERT_TRUE(editor.CloseEntityEditor(false));
         editor.Shutdown();
     }

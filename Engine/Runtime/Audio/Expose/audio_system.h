@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <filesystem>
 #include <memory>
 
 #include "i_audio_clip_resolver.h"
@@ -20,6 +21,9 @@ class AudioSystem final : public IAudioSystem {
 public:
     explicit AudioSystem(IAudioDevice& audioDevice,
                             IAudioClipResolver* clipResolver = nullptr);
+    /// Resolves saved clip paths against the project's content directory, not the launch directory.
+    AudioSystem(IAudioDevice& audioDevice, const std::filesystem::path& projectRoot,
+                const std::filesystem::path& contentRoot);
     ~AudioSystem() override;
 
     AudioSystem(const AudioSystem&) = delete;
@@ -80,6 +84,8 @@ public:
 
     [[nodiscard]] AudioMeterReading GetSourceMeter(VoiceHandle source) const override;
     [[nodiscard]] AudioMeterReading GetMixerGroupMeter(std::string_view name) const override;
+
+    [[nodiscard]] std::optional<MasterOutputMeterReading> GetMasterOutputMeter() const noexcept override;
 
 
     void SetOcclusionProvider(const IAudioOcclusionProvider* provider) override;

@@ -31,8 +31,7 @@ namespace AE::Audio {
 /// documented at use sites: gain applies, pitch applies (fractional stepping with linear
 /// interpolation), looping applies, position is stored but not spatialized (panning/attenuation
 /// is computed above the RHI today — AudioSourceSystem feeds distance-attenuated gain through
-/// SetVoiceParams already), and mixing is a plain sum into the device buffer (no master
-/// limiter stage yet).
+/// SetVoiceParams already), and the summed device buffer gets a stereo-linked sample-peak safety guard.
 /// Thread-safety: SetVoiceParams/Play/Stop may be called from the engine thread while
 /// miniaudio's audio thread is running; parameter exchange is guarded by a short mutex. As with
 /// the rest of the interface, prefer driving it from the main engine/audio thread.
@@ -69,6 +68,8 @@ public:
     /// mixed block. Takes the same voices mutex every other voice accessor takes; an unknown voice
     /// reads silence.
     [[nodiscard]] AudioMeterReading ReadVoiceMeter(VoiceHandle voice) const override;
+
+    [[nodiscard]] std::optional<MasterOutputMeterReading> ReadMasterOutputMeter() const noexcept override;
 
     [[nodiscard]] std::string_view GetBackendName() const noexcept override;
 

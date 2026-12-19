@@ -3,6 +3,7 @@
 // and a hot-scope table. Feed it with pushFrame(); it owns no timers and no engine hooks.
 #pragma once
 #include "Widget.h"
+#include <array>
 #include <string>
 #include <vector>
 
@@ -23,6 +24,7 @@ struct ProfileFrame {
   int triangles = 0;     // Negative when triangle statistics are unavailable.
   bool hasFrameRate = true;
   std::vector<ProfileScope> scopes;
+  bool cpuMsIsFrameInterval = false; // Elapsed between updates, not isolated CPU work.
 };
 
 class Profiler : public Widget {
@@ -51,9 +53,15 @@ public:
   const std::string& tooltipAt(Vec2 p) const override;
 
 private:
-  struct Layout { Rect bar, cards, graph, timeline, table; };
+  enum class Control { None, Record, Clear, Budget60, Budget30 };
+  struct Layout {
+    Rect bar, record, clear, budgetLabel, fps60, fps30, graph, timeline, table;
+    std::array<Rect, 5> cards;
+  };
   Layout layout() const;
-  Rect recordRect() const; Rect clearRect() const; Rect t60Rect() const; Rect t30Rect() const;
+  static Control controlAt(const Layout& l, Vec2 p);
+  static Rect graphPlot(const Layout& l);
+  static Rect timelinePlot(Rect r);
   int frameAt(Vec2 p) const;
   void paintTimeline(Canvas& c, Rect r, const ProfileFrame& f);
   void paintTable(Canvas& c, Rect r, const ProfileFrame& f);
@@ -66,7 +74,7 @@ private:
   float m_zoom = 1.0f, m_pan = 0.0f;       // timeline view (zoom >= 1, pan in ms-fraction)
   bool m_panning = false, m_scrub = false;
   float m_panGrabX = 0, m_panStart = 0;
-  int m_hot = 0;                           // toolbar hover id
+  Control m_hot = Control::None;
   std::string m_hoverScope;
   mutable std::string m_tip;
   Vec2 m_mouse;

@@ -346,7 +346,7 @@ constexpr std::array<SpirvEntry, 222U> kEntries{{
     {"shadow_depth.glsl", ShaderStage::Fragment, 0x00000050U, kBlob_65_shadow_depth_frag, 1812U},
     {"shadow_depth.glsl", ShaderStage::Fragment, 0x00000060U, kBlob_65_shadow_depth_frag, 1812U},
     {"ssao.glsl", ShaderStage::Vertex, 0x00000000U, kBlob_4_bloom_blur_vert, 1244U},
-    {"ssao.glsl", ShaderStage::Fragment, 0x00000000U, kBlob_66_ssao_frag, 22436U},
+    {"ssao.glsl", ShaderStage::Fragment, 0x00000000U, kBlob_66_ssao_frag, 24620U},
     {"ssr.glsl", ShaderStage::Vertex, 0x00000000U, kBlob_4_bloom_blur_vert, 1244U},
     {"ssr.glsl", ShaderStage::Fragment, 0x00000000U, kBlob_67_ssr_frag, 20772U},
     {"ssr_compute.glsl", ShaderStage::Compute, 0x00000000U, kBlob_68_ssr_compute_comp, 15624U},

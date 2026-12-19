@@ -281,10 +281,6 @@ Scene::Entity Editor::CreateSceneObjectEntityInternal(const Scene::Objects::Scen
             entity = CreateObjectDefinitionEntityInternal(Scene::TwoBoneIK3DObjectDefinition{},
                                                             Scene::ApplyTwoBoneIK3DObjectDefinition);
             break;
-        case Scene::Objects::SceneObjectKind::FullBodyIK3D:
-            entity = CreateObjectDefinitionEntityInternal(Scene::FullBodyIK3DObjectDefinition{},
-                                                            Scene::ApplyFullBodyIK3DObjectDefinition);
-            break;
         case Scene::Objects::SceneObjectKind::Ragdoll3D:
             entity = CreateObjectDefinitionEntityInternal(Scene::Ragdoll3DObjectDefinition{},
                                                             Scene::ApplyRagdoll3DObjectDefinition);
@@ -519,7 +515,6 @@ Scene::Entity Editor::CreateDocumentSceneObject(
                             entityManager.GetComponent<Scene::Skeleton3DComponent>(foundSkeleton),
                             m_selectedSkeletonBone, selectedIdx)) {
                         attachment.boneName = m_selectedSkeletonBone;
-                        attachment.boneIndex = selectedIdx;
                     }
                 }
                 entityManager.GetComponent<Scene::BoneAttachment3DComponent>(entity) = attachment;
@@ -535,14 +530,6 @@ Scene::Entity Editor::CreateDocumentSceneObject(
                 ik.endBoneIndex = Scene::kInvalidSkeletonBoneIndex;
                 ik.endBoneName.clear();
                 entityManager.GetComponent<Scene::TwoBoneIK3DComponent>(entity) = ik;
-            } else if (kind == Scene::Objects::SceneObjectKind::FullBodyIK3D &&
-                       entityManager.HasComponent<Scene::FullBodyIK3DComponent>(entity)) {
-                Scene::FullBodyIK3DComponent solve =
-                    entityManager.GetComponent<Scene::FullBodyIK3DComponent>(entity);
-                solve.skeleton = foundSkeleton;
-                solve.rootBoneIndex = Scene::kInvalidSkeletonBoneIndex;
-                solve.rootBoneName.clear();
-                entityManager.GetComponent<Scene::FullBodyIK3DComponent>(entity) = solve;
             } else if (kind == Scene::Objects::SceneObjectKind::Ragdoll3D &&
                        entityManager.HasComponent<Scene::Ragdoll3DComponent>(entity)) {
                 m_services->GetSceneGraph().Update(entityManager);

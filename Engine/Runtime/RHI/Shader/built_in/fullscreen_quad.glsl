@@ -412,6 +412,7 @@ vec3 SampleCompositedHdr(vec2 uv, out float depthSample, out float colorAlpha) {
     colorAlpha = raw.a;
     vec3 hdr = raw.rgb;
     depthSample = texture(uSceneDepthTexture, uv).r;
+#if !defined(AE_TM_SIMPLE)
     if (depthSample < 0.999999) {
         float indirectWeight = raw.a;
         if (uSsaoCompositeEnabled != 0) {
@@ -428,6 +429,7 @@ vec3 SampleCompositedHdr(vec2 uv, out float depthSample, out float colorAlpha) {
             hdr = mix(hdr, max(ssr.rgb, vec3(0.0)), clamp(ssr.a, 0.0, 0.85));
         }
     }
+#endif
     return hdr;
 }
 
@@ -441,9 +443,11 @@ vec3 SampleDisplayForAa(vec2 uv, float exposure) {
     float d = 1.0;
     float unusedAlpha = 0.0;
     vec3 hdr = SampleCompositedHdr(uv, d, unusedAlpha);
+#if !defined(AE_TM_SIMPLE)
     if (uBloomCompositeEnabled != 0) {
         hdr += max(texture(uBloomTexture, uv).rgb, vec3(0.0));
     }
+#endif
     return LinearToSrgb(ApplyToneMapping(hdr * exposure));
 }
 
@@ -1077,10 +1081,12 @@ void main() {
     }
 #endif
 
+#if !defined(AE_TM_SIMPLE)
     // Add progressive bloom pyramid in linear HDR before exposure and tone mapping.
     if (uBloomCompositeEnabled != 0) {
         hdrColor += max(texture(uBloomTexture, sourceUV).rgb, vec3(0.0));
     }
+#endif
 
     float exposure = uHasColorGrading != 0 ? max(uExposure, 0.0) : (uExposure > 0.0 ? uExposure : 1.0);
     hdrColor *= exposure;

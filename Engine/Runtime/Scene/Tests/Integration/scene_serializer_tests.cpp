@@ -3958,143 +3958,6 @@ TEST_F(SceneSerializerTest, CaptureThenRestore_DisabledTag_RoundTripsAsPresence)
     EXPECT_FALSE(entityManager.HasComponent<DisabledComponent>(restoredAwake));
 }
 
-TEST_F(SceneSerializerTest, FullBodyIKReferencesRoundTripThroughTheFileLocalIds) {
-    // A solve's skeleton plus one entity target per effector: a file has no entities, only
-    // file-local ids, and each effector's target rides inside its own entry so one unresolvable id
-    // leaves that limb inert instead of shifting every other one.
-    const Entity skeletonEntity = entityManager.CreateEntity();
-    Skeleton3DComponent skeleton;
-    skeleton.skeletonAssetPath = "assets/archer.aeskel";
-    skeleton.bones.push_back(SkeletonBone{"Hips", -1, {}, {}, {1.0F, 1.0F, 1.0F}});
-    entityManager.AddComponent<Skeleton3DComponent>(skeletonEntity, skeleton);
-    const Entity leftTargetEntity = entityManager.CreateEntity();
-    TransformComponent leftTargetTransform;
-    leftTargetTransform.localPosition = Math::Vector3{-1.0F, 0.0F, 0.0F};
-    entityManager.AddComponent<TransformComponent>(leftTargetEntity, leftTargetTransform);
-    const Entity rightTargetEntity = entityManager.CreateEntity();
-    TransformComponent rightTargetTransform;
-    rightTargetTransform.localPosition = Math::Vector3{1.0F, 0.0F, 0.0F};
-    entityManager.AddComponent<TransformComponent>(rightTargetEntity, rightTargetTransform);
-    const Entity solveEntity = entityManager.CreateEntity();
-    FullBodyIK3DComponent solve;
-    solve.skeleton = skeletonEntity;
-    solve.rootBoneIndex = kInvalidSkeletonBoneIndex;
-    solve.rootBoneName = "Hips";
-    FullBodyIKEffector left;
-    left.boneName = "HandL";
-    left.target = leftTargetEntity;
-    left.targetPosition = Math::Vector3{0.25F, 1.0F, 0.0F};
-    left.positionWeight = 0.75F;
-    FullBodyIKEffector right;
-    right.boneName = "HandR";
-    right.target = rightTargetEntity;
-    right.positionWeight = 0.5F;
-    solve.effectors = {left, right};
-    solve.maxIterations = 24U;
-    solve.toleranceMetres = 0.002F;
-    solve.rootTranslationWeight = 0.25F;
-    solve.maxJointStepRadians = 0.5F;
-    solve.enabled = false;
-    // Runtime answers on the source: none of them may reach the file - a restored solve has run
-    // zero times, and a stale `converged` would report a solve that never happened.
-    solve.solved = true;
-    solve.converged = true;
-    solve.iterationsUsed = 7U;
-    solve.effectors[0].resolvedBoneIndex = 9U;
-    solve.effectors[0].reached = true;
-    solve.effectors[0].distanceMetres = 0.1F;
-    entityManager.AddComponent<FullBodyIK3DComponent>(solveEntity, solve);
-
-    const std::optional<SceneSnapshot> snapshot = serializer.Capture(
-        entityManager, {skeletonEntity, leftTargetEntity, rightTargetEntity, solveEntity},
-        SceneAssetType::Scene);
-    ASSERT_TRUE(snapshot.has_value());
-    EntityManager fresh{memoryManager.GetDefaultAllocator(), eventSystem};
-    const std::vector<Entity> restoredRoots = serializer.Restore(fresh, *snapshot);
-    ASSERT_EQ(restoredRoots.size(), 4U);
-
-    Entity restoredSkeleton = kInvalidEntity;
-    Entity restoredLeftTarget = kInvalidEntity;
-    Entity restoredRightTarget = kInvalidEntity;
-    Entity restoredSolve = kInvalidEntity;
-    for (const Entity entity : restoredRoots) {
-        if (fresh.HasComponent<Skeleton3DComponent>(entity)) {
-            restoredSkeleton = entity;
-            continue;
-        }
-        if (fresh.HasComponent<FullBodyIK3DComponent>(entity)) {
-            restoredSolve = entity;
-            continue;
-        }
-        const Math::Vector3 position = fresh.GetComponent<TransformComponent>(entity).localPosition;
-        if (position.x == -1.0F) {
-            restoredLeftTarget = entity;
-        } else if (position.x == 1.0F) {
-            restoredRightTarget = entity;
-        }
-    }
-    ASSERT_NE(restoredSkeleton, kInvalidEntity);
-    ASSERT_NE(restoredLeftTarget, kInvalidEntity);
-    ASSERT_NE(restoredRightTarget, kInvalidEntity);
-    ASSERT_NE(restoredSolve, kInvalidEntity);
-
-    const FullBodyIK3DComponent restored = fresh.GetComponent<FullBodyIK3DComponent>(restoredSolve);
-    EXPECT_EQ(restored.skeleton, restoredSkeleton);
-    EXPECT_EQ(restored.rootBoneName, "Hips");
-    ASSERT_EQ(restored.effectors.size(), 2U);
-    EXPECT_EQ(restored.effectors[0].target, restoredLeftTarget) << "id in the file -> restored target";
-    EXPECT_EQ(restored.effectors[1].target, restoredRightTarget);
-    EXPECT_NE(restored.effectors[0].target, restored.effectors[1].target)
-        << "two effectors that named different objects still do";
-    EXPECT_EQ(restored.effectors[0].boneName, "HandL");
-    EXPECT_FLOAT_EQ(restored.effectors[0].targetPosition.x, 0.25F);
-    EXPECT_FLOAT_EQ(restored.effectors[0].positionWeight, 0.75F);
-    EXPECT_FLOAT_EQ(restored.effectors[1].positionWeight, 0.5F);
-    EXPECT_EQ(restored.maxIterations, 24U);
-    EXPECT_FLOAT_EQ(restored.toleranceMetres, 0.002F);
-    EXPECT_FLOAT_EQ(restored.rootTranslationWeight, 0.25F);
-    EXPECT_FLOAT_EQ(restored.maxJointStepRadians, 0.5F);
-    EXPECT_FALSE(restored.enabled);
-    EXPECT_FALSE(restored.solved) << "the file carries authored data, never the last frame's answer";
-    EXPECT_FALSE(restored.converged);
-    EXPECT_EQ(restored.iterationsUsed, 0U);
-    EXPECT_EQ(restored.effectors[0].resolvedBoneIndex, kInvalidSkeletonBoneIndex);
-    EXPECT_FALSE(restored.effectors[0].reached);
-    EXPECT_FLOAT_EQ(restored.effectors[0].distanceMetres, 0.0F);
-}
-
-TEST_F(SceneSerializerTest, FullBodyIKPointingOutsideTheSavedSetLoadsInert) {
-    // Nothing the solve names was part of what was saved, so there are no ids in the file. Each
-    // reference has to load pointing at nothing rather than at whichever entity happens to share
-    // the slot it used to occupy, and an effector target that names nothing stays inert - the
-    // authored point is what the solver would read, never a stranger's position.
-    const Entity skeletonEntity = entityManager.CreateEntity();
-    entityManager.AddComponent<Skeleton3DComponent>(skeletonEntity, Skeleton3DComponent{});
-    const Entity targetEntity = entityManager.CreateEntity();
-    const Entity solveEntity = entityManager.CreateEntity();
-    FullBodyIK3DComponent solve;
-    solve.skeleton = skeletonEntity;
-    solve.rootBoneName = "Hips";
-    FullBodyIKEffector effector;
-    effector.boneName = "Hand";
-    effector.target = targetEntity;
-    solve.effectors = {effector};
-    entityManager.AddComponent<FullBodyIK3DComponent>(solveEntity, solve);
-
-    const std::optional<SceneSnapshot> snapshot =
-        serializer.Capture(entityManager, {solveEntity}, SceneAssetType::Scene);
-    ASSERT_TRUE(snapshot.has_value());
-    EntityManager fresh{memoryManager.GetDefaultAllocator(), eventSystem};
-    const std::vector<Entity> restoredRoots = serializer.Restore(fresh, *snapshot);
-    ASSERT_EQ(restoredRoots.size(), 1U);
-    ASSERT_TRUE(fresh.HasComponent<FullBodyIK3DComponent>(restoredRoots[0]));
-    const FullBodyIK3DComponent restored =
-        fresh.GetComponent<FullBodyIK3DComponent>(restoredRoots[0]);
-    EXPECT_EQ(restored.skeleton, kInvalidEntity);
-    ASSERT_EQ(restored.effectors.size(), 1U);
-    EXPECT_EQ(restored.effectors[0].target, kInvalidEntity);
-}
-
 TEST_F(SceneSerializerTest, Ragdoll3DComponent_RoundTripsWithResolvedSkeletonReference) {
     const Entity skeletonEntity = entityManager.CreateEntity();
     Skeleton3DComponent skeleton;
@@ -4243,6 +4106,35 @@ namespace {
     return json.at("entities").at(entityIndex).at("components");
 }
 
+
+TEST_F(SceneSerializerTest, RemovedFullBodyIKLoadsAsInertDataAndSurvivesUndoAndSave) {
+    const auto path = WriteTestPrefabFile(
+        "ae_scene_serializer_tests_removed_ik.aeprefab",
+        R"({"entities":[{"localId":9,"components":{"NameComponent":{"name":"Old rig"},)"
+        R"("SceneObjectTypeComponent":{"type":"full_body_ik_3d"},)"
+        R"("FullBodyIK3DComponent":{"rootBoneName":"pelvis","effectors":[{"boneName":"hand"}]}}}]})");
+
+    const auto roots = serializer.Load(entityManager, path);
+    ASSERT_EQ(roots.size(), 1U);
+    EXPECT_EQ(ResolveSceneObjectKind(entityManager, roots[0]), Objects::SceneObjectKind::Object3D);
+    EXPECT_EQ(entityManager.GetComponent<NameComponent>(roots[0]).name, "Old rig");
+
+    const auto snapshot = serializer.Capture(entityManager, roots, SceneAssetType::Prefab);
+    ASSERT_TRUE(snapshot.has_value());
+    entityManager.DestroyEntity(roots[0]);
+    const auto restored = serializer.Restore(entityManager, *snapshot);
+    ASSERT_EQ(restored.size(), 1U);
+    ASSERT_TRUE(entityManager.HasComponent<UnresolvedComponentsComponent>(restored[0]));
+
+    const auto saved = std::filesystem::temp_directory_path() / "ae_scene_serializer_tests_removed_ik_saved.aeprefab";
+    ASSERT_TRUE(serializer.Save(entityManager, restored, saved, SceneAssetType::Prefab));
+    const auto components = ReadSavedComponents(saved, 0U);
+    const auto& parked = components.at("FullBodyIK3DComponent");
+    EXPECT_EQ(parked.at("rootBoneName"), "pelvis");
+    EXPECT_EQ(parked.at("effectors").at(0).at("boneName"), "hand");
+    std::filesystem::remove(path);
+    std::filesystem::remove(saved);
+}
 
 TEST_F(SceneSerializerTest, Load_UnknownComponent_KeepsTheEntityAndWritesTheComponentBack) {
     // A file from another engine version: one component type this build does not have. The entity

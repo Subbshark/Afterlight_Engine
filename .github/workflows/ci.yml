@@ -184,6 +184,12 @@ jobs:
       - name: Asset Doctor saved-scene smoke test
         run: python3 Engine/Plugins/Editor/AssetDoctor/Tests/run_smoke.py
 
+      - name: Scene Budget inspection smoke test
+        run: python3 Engine/Plugins/Editor/SceneBudget/Tests/run_smoke.py
+
+      - name: Input Lab read-only Play inspection smoke test
+        run: python3 Engine/Plugins/Editor/InputLab/Tests/run_smoke.py
+
       - name: Level Diff saved-scene smoke test
         run: python3 Engine/Plugins/Editor/LevelDiff/Tests/run_smoke.py
 
@@ -270,7 +276,7 @@ jobs:
             exit 1
           fi
 
-      - name: Verify GLES 3.0 material graph draws on a mesh
+      - name: Verify GLES 3.0 mesh materials and tone mapping
         env:
           EGL_PLATFORM: surfaceless
           LIBGL_ALWAYS_SOFTWARE: '1'
@@ -279,6 +285,11 @@ jobs:
           set -o pipefail
           python3 Engine/Tools/test_viewport_depth_gles.py -v ViewportDepthGlesTest.test_unshaded_material_graph_reaches_mesh_on_gles30 2>&1 | tee /tmp/material-graph-gles.log
           grep -Eq '^test_unshaded_material_graph_reaches_mesh_on_gles30 .* \.\.\. ok$' /tmp/material-graph-gles.log
+          # This is a pixel check, not a benchmark; softpipe avoids long first-draw FXAA JIT time.
+          GALLIUM_DRIVER=softpipe python3 Engine/Tools/test_viewport_depth_gles.py -v ViewportDepthGlesTest.test_mobile_tone_mapper_parity_on_covered_edges 2>&1 | tee /tmp/tone-mapping-gles.log
+          grep -Eq '^test_mobile_tone_mapper_parity_on_covered_edges .* \.\.\. ok$' /tmp/tone-mapping-gles.log
+          GALLIUM_DRIVER=softpipe python3 Engine/Tools/test_viewport_depth_gles.py -v ViewportDepthGlesTest.test_half_resolution_ssao_keeps_flat_floor_clean 2>&1 | tee /tmp/ssao-gles.log
+          grep -Eq '^test_half_resolution_ssao_keeps_flat_floor_clean .* \.\.\. ok$' /tmp/ssao-gles.log
 
       - name: Upload test log
         if: failure() && env.AE_DIAGNOSTIC_ARTIFACTS == 'true'

@@ -25,6 +25,7 @@
 #include "matrix4x4.h"
 #include "primitive_geometry.h"
 #include "primitive_mesh_component.h"
+#include "ae/camera/navigation_motion.h"
 #include "ae/gizmo/bone_shape.h"
 #include "ae/render/host_depth_refresh.h"
 #include "ae/render/infinite_grid_renderer.h"
@@ -133,7 +134,6 @@ ViewportSceneInteraction::ViewportSceneInteraction(Editor::Editor& editor,
     m_camera.Settings().allowFullOrbit = true;
     const auto& prefs = m_editor.GetExtendedPreferences();
     m_camera.Settings().fovYRadians = static_cast<float>(prefs.defaultCameraFovDegrees) * 3.14159265F / 180.0F;
-    m_flySpeed = static_cast<float>(prefs.freelookBaseSpeed);
 }
 
 ViewportSceneInteraction::~ViewportSceneInteraction() {
@@ -161,6 +161,7 @@ ViewportCameraPose ViewportSceneInteraction::CapturePose() const noexcept {
 }
 
 void ViewportSceneInteraction::RestorePose(const ViewportCameraPose& pose) {
+    ResetNavigation();
     m_camera.CancelAnimation();
     m_camera.SetTarget(pose.target);
     m_camera.SetYawPitch(pose.yaw, pose.pitch);
@@ -386,6 +387,8 @@ void ViewportSceneInteraction::UpdateInteraction(const Editor::Editor::ViewportO
             UpdateViewportViewHotkeys(input);
             UpdateViewportBookmarkHotkeys(input);
         }
+    } else {
+        ResetNavigation();
     }
 }
 
@@ -1270,7 +1273,7 @@ void ViewportSceneInteraction::UpdateEntityContextToolbarFromMouse(const Editor:
 
 void ViewportSceneInteraction::UpdateTouchControllerCamera(
     const Editor::Editor::ViewportOverlayState& overlayState) {
-    const float dt = std::clamp(overlayState.input.deltaTime, 0.0F, 0.1F);
+    const float dt = ae::camera::NavigationFrameSeconds(overlayState.input.deltaTime);
     if (dt <= 0.0F) {
         return;
     }
@@ -1279,9 +1282,10 @@ void ViewportSceneInteraction::UpdateTouchControllerCamera(
     const float zoomSens = static_cast<float>(std::clamp(prefs.zoomSensitivity, 0.05, 10.0));
 
     if (std::fabs(overlayState.touchLookX) > 1e-3F || std::fabs(overlayState.touchLookY) > 1e-3F) {
-        constexpr float kLookPixelsPerSecond = 340.0F;
-        m_camera.Look(overlayState.touchLookX * kLookPixelsPerSecond * orbitSens * dt,
-                      overlayState.touchLookY * kLookPixelsPerSecond * orbitSens * dt);
+        constexpr float kLookPixelsPerSecond = 260.0F;
+        const auto look = ae::camera::PrecisionStick({overlayState.touchLookX, overlayState.touchLookY, 0.0F});
+        m_camera.Look(look.x * kLookPixelsPerSecond * orbitSens * dt,
+                      look.y * kLookPixelsPerSecond * orbitSens * dt);
         m_editor.NotifyViewportOrbited();
     }
     if (std::fabs(overlayState.touchZoomDelta) > 1e-3F) {
@@ -1300,21 +1304,18 @@ void ViewportSceneInteraction::UpdateTouchControllerCamera(
         ae::math::Vec3 right = ae::math::Cross(forward, up);
         right = ae::math::Length(right) < 0.001F ? ae::math::Vec3{1.0F, 0.0F, 0.0F}
                                                      : ae::math::Normalize(right);
-        ae::math::Vec3 wish = forward * overlayState.touchMoveY + right * overlayState.touchMoveX +
-                                  up * overlayState.touchMoveUp;
-        const float wishLen = ae::math::Length(wish);
-        if (wishLen > 1.0F) {
-            wish = wish * (1.0F / wishLen);
-        }
-        wanted = wish * m_flySpeed;
+        const auto stick = ae::camera::PrecisionStick(
+            {overlayState.touchMoveX, overlayState.touchMoveY, overlayState.touchMoveUp});
+        // Cap the world-space diagonal as forward and vertical may not be orthogonal.
+        const auto wish = right * stick.x + forward * stick.y + up * stick.z;
+        wanted = wish * (static_cast<float>(prefs.freelookBaseSpeed) /
+                         std::max(1.0F, ae::math::Length(wish)));
     }
-
-    const float blend = 1.0F - std::exp(-dt * 14.0F);
-    m_touchMoveVelocity = m_touchMoveVelocity + (wanted - m_touchMoveVelocity) * blend;
-    if (ae::math::Length(m_touchMoveVelocity) > 0.001F) {
-        m_camera.Translate(m_touchMoveVelocity * dt);
-    } else if (!hasMove) {
-        m_touchMoveVelocity = ae::math::Vec3{0.0F, 0.0F, 0.0F};
+    const auto step = ae::camera::AdvanceNavigation(
+        m_touchMoveVelocity, wanted, dt, static_cast<float>(prefs.cameraInertiaSmoothing));
+    ApplyNavigationStep(step);
+    if (!hasMove && ae::math::Length(m_touchMoveVelocity) <= 0.001F) {
+        m_touchMoveVelocity = {};
     }
 }
 
@@ -1347,20 +1348,33 @@ void ViewportSceneInteraction::UpdateOrbitPanZoomFromMouse(const Editor::EditorV
     }
 }
 
-bool ViewportSceneInteraction::UpdateFlyCamera(const Editor::EditorViewportInput& input,
-                                                     const bool suppressed) {
-    // Pure-touch hosts use long-press Right click strictly for context menus, never WASD fly mode.
-    if (input.touchNavigation) {
-        return false;
+void ViewportSceneInteraction::ResetNavigation() {
+    m_touchMoveVelocity = {};
+    ResetFlyNavigation();
+}
+
+void ViewportSceneInteraction::ResetFlyNavigation() {
+    m_flyVelocity = {};
+    if (m_flying || m_flyArmed) {
+        m_flying = false;
+        m_flyArmed = false;
+        m_editor.SetViewportFlying(false);
+        m_editor.SetViewportFlyHeld(false);
     }
-    if (!input.IsDown(VpBtn::Right)) {
-        if (m_flying || m_flyArmed) {
-            m_flying = false;
-            m_flyArmed = false;
-            m_flyVelocity = ae::math::Vec3{0.0F, 0.0F, 0.0F};
-            m_editor.SetViewportFlying(false);
-            m_editor.SetViewportFlyHeld(false);
-        }
+}
+
+void ViewportSceneInteraction::ApplyNavigationStep(const ae::math::Vec3& step) {
+    if (ae::math::Length(step) > 1e-6F) {
+        m_camera.CancelAnimation();
+        m_camera.Translate(step);
+    }
+}
+
+bool ViewportSceneInteraction::UpdateFlyCamera(const Editor::EditorViewportInput& input,
+                                               const bool suppressed) {
+    // Touch long presses can open context menus, but must never arm WASD flight.
+    if (input.touchNavigation || !input.IsDown(VpBtn::Right) || input.wantTextInput || suppressed) {
+        ResetFlyNavigation();
         return false;
     }
     if (!m_flying && !m_flyArmed) {
@@ -1379,17 +1393,21 @@ bool ViewportSceneInteraction::UpdateFlyCamera(const Editor::EditorViewportInput
             return false;
         }
         m_flying = true;
+        m_contextToolbarPressActive = false;
         m_editor.SetViewportFlying(true);
     }
 
     const auto& prefs = m_editor.GetExtendedPreferences();
-    const float lookSens = static_cast<float>(std::clamp(prefs.orbitSensitivity, 0.05, 10.0)) * 0.8F;
+    const float lookSens = static_cast<float>(std::clamp(prefs.orbitSensitivity, 0.05, 10.0)) * 0.8F /
+                           std::max(0.25F, input.dpiScale);
     if (input.mouseDelta.x != 0.0F || input.mouseDelta.y != 0.0F) {
         m_camera.Look(input.mouseDelta.x * lookSens, input.mouseDelta.y * lookSens);
         m_editor.NotifyViewportOrbited();
     }
     if (input.wheel != 0.0F) {
-        m_flySpeed = std::clamp(m_flySpeed * std::pow(1.25F, input.wheel), 0.25F, 500.0F);
+        const float base = static_cast<float>(prefs.freelookBaseSpeed);
+        m_flySpeedMultiplier = std::clamp(m_flySpeedMultiplier * std::pow(1.15F, input.wheel),
+                                          0.25F / base, 100.0F / base);
     }
 
     ae::math::Vec3 forward = ae::math::Normalize(m_camera.Target() - m_camera.Eye());
@@ -1420,17 +1438,12 @@ bool ViewportSceneInteraction::UpdateFlyCamera(const Editor::EditorViewportInput
         wish = wish - up;
     }
     const float wishLength = ae::math::Length(wish);
-    const float speed = m_flySpeed * (input.shift ? 3.0F : 1.0F);
+    const float speed = std::clamp(static_cast<float>(prefs.freelookBaseSpeed) * m_flySpeedMultiplier,
+                                   0.25F, 100.0F) * (input.shift ? 3.0F : 1.0F);
     const ae::math::Vec3 wanted =
         wishLength > 0.001F ? wish * (speed / wishLength) : ae::math::Vec3{0.0F, 0.0F, 0.0F};
-    const float dt = std::clamp(input.deltaTime, 0.0F, 0.1F);
-    // cameraInertiaSmoothing is the velocity blend's time constant (s); 0 follows input instantly.
-    const double smoothing = m_editor.GetExtendedPreferences().cameraInertiaSmoothing;
-    const float blend = smoothing > 0.001 ? 1.0F - std::exp(-dt * static_cast<float>(2.1 / smoothing)) : 1.0F;
-    m_flyVelocity = m_flyVelocity + (wanted - m_flyVelocity) * blend;
-    if (ae::math::Length(m_flyVelocity) > 0.0005F) {
-        m_camera.Translate(m_flyVelocity * dt);
-    }
+    ApplyNavigationStep(ae::camera::AdvanceNavigation(
+        m_flyVelocity, wanted, input.deltaTime, static_cast<float>(prefs.cameraInertiaSmoothing)));
     return true;
 }
 

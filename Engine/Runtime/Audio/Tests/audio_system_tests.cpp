@@ -4,6 +4,9 @@
 #include "audio_system.h"
 
 #include <algorithm>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <limits>
 #include <memory>
 #include <stdexcept>
@@ -46,6 +49,9 @@ public:
     [[nodiscard]] bool Play(VoiceHandle voice) override {
         lastHandle = voice;
         ++playCount;
+        // The device may already be rendering by the time Play returns.
+        mixAtPlay = lastMix;
+        mixWasSetAtPlay = paramsCount > 0;
         return true;
     }
     [[nodiscard]] bool Stop(VoiceHandle voice) override {
@@ -53,7 +59,11 @@ public:
         ++stopCount;
         return true;
     }
-    [[nodiscard]] bool SetVoiceParams(VoiceHandle, const AudioVoiceParams&) override { return true; }
+    [[nodiscard]] bool SetVoiceParams(VoiceHandle, const AudioVoiceParams& params) override {
+        lastMix = params;
+        ++paramsCount;
+        return acceptParams;
+    }
     [[nodiscard]] VoicePlaybackState GetVoiceState(VoiceHandle voice) const override {
         lastHandle = voice;
         ++stateCount;
@@ -81,6 +91,11 @@ public:
     mutable VoiceHandle lastHandle = kInvalidVoiceHandle;
     VoiceHandle nextHandle{1U};
     int createCount = 0;
+    int paramsCount = 0;
+    bool acceptParams = true;
+    bool mixWasSetAtPlay = false;
+    AudioVoiceParams lastMix{};
+    AudioVoiceParams mixAtPlay{};
     mutable int destroyCount = 0;
     mutable int playCount = 0;
     mutable int stopCount = 0;
@@ -120,6 +135,85 @@ TEST(AudioClipResolutionTest, AcceptedResolverPathReachesDeviceAndCopiesIntoSour
     EXPECT_EQ(resolver.resolveCount, 1);
     EXPECT_EQ(device.createCount, 1);
     EXPECT_EQ(device.lastDescription.audioAssetPath, resolver.resolvedPath);
+}
+
+class ProjectAudioClipTest : public ::testing::Test {
+protected:
+    void SetUp() override {
+        const auto id = std::chrono::steady_clock::now().time_since_epoch().count();
+        root = std::filesystem::temp_directory_path() / ("afterlight-audio-project-" + std::to_string(id));
+        content = root / "game" / "my-assets";
+        ASSERT_TRUE(std::filesystem::create_directories(content / "music"));
+        ASSERT_TRUE(std::filesystem::create_directories(root / "outside"));
+        ASSERT_TRUE(std::ofstream(content / "music" / "loop.asset").put('a').good());
+        ASSERT_TRUE(std::ofstream(root / "outside" / "old.asset").put('b').good());
+    }
+
+    void TearDown() override {
+        if (!root.empty()) {
+            std::error_code error;
+            std::filesystem::remove_all(root, error);
+        }
+    }
+
+    RecordingAudioDevice device;
+    std::filesystem::path root;
+    std::filesystem::path content;
+};
+
+TEST_F(ProjectAudioClipTest, ResolvesPickerPathAndLegacyProjectPrefixedPathToSameClip) {
+    const auto expected = std::filesystem::canonical(content / "music" / "loop.asset");
+    for (const auto* path : {"music/loop.asset", "my-assets/music/loop.asset"}) {
+        AudioSystem audioSystem{device, root / "game", content};
+        AudioSourceDesc source;
+        source.audioAssetPath = path;
+        ASSERT_NE(audioSystem.CreateSource(source), kInvalidVoiceHandle);
+        EXPECT_EQ(std::filesystem::path{device.lastDescription.audioAssetPath}, expected);
+    }
+}
+
+TEST_F(ProjectAudioClipTest, PickerPathWinsWhenBothSpellingsExist) {
+    const auto nested = content / "my-assets" / "music";
+    ASSERT_TRUE(std::filesystem::create_directories(nested));
+    ASSERT_TRUE(std::ofstream(nested / "loop.asset").put('c').good());
+    AudioSystem audioSystem{device, root / "game", content};
+    AudioSourceDesc source;
+    source.audioAssetPath = "my-assets/music/loop.asset";
+    ASSERT_NE(audioSystem.CreateSource(source), kInvalidVoiceHandle);
+    EXPECT_EQ(std::filesystem::path{device.lastDescription.audioAssetPath},
+              std::filesystem::canonical(nested / "loop.asset"));
+}
+
+TEST_F(ProjectAudioClipTest, RelativePathsNeverLoadOutsideTheContentRoot) {
+    ASSERT_TRUE(std::ofstream(root / "game" / "not-content.asset").put('d').good());
+    AudioSystem audioSystem{device, root / "game", content};
+    AudioSourceDesc source;
+    for (const auto* path : {"not-content.asset", "music/missing.asset", "music", "../not-content.asset"}) {
+        source.audioAssetPath = path;
+        EXPECT_EQ(audioSystem.CreateSource(source), kInvalidVoiceHandle) << path;
+    }
+    EXPECT_EQ(device.createCount, 0);
+}
+
+TEST_F(ProjectAudioClipTest, ExplicitAbsoluteEditorPathsRemainCompatible) {
+    AudioSystem audioSystem{device, root / "game", content};
+    AudioSourceDesc source;
+    source.audioAssetPath = (root / "outside" / "old.asset").string();
+    ASSERT_NE(audioSystem.CreateSource(source), kInvalidVoiceHandle);
+    EXPECT_EQ(device.lastDescription.audioAssetPath, source.audioAssetPath);
+}
+
+TEST_F(ProjectAudioClipTest, RelativeSymlinkCannotEscapeContent) {
+    std::error_code error;
+    std::filesystem::create_symlink(root / "outside" / "old.asset", content / "link.asset", error);
+    if (error) {
+        GTEST_SKIP() << "Cannot create a symlink on this runner: " << error.message();
+    }
+    AudioSystem audioSystem{device, root / "game", content};
+    AudioSourceDesc source;
+    source.audioAssetPath = "link.asset";
+    EXPECT_EQ(audioSystem.CreateSource(source), kInvalidVoiceHandle);
+    EXPECT_EQ(device.createCount, 0);
 }
 
 TEST(AudioSystemDeviceFailureTest, InvalidDeviceVoiceHandleFailsBeforeSourcePublication) {
@@ -228,6 +322,65 @@ TEST(AudioSystemLifecycleValidationTest, UnknownAndInvalidSourceHandlesFailClose
     EXPECT_EQ(device.stopCount, 0);
     EXPECT_EQ(device.stateCount, 0);
     EXPECT_EQ(device.destroyCount, 0);
+}
+
+TEST(AudioStartupMixTest, FreshWorldImpactPublishesPanAndDistanceBeforePlay) {
+    RecordingAudioDevice device;
+    AudioSystem audio{device};
+    AudioSourceDesc desc;
+    desc.spatial = true;
+    desc.minDistance = 1.0F;
+    desc.maxDistance = 9.0F;
+    desc.volume = 0.8F;
+    const auto voice = audio.CreateSource(desc);
+    ASSERT_NE(voice, kInvalidVoiceHandle);
+    audio.SetSourcePosition(voice, {5.0F, 0.0F, 0.0F});
+    ASSERT_TRUE(audio.Play(voice)); // Deliberately no Update before Play.
+    EXPECT_TRUE(device.mixWasSetAtPlay);
+    EXPECT_FLOAT_EQ(device.mixAtPlay.pan, 1.0F);
+    EXPECT_FLOAT_EQ(device.mixAtPlay.gain, 0.4F);
+    EXPECT_FLOAT_EQ(device.mixAtPlay.pitch, 1.0F);
+    audio.Update(0.0F);
+    EXPECT_FLOAT_EQ(device.lastMix.pan, device.mixAtPlay.pan);
+    EXPECT_FLOAT_EQ(device.lastMix.gain, device.mixAtPlay.gain);
+}
+
+TEST(AudioStartupMixTest, InitialPanUsesCurrentListenerOrientation) {
+    RecordingAudioDevice device;
+    AudioSystem audio{device};
+    const auto voice = audio.CreateSource(AudioSourceDesc{});
+    ASSERT_NE(voice, kInvalidVoiceHandle);
+    audio.SetSourcePosition(voice, {5.0F, 0.0F, 0.0F});
+    audio.SetListenerOrientation({0.0F, 0.0F, 1.0F}, {0.0F, 1.0F, 0.0F});
+    ASSERT_TRUE(audio.Play(voice));
+    EXPECT_FLOAT_EQ(device.mixAtPlay.pan, -1.0F);
+}
+
+TEST(AudioStartupMixTest, Fresh2DSourceHonorsMuteWithoutSpatialPanning) {
+    RecordingAudioDevice device;
+    AudioSystem audio{device};
+    ASSERT_TRUE(audio.RegisterMixerGroup("UI"));
+    ASSERT_TRUE(audio.SetMixerGroupMuted("UI", true));
+    AudioSourceDesc desc;
+    desc.spatial = false;
+    desc.mixerGroup = "UI";
+    const auto voice = audio.CreateSource(desc);
+    ASSERT_NE(voice, kInvalidVoiceHandle);
+    audio.SetSourcePosition(voice, {5.0F, 0.0F, 0.0F});
+    ASSERT_TRUE(audio.Play(voice));
+    EXPECT_TRUE(device.mixWasSetAtPlay);
+    EXPECT_FLOAT_EQ(device.mixAtPlay.gain, 0.0F);
+    EXPECT_FLOAT_EQ(device.mixAtPlay.pan, 0.0F);
+}
+
+TEST(AudioStartupMixTest, RejectedInitialMixDoesNotStartWithDeviceDefaults) {
+    RecordingAudioDevice device;
+    AudioSystem audio{device};
+    const auto voice = audio.CreateSource(AudioSourceDesc{});
+    ASSERT_NE(voice, kInvalidVoiceHandle);
+    device.acceptParams = false;
+    EXPECT_FALSE(audio.Play(voice));
+    EXPECT_EQ(device.playCount, 0);
 }
 
 TEST_F(AudioSystemTest, PlayStopGetSourceState_RoundTripThroughDevice) {

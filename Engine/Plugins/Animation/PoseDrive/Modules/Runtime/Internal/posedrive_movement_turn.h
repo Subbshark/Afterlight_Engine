@@ -1,70 +1,24 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #pragma once
 
+#include "posedrive_start_distance.h"
+#include "posedrive_turn_preset.h"
+
 #include <algorithm>
 #include <array>
-#include <charconv>
-#include <cmath>
 #include <numbers>
-#include <optional>
 #include <string>
-#include <string_view>
 #include <utility>
 #include <vector>
 
 namespace AE::PoseDrive {
-
-namespace TurnFields {
-
-[[nodiscard]] inline std::string_view Trim(std::string_view text) noexcept {
-    constexpr std::string_view white = " \t\r\n";
-    const auto first = text.find_first_not_of(white);
-    return first == std::string_view::npos ? std::string_view{}
-        : text.substr(first,text.find_last_not_of(white)-first+1);
-}
-
-[[nodiscard]] inline bool Read(std::string_view text,double& out) noexcept {
-    text = Trim(text);
-    if (text.empty()) return false;
-    const char* end = text.data()+text.size();
-    const auto result = std::from_chars(text.data(),end,out);
-    return result.ec == std::errc{} && result.ptr == end && std::isfinite(out) && out >= 0.0;
-}
-
-} // namespace TurnFields
-
-struct MovementTurnInputs final {
-    std::string current, desired, grounded;
-    double rearm{}, rearSeam{}, maxRate{};
-    bool preferRight{};
-
-    [[nodiscard]] static std::optional<MovementTurnInputs> Parse(std::string_view text) {
-        if (text.size() > 512U) return std::nullopt;
-        std::array<std::string_view,7> fields;
-        for (std::size_t i = 0; i < fields.size(); ++i) {
-            const auto split = text.find(';');
-            if ((split == std::string_view::npos) != (i == fields.size()-1U)) return std::nullopt;
-            fields[i] = TurnFields::Trim(text.substr(0,split));
-            if (fields[i].empty()) return std::nullopt;
-            if (split != std::string_view::npos) text.remove_prefix(split+1);
-        }
-        MovementTurnInputs result;
-        result.current=fields[0]; result.desired=fields[1]; result.grounded=fields[2];
-        result.preferRight=fields[5]=="Right";
-        if (result.current == result.desired || (fields[5] != "Left" && fields[5] != "Right") ||
-            !TurnFields::Read(fields[3],result.rearm) || result.rearm > 90.0 ||
-            !TurnFields::Read(fields[4],result.rearSeam) || result.rearSeam > 30.0 ||
-            !TurnFields::Read(fields[6],result.maxRate) || result.maxRate < .01 || result.maxRate > 16.0)
-            return std::nullopt;
-        return result;
-    }
-};
 
 // A data-authored window. Lower edges inclusive; upper edges exclusive, except the natural 180° end.
 struct MovementTurnProfile final {
     double minAngle{}, maxAngle{}, minSpeed{}, maxSpeed{}, plant{}, release{};
     std::string left, right;
     std::string gait;
+    std::optional<StartDistanceProfile> leftTravel, rightTravel;
     [[nodiscard]] bool Covers(double angle, double speed) const noexcept {
         return angle >= minAngle && (angle < maxAngle || (maxAngle == 180.0 && angle <= maxAngle)) &&
             speed >= minSpeed && speed < maxSpeed;
@@ -78,34 +32,47 @@ struct MovementTurnProfile final {
 
 inline bool AppendTurnProfiles(std::string_view text, std::string_view gait, std::vector<MovementTurnProfile>& out) {
     if (text.size() > 512) return false;
-    if (TurnFields::Trim(text).empty()) return true;
+    if (StopDistanceProfile::Trim(text).empty()) return true;
     for (;;) {
         if (out.size() >= 24) return false;
         const auto end = text.find('|');
-        auto row = TurnFields::Trim(text.substr(0,end));
-        std::array<std::string_view,8> column;
-        for (std::size_t i=0;i<column.size();++i) {
+        auto row = StopDistanceProfile::Trim(text.substr(0,end));
+        std::array<std::string_view,10> column;
+        std::size_t count=0;
+        for (;;) {
+            if (count == column.size()) return false;
             const auto split = row.find(';');
-            if ((split == std::string_view::npos) != (i == column.size()-1)) return false;
-            column[i] = TurnFields::Trim(row.substr(0,split));
-            if (column[i].empty()) return false;
-            if (split != std::string_view::npos) row.remove_prefix(split+1);
+            column[count] = StopDistanceProfile::Trim(row.substr(0,split));
+            if (column[count++].empty()) return false;
+            if (split == std::string_view::npos) break;
+            row.remove_prefix(split+1);
         }
+        if (count != 8 && count != 10) return false;
         MovementTurnProfile profile;
-        if (!TurnFields::Read(column[0],profile.minAngle) ||
-            !TurnFields::Read(column[1],profile.maxAngle) ||
-            !TurnFields::Read(column[2],profile.minSpeed) ||
-            !TurnFields::Read(column[3],profile.maxSpeed) ||
-            !TurnFields::Read(column[6],profile.plant) ||
-            !TurnFields::Read(column[7],profile.release)) return false;
+        if (!StopDistanceProfile::Read(column[0],profile.minAngle) ||
+            !StopDistanceProfile::Read(column[1],profile.maxAngle) ||
+            !StopDistanceProfile::Read(column[2],profile.minSpeed) ||
+            !StopDistanceProfile::Read(column[3],profile.maxSpeed) ||
+            !StopDistanceProfile::Read(column[6],profile.plant) ||
+            !StopDistanceProfile::Read(column[7],profile.release)) return false;
         if (profile.minAngle <= 0 || profile.maxAngle > 180 || profile.minAngle >= profile.maxAngle ||
             profile.minSpeed <= 0 || profile.minSpeed >= profile.maxSpeed || profile.maxSpeed > 100 ||
             profile.release < .05 || profile.release > 5 ||
             profile.plant >= profile.release || (profile.plant > 0 && profile.minAngle < 90)) return false;
+        if (count == 10) {
+            // Continuous cuts follow achieved travel, not the rear-turn brake clock.
+            if (profile.plant > 0 || (column[8] == "-" && column[9] == "-")) return false;
+            const auto readTravel = [&](std::string_view text, std::optional<StartDistanceProfile>& travel) {
+                if (text == "-") return true;
+                travel = StartDistanceProfile::Parse(text);
+                return travel && std::abs(travel->EndSeconds()-profile.release) <= 1.e-6;
+            };
+            if (!readTravel(column[8],profile.leftTravel) || !readTravel(column[9],profile.rightTravel))
+                return false;
+        }
         profile.left = column[4];
         profile.right = column[5];
         profile.gait = gait;
-        if (profile.left == profile.right) return false;
         if (std::ranges::any_of(out,[&](const auto& existing) { return existing.Overlaps(profile); })) return false;
         out.push_back(std::move(profile));
         if (end == std::string_view::npos) return true;
@@ -113,30 +80,21 @@ inline bool AppendTurnProfiles(std::string_view text, std::string_view gait, std
     }
 }
 
-// The same serialized field supports either one legacy pivot or these profile rows.
-inline bool ParseMovementTurnSetup(std::string_view text,std::optional<MovementTurnInputs>& inputs,
-    std::vector<MovementTurnProfile>& profiles) {
-    if (text.size() > 4096U) return false;
-    const auto first = text.find('|');
-    if (first == std::string_view::npos) return false;
-    const auto setup = MovementTurnInputs::Parse(text.substr(0,first));
-    if (!setup) return false;
-    std::vector<MovementTurnProfile> rows;
-    text.remove_prefix(first+1);
-    for (;;) {
-        const auto end = text.find('|');
-        auto row = text.substr(0,end);
-        const auto semicolon = row.find(';');
-        if (semicolon == std::string_view::npos) return false;
-        const auto gait = TurnFields::Trim(row.substr(0,semicolon));
-        if (gait != "Walk" && gait != "Run" && gait != "Sprint") return false;
-        row.remove_prefix(semicolon+1);
-        if (TurnFields::Trim(row).empty() || !AppendTurnProfiles(row,gait,rows)) return false;
-        if (end == std::string_view::npos) break;
-        text.remove_prefix(end+1);
-    }
-    inputs = setup;
-    profiles = std::move(rows);
+inline bool DecodeTurnPreset(const TurnPreset& preset, std::vector<MovementTurnProfile>& profiles) {
+    if (preset.id.empty() || preset.id.size()>kMaximumTurnPresetId || preset.id==kLegacyTurnPreset ||
+        StopDistanceProfile::Trim(preset.id)!=preset.id ||
+        std::ranges::any_of(preset.id,[](unsigned char c){ return c<32U || c==127U || c=='|' || c==','; }) ||
+        !std::isfinite(preset.rearm) || preset.rearm<0 || preset.rearm>90 ||
+        !std::isfinite(preset.seam) || preset.seam<0 || preset.seam>30 ||
+        !std::isfinite(preset.rate) || preset.rate<.01 || preset.rate>16 ||
+        !std::isfinite(preset.settle) || preset.settle<0 || preset.settle>1) return false;
+    std::vector<MovementTurnProfile> decoded;
+    for (std::size_t i=0;i<kTurnGaits.size();++i)
+        if (!AppendTurnProfiles(preset.rows[i],kTurnGaits[i],decoded)) return false;
+    if (decoded.empty() || std::ranges::any_of(decoded,[&](const auto& p) {
+        return p.minAngle<=preset.rearm || p.left==p.right;
+    })) return false;
+    profiles=std::move(decoded);
     return true;
 }
 

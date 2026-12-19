@@ -1,12 +1,7 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "procedural_lean_node.h"
 #include "procedural_lean_solver.h"
-#include "ae_plugin.hpp"
-
-#include <algorithm>
-#include <cstring>
-#include <stdexcept>
-#include <string_view>
+#include "leg_node.h"
 
 #include <array>
 #include <atomic>
@@ -16,37 +11,9 @@
 
 namespace AE::PoseWarping {
 namespace {
-inline std::uint32_t Copy(const char* text, char* out, const std::uint32_t capacity) noexcept {
-    const auto size = static_cast<std::uint32_t>(std::strlen(text));
-    if (out && capacity > 0) {
-        const auto copied = std::min(size, capacity - 1U);
-        std::memcpy(out, text, copied);
-        out[copied] = '\0';
-    }
-    return size + 1U;
-}
-inline float Number(const AeGraphNodeView* node, const char* key, const float fallback) noexcept {
-    double value = 0;
-    return ae::Plugin::Graph()->settingNumber(node, key, &value) == AE_OK ? static_cast<float>(value) : fallback;
-}
-inline std::string Text(const AeGraphNodeView* node, const char* key, const char* fallback = "") {
-    char value[192]{};
-    const auto size = ae::Plugin::Graph()->settingText(node, key, value, sizeof(value));
-    if (size > sizeof(value)) throw std::length_error("Lean setting is too long");
-    return size > 0 ? value : fallback;
-}
-
-inline int Match(const AeGraphSetupRig& rig, const char* name) {
-    const int mapped = rig.findHumanoidRole ? rig.findHumanoidRole(rig.context, name) : -1;
-    if (mapped >= 0 && static_cast<std::uint32_t>(mapped) < rig.count) return mapped;
-    int match = -1;
-    for (std::uint32_t i = 0; i < rig.count; ++i) {
-        if (!rig.bones[i].name || std::string_view{rig.bones[i].name} != name) continue;
-        if (match >= 0) return -1;
-        match = static_cast<int>(i);
-    }
-    return match;
-}
+using LegNode::Copy;
+using LegNode::Number;
+using LegNode::Text;
 constexpr std::array kRoles{"AE_Hips_CE", "AE_Spine1_CE", "AE_Spine5_CE"};
 constexpr std::array kKeys{"hips", "spine", "chest"};
 
@@ -87,6 +54,9 @@ Settings Read(const AeGraphNodeView* node) {
     t.brakeLimit = Number(node, "brake_limit", t.brakeLimit);
     t.deadZone = Number(node, "dead_zone", t.deadZone);
     t.strength = Number(node, "strength", t.strength);
+    t.turnGain = Number(node, "turn_gain", t.turnGain);
+    t.accelerationGain = Number(node, "accel_gain", t.accelerationGain);
+    t.brakeGain = Number(node, "brake_gain", t.brakeGain);
     t.response = Number(node, "response", t.response);
     t.recovery = Number(node, "recovery", t.recovery);
     t.spineShare = Number(node, "spine_share", t.spineShare);
@@ -186,7 +156,10 @@ std::uint32_t Describe(void*, const AeGraphNodeView*, char* out, std::uint32_t c
         "bone\tspine\tSpine\tLower torso joint below the hips in the hierarchy\t\t\t\t\tAE_Spine1_CE\n"
         "bone\tchest\tChest\tUpper torso joint below Spine in the hierarchy\t\t\t\t\tAE_Spine5_CE\n"
         "number\tspine_share\tSpine share\tFraction on the spine. The chest receives the remainder.\t0\t1\t0.01\t0.4\t\n"
-        "number\tstrength\tStrength\tGain before angular limits\t0\t2\t0.01\t0.6\t\n"
+        "number\tstrength\tStrength\tOverall gain before angular limits\t0\t2\t0.01\t0.6\t\n"
+        "number\tturn_gain\tTurn gain\tScale sideways lean without changing pitch\t0\t2\t0.01\t1\t\n"
+        "number\taccel_gain\tAcceleration gain\tScale forward pitch without changing braking\t0\t2\t0.01\t1\t\n"
+        "number\tbrake_gain\tBrake gain\tScale braking pitch without changing turn or forward pitch\t0\t2\t0.01\t1\t\n"
         "number\tside_limit\tTurn limit\tMaximum lateral tilt in degrees\t0\t35\t0.5\t14\t\n"
         "number\tforward_limit\tForward limit\tMaximum positive pitch in degrees\t0\t35\t0.5\t10\t\n"
         "number\tbrake_limit\tBrake limit\tMaximum negative pitch in degrees\t0\t35\t0.5\t8\t\n"
@@ -205,7 +178,7 @@ void Setup(void*, const AeGraphSetupRig* rig, std::uint32_t action, AeGraphSetup
     if (!rig || !rig->bones || action != AE_GRAPH_SETUP_STANCE) return;
     int previous = -1;
     for (std::size_t i = 0; i < kRoles.size(); ++i) {
-        const int bone = Match(*rig, kRoles[i]);
+        const int bone = LegNode::Match(*rig, kRoles[i]);
         int ancestor = bone;
         while (ancestor > previous) {
             const int parent = rig->bones[ancestor].parent;
@@ -233,9 +206,9 @@ AeGraphNodeType MakeProceduralLeanNode() noexcept {
     type.displayName = "Procedural Lean";
     type.category = "Pose Warping";
     type.editorIcon = AE_GRAPH_ICON_TURN;
-    // Clipless-capable hosts honor the opt-in. Earlier Graph v3 hosts safely
-    // ignore it and still work with a connected pose.
-    if (ae::Plugin::Graph()->header.version >= AE_GRAPH_POSE_MODIFIER_VERSION)
+    // The current v6 Host understands the rest-pose flag. Older Hosts can
+    // still evaluate Lean with an upstream pose and no reserved flags set.
+    if (ae::Plugin::Graph()->header.version >= AE_GRAPH_JOINT_GUIDES_VERSION)
         type.flags = AE_GRAPH_NODE_ACCEPTS_REST_POSE;
     type.validate = Validate;
     type.create = Create;

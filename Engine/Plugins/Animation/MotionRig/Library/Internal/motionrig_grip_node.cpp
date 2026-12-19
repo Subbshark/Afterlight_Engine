@@ -23,6 +23,13 @@ GripSettings ReadGripSettings(const AeGraphNodeView *node, bool prop) {
     s.hand = Text(node, "hand", "hand_l");
     for (int i = 0; i < GripDigits; ++i)
         s.roots[i] = Text(node, gripRootKeys[i], "");
+    s.manualPalmDirection = Number(node, "manual_palm", 0) >= 0.5F;
+    if (s.manualPalmDirection) {
+        s.palmDirection[0] = Number(node, "palm_x", 0);
+        s.palmDirection[1] = Number(node, "palm_y", 1);
+        s.palmDirection[2] = Number(node, "palm_z", 0);
+    }
+    s.curlLimit = Number(node, "curl_limit", 1);
     s.center[0] = Number(node, "target_x", 0);
     s.center[1] = Number(node, "target_y", 0);
     s.center[2] = Number(node, "target_z", 0);
@@ -59,7 +66,7 @@ uint32_t ValidateGrip(void *mode, const AeGraphNodeView *node, char *out, uint32
     try {
         if (ValidGrip(ReadGripSettings(node, mode != nullptr)))
             return 0;
-        return Copy("Check the hand selection and the grip distance, thickness and wrist travel limits.", out, capacity);
+        return Copy("Check the hand, palm direction, curl and clearance settings.", out, capacity);
     } catch (...) {
         return Copy("Adaptive Grip settings could not be read.", out, capacity);
     }
@@ -147,7 +154,7 @@ uint32_t ExplainGrip(void *, void *raw, char *out, uint32_t capacity) {
             else if (i.palmCorrected.load())
                 info += ". Palm clearance corrected the wrist; arm lengths preserved.";
             if (status == SolveStatus::ClearanceLimited && !i.palmLimited.load())
-                info += i.settings.avoidPalm ? " A finger could not clear the target." :
+                info += i.settings.avoidPalm ? " A finger could not clear the target within its flexion limit." :
                     ". Palm or fingers overlap the target; reposition the wrist or prop.";
             return Copy(info.c_str(), out, capacity);
         } catch (...) {
@@ -176,6 +183,8 @@ uint32_t DescribeGrip(void *mode, const AeGraphNodeView *node, char *out, uint32
         "number\tapproach\tOpen ahead\tOpen before touching; distance in meters\t0.001\t10\t0.001\t0.18\t\n"
         "number\tpad_ratio\tFinger thickness\tCollision pad size relative to each segment\t0\t0.5\t0.01\t0.2\t\n"
         "number\tresponse\tResponse\tEasing rate per second\t0\t120\t1\t12\t\n"
+        "number\tcurl_limit\tCurl limit\tFraction of normal flexion; never adds backward bending\t0\t1\t0.01\t1\t\n"
+        "bool\tmanual_palm\tOverride palm direction\tFor unusual rest axes or incomplete finger mapping\t0\t1\t1\t0\t\n"
         "number\tweight\tWeight\tBlend with the input animation\t0\t1\t0.01\t1\t\n"
         "bool\tmanual_mapping\tShow finger overrides\tFor nonstandard joint names only\t0\t1\t1\t0\t\n";
     try {
@@ -190,6 +199,10 @@ uint32_t DescribeGrip(void *mode, const AeGraphNodeView *node, char *out, uint32
                           "number\tpalm_margin_mm\tSkin margin (mm)\tExtra clearance in millimeters\t0.1\t50\t0.1\t2\t\n";
         }
         fields += tuning;
+        if (Number(node, "manual_palm", 0) >= 0.5F)
+            fields += "number\tpalm_x\tPalm direction X\tFlexion side in hand-local space\t-1\t1\t0.01\t0\t\n"
+                      "number\tpalm_y\tPalm direction Y\tFlexion side in hand-local space\t-1\t1\t0.01\t1\t\n"
+                      "number\tpalm_z\tPalm direction Z\tFlexion side in hand-local space\t-1\t1\t0.01\t0\t\n";
         if (Number(node, "manual_mapping", 0) < 0.5F)
             return Copy(fields.c_str(), out, capacity);
         return Copy((fields +
@@ -216,6 +229,23 @@ int32_t GripGuide(void*,const AeGraphNodeView* node,AeGraphTargetGuide* out) {
         return g.sphereRadius>0 ? 1 : 0;
     } catch (...) { return 0; }
 }
+void GripJointGuides(void* mode, const AeGraphNodeView* node, const AeGraphPoseBone* bones,
+                     std::uint32_t count, AeGraphJointGuides* out) {
+    if (!bones || !out) return;
+    try {
+        const auto map = MapGripJoints(bones, count, ReadGripSettings(node, mode != nullptr));
+        if (map.status != SolveStatus::Applied) return;
+        for (const auto& digit : map.joints) {
+            int previous = map.hand;
+            for (const int joint : digit) {
+                if (joint < 0 || previous < 0 || out->count >= AE_GRAPH_MAX_JOINT_GUIDES) break;
+                out->edges[out->count++] = {static_cast<std::uint32_t>(previous), static_cast<std::uint32_t>(joint),
+                    previous == map.hand ? AE_GRAPH_GUIDE_DIM : static_cast<std::uint32_t>(AE_GRAPH_OVERLAY_INFO)};
+                previous = joint;
+            }
+        }
+    } catch (...) { out->count = 0; }
+}
 } // namespace
 
 AeGraphNodeType MakeGripNode(bool sceneProp) {
@@ -234,6 +264,7 @@ AeGraphNodeType MakeGripNode(bool sceneProp) {
     grip.modifyPose = ModifyGrip;
     grip.flags |= AE_GRAPH_NODE_ACCEPTS_REST_POSE;
     grip.targetGuide = GripGuide;
+    grip.jointGuides = GripJointGuides;
     if (!sceneProp)
         return grip;
     static int scenePropMode = 1;

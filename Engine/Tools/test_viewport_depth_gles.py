@@ -3,6 +3,7 @@
 """Offscreen GLES regressions for actual Android viewport and shadow shaders."""
 
 import ctypes as c
+import math
 import os
 from pathlib import Path
 import re
@@ -182,11 +183,14 @@ AeMaterialSurface EvaluateMaterialGraph(vec2 uv, vec3 n, vec3 v, vec3 w, float t
             data = (c.c_ubyte * 4)(*rgba)
             gl.glTexImage2D(0x0DE1, 0, 0x8058, 1, 1, 0, 0x1908, 0x1401, data)
 
+        lean_pixels = []
         for profile in ("AE_COMPATIBILITY", "AE_MOBILE_PROFILE", ""):
-            for lean in (False, True):
-                with self.subTest(profile=profile or "Forward+", lean=lean):
+            variants = ("full", "lean", "simple") if profile == "AE_MOBILE_PROFILE" else ("full", "lean")
+            for variant in variants:
+                with self.subTest(profile=profile or "Forward+", variant=variant):
                     defs = {"AE_MOBILE": 1, **({profile: 1} if profile else {}),
-                            **({"AE_TM_LEAN": 1} if lean else {})}
+                            **({"AE_TM_LEAN": 1} if variant != "full" else {}),
+                            **({"AE_TM_SIMPLE": 1} if variant == "simple" else {})}
                     program = self.compile_program(rewrite_for_dialect(source, "vert", "gles3", defs),
                                                    rewrite_for_dialect(source, "frag", "gles3", defs))
                     gl.glUseProgram(program)
@@ -194,6 +198,10 @@ AeMaterialSurface EvaluateMaterialGraph(vec2 uv, vec3 n, vec3 v, vec3 w, float t
                     gl.glUniform1i(uniform("uSourceTexture"), 0)
                     gl.glUniform1i(uniform("uSceneDepthTexture"), 1)
                     gl.glUniform1i(uniform("uWriteCoverageAlpha"), 1)
+                    if variant == "simple":
+                        for name in ("uSsrTexture", "uBloomTexture", "uSsaoTexture", "uContactShadowTexture"):
+                            self.assertEqual(uniform(name), -1, name)
+                    results = []
 
                     def alpha(vfx, coverage, depth):
                         upload(0, (245, 12, 190, coverage))
@@ -203,13 +211,202 @@ AeMaterialSurface EvaluateMaterialGraph(vec2 uv, vec3 n, vec3 v, vec3 w, float t
                         pixels = (c.c_ubyte * 4)()
                         gl.glReadPixels(0, 0, 1, 1, 0x1908, 0x1401, pixels)
                         self.assertEqual(gl.glGetError(), 0)
+                        results.append(bytes(pixels))
                         return pixels[3]
 
                     self.assertEqual(alpha(0, 128, 255), 0)  # No accidental background coverage.
                     self.assertEqual(alpha(1, 0, 255), 0)    # Empty viewport still transparent.
                     self.assertAlmostEqual(alpha(1, 128, 255), 128, delta=1)
                     self.assertEqual(alpha(1, 0, 128), 255)  # Opaque mesh still fully covered.
+                    if profile == "AE_MOBILE_PROFILE":
+                        gl.glUniform1i(uniform("uToneMappingMethod"), 2)
+                        gl.glUniform1i(uniform("uEncodeSrgbOutput"), 1)
+                        gl.glUniform1i(uniform("uDitheringEnabled"), 1)
+                        gl.glUniform1f(uniform("uExposure"), FLOAT(1.4))
+                        self.assertEqual(alpha(0, 255, 128), 255)
+                        gl.glUniform1i(uniform("uFastApproximateAA"), 1)
+                        gl.glUniform1i(uniform("uScreenSpaceAAQuality"), 1)
+                        gl.glUniform1f(uniform("uFxaaTexelX"), FLOAT(1.0))
+                        gl.glUniform1f(uniform("uFxaaTexelY"), FLOAT(1.0))
+                        gl.glUniform1f(uniform("uSharpeningAmount"), FLOAT(0.25))
+                        self.assertEqual(alpha(1, 128, 128), 255)
+                        if variant == "lean":
+                            lean_pixels = results
+                        if variant == "simple":
+                            self.assertEqual(results, lean_pixels)
                     gl.glDeleteProgram(program)
+
+    def test_mobile_tone_mapper_parity_on_covered_edges(self):
+        gl = self.gl
+        version = function(gl, "glGetString", STRING, UINT)(0x1F02)
+        if not version or not version.startswith(b"OpenGL ES 3.0 "):
+            self.skipTest(f"Strict GLES 3.0 required; got {version!r}")
+        source = (BUILTINS / "fullscreen_quad.glsl").read_text(encoding="utf-8")
+        embedded = (BUILTINS.parent / "Internal/built_in_shaders.cpp").read_text(encoding="utf-8")
+        match = re.search(r'kFullscreenQuadSource[^\n]*R"GLSLSRC\((.*?)\)GLSLSRC"', embedded, re.S)
+        self.assertIsNotNone(match)
+        self.assertEqual(source, match[1], "GLES must test the shader actually shipped in the editor")
+
+        size = 8
+        textures, vao, fbo = (UINT * 3)(), UINT(), UINT()
+        gl.glGenTextures(3, textures)
+        self.addCleanup(gl.glDeleteTextures, 3, textures)
+        gl.glGenVertexArrays(1, c.byref(vao))
+        self.addCleanup(gl.glDeleteVertexArrays, 1, c.byref(vao))
+        gl.glGenFramebuffers(1, c.byref(fbo))
+        self.addCleanup(gl.glDeleteFramebuffers, 1, c.byref(fbo))
+        gl.glBindVertexArray(vao)
+        gl.glBindFramebuffer(0x8D40, fbo)
+        gl.glViewport(0, 0, size, size)
+        gl.glDisable(0x0BD0)  # Deterministic RGBA8 quantization.
+
+        def upload(unit, rgba):
+            gl.glActiveTexture(0x84C0 + unit)
+            gl.glBindTexture(0x0DE1, textures[unit])
+            for parameter in (0x2800, 0x2801):
+                gl.glTexParameteri(0x0DE1, parameter, 0x2601)  # GL_LINEAR
+            for parameter in (0x2802, 0x2803):
+                gl.glTexParameteri(0x0DE1, parameter, 0x812F)  # GL_CLAMP_TO_EDGE
+            data = None if rgba is None else (c.c_ubyte * len(rgba))(*rgba)
+            gl.glTexImage2D(0x0DE1, 0, 0x8058, size, size, 0, 0x1908, 0x1401, data)
+
+        colors = [v for y in range(size) for x in range(size)
+                  for v in ((224, 152, 76, 255) if 2 * x >= y + 3 else (13, 26, 47, 255))]
+        upload(0, colors)
+        upload(1, (96, 0, 0, 255) * (size * size))
+        upload(2, None)
+        gl.glFramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, textures[2], 0)
+        self.assertEqual(gl.glCheckFramebufferStatus(0x8D40), 0x8CD5)  # GL_FRAMEBUFFER_COMPLETE
+
+        parity = {}
+        for variant in ("lean", "simple"):
+            defs = {"AE_MOBILE": 1, "AE_MOBILE_PROFILE": 1, "AE_TM_LEAN": 1,
+                    **({"AE_TM_SIMPLE": 1} if variant == "simple" else {})}
+            program = self.compile_program(rewrite_for_dialect(source, "vert", "gles3", defs),
+                                           rewrite_for_dialect(source, "frag", "gles3", defs))
+            self.addCleanup(gl.glDeleteProgram, program)
+            gl.glUseProgram(program)
+            uniform = lambda name: gl.glGetUniformLocation(program, name.encode())
+            for name, value in (("uSourceTexture", 0), ("uSceneDepthTexture", 1),
+                                ("uWriteCoverageAlpha", 1), ("uEncodeSrgbOutput", 1),
+                                ("uScreenSpaceAAQuality", 1)):
+                gl.glUniform1i(uniform(name), value)
+            for name, value in (("uFxaaTexelX", 1 / size), ("uFxaaTexelY", 1 / size),
+                                ("uExposure", 1.6)):
+                gl.glUniform1f(uniform(name), FLOAT(value))
+            for mode in (0, 1, 2):  # Linear clamp, ACES, Soft Filmic.
+                gl.glUniform1i(uniform("uToneMappingMethod"), mode)
+                for aa in (0, 1):
+                    with self.subTest(variant=variant, mode=mode, fxaa=aa):
+                        gl.glUniform1i(uniform("uFastApproximateAA"), aa)
+                        gl.glDrawArrays(4, 0, 3)
+                        pixels = (c.c_ubyte * (size * size * 4))()
+                        gl.glReadPixels(0, 0, size, size, 0x1908, 0x1401, pixels)
+                        self.assertEqual(gl.glGetError(), 0)
+                        self.assertEqual(bytes(pixels[3::4]), b"\xff" * (size * size))
+                        if variant == "lean":
+                            parity[mode, aa] = bytes(pixels)
+                        else:
+                            self.assertLessEqual(max(abs(a - b) for a, b in zip(pixels, parity[mode, aa])), 1)
+        self.assertNotEqual(parity[0, 0], parity[1, 0], "ACES selector must change covered pixels")
+        self.assertNotEqual(parity[1, 0], parity[2, 0], "ACES must not silently become Soft Filmic")
+        self.assertNotEqual(parity[1, 0], parity[1, 1], "The diagonal edge must actually exercise FXAA")
+
+    def test_half_resolution_ssao_keeps_flat_floor_clean(self):
+        gl = self.gl
+        version = function(gl, "glGetString", STRING, UINT)(0x1F02)
+        if not version or not version.startswith(b"OpenGL ES 3.0 "):
+            self.skipTest(f"Strict GLES 3.0 required; got {version!r}")
+        source = (BUILTINS / "ssao.glsl").read_text(encoding="utf-8")
+        embedded = (BUILTINS.parent / "Internal/built_in_shaders.cpp").read_text(encoding="utf-8")
+        match = re.search(r'kSsaoSource[^\n]*R"GLSLSRC\((.*?)\)GLSLSRC"', embedded, re.S)
+        self.assertIsNotNone(match)
+        self.assertEqual(source, match[1], "The Android fallback must match the checked-in shader")
+        program = self.compile_program(rewrite_for_dialect(source, "vert", "gles3", {"AE_MOBILE": 1}),
+                                       rewrite_for_dialect(source, "frag", "gles3", {"AE_MOBILE": 1}))
+        self.addCleanup(gl.glDeleteProgram, program)
+
+        out_w, out_h = 81, 49
+        w, h = 2 * out_w - 1, 2 * out_h - 1  # Non-aligned depth and AO texel centers.
+        near, far = 0.05, 100.0
+        sy = 1.5
+        sx = sy * h / w
+        p22 = -(far + near) / (far - near)
+        p23 = -2 * far * near / (far - near)
+        projection = (FLOAT * 16)(sx, 0, 0, 0, 0, sy, 0, 0, 0, 0, p22, -1, 0, 0, p23, 0)
+
+        textures, vao, fbo = (UINT * 2)(), UINT(), UINT()
+        gl.glGenTextures(2, textures)
+        self.addCleanup(gl.glDeleteTextures, 2, textures)
+        gl.glGenVertexArrays(1, c.byref(vao))
+        self.addCleanup(gl.glDeleteVertexArrays, 1, c.byref(vao))
+        gl.glGenFramebuffers(1, c.byref(fbo))
+        self.addCleanup(gl.glDeleteFramebuffers, 1, c.byref(fbo))
+        gl.glBindVertexArray(vao)
+        gl.glBindFramebuffer(0x8D40, fbo)
+        gl.glViewport(0, 0, out_w, out_h)
+        gl.glDisable(0x0BD0)
+        gl.glActiveTexture(0x84C1)
+        gl.glBindTexture(0x0DE1, textures[1])
+        gl.glTexImage2D(0x0DE1, 0, 0x8058, out_w, out_h, 0, 0x1908, 0x1401, None)
+        gl.glFramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, textures[1], 0)
+        self.assertEqual(gl.glCheckFramebufferStatus(0x8D40), 0x8CD5)
+
+        gl.glUseProgram(program)
+        uniform = lambda name: gl.glGetUniformLocation(program, name.encode())
+        for name, value in (("uDepthTexture", 0), ("uFastReconstruct", 1), ("uSampleCount", 12)):
+            gl.glUniform1i(uniform(name), value)
+        for name, value in (("uProjA", -p22), ("uProjB", p23), ("uInvProjX", 1 / sx), ("uInvProjY", 1 / sy),
+                            ("uDepthNdcScale", 2), ("uDepthNdcBias", -1), ("uIntensity", 1),
+                            ("uPower", 1), ("uBias", 0.025), ("uRadius", 0.5)):
+            gl.glUniform1f(uniform(name), FLOAT(value))
+        gl.glUniformMatrix4fv(uniform("uProjection"), 1, 0, projection)
+
+        # Ray/plane intersection for a receding, perfectly flat floor. A sphere touching that
+        # same plane tests that the fix still shades the floor around a real depth occluder.
+        ny, nz = 0.82, math.sqrt(1 - 0.82**2)
+        distance, radius = 4.1, 0.46
+        cy, cz = 0.2 + ny * radius, (-distance - 0.2 * ny) / nz + nz * radius
+        sphere_c = cy * cy + cz * cz - radius * radius
+        for with_sphere in (False, True):
+            depth, hit = [], []
+            for row in range(h):
+                y = (2 * (row + 0.5) / h - 1) / sy
+                for col in range(w):
+                    x = (2 * (col + 0.5) / w - 1) / sx
+                    floor_t = distance / max(nz - ny * y, 0.001)
+                    t = floor_t
+                    if with_sphere:
+                        a, b = x * x + y * y + 1, y * cy - cz
+                        discriminant = b * b - a * sphere_c
+                        if discriminant > 0:
+                            front = (b - math.sqrt(discriminant)) / a
+                            if front > 0:
+                                t = min(t, front)
+                    hit.append(t < floor_t)
+                    depth.append(min((-p22 + p23 / t) * 0.5 + 0.5, 1.0))
+
+            gl.glActiveTexture(0x84C0)
+            gl.glBindTexture(0x0DE1, textures[0])
+            for param, value in ((0x2800, 0x2600), (0x2801, 0x2600),
+                                 (0x2802, 0x812F), (0x2803, 0x812F)):
+                gl.glTexParameteri(0x0DE1, param, value)
+            pixels = (FLOAT * len(depth))(*depth)
+            gl.glTexImage2D(0x0DE1, 0, 0x8CAC, w, h, 0, 0x1902, 0x1406, pixels)
+            gl.glDrawArrays(4, 0, 3)
+            result = (c.c_ubyte * (4 * out_w * out_h))()
+            gl.glReadPixels(0, 0, out_w, out_h, 0x1908, 0x1401, result)
+            self.assertEqual(gl.glGetError(), 0)
+            receiver = [
+                result[(row * out_w + col) * 4]
+                for row in range(8, out_h - 6)
+                for col in range(5, out_w - 5)
+                if not hit[int((row + 0.5) * h / out_h) * w + int((col + 0.5) * w / out_w)]
+            ]
+            if with_sphere:
+                self.assertLess(min(receiver), 240, "Nearby geometry must still occlude the floor")
+            else:
+                self.assertGreaterEqual(min(receiver), 253, "The empty plane must not occlude itself")
 
     def test_distant_geometry_remains_distinct_from_neighbors_and_clear(self):
         gl = self.gl

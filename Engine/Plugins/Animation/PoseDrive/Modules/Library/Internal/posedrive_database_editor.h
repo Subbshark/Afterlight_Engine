@@ -94,6 +94,7 @@ private:
     void CancelBuild();
     void FollowBuild();
     void ShowLibraryMenu();
+    void ShowTurnSetup();
     void ShowClipMenu(float x, float y, bool anchored = false);
     void RefreshSelection();
     void RecreateClipTable();
@@ -101,6 +102,7 @@ private:
     void EditTags(std::vector<std::size_t> clips);
     void EditSpeeds(std::vector<std::size_t> clips);
     void EditRequirements(std::vector<std::size_t> clips);
+    void EditMotionRules(std::vector<std::size_t> clips);
     void ToggleMirror(const std::vector<std::size_t>& clips);
     void CommitMirror(const std::string& axis, const std::string& pairsText);
     void EditChannel(int index);

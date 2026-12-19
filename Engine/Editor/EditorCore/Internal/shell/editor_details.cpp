@@ -298,6 +298,7 @@ prism::Ref<prism::Widget> EditorDetails::Build() {
     m_subtitle->setColor(prism::ThemeColor(&prism::Theme::textDim));
     page->add(m_subtitle);
     m_grid = prism::make<prism::PropertyGrid>();
+    m_grid->setStackNarrow(true);
     auto scroll = prism::make<prism::ScrollView>();
     scroll->setContent(m_grid);
     page->add(scroll, prism::Slot{1.0F});

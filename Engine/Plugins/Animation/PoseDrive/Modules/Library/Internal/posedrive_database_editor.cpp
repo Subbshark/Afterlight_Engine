@@ -2,6 +2,7 @@
 
 #include "posedrive_database_editor.h"
 #include "posedrive_preview_trajectory.h"
+#include "posedrive_turn_authoring.h"
 
 #include "posedrive_ae_clip.h"
 #include "posedrive_editor_io.h"
@@ -14,6 +15,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -527,6 +529,10 @@ ae::Widget DatabaseEditor::BuildLeft() {
     column.Add(m_selectionLabel);
 #endif
 
+    auto autoTurn=ae::Button("Auto Setup Turn…");
+    autoTurn.Tooltip("Measure travelling clips and author a reusable Turn Profile.")
+        .OnClick(Guard(weak,[](DatabaseEditor& self) { self.ShowTurnSetup(); }));
+    column.Add(autoTurn);
     m_clipTableHost = ae::Panel();
     RecreateClipTable();
     column.Add(m_clipTableHost, ae::Slot::Fill());
@@ -1344,6 +1350,7 @@ std::vector<AeViewBone> DatabaseEditor::GhostBones() const {
 
 void DatabaseEditor::Save() {
     const DocumentResult result = m_document.Save();
+    if (result.IsOk()) static_cast<void>(LoadProjectDatabases());
     Changed();
     SetStatus(result.IsOk() ? "Saved." : result.message, !result.IsOk());
 }
@@ -1467,6 +1474,162 @@ void DatabaseEditor::RequestClose(std::function<void()> onClosed) {
                            })});
     }
     ae::ShowDialog("Close Pose Database", content, std::move(buttons), 420.0F);
+}
+
+void DatabaseEditor::ShowTurnSetup() {
+    std::string problem;
+    const auto built=BuiltDatabase(problem);
+    if (!built || IsBuilding()) {
+        SetStatus(built ? "Save + Build the database before authoring its turn profiles." : problem,true);
+        return;
+    }
+    std::vector<std::string> playback{"Choose an in-place clip…"};
+    for (const auto& clip : built->Clips())
+        if (!clip.looping && !clip.mirrored && clip.speed==1.F) playback.push_back(clip.id);
+    if (playback.size()<3) {
+        SetStatus("Build at least two non-looping in-place turn clips before Auto Setup.",true);
+        return;
+    }
+    std::vector<std::string> sources{"No travel curve on this side"};
+    std::vector<AssetId> sourceIds{0};
+    int picked=0;
+    for (const auto& file : ae::ListAssets(AE_ASSET_KIND_ANIMATION)) {
+        if (file.guid==0 || std::ranges::find(sourceIds,file.guid)!=sourceIds.end()) continue;
+        if (file.guid==m_previewGuid) picked=static_cast<int>(sources.size());
+        sources.push_back(file.path);
+        sourceIds.push_back(file.guid);
+    }
+    const auto weak=weak_from_this();
+    const auto presetName=ae::TextInput("","Example: Responsive running turns");
+    const auto gait=ae::Combo({"Walk","Run","Sprint"},1);
+    const auto cap=ae::TextInput("","Keep existing / default");
+    const auto rearm=ae::TextInput("","Keep existing / default");
+    const auto left=ae::Combo(playback), right=ae::Combo(playback);
+    const auto leftSource=ae::Combo(sources), rightSource=ae::Combo(sources,picked);
+    const auto leftStart=ae::TextInput("0"), rightStart=ae::TextInput("0");
+    const auto minAngle=ae::TextInput("","Lower angle"), maxAngle=ae::TextInput("","Upper angle");
+    const auto minSpeed=ae::TextInput("","Lower speed"), maxSpeed=ae::TextInput("","Upper speed");
+    const auto release=ae::TextInput(picked && m_time>=.05 && m_time<=5 ? TurnNumber(m_time) : "", "Seconds from crop start");
+    const auto joint=ae::TextInput(m_document.Schema().rootJoint,"Travel joint name");
+    const auto up=ae::Combo({"X","Y","Z"},1);
+    const auto overwrite=ae::CheckBox("Replace an existing identical angle/speed window");
+    const auto result=ae::TextInput("","Generated row will appear here");
+    const auto status=ae::Label("Preview validates the curve before anything is changed.");
+    auto form=ae::VBox(6);
+    form.Add(ae::Label("Use the original travelling takes for measurement. The clips played in-game stay in-place."));
+    form.Add(ae::Label("Use the same profile name to add more angles or gaits to that profile."));
+    const auto pair=[](const char* label, const ae::Widget& field) {
+        auto row=ae::HBox(8);
+        row.Add(ae::Label(label).MinWidth(185),Centre());
+        row.Add(field,ae::Slot::Fill().Stretch(1.F));
+        return row;
+    };
+    auto limits=ae::HBox(6);limits.Add(minAngle,ae::Slot::Fill().Stretch(1.F));limits.Add(maxAngle,ae::Slot::Fill().Stretch(1.F));
+    auto speeds=ae::HBox(6);speeds.Add(minSpeed,ae::Slot::Fill().Stretch(1.F));speeds.Add(maxSpeed,ae::Slot::Fill().Stretch(1.F));
+    form.Add(pair("Turn Profile name",presetName)).Add(pair("Gait",gait)).Add(pair("Angle range (deg)",limits)).Add(pair("Speed range (m/s)",speeds));
+    form.Add(pair("Left in-place clip",left)).Add(pair("Right in-place clip",right));
+    form.Add(pair("Left travelling source",leftSource)).Add(pair("Right travelling source",rightSource));
+    form.Add(pair("Left source crop start (s)",leftStart)).Add(pair("Right source crop start (s)",rightStart));
+    form.Add(pair("Shared release from start (s)",release)).Add(pair("Moving joint",joint)).Add(pair("Source up axis",up));
+    auto tuning=ae::HBox(8);
+    tuning.Add(ae::Label("Rearm angle"),Centre()).Add(rearm,ae::Slot::Fill().Stretch(1.F));
+    tuning.Add(ae::Label("Rate cap"),Centre()).Add(cap,ae::Slot::Fill().Stretch(1.F));
+    form.Add(tuning).Add(overwrite).Add(result).Add(status);
+
+    struct Draft { TurnPreset preset; std::string row, message; };
+    auto pending=std::make_shared<Draft>();
+    const auto generate=[=](DatabaseEditor& self, bool apply) {
+        auto fail=[&](const std::string& why) {
+            auto statusWidget=status;statusWidget.Text(why);
+            self.SetStatus(why,true);
+            if (!apply) { *pending={};auto resultWidget=result;resultWidget.Text(""); }
+        };
+        if (self.IsBuilding()) return fail("Wait for the Pose Database build.");
+        const std::array<std::string,3> gaits{"Walk","Run","Sprint"};
+        const int g=gait.SelectedIndex(), a=left.SelectedIndex(), b=right.SelectedIndex();
+        if (g<0 || g>2 || a<=0 || b<=0 || a==b ||
+            static_cast<std::size_t>(std::max(a,b))>=playback.size())
+            return fail("Choose distinct left and right in-place clips.");
+        double lo=0,hi=0,slow=0,fast=0,end=0,l0=0,r0=0;
+        if (!StopDistanceProfile::Read(minAngle.GetText(),lo) || !StopDistanceProfile::Read(maxAngle.GetText(),hi) ||
+            !StopDistanceProfile::Read(minSpeed.GetText(),slow) || !StopDistanceProfile::Read(maxSpeed.GetText(),fast) ||
+            !StopDistanceProfile::Read(release.GetText(),end) || !StopDistanceProfile::Read(leftStart.GetText(),l0) ||
+            !StopDistanceProfile::Read(rightStart.GetText(),r0))
+            return fail("Enter numeric angle and speed bounds, crop starts and release time.");
+        // Use one serialized release value for the row and both curves.
+        const std::string endText=TurnNumber(end);
+        if (!StopDistanceProfile::Read(endText,end) || end<.05 || end>5)
+            return fail("Release must be 0.05 to 5 seconds from the start of both playback clips.");
+        const auto guidOf=[](const std::string& name) -> AssetId {
+            const auto at=name.rfind('@');
+            if (at==std::string::npos) return 0;
+            AssetId id=0;
+            const auto [last,ec]=std::from_chars(name.data()+at+1,name.data()+name.size(),id);
+            return ec==std::errc{} && last==name.data()+name.size() ? id : 0;
+        };
+        const auto idL=guidOf(playback[a]), idR=guidOf(playback[b]);
+        const auto lClip=self.ClipOfAsset(idL), rClip=self.ClipOfAsset(idR);
+        if (!lClip || !rClip || end>std::min(lClip->Duration(),rClip->Duration())+1.e-6)
+            return fail("Both playback clips must contain the shared release time.");
+        const int sl=leftSource.SelectedIndex(), sr=rightSource.SelectedIndex();
+        if (sl<0 || sr<0 || static_cast<std::size_t>(std::max(sl,sr))>=sourceIds.size() || (!sl && !sr))
+            return fail("Choose at least one original travelling take.");
+        const int axis=up.SelectedIndex();
+        if (axis<0 || axis>2 || StopDistanceProfile::Trim(joint.GetText()).empty())
+            return fail("Choose the source up axis and moving joint.");
+        const std::array<std::string,3> axes{"X","Y","Z"};
+        const auto curve=[&](int source, double start) -> TurnTravelResult {
+            if (!source) return {"-",{},0,0};
+            const auto id=sourceIds[source];
+            if (id==idL || id==idR) return {{}, "Choose the original take, not an in-place playback clip."};
+            const auto clip=self.ClipOfAsset(id);
+            if (!clip) return {{}, "Could not open the travelling source."};
+            return AuthorTurnTravel(*clip,joint.GetText(),axes[axis],start,end,self.m_document.Schema().sampleRate);
+        };
+        const auto L=curve(sl,l0), R=curve(sr,r0);
+        if (!L.error.empty()) return fail("Left: "+L.error);
+        if (!R.error.empty()) return fail("Right: "+R.error);
+        Draft draft;
+        draft.preset.id=std::string(StopDistanceProfile::Trim(presetName.GetText()));
+        if (draft.preset.id.empty()) return fail("Name this Turn Profile.");
+        if (const auto old=std::ranges::find(self.m_document.TurnPresets(),draft.preset.id,&TurnPreset::id);
+            old!=self.m_document.TurnPresets().end()) draft.preset=*old;
+        if ((!cap.GetText().empty() && !StopDistanceProfile::Read(cap.GetText(),draft.preset.rate)) ||
+            (!rearm.GetText().empty() && !StopDistanceProfile::Read(rearm.GetText(),draft.preset.rearm)))
+            return fail("Enter a numeric rearm angle and rate cap, or leave them blank.");
+        draft.row=TurnNumber(lo)+";"+TurnNumber(hi)+";"+TurnNumber(slow)+";"+TurnNumber(fast)+";"+
+            playback[a]+";"+playback[b]+";0;"+endText+";"+L.text+";"+R.text;
+        std::vector<MovementTurnProfile> profiles;
+        if (!AppendTurnProfiles(draft.row,gaits[g],profiles) || profiles.size()!=1)
+            return fail("The generated row is invalid. Check the angle/speed bounds, clip IDs and field length.");
+        std::string merged;
+        if (const auto why=CombineAuthoredTurnRow(draft.preset.rows[g],draft.row,overwrite.IsChecked(),merged);!why.empty())
+            return fail(why);
+        draft.preset.rows[g]=std::move(merged);
+        if (!DecodeTurnPreset(draft.preset,profiles))
+            return fail("Check the profile name, rearm/rate limits and overlap between gaits.");
+        draft.message="Left: "+std::to_string(L.keys)+" keys; right: "+std::to_string(R.keys)+" keys.";
+        if (!apply) {
+            *pending=draft;
+            auto resultWidget=result;resultWidget.Text(draft.row);
+            auto statusWidget=status;statusWidget.Text(draft.message+" Ready to add to the Pose Database.");
+            return;
+        }
+        if (pending->row!=draft.row || pending->preset!=draft.preset)
+            return fail("Preview the current settings before Apply. Nothing was changed.");
+        const std::string name=draft.preset.id;
+        if (!self.m_document.SetTurnPreset(std::move(draft.preset)))
+            return fail("The Pose Database could not accept another named Turn Profile.");
+        self.Changed();
+        self.SetStatus("Turn Profile \""+name+"\" staged. Save the Pose Database, then choose it on Pose Search.");
+    };
+    auto preview=ae::Button("Preview profile");
+    preview.OnClick(Guard(weak,[generate](DatabaseEditor& self) { generate(self,false); }));
+    form.Add(preview);
+    std::vector<ae::DialogButton> buttons{{"Close",false,{}}};
+    buttons.push_back({"Add to Pose Database",true,Guard(weak,[generate](DatabaseEditor& self) { generate(self,true); })});
+    auto scroll=ae::Scroll();scroll.FixedHeight(635).Add(form);
+    ae::ShowDialog("Auto Setup Turn",scroll,std::move(buttons),720.0F);
 }
 
 void DatabaseEditor::ShowLibraryMenu() {
@@ -1614,6 +1777,92 @@ void DatabaseEditor::EditRequirements(std::vector<std::size_t> clips) {
                    520.0F);
 }
 
+void DatabaseEditor::EditMotionRules(std::vector<std::size_t> clips) {
+    const auto& all=m_document.Clips();
+    std::erase_if(clips,[&](std::size_t i){return i>=all.size();});
+    if (clips.empty()) return;
+    std::vector<AssetId> guids;
+    guids.reserve(clips.size());
+    for (const auto i : clips) guids.push_back(all[i].clip);
+    int firstPhase=0;
+    std::string firstSpeed,firstEntry,firstAngle;
+    for (const auto& text : all[clips.front()].requirements) {
+        const auto eq=text.find('=');
+        if (eq==std::string::npos) continue;
+        const auto condition=ParseRequirement(text);
+        if (!condition.problem.empty()) continue;
+        const auto& c=condition.condition;
+        if (c.parameter=="motion.phase" && c.min==c.max && c.min>=4.F && c.min<=6.F)
+            firstPhase=static_cast<int>(c.min)-3;
+        else if (c.parameter=="motion.speed") firstSpeed=text.substr(eq+1);
+        else if (c.parameter=="motion.entry") firstEntry=text.substr(eq+1);
+        else if (c.parameter=="motion.angle") firstAngle=text.substr(eq+1);
+    }
+    const auto phase=ae::Combo({"None / locomotion","Movement start","Movement stop","Moving pivot"},firstPhase);
+    const auto speed=ae::TextInput(firstSpeed,"Optional min..max m/s");
+    const auto entry=ae::TextInput(firstEntry,"Optional start..end, e.g. 0..0.12");
+    const auto angle=ae::TextInput(firstAngle,"Signed degrees, e.g. -180..-60");
+    auto content=ae::VBox(6.0);
+    content.Padding(8.0);
+    content.Add(Dim("Motion Matching searches compatible frames from these clips. No slot is needed in the graph."));
+    content.Add(ae::Label("Motion phase")); content.Add(phase);
+    content.Add(ae::Label("Speed band")); content.Add(speed);
+    content.Add(ae::Label("Searchable entry window (clip seconds)")); content.Add(entry);
+    content.Add(ae::Label("Pivot angle (− left, + right)")); content.Add(angle);
+    ae::ShowDialog("Motion Matching · Motion Rule",content,{{"Cancel",false,{}},
+        {"Apply",true,Guard(weak_from_this(),[guids,phase,speed,entry,angle](DatabaseEditor& self) {
+            const auto choice=phase.SelectedIndex();
+            if (choice<0 || choice>3) return;
+            const auto selected=choice==0 ? 0 : choice+3;
+            std::vector<std::string> rules;
+            if (selected) rules.emplace_back("motion.phase="+std::to_string(selected));
+            const auto band=[&](const char* key,const std::string& value) {
+                auto text=std::string(key)+"="+value;
+                auto parsed=ParseRequirement(text);
+                if (!parsed.problem.empty() || parsed.condition.min<0.F ||
+                    parsed.condition.max<=parsed.condition.min) return false;
+                rules.push_back(std::move(text));
+                return true;
+            };
+            if ((selected && !speed.GetText().empty() && !band("motion.speed",speed.GetText())) ||
+                (selected && !entry.GetText().empty() && !band("motion.entry",entry.GetText()))) {
+                self.SetStatus("Use an increasing nonnegative min..max band in the units shown.",true);
+                return;
+            }
+            if (selected==6) {
+                const std::string text="motion.angle="+angle.GetText();
+                const auto span=ParseRequirement(text);
+                if (!span.problem.empty() || span.condition.min< -180.F || span.condition.max>180.F ||
+                    span.condition.max<=span.condition.min) {
+                    self.SetStatus("Use a signed pivot range, for example -180..-60 or 60..180.",true);
+                    return;
+                }
+                rules.push_back(text);
+            }
+            std::vector<std::pair<AssetId,std::vector<std::string>>> edits;
+            const auto& current=self.m_document.Clips();
+            for (const auto guid : guids) {
+                const auto it=std::ranges::find(current,guid,&DocumentClip::clip);
+                if (it==current.end()) { self.SetStatus("Selected clips changed; reopen the rule.",true); return; }
+                auto next=it->requirements;
+                std::erase_if(next,[](const std::string& text){
+                    const auto parsed=ParseRequirement(text);
+                    const auto& key=parsed.condition.parameter;
+                    return parsed.problem.empty() && (key=="motion.phase" || key=="motion.impact" || key=="motion.speed" || key=="motion.entry" || key=="motion.angle" || key=="motion.intent");
+                });
+                next.insert(next.end(),rules.begin(),rules.end());
+                if (next.size()>kMaximumRuleRequirements) {
+                    self.SetStatus("A clip has too many requirements to add this motion rule.",true);
+                    return;
+                }
+                edits.emplace_back(guid,std::move(next));
+            }
+            for (auto& [clip,next] : edits) (void)self.m_document.SetClipRequirements(clip,std::move(next));
+            self.Changed();
+            self.SetStatus("Motion rule applied. Save + Build to refresh Motion Matching.");
+        })}},460.F);
+}
+
 void DatabaseEditor::EditSpeeds(std::vector<std::size_t> clips) {
     const auto& all = m_document.Clips();
     std::erase_if(clips, [&all](const std::size_t i) { return i >= all.size(); });
@@ -1685,6 +1934,7 @@ void DatabaseEditor::ShowClipMenu(const float x, const float y, const bool ancho
         items.push_back(ae::MenuItem::Item("No mirrored copy", apply([](PoseDatabaseDocument& d, const DocumentClip& c) { (void)d.SetClipMirrored(c.clip, false); })));
         items.push_back(ae::MenuItem::Item("Speeds...", Guard(weak, [picked](DatabaseEditor& self) { self.EditSpeeds(picked); })));
         items.push_back(ae::MenuItem::Item("Needs...", Guard(weak, [picked](DatabaseEditor& self) { self.EditRequirements(picked); })));
+        items.push_back(ae::MenuItem::Item("Motion Rule…", Guard(weak, [picked](DatabaseEditor& self) { self.EditMotionRules(picked); })));
         items.push_back(ae::MenuItem::Sep());
         items.push_back(ae::MenuItem::Item("Tags...", Guard(weak, [picked](DatabaseEditor& self) { self.EditTags(picked); })));
     }

@@ -22,6 +22,11 @@ struct EditorAnimationTargetGuide final {
     std::optional<Math::Vector3> sphereRadii; // A sphere in skeleton space, transformed by the preview scale.
 };
 
+struct EditorRigJointGuide final {
+    Math::Vector3 from, to;
+    Scene::AnimationOverlayTone tone{};
+};
+
 struct EditorLookAtMarker final {
     std::uint32_t node = 0;
     Math::Vector3 bone;

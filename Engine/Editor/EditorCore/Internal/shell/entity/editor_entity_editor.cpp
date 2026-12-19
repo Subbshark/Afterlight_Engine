@@ -7,6 +7,7 @@
 #include "editor_chrome.h"
 #include "editor_touch_controls.h"
 #include "editor_ui_scale.h"
+#include "editor_viewport_resize.h"
 #include "editor_host.h"
 #include "editor_montage_timeline.h"
 #include "montage_library_asset.h"
@@ -14,7 +15,6 @@
 #include "editor_shell.h"
 #include "animation_graph_component.h"
 #include "animation_sequencer_component.h"
-#include "bone_attachment_pass.h"
 #include "nav_seeker_3d.h"
 #include "particle_emitter_component.h"
 #include "ragdoll_3d.h"
@@ -58,6 +58,7 @@
 #include "i_window_manager.h"
 #include "i_scene_serializer.h"
 #include "engine_services.h"
+#include "i_renderer_3d.h"
 #include "i_scene_graph.h"
 #include "scalar.h"
 #include "quaternion.h"
@@ -1842,7 +1843,12 @@ void EditorEntityEditor::ShowWorkspace(const int index) {
     const int target = index >= 0 && index < count ? index : -1;
     m_activeWorkspace = target;
     if (m_workspaceHost) {
-        m_workspaceHost->setChild(target >= 0 ? m_workspaces[static_cast<std::size_t>(target)]->Root() : nullptr);
+        if (auto body = target >= 0 ? m_workspaces[static_cast<std::size_t>(target)]->Root() : nullptr) {
+            m_workspaceHost->setChild(std::move(body));
+        } else {
+            // Border::setChild expects a widget, not a null placeholder.
+            m_workspaceHost->clearChildren();
+        }
     }
     if (m_bodyStack) {
         m_bodyStack->setActiveIndex(target >= 0 ? 1 : 0);
@@ -3653,25 +3659,7 @@ void EditorEntityEditor::Refresh() {
             RefreshMontagePage();
         }
         SyncGraphDetails(graphShown);
-        if (m_editor.GetEntitySimulationState() != Editor::EntitySimulationState::Running && dt > 0.0) {
-            Scene::IEntityManager& em = m_editor.m_services->GetEntityManager();
-            Scene::ISceneGraph& sceneGraph = m_editor.m_services->GetSceneGraph();
-            bool anyPreview = false;
-            em.ForEach<Scene::Ragdoll3DComponent>(
-                [&anyPreview](const Scene::Entity, const Scene::Ragdoll3DComponent& ragdoll) {
-                    if (ragdoll.enabled && ragdoll.editorPreviewSimulating) {
-                        anyPreview = true;
-                    }
-                });
-            if (anyPreview) {
-                sceneGraph.Update(em);
-                const float stepDt = static_cast<float>(std::min(dt, 0.05));
-                static_cast<void>(Scene::UpdateRagdoll3DObjects(em, stepDt, /*editorPreviewOnly=*/true,
-                                                                /*fallbackFloorPlaneY=*/0.0F));
-                static_cast<void>(Scene::SyncBoneAttachment3DObjects(em, sceneGraph));
-                sceneGraph.Update(em);
-            }
-        }
+        m_editor.TickEntityPosePreview(dt);
         m_blueprintPanel.Refresh();
         if (!m_editor.m_pendingBlueprintOpen.empty()) {
             // Opened from the Asset Table: the object that runs it.
@@ -3723,6 +3711,7 @@ void EditorEntityEditor::Render() {
         if (rect.w >= 1.0F && rect.h >= 1.0F) {
             // Inside the entity's scope this is the entity view's own state.
             Editor::ViewportOverlayState& state = m_editor.m_viewportOverlayState;
+            state.materialColorPreview = m_editor.m_materialColorPreview;
             state.gameWorkspaceActive = false;
             state.studioView = false;
             state.entityAuthoringView = true;
@@ -3738,29 +3727,19 @@ void EditorEntityEditor::Render() {
                 state.orbitRequestY = orbit[1];
                 m_gizmos->ApplyTouchControllerToState(state);
             }
-            state.input = m_host.CaptureViewInput(m_window, rect);
+            const prism::Rect shown{std::floor(rect.x), std::floor(rect.y), std::floor(rect.w), std::floor(rect.h)};
+            state.input = m_host.CaptureViewInput(m_window, shown);
             const float dpiScale = PixelsPerUnit(state.input.dpiScale);
-            const bool compactSurface = prism::Application::get().platform().singleSurface();
-            const float renderScale = state.resolvedRenderScale > 0.1F
-                                          ? std::clamp(state.resolvedRenderScale, 0.5F, 1.0F)
-                                          : (compactSurface ? 0.80F : 1.0F);
-            const float effectiveScale = dpiScale * renderScale;
-            const float renderW = std::max(1.0F, std::floor(rect.w * effectiveScale));
-            const float renderH = std::max(1.0F, std::floor(rect.h * effectiveScale));
-            if (renderScale < 0.999F) {
-                state.input.imageOrigin = Math::Vector2{state.input.imageOrigin.x * renderScale,
-                                                           state.input.imageOrigin.y * renderScale};
-                state.input.mousePos = Math::Vector2{state.input.mousePos.x * renderScale,
-                                                        state.input.mousePos.y * renderScale};
-                state.input.mouseDelta = Math::Vector2{state.input.mouseDelta.x * renderScale,
-                                                          state.input.mouseDelta.y * renderScale};
-                state.input.dpiScale = effectiveScale;
-                for (std::size_t i = 0U; i < EditorViewportInput::kButtonCount; ++i) {
-                    state.input.pressPos[i] = Math::Vector2{state.input.pressPos[i].x * renderScale,
-                                                               state.input.pressPos[i].y * renderScale};
-                    state.input.dragDistance[i] *= renderScale;
-                }
-            }
+            const Math::Vector2 displayExtent{shown.w * dpiScale, shown.h * dpiScale};
+            const bool authoring = m_editor.m_activeWorkspace != Editor::EditorWorkspace::Game &&
+                                   m_editor.GetPlayModeState() == EditorPlayModeState::Edit;
+            const float renderScale = ResolveViewportRenderScale(m_editor.GetRendererProfileResolution().effective,
+                false, displayExtent, dpiScale, kViewportHostIsAndroid && authoring);
+            const ViewportResizePlan resizePlan = PlanViewportResize(ViewportResizeInput{
+                shown.w, shown.h, dpiScale * renderScale});
+            MapViewportInputToRenderTarget(state.input, displayExtent, resizePlan, renderScale);
+            const float renderW = resizePlan.renderWidth;
+            const float renderH = resizePlan.renderHeight;
             Math::Vector2 used{0.0F, 0.0F};
             const std::uint64_t texture =
                 m_editor.m_viewports.entity(Math::Vector2{renderW, renderH}, used, state);
@@ -3772,7 +3751,7 @@ void EditorEntityEditor::Render() {
             }
             if (texture != 0U && used.x > 0.0F && used.y > 0.0F) {
                 EditorHost::ViewImage view{};
-                view.rect = prism::Rect{std::floor(rect.x), std::floor(rect.y), std::floor(rect.w), std::floor(rect.h)};
+                view.rect = shown;
                 view.texture = static_cast<std::uint32_t>(texture);
                 view.usedWidth = used.x;
                 view.usedHeight = used.y;

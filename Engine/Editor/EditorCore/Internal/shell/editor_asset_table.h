@@ -90,9 +90,10 @@ private:
     void BuildColumns(const Asset::ProjectFileSnapshot& snapshot);
     void BuildBoard(const Asset::ProjectFileSnapshot& snapshot);
     void UpdatePick(const Asset::ProjectFileSnapshot& snapshot);
+    [[nodiscard]] SplitMode EffectiveSplitMode(SplitMode mode) const;
     void ApplySplitMode();
     void ShowViewMenu();
-    void ShowSplitMenu();
+    void CycleSplitMode(bool forward);
     void ShowFilterMenu();
     void ShowItemMenu(std::size_t entryIndex, prism::Vec2 at);
     void ShowEmptyMenu(prism::Vec2 at);
@@ -150,7 +151,6 @@ private:
     // Items.
     std::shared_ptr<prism::Widget> m_items;
     std::shared_ptr<prism::Button> m_viewButton;
-    std::shared_ptr<prism::Button> m_splitButton;
     std::shared_ptr<prism::Button> m_filterButton;
     std::shared_ptr<prism::TextInput> m_itemSearch;
     std::shared_ptr<prism::Label> m_path;
@@ -159,9 +159,12 @@ private:
     std::shared_ptr<prism::Label> m_status;
 
     // The Asset Table's own split.
-    std::shared_ptr<prism::Border> m_root;
+    std::shared_ptr<prism::Border> m_splitBody;
     std::shared_ptr<prism::Splitter> m_split;
-    SplitMode m_splitMode = SplitMode::SideBySide;
+    SplitMode m_splitMode = SplitMode::SideBySide; // user's choice; not overwritten by a resize
+    std::optional<SplitMode> m_appliedSplitMode;
+    bool m_roomForColumns = true;
+    bool m_roomForStack = true;
 
     /// A preview read back from the engine's thumbnail texture (kept while the texture id is the same).
     struct Preview final {
