@@ -65,9 +65,6 @@ public:
         return start == std::string_view::npos ? std::string_view{} : text.substr(start, text.find_last_not_of(spaces) - start + 1U);
     }
 
-private:
-    struct Key { double time = 0.0; double remaining = 0.0; };
-
     [[nodiscard]] static bool Read(std::string_view text, double& out) {
         text = Trim(text);
         if (text.empty()) return false;
@@ -76,6 +73,8 @@ private:
         return static_cast<bool>(input >> out) && input.eof() && std::isfinite(out) && out >= 0.0;
     }
 
+private:
+    struct Key { double time = 0.0; double remaining = 0.0; };
     StopDistanceProfile() = default;
     std::array<Key, 64> m_keys{};
     std::size_t m_count = 0;
@@ -85,6 +84,7 @@ struct StopDistanceEntry final {
     std::string clip;
     std::string parameter;
     StopDistanceProfile profile;
+    double maxFollowRate = 0.0; // zero retains entry-only matching
 
     [[nodiscard]] static std::optional<StopDistanceEntry> Parse(std::string_view text) {
         if (text.size() > 4096U) return std::nullopt;
@@ -95,9 +95,16 @@ struct StopDistanceEntry final {
         const auto argument = text.find(';');
         if (argument == std::string_view::npos) return std::nullopt;
         const auto parameter = StopDistanceProfile::Trim(text.substr(0, argument));
-        const auto profile = StopDistanceProfile::Parse(text.substr(argument + 1U));
+        text.remove_prefix(argument + 1U);
+        double maxFollowRate = 0.0;
+        if (const auto rate = text.find(';'); rate != std::string_view::npos) {
+            if (!StopDistanceProfile::Read(text.substr(0, rate), maxFollowRate) ||
+                maxFollowRate < 0.01 || maxFollowRate > 16.0) return std::nullopt;
+            text.remove_prefix(rate + 1U);
+        }
+        const auto profile = StopDistanceProfile::Parse(text);
         if (clip.empty() || parameter.empty() || !profile) return std::nullopt;
-        return StopDistanceEntry{std::string(clip), std::string(parameter), *profile};
+        return StopDistanceEntry{std::string(clip), std::string(parameter), *profile, maxFollowRate};
     }
 };
 

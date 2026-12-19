@@ -658,12 +658,9 @@ TEST(EditorTest, InspectorDrawerRegistration_IncludesStableHierarchyDrawer) {
         // references, its target and pole, and the answers one solve writes back; the current
         // The metadata-driven registry now includes the expanded navigation, animation, and
         // world-authoring declarations in addition to the original 57 drawers.
-        // 71 with FullBodyIK3D's: the root bone pair, its effector list (drawn by its own list
-        // drawer rather than typed rows - each row is a bone, a target and a pull weight), the
-        // solver's authored budget, and the answers one solve writes back.
         // +1: the Skin drawer from MeshInstance3D skinning, +1: Morph Targets, +1: the Sky section, +1: Ragdoll3D.
-        EXPECT_EQ(EditorAccess::GetInspectorDrawerCount(editor), 75U);
-        EXPECT_TRUE(EditorAccess::HasInspectorDrawer(editor, "full-body-ik-3d"));
+        EXPECT_EQ(EditorAccess::GetInspectorDrawerCount(editor), 74U);
+        EXPECT_FALSE(EditorAccess::HasInspectorDrawer(editor, "full-body-ik-3d"));
         EXPECT_TRUE(EditorAccess::HasInspectorDrawer(editor, "ragdoll-3d"));
         EXPECT_TRUE(EditorAccess::HasInspectorDrawer(editor, "directional-light-3d"));
         EXPECT_TRUE(EditorAccess::HasInspectorDrawer(editor, "sky-3d"));

@@ -15,7 +15,6 @@
 #include "editor_shell.h"
 #include "animation_graph_component.h"
 #include "animation_sequencer_component.h"
-#include "bone_attachment_pass.h"
 #include "nav_seeker_3d.h"
 #include "particle_emitter_component.h"
 #include "ragdoll_3d.h"
@@ -1844,7 +1843,12 @@ void EditorEntityEditor::ShowWorkspace(const int index) {
     const int target = index >= 0 && index < count ? index : -1;
     m_activeWorkspace = target;
     if (m_workspaceHost) {
-        m_workspaceHost->setChild(target >= 0 ? m_workspaces[static_cast<std::size_t>(target)]->Root() : nullptr);
+        if (auto body = target >= 0 ? m_workspaces[static_cast<std::size_t>(target)]->Root() : nullptr) {
+            m_workspaceHost->setChild(std::move(body));
+        } else {
+            // Border::setChild expects a widget, not a null placeholder.
+            m_workspaceHost->clearChildren();
+        }
     }
     if (m_bodyStack) {
         m_bodyStack->setActiveIndex(target >= 0 ? 1 : 0);
@@ -3655,25 +3659,7 @@ void EditorEntityEditor::Refresh() {
             RefreshMontagePage();
         }
         SyncGraphDetails(graphShown);
-        if (m_editor.GetEntitySimulationState() != Editor::EntitySimulationState::Running && dt > 0.0) {
-            Scene::IEntityManager& em = m_editor.m_services->GetEntityManager();
-            Scene::ISceneGraph& sceneGraph = m_editor.m_services->GetSceneGraph();
-            bool anyPreview = false;
-            em.ForEach<Scene::Ragdoll3DComponent>(
-                [&anyPreview](const Scene::Entity, const Scene::Ragdoll3DComponent& ragdoll) {
-                    if (ragdoll.enabled && ragdoll.editorPreviewSimulating) {
-                        anyPreview = true;
-                    }
-                });
-            if (anyPreview) {
-                sceneGraph.Update(em);
-                const float stepDt = static_cast<float>(std::min(dt, 0.05));
-                static_cast<void>(Scene::UpdateRagdoll3DObjects(em, stepDt, /*editorPreviewOnly=*/true,
-                                                                /*fallbackFloorPlaneY=*/0.0F));
-                static_cast<void>(Scene::SyncBoneAttachment3DObjects(em, sceneGraph));
-                sceneGraph.Update(em);
-            }
-        }
+        m_editor.TickEntityPosePreview(dt);
         m_blueprintPanel.Refresh();
         if (!m_editor.m_pendingBlueprintOpen.empty()) {
             // Opened from the Asset Table: the object that runs it.

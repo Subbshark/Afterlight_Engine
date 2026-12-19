@@ -1405,6 +1405,8 @@ public:
     [[nodiscard]] EntitySimulationState GetEntitySimulationState() const noexcept;
     /// Advances a running simulation by `deltaSeconds` (the Entity Editor calls it each frame).
     void TickEntitySimulation(double deltaSeconds);
+    /// Updates bone followers after the Entity Editor has sampled the graph/clip preview pose.
+    void TickEntityPosePreview(double deltaSeconds);
     /// One place the open entity mentions a searched text: an object's name or type, a component,
     /// or a property name or value of one of its components (a script path, a material, ...).
     struct EntityFindRow final {
@@ -3713,6 +3715,7 @@ private:
         /// preview's own clock, for the log.
         bool previewPaused = false;
         bool previewStepOnce = false;
+        bool previewRefreshHeld = true;
         float previewRate = 1.0F;
         double previewClock = 0.0;
         /// What the preview did, newest last: clip events and state changes, with when.
@@ -3803,10 +3806,8 @@ private:
     [[nodiscard]] const std::string& AnimationClipName(Asset::AssetGuid clip);
     /// Changes the AnimationGraph's objects or parameters as one undo step, like an Inspector edit.
     /// False when nothing changed or the result is not a valid graph (the change is dropped).
-    enum class GraphEditPlayback : std::uint8_t { Reset, Preserve };
     bool EditAnimationGraph(Scene::Entity tree,
-                            const std::function<void(Scene::AnimationGraphComponent&)>& change,
-                            GraphEditPlayback playback = GraphEditPlayback::Reset);
+                            const std::function<void(Scene::AnimationGraphComponent&)>& change);
     /// In-flight automatic model imports, by content-relative source path.
     std::map<std::string, Asset::AssetImportJobId> m_modelImportJobs;
     std::size_t m_importBatchTotal = 0U;

@@ -156,6 +156,16 @@ public:
             step.ownerGeneration = context.liveOwner.generation;
             step.isLive = 1;
         }
+        AeGraphControllerMotion motion{};
+        if (const auto* m = context.controllerMotion) {
+            motion = {sizeof(motion), m->grounded ? 1U : 0U, m->braking ? 1U : 0U, m->blocked ? 1U : 0U,
+                (static_cast<uint64_t>(m->source.generation) << 32U) | m->source.index, m->sequence,
+                m->seconds,m->remainingStopMetres,
+                {m->actual.x,m->actual.y,m->actual.z}, {m->desired.x,m->desired.y,m->desired.z},
+                {m->travel.x,m->travel.y,m->travel.z}, {m->position.x,m->position.y,m->position.z},
+                {m->right.x,m->right.y,m->right.z}, {m->forward.x,m->forward.y,m->forward.z}};
+            step.controllerMotion = &motion;
+        }
         AeGraphPlayback out{};
         out.structSize = sizeof(out);
         if (m_binding->type.step(m_binding->type.user, m_handle, &view, &step, &out) == 0) {
@@ -168,8 +178,16 @@ public:
         playback.loop = out.loop != 0;
         playback.fadeSeconds = out.fadeSeconds;
         if (out.structSize >= offsetof(AeGraphPlayback, flags) + sizeof(out.flags)) {
-            if ((out.flags & ~AE_GRAPH_PLAYBACK_RATE_ONLY) != 0U) return std::nullopt;
+            constexpr auto known = AE_GRAPH_PLAYBACK_RATE_ONLY | AE_GRAPH_PLAYBACK_POSE_SETTLE |
+                AE_GRAPH_PLAYBACK_PLANTED_SETTLE | AE_GRAPH_PLAYBACK_KEEP_SETTLE_FACING;
+            if ((out.flags & ~known) != 0U) return std::nullopt;
             playback.rateOnly = (out.flags & AE_GRAPH_PLAYBACK_RATE_ONLY) != 0U;
+            playback.poseSettle = (out.flags & AE_GRAPH_PLAYBACK_POSE_SETTLE) != 0U;
+            playback.plantedSettle = (out.flags & AE_GRAPH_PLAYBACK_PLANTED_SETTLE) != 0U;
+            playback.keepSettleFacing = (out.flags & AE_GRAPH_PLAYBACK_KEEP_SETTLE_FACING) != 0U;
+            if ((playback.rateOnly && playback.poseSettle) ||
+                ((playback.plantedSettle || playback.keepSettleFacing) && !playback.poseSettle))
+                return std::nullopt;
         }
         return playback;
     }
@@ -272,10 +290,60 @@ public:
                 motion.geometry = UINT64_MAX - s.shape;
             }
         }
+        AeGraphFootContact contact{};
+        const bool requested = (m_binding->type.flags & AE_GRAPH_NODE_FOOT_CONTACT) != 0U;
+        const bool terrain = (m_binding->type.flags & AE_GRAPH_NODE_TERRAIN_CONTACT) != 0U;
+        struct TerrainCall { const Scene::AnimationGroundFrame* ground; mutable unsigned remaining; };
+        TerrainCall terrainCall{context.ground, 16};
+        if (requested && context.ground && (context.ground->levelBox || terrain) &&
+            context.liveOwner != Scene::kInvalidEntity) {
+            const auto& g = *context.ground;
+            const auto token = [](Scene::Entity e) {
+                return (static_cast<uint64_t>(e.generation) << 32U) | e.index;
+            };
+            contact = {sizeof(contact), AE_GRAPH_FOOT_CONTACT_VERSION, token(context.liveOwner),
+                token(g.skeleton), token(g.support), {g.position.x, g.position.y, g.position.z},
+                {g.rotation.x, g.rotation.y, g.rotation.z, g.rotation.w}, g.scale, g.groundY,
+                {g.minXZ.x, g.minXZ.y}, {g.maxXZ.x, g.maxXZ.y},
+                {context.contacts.left, context.contacts.right}, g.stepSeconds, nullptr, nullptr};
+            if (!g.levelBox) {
+                // v4-style consumers must not solve a flat plane on terrain.
+                contact.minXZ[0] = contact.maxXZ[0] = 0.F;
+            }
+            if (terrain && g.terrainDown) {
+                contact.version = AE_GRAPH_TERRAIN_CONTACT_VERSION;
+                contact.terrainContext = &terrainCall;
+                contact.terrainDown = [](const void* raw, const float* from, float distance, AeGraphTerrainHit* out) -> int32_t {
+                    if (!raw || !from || !out || !(distance > 0.F && distance <= 1.5F)) return 0;
+                    const auto& call = *static_cast<const TerrainCall*>(raw);
+                    const Math::Vector3 origin{from[0],from[1],from[2]};
+                    if (!call.remaining || !Math::IsFinite(origin) ||
+                        Math::LengthSquared(origin - call.ground->position) > 9.F * call.ground->scale * call.ground->scale)
+                        return 0;
+                    --call.remaining;
+                    try {
+                        const auto hit = call.ground->terrainDown(origin, distance);
+                        if (!hit || hit->surface == Scene::kInvalidEntity ||
+                            !Math::IsFinite(hit->position) || !Math::IsFinite(hit->normal)) return 0;
+                        out->surface = (static_cast<uint64_t>(hit->surface.generation) << 32U) | hit->surface.index;
+                        CopyRouteVector(hit->position, out->position);
+                        CopyRouteVector(hit->normal, out->normal);
+                        return 1;
+                    } catch (...) { return 0; }
+                };
+            }
+        }
+        AeGraphLookTarget look{};
+        if (const auto& source = context.lookTarget) {
+            look = {sizeof(look), source->alpha > 0.F ? 1U : 0U,
+                {source->position.x, source->position.y, source->position.z},
+                source->aimedBone, source->targetBone, source->alpha};
+        }
         AeGraphPose view{sizeof(AeGraphPose), static_cast<uint32_t>(pose.size()), names.data(), local.data(), rest.data(),
                          context.targetPrimitive && !hasMesh && primitive.shape == AE_GRAPH_TARGET_SPHERE ? &sphere : nullptr,
                          context.targetPrimitive && !hasMesh ? &primitive : nullptr, hasMesh ? &mesh : nullptr,
-                         hasMotion ? &motion : nullptr};
+                         hasMotion ? &motion : nullptr, contact.structSize ? &contact : nullptr,
+                         look.structSize ? &look : nullptr};
         const AeGraphStepContext step{&context.parameters};
         if (m_binding->type.modifyPose(m_binding->type.user, m_handle, &step, context.deltaSeconds, &view) != AE_OK)
             return;
@@ -664,8 +732,38 @@ public:
             result.front().center != route.start || result.back().center != route.landing) return {};
         return result;
     }
+    [[nodiscard]] std::vector<Scene::AnimationJointGuide> JointGuides(const Scene::AnimationGraphNode& node,
+            std::span<const Scene::SkeletonBone> bones) const override {
+        std::shared_lock guard(m_binding->calls);
+        if (!m_binding->alive.load() || !m_binding->type.jointGuides ||
+            bones.empty() || bones.size() > Scene::kMaximumSkeletonBones) return {};
+        std::array<AeGraphPoseBone, Scene::kMaximumSkeletonBones> input{};
+        for (std::size_t i = 0; i < bones.size(); ++i)
+            input[i] = {bones[i].name.c_str(), bones[i].parentIndex};
+        const AeGraphNodeView view{&node};
+        AeGraphJointGuides out{};
+        m_binding->type.jointGuides(m_binding->type.user, &view, input.data(),
+                                   static_cast<std::uint32_t>(bones.size()), &out);
+        if (out.count > AE_GRAPH_MAX_JOINT_GUIDES) return {};
+        std::vector<Scene::AnimationJointGuide> guides;
+        guides.reserve(out.count);
+        for (std::uint32_t i = 0; i < out.count; ++i) {
+            const auto& edge = out.edges[i];
+            if (edge.fromBone >= bones.size() || edge.toBone >= bones.size() ||
+                edge.fromBone == edge.toBone || edge.tone > AE_GRAPH_GUIDE_DIM) continue;
+            if (std::ranges::any_of(guides, [&](const auto& old) {
+                    return (old.from == edge.fromBone && old.to == edge.toBone) ||
+                           (old.from == edge.toBone && old.to == edge.fromBone);
+                })) continue;
+            guides.push_back({edge.fromBone, edge.toBone, static_cast<Scene::AnimationOverlayTone>(edge.tone)});
+        }
+        return guides;
+    }
     [[nodiscard]] bool AcceptsRestPose() const noexcept override {
         return (m_binding->type.flags & AE_GRAPH_NODE_ACCEPTS_REST_POSE) != 0U;
+    }
+    [[nodiscard]] bool WantsFootContact() const noexcept override {
+        return (m_binding->type.flags & AE_GRAPH_NODE_FOOT_CONTACT) != 0U;
     }
     [[nodiscard]] bool OfferedInPalette() const noexcept override {
         return (m_binding->type.flags & AE_GRAPH_NODE_HIDE_FROM_PALETTE) == 0U;
@@ -748,7 +846,10 @@ AeResult RegisterNodeType(const AeHost* host, const AeGraphNodeType* type) {
         // Refuse reserved flags in that old layout instead of registering an inert playback node.
         return AE_ERR_INVALID_ARGUMENT;
     }
-    if ((binding->type.flags & (AE_GRAPH_NODE_WAIT_FOR_ROOT_WARP | AE_GRAPH_NODE_ACCEPTS_REST_POSE)) &&
+    if ((binding->type.flags & AE_GRAPH_NODE_TERRAIN_CONTACT) &&
+        !(binding->type.flags & AE_GRAPH_NODE_FOOT_CONTACT)) return AE_ERR_INVALID_ARGUMENT;
+    if ((binding->type.flags & (AE_GRAPH_NODE_WAIT_FOR_ROOT_WARP | AE_GRAPH_NODE_FOOT_CONTACT |
+                                AE_GRAPH_NODE_ACCEPTS_REST_POSE)) &&
         !binding->type.modifyPose)
         return AE_ERR_INVALID_ARGUMENT;
     constexpr auto warpEnd = offsetof(AeGraphNodeType, stepRootWarp) + sizeof(AeGraphNodeType::stepRootWarp);
@@ -805,6 +906,8 @@ AeResult RegisterNodeType(const AeHost* host, const AeGraphNodeType* type) {
         binding->type.preferMeshSurface=type->preferMeshSurface;
     if (type->structSize >= offsetof(AeGraphNodeType, targetGuideRotation) + sizeof(type->targetGuideRotation))
         binding->type.targetGuideRotation = type->targetGuideRotation;
+    if (type->structSize >= offsetof(AeGraphNodeType, jointGuides) + sizeof(type->jointGuides))
+        binding->type.jointGuides = type->jointGuides;
     binding->name = type->typeName;
     // Whatever the plugin passed by pointer stays its own; the name is ours.
     binding->type.typeName = binding->name.c_str();
@@ -923,7 +1026,7 @@ AeResult ParameterVector(const AeGraphStepContext* context, const char* name, fl
 }
 
 const AeGraphService kTable{
-    {static_cast<std::uint32_t>(sizeof(AeGraphService)), AE_GRAPH_POSE_MODIFIER_VERSION},
+    {static_cast<std::uint32_t>(sizeof(AeGraphService)), AE_GRAPH_SETTLE_FACING_VERSION},
     &RegisterNodeType,
     &SettingCount,
     &SettingName,

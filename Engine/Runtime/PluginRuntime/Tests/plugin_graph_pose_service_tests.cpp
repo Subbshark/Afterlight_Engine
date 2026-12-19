@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "ae_graph.h"
 #include "animation_external_node.h"
+#include "animation_clip_asset.h"
+#include "animation_graph.h"
 #include "plugin_host_context.h"
 #include "skeleton_3d.h"
 #include "time_pose_contract.h"
@@ -124,6 +126,266 @@ TEST(PluginGraphPoseService, PlaybackRateFlagUsesSizeGateAndRejectsUnknownFlags)
     mode = 2;
     EXPECT_FALSE(instance->Step(context));
     host.RunUnload();
+}
+
+
+
+TEST(PluginGraphPoseService, PlaybackRateFlagUsesExtendedGraphService) {
+    Plugins::PluginHostContext host("test.graph_rate", {AE_CAPABILITY_RUNTIME_GRAPH}, nullptr, nullptr);
+    const auto* service = GraphServiceTable();
+    ASSERT_GE(service->header.version, AE_GRAPH_PLAYBACK_RATE_VERSION);
+    auto descriptor = Descriptor();
+    descriptor.typeName = "test.graph_rate";
+    descriptor.modifyPose = nullptr;
+    std::uint32_t mode = 0;
+    descriptor.user = &mode;
+    descriptor.step = [](void* user, void*, const AeGraphStepContext*, const AeGraphStep*, AeGraphPlayback* out) -> int32_t {
+        const auto mode = *static_cast<const std::uint32_t*>(user);
+        out->clip = 8;
+        out->speed = 0.5F;
+        if (mode == 0) out->structSize = offsetof(AeGraphPlayback, flags);
+        const std::uint32_t flags[] = {AE_GRAPH_PLAYBACK_RATE_ONLY, AE_GRAPH_PLAYBACK_RATE_ONLY, 16U,
+            AE_GRAPH_PLAYBACK_POSE_SETTLE | AE_GRAPH_PLAYBACK_PLANTED_SETTLE | AE_GRAPH_PLAYBACK_KEEP_SETTLE_FACING,
+            AE_GRAPH_PLAYBACK_PLANTED_SETTLE, AE_GRAPH_PLAYBACK_RATE_ONLY | AE_GRAPH_PLAYBACK_POSE_SETTLE,
+            AE_GRAPH_PLAYBACK_KEEP_SETTLE_FACING};
+        out->flags = flags[mode];
+        return 1;
+    };
+    ASSERT_EQ(service->registerNodeType(host.Host(), &descriptor), AE_OK);
+    Scene::AnimationGraphNode node;
+    ASSERT_TRUE(Scene::InitializeAnimationExternalNode(node, descriptor.typeName));
+    const auto type = Scene::AnimationExternalNodes().Find(descriptor.typeName);
+    auto instance = type->Create(node);
+    ASSERT_NE(instance, nullptr);
+    const std::vector<Scene::AnimationParameter> parameters;
+    const Scene::AnimationExternalContext context{node, parameters};
+    const auto old = instance->Step(context);
+    ASSERT_TRUE(old);
+    EXPECT_FALSE(old->rateOnly);
+    mode = 1;
+    const auto now = instance->Step(context);
+    ASSERT_TRUE(now);
+    EXPECT_TRUE(now->rateOnly);
+    EXPECT_FLOAT_EQ(now->speed, 0.5F);
+    mode = 2;
+    EXPECT_FALSE(instance->Step(context));
+    ASSERT_GE(service->header.version, AE_GRAPH_SETTLE_FACING_VERSION);
+    mode = 3;
+    const auto settle = instance->Step(context);
+    ASSERT_TRUE(settle);
+    EXPECT_TRUE(settle->poseSettle);
+    EXPECT_TRUE(settle->plantedSettle);
+    EXPECT_TRUE(settle->keepSettleFacing);
+    EXPECT_FALSE(settle->rateOnly);
+    mode = 4;
+    EXPECT_FALSE(instance->Step(context));
+    mode = 5;
+    EXPECT_FALSE(instance->Step(context));
+    mode = 6;
+    EXPECT_FALSE(instance->Step(context));
+    host.RunUnload();
+}
+
+TEST(PluginGraphPoseService, OnlyLiveControllerEvaluationProvidesAStepSnapshot) {
+    Plugins::PluginHostContext host("test.controller_motion",{AE_CAPABILITY_RUNTIME_GRAPH},nullptr,nullptr);
+    const auto* service = GraphServiceTable();
+    ASSERT_GE(service->header.version,AE_GRAPH_CONTROLLER_MOTION_VERSION);
+    auto descriptor = Descriptor();
+    descriptor.typeName = "test.controller_motion";
+    descriptor.modifyPose = nullptr;
+    struct Seen { int live = 0, without = 0; } seen;
+    descriptor.user = &seen;
+    descriptor.step = [](void* user,void*,const AeGraphStepContext*,const AeGraphStep* step,AeGraphPlayback* out)->int32_t {
+        auto& seen = *static_cast<Seen*>(user);
+        EXPECT_GE(step->structSize,offsetof(AeGraphStep,controllerMotion)+sizeof(step->controllerMotion));
+        if (const auto* motion = step->controllerMotion) {
+            ++seen.live;
+            EXPECT_EQ(step->isLive,1);
+            EXPECT_EQ(motion->sequence,18U);
+            EXPECT_EQ(motion->grounded,1U);
+            EXPECT_EQ(motion->braking,1U);
+            EXPECT_FLOAT_EQ(motion->actual[2],-3.F);
+            EXPECT_FLOAT_EQ(motion->forward[2],-1.F);
+            EXPECT_FLOAT_EQ(motion->remainingStopMetres,.15F);
+        } else ++seen.without;
+        out->clip = 99;
+        out->loop = 1;
+        out->speed = 1.F;
+        return 1;
+    };
+    ASSERT_EQ(service->registerNodeType(host.Host(),&descriptor),AE_OK);
+    Scene::AnimationGraphNode node, output;
+    ASSERT_TRUE(Scene::InitializeAnimationExternalNode(node,descriptor.typeName));
+    node.id = 2;
+    output.id = 1;
+    output.kind = Scene::AnimationGraphNodeKind::Output;
+    output.inputs = {2};
+    Scene::AnimationGraphComponent graph;
+    graph.nodes = {output,node};
+    Scene::Skeleton3DComponent rig;
+    rig.bones.resize(1);
+    rig.bones[0].name = "root";
+    Asset::AnimationClipAsset clip;
+    clip.durationSeconds = 1.0;
+    clip.bones = {{"root",{{},{.5,{}}}}};
+    const auto clips = [&](Asset::AssetGuid id) -> const Asset::AnimationClipAsset* {
+        return id.value == 99 ? &clip : nullptr;
+    };
+    Scene::CharacterAnimationMotion sample;
+    sample.source = {9,2};
+    sample.sequence = 18;
+    sample.seconds = 1.F/60.F;
+    sample.grounded = true;
+    sample.braking = true;
+    sample.actual = {0,0,-3.F};
+    sample.forward = {0,0,-1.F};
+    sample.remainingStopMetres = .15F;
+    ASSERT_TRUE(Scene::StepControllerAnimationGraph(graph,clips,sample.seconds,rig,{},Scene::Entity{7,1},{},nullptr,&sample));
+    ASSERT_TRUE(Scene::StepSkeletalAnimationGraphPreview(graph,clips,0.F,rig));
+    EXPECT_EQ(seen.live,1);
+    EXPECT_EQ(seen.without,1);
+    host.RunUnload();
+}
+
+TEST(PluginGraphPoseService, JointGuidesRespectDescriptorSizeAndRejectInvalidEdges) {
+    Plugins::PluginHostContext host("test.joint_guides", {AE_CAPABILITY_RUNTIME_GRAPH}, nullptr, nullptr);
+    const auto* service = GraphServiceTable();
+    ASSERT_GE(service->header.version, AE_GRAPH_JOINT_GUIDES_VERSION);
+    auto descriptor = Descriptor();
+    descriptor.typeName = "test.joint_guides";
+    bool overflow = false;
+    descriptor.user = &overflow;
+    descriptor.jointGuides = [](void* user, const AeGraphNodeView*, const AeGraphPoseBone* bones,
+                                uint32_t size, AeGraphJointGuides* out) {
+        ASSERT_EQ(size, 3U);
+        EXPECT_STREQ(bones[1].name, "elbow");
+        EXPECT_EQ(bones[1].parent, 0);
+        out->count = *static_cast<bool*>(user) ? AE_GRAPH_MAX_JOINT_GUIDES + 1 : 5;
+        out->edges[0] = {0, 1, AE_GRAPH_GUIDE_DIM};
+        out->edges[1] = {1, 0, AE_GRAPH_GUIDE_DIM};
+        out->edges[2] = {1, 1, AE_GRAPH_GUIDE_DIM};
+        out->edges[3] = {1, 7, AE_GRAPH_GUIDE_DIM};
+        out->edges[4] = {1, 2, AE_GRAPH_OVERLAY_GOOD};
+    };
+    ASSERT_EQ(service->registerNodeType(host.Host(), &descriptor), AE_OK);
+    auto legacy = descriptor;
+    legacy.typeName = "test.before_joint_guides";
+    legacy.structSize = offsetof(AeGraphNodeType, jointGuides);
+    ASSERT_EQ(service->registerNodeType(host.Host(), &legacy), AE_OK);
+    Scene::AnimationGraphNode node;
+    ASSERT_TRUE(Scene::InitializeAnimationExternalNode(node, descriptor.typeName));
+    const auto type = Scene::AnimationExternalNodes().Find(descriptor.typeName);
+    ASSERT_NE(type, nullptr);
+    std::vector<Scene::SkeletonBone> bones(3);
+    bones[1].name = "elbow";
+    bones[1].parentIndex = 0;
+    const auto result = type->JointGuides(node, bones);
+    ASSERT_EQ(result.size(), 2U);
+    EXPECT_EQ(result[0].from, 0U);
+    EXPECT_EQ(result[1].to, 2U);
+    overflow = true;
+    EXPECT_TRUE(type->JointGuides(node, bones).empty());
+    ASSERT_TRUE(Scene::InitializeAnimationExternalNode(node, legacy.typeName));
+    const auto oldType = Scene::AnimationExternalNodes().Find(legacy.typeName);
+    ASSERT_NE(oldType, nullptr);
+    EXPECT_TRUE(oldType->JointGuides(node, bones).empty());
+    host.RunUnload();
+    EXPECT_TRUE(type->JointGuides(node, bones).empty());
+}
+TEST(PluginGraphPoseService, TerrainProbeIsOptInAndBounded) {
+    for (bool optIn : {false,true}) {
+        Plugins::PluginHostContext host("test.terrain", {AE_CAPABILITY_RUNTIME_GRAPH}, nullptr, nullptr);
+        auto descriptor = Descriptor();
+        descriptor.typeName = "test.terrain";
+        descriptor.flags = AE_GRAPH_NODE_FOOT_CONTACT | (optIn ? AE_GRAPH_NODE_TERRAIN_CONTACT : 0U);
+        unsigned called = 0;
+        descriptor.user = &called;
+        descriptor.modifyPose = [](void* user,void*,const AeGraphStepContext*,float,AeGraphPose* pose)->AeResult {
+            if (!pose->footContact) return AE_OK;
+            const auto& f = *pose->footContact;
+            if (!f.terrainDown) return AE_OK;
+            EXPECT_EQ(f.version,AE_GRAPH_TERRAIN_CONTACT_VERSION);
+            const float tooFar[]{20.F,2.F,3.F}, nearby[]{1.F,2.F,3.F};
+            AeGraphTerrainHit hit{};
+            EXPECT_EQ(f.terrainDown(f.terrainContext,tooFar,.5F,&hit),0);
+            EXPECT_EQ(f.terrainDown(f.terrainContext,nearby,2.F,&hit),0);
+            for (int i=0;i<24;++i)
+                if (f.terrainDown(f.terrainContext,nearby,.5F,&hit))
+                    ++*static_cast<unsigned*>(user);
+            EXPECT_FLOAT_EQ(hit.position[1],1.75F);
+            return AE_OK;
+        };
+        ASSERT_EQ(GraphServiceTable()->registerNodeType(host.Host(),&descriptor),AE_OK);
+        Scene::AnimationGraphNode node;
+        ASSERT_TRUE(Scene::InitializeAnimationExternalNode(node,descriptor.typeName));
+        const auto type = Scene::AnimationExternalNodes().Find(descriptor.typeName);
+        ASSERT_TRUE(type);
+        auto instance = type->Create(node);
+        ASSERT_TRUE(instance);
+        const std::vector<Scene::AnimationParameter> parameters;
+        Scene::AnimationExternalContext context{node,parameters};
+        Scene::AnimationGroundFrame ground{{7,1},{8,2},{1,2,3},{},1.F,0.F,{},{},.02F,false};
+        unsigned probes = 0;
+        ground.terrainDown = [&](Math::Vector3 from,float)->std::optional<Scene::AnimationTerrainHit> {
+            ++probes;
+            return Scene::AnimationTerrainHit{{8,2},{from.x,from.y-.25F,from.z},{0,1,0}};
+        };
+        context.ground = &ground;
+        context.contacts = {.3F,.8F};
+        std::vector<Scene::SkeletonBone> bones(1);
+        std::vector<Core::TransformPose> pose(1);
+        instance->ModifyPose(context,bones,pose);
+        EXPECT_EQ(probes,0U);
+        context.liveOwner = {5,3};
+        instance->ModifyPose(context,bones,pose);
+        EXPECT_EQ(probes,optIn ? 16U : 0U);
+        EXPECT_EQ(called,probes);
+        host.RunUnload();
+    }
+}
+TEST(PluginGraphPoseService, ContactSnapshotRequiresBothOptInAndALiveOwner) {
+    ASSERT_GE(GraphServiceTable()->header.version, AE_GRAPH_FOOT_CONTACT_VERSION);
+    for (const bool optIn : {false, true}) {
+        Plugins::PluginHostContext host("test.contact", {AE_CAPABILITY_RUNTIME_GRAPH}, nullptr, nullptr);
+        auto descriptor = Descriptor();
+        descriptor.flags = optIn ? AE_GRAPH_NODE_FOOT_CONTACT : 0U;
+        AeGraphFootContact seen{};
+        descriptor.user = &seen;
+        descriptor.modifyPose = [](void* user, void*, const AeGraphStepContext*, float, AeGraphPose* pose) -> AeResult {
+            if (pose->structSize >= offsetof(AeGraphPose, footContact) + sizeof(pose->footContact) && pose->footContact)
+                *static_cast<AeGraphFootContact*>(user) = *pose->footContact;
+            return AE_OK;
+        };
+        ASSERT_EQ(GraphServiceTable()->registerNodeType(host.Host(), &descriptor), AE_OK);
+        Scene::AnimationGraphNode node;
+        ASSERT_TRUE(Scene::InitializeAnimationExternalNode(node, descriptor.typeName));
+        const auto type = Scene::AnimationExternalNodes().Find(descriptor.typeName);
+        ASSERT_TRUE(type);
+        EXPECT_EQ(type->WantsFootContact(), optIn);
+        auto instance = type->Create(node);
+        ASSERT_TRUE(instance);
+        const std::vector<Scene::AnimationParameter> parameters;
+        Scene::AnimationExternalContext context{node, parameters};
+        const Scene::AnimationGroundFrame ground{{7,1}, {8,2}, {1,2,3}, {}, 2.F, 4.F, {-10,-10}, {10,10}, .02F};
+        context.ground = &ground;
+        context.contacts = {.3F,.8F};
+        std::vector<Scene::SkeletonBone> bones(1);
+        std::vector<Core::TransformPose> pose(1);
+        instance->ModifyPose(context, bones, pose);
+        EXPECT_EQ(seen.structSize, 0U);
+        context.liveOwner = {5,3};
+        instance->ModifyPose(context, bones, pose);
+        EXPECT_EQ(seen.structSize, optIn ? sizeof(seen) : 0U);
+        if (optIn) {
+            EXPECT_EQ(seen.version, AE_GRAPH_FOOT_CONTACT_VERSION);
+            EXPECT_NE(seen.owner, seen.support);
+            EXPECT_EQ(seen.position[2], 3.F);
+            EXPECT_EQ(seen.contact[0], .3F);
+            EXPECT_EQ(seen.contact[1], .8F);
+            EXPECT_EQ(seen.stepSeconds, .02F);
+        }
+        host.RunUnload();
+    }
 }
 
 TEST(PluginGraphPoseService, InvalidLaterBoneRejectsEntireOutput) {

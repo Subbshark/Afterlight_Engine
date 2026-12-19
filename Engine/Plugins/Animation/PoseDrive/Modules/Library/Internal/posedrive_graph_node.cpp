@@ -12,6 +12,7 @@
 #include "posedrive_runtime_databases.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <filesystem>
 #include <iterator>
@@ -80,6 +81,17 @@ public:
         input.supportsRateOnly = step.structSize >= offsetof(AeGraphStep, playbackCapabilities) + sizeof(step.playbackCapabilities) &&
             (step.playbackCapabilities & AE_GRAPH_PLAYBACK_RATE_ONLY) != 0U &&
             out.structSize >= offsetof(AeGraphPlayback, flags) + sizeof(out.flags);
+        input.supportsPoseSettle = input.supportsRateOnly &&
+            ae::Plugin::Graph()->header.version >= AE_GRAPH_POSE_SETTLE_VERSION;
+        if (ae::Plugin::Graph()->header.version >= AE_GRAPH_CONTROLLER_MOTION_VERSION &&
+            step.structSize >= offsetof(AeGraphStep, controllerMotion) + sizeof(step.controllerMotion) &&
+            step.controllerMotion && step.controllerMotion->structSize >= sizeof(AeGraphControllerMotion)) {
+            const auto& m = *step.controllerMotion;
+            const auto v = [](const float* xyz) { return Math::Vector3{xyz[0],xyz[1],xyz[2]}; };
+            input.controllerMotion = ControllerMotion{m.source,m.sequence,m.seconds,m.remainingStopMetres,
+                m.grounded != 0,m.braking != 0,m.blocked != 0,v(m.actual),v(m.desired),v(m.travel),
+                v(m.position),v(m.right),v(m.forward)};
+        }
         input.vectorParameter = [&context](const std::string& name, Math::Vector3& value) {
             float xyz[3]{};
             if (!context.Vector(name.c_str(), xyz)) {
@@ -125,6 +137,12 @@ public:
         }
         if (change->rateOnly && !input.supportsRateOnly) return false;
         if (input.supportsRateOnly) out.flags = change->rateOnly ? AE_GRAPH_PLAYBACK_RATE_ONLY : 0U;
+        if (input.supportsPoseSettle && change->poseSettle) {
+            out.flags |= AE_GRAPH_PLAYBACK_POSE_SETTLE;
+            if (change->plantedSettle) out.flags |= AE_GRAPH_PLAYBACK_PLANTED_SETTLE;
+            if (ae::Plugin::Graph()->header.version >= AE_GRAPH_SETTLE_FACING_VERSION)
+                out.flags |= AE_GRAPH_PLAYBACK_KEEP_SETTLE_FACING;
+        }
         out.clip = change->clip;
         out.timeSeconds = change->timeSeconds;
         out.speed = change->speed;
@@ -223,12 +241,98 @@ public:
     }
     /// Every setting an author usually sets (see `PoseSearchFields`); a setting the file holds that is not here, such as
     /// `bind.<channel>` or `category.<id>`, is shown by the editor as it is.
-    [[nodiscard]] std::vector<ae::GraphField> Fields(const ae::GraphNode&) const override {
+    [[nodiscard]] std::vector<ae::GraphField> Fields(const ae::GraphNode& node) const override {
         if (LoadedDatabases()->Count() == 0U) {
             static_cast<void>(LoadProjectDatabases());
         }
         std::vector<ae::GraphField> fields;
+        constexpr auto mode = "movement.input";
+        constexpr auto stock = "Auto (Player Controller)";
+        auto input = ChoiceField(mode,"Movement Input","Use the stock Player Controller or existing graph parameters.",{"Manual",stock});
+        input.defaultText = "Manual";
+        std::string selected;
+        const bool hasControllerHost = ae::Plugin::Graph() &&
+            ae::Plugin::Graph()->header.version >= AE_GRAPH_CONTROLLER_MOTION_VERSION;
+        const bool automatic = node.Text(mode, selected) && selected == stock;
+        std::string pickedPreset;
+        const bool usePreset=automatic && node.Text("turn.preset",pickedPreset) &&
+            !pickedPreset.empty() && pickedPreset!=kLegacyTurnPreset;
+        const bool hasProfiles = std::ranges::any_of(
+            std::array{"turn.walk","turn.run","turn.sprint"},[&](const char* key) {
+                std::string value;
+                return node.Text(key,value) && value.find_first_not_of(" \t\r\n") != std::string::npos;
+            });
+        const auto hide = [&](std::string_view name) {
+            ae::GraphField hidden;
+            hidden.name = name;
+            hidden.kind = ae::GraphField::Kind::Hidden;
+            fields.push_back(std::move(hidden));
+        };
         for (const SearchField& source : PoseSearchFields()) {
+            if (source.name == "stop.entry") {
+                if (hasControllerHost || automatic) fields.push_back(std::move(input));
+                if (automatic) {
+                    std::string db;
+                    static_cast<void>(node.Text("database",db));
+                    std::vector<std::string> clips;
+                    std::vector<std::string> presets{std::string(kLegacyTurnPreset)};
+                    if (const auto entry = LoadedDatabases()->Find(db)) {
+                        for (const auto& preset : entry->turnPresets) presets.push_back(preset.id);
+                        for (const auto& clip : entry->database->Clips()) {
+                            if (clip.mirrored || clip.speed != 1.F) continue;
+                            if (!clip.looping) clips.push_back(clip.id);
+                        }
+                    }
+                    fields.push_back(ChoiceField("auto.start","Movement Start","Non-looping in-place start clip.",clips));
+                    fields.push_back(TextField("auto.startCurve","Start distance curve","Source seconds:travelled metres from 0:0.",{}));
+                    fields.push_back(ChoiceField("auto.stop","Movement Stop","Non-looping in-place braking clip.",clips));
+                    fields.push_back(TextField("auto.stopCurve","Stop distance curve","Source seconds:remaining metres, ending at zero.",{}));
+                    fields.push_back(NumberField("auto.minSpeed","Movement threshold","Minimum grounded move speed (metres per second).",.05,30,.8));
+                    auto profilePicker=ChoiceField("turn.preset","Turn Profile",
+                        "Choose a named profile saved in this Pose Database. Legacy keeps existing node fields.",presets);
+                    profilePicker.defaultText=kLegacyTurnPreset;
+                    fields.push_back(std::move(profilePicker));
+                    if (!hasProfiles && !usePreset) {
+                        fields.push_back(ChoiceField("auto.left","Pivot Left","Non-looping in-place left cut.",clips));
+                        fields.push_back(ChoiceField("auto.right","Pivot Right","Non-looping in-place right cut.",clips));
+                        fields.push_back(NumberField("auto.release","Pivot release","Authored push-off time in seconds.",.05,5,.42));
+                        fields.push_back(NumberField("auto.enter","Pivot angle","Minimum cut angle in degrees.",30,149,60));
+                        fields.push_back(NumberField("auto.rearm","Pivot rearm","Return inside this angle before another cut.",0,148,35));
+                        fields.push_back(NumberField("auto.maximum","Pivot maximum","Largest cut angle for the simple unprofiled preset.",31,150,120));
+                    } else {
+                        for (const auto* key : {"auto.left","auto.right","auto.release","auto.enter","auto.rearm","auto.maximum"}) hide(key);
+                    }
+                    fields.push_back(NumberField("auto.rate","Distance rate cap","Maximum Movement Start and Stop clip rate.",.01,16,2));
+                    fields.push_back(NumberField("auto.stopTolerance","Stop tolerance","Remaining metres treated as zero.",.001,.05,.005));
+                    if (usePreset) {
+                        for (const auto* key : {"turn.walk","turn.run","turn.sprint","turn.rearSide","turn.seam",
+                                               "turn.rearm","turn.rate","turn.settle"}) hide(key);
+                    } else {
+                        constexpr const char* rows = "min angle; max angle; min m/s; max m/s; left clip ID; right clip ID; plant seconds (0 for side cut); release seconds. For side-cut distance sync, optionally append left and right seconds:metres curves. Separate profiles with |.";
+                        fields.push_back(TextField("turn.walk","Walk Turn Profiles",rows,{}));
+                        fields.push_back(TextField("turn.run","Run Turn Profiles",rows,{}));
+                        fields.push_back(TextField("turn.sprint","Sprint Turn Profiles",rows,{}));
+                        auto rear = ChoiceField("turn.rearSide","Rear seam side","Stable left or right clip choice for near-exact 180 degree intent.",{"Left","Right"});
+                        rear.defaultText = "Left";
+                        fields.push_back(std::move(rear));
+                        fields.push_back(NumberField("turn.seam","Rear seam width","Degrees from 180 where the fixed rear side wins.",0,30,8));
+                        fields.push_back(NumberField("turn.rearm","Turn rearm angle","Alignment needed before another profiled turn.",0,90,25));
+                        fields.push_back(NumberField("turn.settle","Turn settle (s)","Pose-only settle after releasing a turn. Zero uses the graph Blend time.",0,1,.24));
+                        fields.push_back(NumberField("turn.rate","Turn rate cap","Maximum clip rate for turns synced to measured travel or braking.",.01,16,4));
+                    }
+                } else {
+                    for (const auto* key : {"auto.start","auto.startCurve","auto.stop","auto.stopCurve","auto.left","auto.right",
+                           "auto.release","auto.minSpeed","auto.enter","auto.rearm","auto.maximum","auto.rate","auto.stopTolerance",
+                           "turn.preset","turn.walk","turn.run","turn.sprint","turn.rearSide","turn.seam","turn.rearm","turn.rate","turn.settle"})
+                        hide(key);
+                }
+            }
+            if (automatic && (source.name == "stop.entry" || source.name == "start.distance" ||
+                source.name == "pivot.motion" || (source.name.starts_with("predict.") && source.name != "predict.halflife") ||
+                source.name.starts_with("path.") || source.name == "movement.velocity")) {
+                hide(source.name);
+                continue;
+            }
             const std::string name(source.name);
             const std::string label(source.label);
             const std::string tooltip(source.tooltip);
@@ -285,6 +389,83 @@ public:
         return std::make_unique<Instance>(std::move(made));
     }
 
+};
+
+// The focused locomotion authoring entry point, backed by the same solver as
+// the advanced Pose Search node. Existing graphs keep their saved type/settings.
+class MotionMatchingNodeType final : public ae::GraphNodeType {
+public:
+    [[nodiscard]] std::string Name() const override { return std::string(kMotionMatchingNodeType); }
+
+    [[nodiscard]] std::vector<ae::GraphField> BasicFields() const {
+        if (LoadedDatabases()->Count() == 0U) static_cast<void>(LoadProjectDatabases());
+        auto trajectory = ChoiceField("trajectory", "Trajectory", "Predict from the Player Controller or read a graph velocity.",
+                                      {"Player Controller", "Graph Velocity"});
+        trajectory.defaultText = "Player Controller";
+        return {
+            ChoiceField("database", "Pose Database", "Built database of searchable locomotion frames.", LoadedDatabases()->Ids()),
+            std::move(trajectory),
+            NumberField("predict.halflife", "Trajectory Response (s)", "Time for the velocity error to halve.", .01, 5., .30),
+            NumberField("blend", "Blend Time (s)", "Blend from the continuing pose when a new frame wins.", 0., 2., .20),
+            NumberField("searchInterval", "Search Interval (s)", "Delay between regular searches.", 0., 2., .10)
+        };
+    }
+
+    [[nodiscard]] std::vector<ae::GraphField> Fields(const ae::GraphNode& node) const override {
+        auto fields = BasicFields();
+        std::string source;
+        if (node.Text("trajectory", source) && source == "Graph Velocity")
+            fields.insert(fields.begin()+2, TextField("predict.velocity", "Velocity Parameter",
+                "Local-space Vector3 velocity, in metres per second.", {}));
+        else {
+            ae::GraphField hidden;
+            hidden.kind=ae::GraphField::Kind::Hidden;
+            hidden.name="predict.velocity";
+            fields.push_back(std::move(hidden));
+        }
+        return fields;
+    }
+
+    [[nodiscard]] std::string Validate(const ae::GraphNode& node) const override {
+        EnsureDatabase(node);
+        std::vector<NodeSetting> settings;
+        if (auto problem=Resolve(node,settings); !problem.empty()) return problem;
+        return ValidatePoseSearchSettings(settings,*LoadedDatabases(),SearchSettings{});
+    }
+
+    [[nodiscard]] std::unique_ptr<ae::GraphNodeInstance> Create(const ae::GraphNode& node) const override {
+        EnsureDatabase(node);
+        std::vector<NodeSetting> settings;
+        if (!Resolve(node,settings).empty()) return nullptr;
+        auto made=CreatePoseSearchNode(settings,LoadedDatabases(),SearchSettings{});
+        return made ? std::make_unique<Instance>(std::move(made)) : nullptr;
+    }
+
+private:
+    static std::string Resolve(const ae::GraphNode& node, std::vector<NodeSetting>& out) {
+        std::string db, mode, parameter;
+        if (!node.Text("database", db) || db.empty()) return "Choose a built Pose Database";
+        static_cast<void>(node.Text("trajectory", mode));
+        out.push_back(NodeSetting{"database", SettingKind::Text, 0.F, std::move(db)});
+        if (mode.empty() || mode=="Player Controller") {
+            const auto* graph=ae::Plugin::Graph();
+            if (!graph || graph->header.version<AE_GRAPH_CONTROLLER_MOTION_VERSION)
+                return "Player Controller trajectory needs the controller motion host; choose Graph Velocity instead";
+            out.push_back(NodeSetting{"movement.input",SettingKind::Text,0.F,"Auto (Player Controller)"});
+            out.push_back(NodeSetting{"history.controller",SettingKind::Bool,1.F,{}});
+            out.push_back(NodeSetting{"motion.context",SettingKind::Bool,1.F,{}});
+        } else if (mode=="Graph Velocity") {
+            if (!node.Text("predict.velocity", parameter) || parameter.empty())
+                return "Choose a Vector3 Velocity Parameter for Graph Velocity";
+            out.push_back(NodeSetting{"predict.velocity",SettingKind::Text,0.F,std::move(parameter)});
+        } else return "Choose Player Controller or Graph Velocity for Trajectory";
+        out.push_back(NodeSetting{"predict.halflife",SettingKind::Float,
+                                  static_cast<float>(node.NumberOr("predict.halflife",.30)),{}});
+        out.push_back(NodeSetting{"blend",SettingKind::Float,static_cast<float>(node.NumberOr("blend",.20)),{}});
+        out.push_back(NodeSetting{"searchInterval",SettingKind::Float,
+                                  static_cast<float>(node.NumberOr("searchInterval",.10)),{}});
+        return {};
+    }
 };
 
 RoleSettings ReadRoleSettings(const ae::GraphNode& node) {
@@ -570,6 +751,7 @@ std::shared_ptr<TakedownLibrary> LoadedLegacyInteractions() {
 
 bool RegisterPoseSearchGraphNode() {
     return ae::RegisterGraphNodeType(std::make_shared<NodeType>()) &&
+           ae::RegisterGraphNodeType(std::make_shared<MotionMatchingNodeType>()) &&
            ae::RegisterGraphNodeType(std::make_shared<RoleNodeType>()) &&
            ae::RegisterGraphNodeType(std::make_shared<LegacyInteractionRoleNodeType>());
 }

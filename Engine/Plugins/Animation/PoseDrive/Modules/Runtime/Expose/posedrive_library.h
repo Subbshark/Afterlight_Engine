@@ -2,6 +2,8 @@
 
 #pragma once
 
+#include "posedrive_turn_preset.h"
+
 #include "posedrive_database.h"
 #include "posedrive_movement.h"
 
@@ -67,6 +69,7 @@ struct LibraryEntry final {
     std::vector<MovementCategory> categories;
     /// Every block of the schema, in row order.
     std::vector<ChannelSpan> spans;
+    std::vector<TurnPreset> turnPresets;
 
     /// The database clip a guid is, or -1.
     [[nodiscard]] std::int32_t ClipOf(ClipGuid guid) const noexcept;
@@ -105,6 +108,10 @@ public:
     /// Replaces the database under `id` (it must exist) after the same checks; the old one stays alive for anyone using it.
     [[nodiscard]] LibraryResult Replace(const std::string& id, std::shared_ptr<const PoseDatabase> database,
                                         std::span<const LibraryClip> clips, std::span<const LibraryCategory> categories = {});
+    [[nodiscard]] LibraryResult Add(std::string id, std::shared_ptr<const PoseDatabase> database,
+        std::span<const LibraryClip> clips, std::span<const LibraryCategory> categories, std::span<const TurnPreset> presets);
+    [[nodiscard]] LibraryResult Replace(const std::string& id, std::shared_ptr<const PoseDatabase> database,
+        std::span<const LibraryClip> clips, std::span<const LibraryCategory> categories, std::span<const TurnPreset> presets);
     bool Remove(const std::string& id);
     [[nodiscard]] std::shared_ptr<const LibraryEntry> Find(const std::string& id) const;
     [[nodiscard]] std::size_t Count() const;

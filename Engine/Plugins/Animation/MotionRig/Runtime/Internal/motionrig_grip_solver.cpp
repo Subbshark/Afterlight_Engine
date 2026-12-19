@@ -113,21 +113,57 @@ V TipOffset(const AeGraphPose &pose, int distal, V fallback) {
     }
     return found >= 0 ? ReadV(pose.restLocal[found].position) : fallback;
 }
-V SteerGripAxis(V prior, V desired, float response, float dt) {
-    if (Dot(prior, prior) < epsilon || response == 0)
-        return desired;
-    if (Dot(desired, desired) < epsilon || dt <= 0)
-        return prior;
-    constexpr float radians = std::numbers::pi_v<float> / 180;
-    const float distance = std::acos(std::clamp(Dot(prior, desired), -1.0F, 1.0F));
-    if (distance <= 0.001F)
-        return desired;
-    const float secs = std::min(dt, 0.25F);
-    const float travel = std::min(distance * -std::expm1(-response * secs), 360 * radians * secs);
-    V axis = Unit(Cross(prior, desired));
-    if (Dot(axis, axis) < epsilon)
-        axis = Perpendicular(prior);
-    return Unit(Rotate(AxisTurn(axis, travel), prior));
+// Root positions in the authored wrist frame. This intentionally ignores the incoming
+// pose and the prop so neither an animated wrist nor a target can flip a flexion direction.
+V RestKnuckle(const AeGraphPose &pose, int hand, int root) {
+    V point{};
+    for (int joint = root; joint != hand; joint = pose.bones[joint].parent) {
+        const auto &rest = pose.restLocal[joint];
+        const Q rotation = ReadQ(rest.rotation);
+        const float n = Dot(rotation, rotation);
+        if (!Finite(rest.position, 3) || !std::isfinite(n) || n < epsilon ||
+            !Finite(rest.scale, 3) || rest.scale[0] <= epsilon)
+            return {};
+        point = ReadV(rest.position) + Rotate(Normalize(rotation), point * rest.scale[0]);
+    }
+    return point;
+}
+enum class Handedness { Unknown, Left, Right };
+Handedness HandSide(std::string_view name) {
+    const auto ending = [name](std::string_view suffix) {
+        return name.size() >= suffix.size() && ContainsInsensitive(name.substr(name.size() - suffix.size()), suffix);
+    };
+    if (ContainsInsensitive(name, "left") || ending("_l") || ending(".l") || ending("_le"))
+        return Handedness::Left;
+    if (ContainsInsensitive(name, "right") || ending("_r") || ending(".r") || ending("_re"))
+        return Handedness::Right;
+    return Handedness::Unknown;
+}
+V PalmarDirection(const AeGraphPose &pose, const GripSettings &settings,
+                  const std::array<FingerChain, GripDigits> &chains, int hand) {
+    const V fallback = Unit(ReadV(settings.palmDirection));
+    if (settings.manualPalmDirection)
+        return fallback;
+    // Thumb root geometry is different. Infer a palm plane from any two ordered fingers.
+    int first = -1, last = -1;
+    for (int d = 1; d < GripDigits; ++d) {
+        if (!chains[d].size) continue;
+        if (first < 0) first = d;
+        last = d;
+    }
+    if (first < 0 || first == last)
+        return fallback;
+    const V a = RestKnuckle(pose, hand, chains[first].index[0]);
+    const V b = RestKnuckle(pose, hand, chains[last].index[0]);
+    if (Length(a) <= epsilon || Length(b) <= epsilon)
+        return fallback;
+    V normal = Unit(Cross(Unit(a - b), Unit(a + b)));
+    if (Dot(normal, normal) <= epsilon)
+        return fallback;
+    const auto side = HandSide(pose.bones[hand].name);
+    if (side == Handedness::Right || (side == Handedness::Unknown && Dot(normal, fallback) < 0))
+        normal = normal * -1.0F;
+    return normal;
 }
 struct GripSurface {
     V center, halfExtents;
@@ -438,6 +474,10 @@ PalmResult ClearPalm(const AeGraphPose &pose, const GripSettings &settings, Palm
     result.limited = !found;
     return result;
 }
+using JointAmounts = std::array<float, gripJoints>;
+
+// Each joint is a rest-relative hinge with its own contact capsule and flex limit.
+// The coupled curl is only a starting pose for the constrained per-joint fit.
 struct GripFinger {
     std::array<Q, gripJoints> input{}, straight{};
     std::array<V, gripJoints> offsets{}, flexAxis{};
@@ -446,7 +486,7 @@ struct GripFinger {
     V tip{};
     int size{};
 
-    float Evaluate(const GripSurface &surface, float curl, float weight,
+    float Evaluate(const GripSurface &surface, const JointAmounts &curl, float weight,
                    std::array<Q, gripJoints> *localOut = nullptr) const {
         Global frame = parent;
         float margin = std::numeric_limits<float>::infinity();
@@ -454,7 +494,7 @@ struct GripFinger {
         for (int i = 0; i < size; ++i) {
             points[i] = frame.position + Rotate(frame.rotation, offsets[i] * frame.scale);
             const Q target = Dot(flexAxis[i], flexAxis[i]) > epsilon
-                ? Normalize(Mul(straight[i], AxisTurn(flexAxis[i], curl * angles[i]))) : straight[i];
+                ? Normalize(Mul(straight[i], AxisTurn(flexAxis[i], std::clamp(curl[i], 0.0F, 1.0F) * angles[i]))) : straight[i];
             const Q local = Blend(input[i], target, weight);
             if (localOut)
                 (*localOut)[i] = local;
@@ -469,11 +509,51 @@ struct GripFinger {
 };
 } // namespace
 
+GripJointMap MapGripJoints(const AeGraphPoseBone *bones, uint32_t count, const GripSettings &settings) noexcept {
+    GripJointMap result;
+    for (auto &digit : result.joints) digit.fill(-1);
+    if (!bones || !count || count > std::tuple_size_v<Frames>) {
+        result.status = SolveStatus::InvalidSkeleton;
+        return result;
+    }
+    for (std::uint32_t i = 0; i < count; ++i) {
+        if (!bones[i].name || bones[i].parent < -1 || bones[i].parent >= static_cast<int>(i)) {
+            result.status = SolveStatus::InvalidSkeleton;
+            return result;
+        }
+    }
+    AeGraphPose names{};
+    names.boneCount = count;
+    names.bones = bones;
+    result.hand = FindUnique(names, settings.hand);
+    if (result.hand < 0)
+        return result;
+    std::array<bool, 256> used{};
+    for (int d = 0; d < GripDigits; ++d) {
+        const auto chain = MapFinger(names, result.hand, d, settings.roots[d]);
+        for (int i = 0; i < chain.size; ++i) {
+            const int joint = chain.index[i];
+            if (used[joint]) {
+                for (auto &digit : result.joints) digit.fill(-1);
+                result.status = SolveStatus::InvalidSettings;
+                return result;
+            }
+            used[joint] = true;
+            result.joints[d][i] = joint;
+            result.status = SolveStatus::Applied;
+        }
+    }
+    return result;
+}
+
 bool ValidGrip(const GripSettings &s) noexcept {
     return !s.hand.empty() && Finite(s.center, 3) && std::isfinite(s.radius) && s.radius > epsilon &&
         std::isfinite(s.approach) && s.approach > epsilon && std::isfinite(s.padRatio) && s.padRatio >= 0 &&
         s.padRatio <= 0.5F && std::isfinite(s.response) && s.response >= 0 && s.response <= 120 &&
         std::isfinite(s.weight) && s.weight >= 0 && s.weight <= 1 &&
+        Finite(s.palmDirection, 3) && std::isfinite(Dot(ReadV(s.palmDirection), ReadV(s.palmDirection))) &&
+        Dot(ReadV(s.palmDirection), ReadV(s.palmDirection)) > epsilon &&
+        std::isfinite(s.curlLimit) && s.curlLimit >= 0 && s.curlLimit <= 1 &&
         (!s.avoidPalm || (std::isfinite(s.palmTravel) && s.palmTravel > epsilon && s.palmTravel <= 1 &&
          std::isfinite(s.palmPadRatio) && s.palmPadRatio >= 0 && s.palmPadRatio <= 0.5F &&
          std::isfinite(s.palmClearance) && s.palmClearance > epsilon && s.palmClearance <= 0.05F));
@@ -492,39 +572,23 @@ SolveStatus ApplyGrip(AeGraphPose &pose, const GripSettings &s, GripState &state
     const auto status = ReadFrames(pose, current);
     if (status != SolveStatus::Applied)
         return status;
-    const int hand = FindUnique(pose, s.hand);
-    if (hand < 0)
-        return SolveStatus::MissingBone;
+    const auto binding = MapGripJoints(pose.bones, pose.boneCount, s);
+    if (binding.status != SolveStatus::Applied) {
+        state = {};
+        return binding.status;
+    }
+    const int hand = binding.hand;
     std::array<FingerChain, GripDigits> chains;
-    std::array<bool, 256> used{};
     unsigned mapped = 0;
     for (int d = 0; d < GripDigits; ++d) {
-        chains[d] = MapFinger(pose, hand, d, s.roots[d]);
-        for (int i = 0; i < chains[d].size; ++i) {
-            const int joint = chains[d].index[i];
-            if (used[joint]) {
-                state = {};
-                return SolveStatus::InvalidSettings;
-            }
-            used[joint] = true;
-        }
-        if (chains[d].size > 0)
-            mapped |= 1u << d;
+        for (const int joint : binding.joints[d])
+            if (joint >= 0) chains[d].index[chains[d].size++] = joint;
+        if (chains[d].size > 0) mapped |= 1u << d;
     }
-    if (!mapped) {
-        state = {};
-        return SolveStatus::MissingBone;
-    }
-    auto joints = state.joints;
-    for (int d = 0; d < GripDigits; ++d) {
-        joints[d].fill(-1);
-        for (int j = 0; j < chains[d].size; ++j)
-            joints[d][j] = chains[d].index[j];
-    }
-    if (state.mapped != mapped || state.joints != joints)
+    if (state.mapped != mapped || state.joints != binding.joints)
         state = {};
     state.mapped = mapped;
-    state.joints = joints;
+    state.joints = binding.joints;
     GripSurface surface{ReadV(s.center), {}, {}, s.radius, 0, AE_GRAPH_TARGET_SPHERE};
     if (primitive) {
         const Q q = ReadQ(primitive->rotation);
@@ -588,6 +652,15 @@ SolveStatus ApplyGrip(AeGraphPose &pose, const GripSettings &s, GripState &state
     state.contacts = 0;
     bool limited = palmLimited;
     bool hasGeometry = false;
+    const V palmNormal = Rotate(current[hand].rotation, PalmarDirection(pose, s, chains, hand));
+    V thumbCurl = palmNormal;
+    if (chains[0].size && (chains[1].size || chains[2].size)) {
+        const int toward = chains[2].size ? chains[2].index[0] : chains[1].index[0];
+        // Thumb opposition also aims inward across the palm toward the index/middle.
+        const V delta = Rotate(current[hand].rotation,
+            RestKnuckle(pose, hand, toward) - RestKnuckle(pose, hand, chains[0].index[0]));
+        thumbCurl = Unit(palmNormal + Unit(delta - palmNormal * Dot(delta, palmNormal)));
+    }
     std::array<GripFinger, GripDigits> fingers{};
     for (int d = 0; d < GripDigits; ++d) {
         const auto &chain = chains[d];
@@ -624,18 +697,19 @@ SolveStatus ApplyGrip(AeGraphPose &pose, const GripSettings &s, GripState &state
                 f.size = 0;
                 break;
             }
-            const V toward = Rotate(Inverse(frame.rotation), surface.SteeringPoint(frame.position) - frame.position);
-            const V cross = Cross(Unit(direction), Unit(toward));
-            const float steering = GripSmooth(Length(cross) / 0.28F);
-            auto &saved = state.flex[d][i];
-            const V axis = SteerGripAxis(ReadV(saved.data()), Unit(cross), s.response, dt);
-            saved = {axis.x, axis.y, axis.z};
-            f.flexAxis[i] = axis;
+            const V forward = Unit(direction);
+            const V localCurl = Rotate(Inverse(frame.rotation), d == 0 ? thumbCurl : palmNormal);
+            // The prop may enable flexion, but cannot define or reverse the hinge.
+            f.flexAxis[i] = Unit(Cross(forward, localCurl));
+            const V toward = Unit(surface.SteeringPoint(frame.position) - frame.position);
+            const float onPalmSide = GripSmooth(Dot(palmNormal, toward) / 0.28F);
+            auto &steer = state.jointSteering[d][i];
+            steer = first || dt == 0 ? onPalmSide : EaseGrip(steer, onPalmSide, s.response, dt);
             f.pads[i] = s.padRatio * length;
             constexpr float radians = std::numbers::pi_v<float> / 180;
             constexpr float bend[gripJoints]{62, 92, 65};
             constexpr float opposition[gripJoints]{48, 57, 61};
-            f.angles[i] = (d == 0 ? opposition[i] : bend[i]) * radians * steering;
+            f.angles[i] = (d == 0 ? opposition[i] : bend[i]) * radians * steer * s.curlLimit;
         }
         hasGeometry |= f.size > 0;
     }
@@ -646,7 +720,8 @@ SolveStatus ApplyGrip(AeGraphPose &pose, const GripSettings &s, GripState &state
             Write(pose.local[palm.joints[i]].rotation, palm.output[i]);
     if (state.influence <= 0) {
         state.curl.fill(0);
-        state.flex = {};
+        state.jointCurl = {};
+        state.jointSteering = {};
         return palmLimited ? SolveStatus::ClearanceLimited : SolveStatus::Applied;
     }
     const float weight = state.influence * s.weight;
@@ -655,17 +730,21 @@ SolveStatus ApplyGrip(AeGraphPose &pose, const GripSettings &s, GripState &state
         const auto &f = fingers[d];
         if (!f.size)
             continue;
-        const auto clearance = [&](float curl) { return f.Evaluate(surface, curl, weight); };
+        const auto coupled = [](float value) {
+            JointAmounts amounts;
+            amounts.fill(value);
+            return amounts;
+        };
+        const auto clearance = [&](float curl) { return f.Evaluate(surface, coupled(curl), weight); };
         float curl = 0;
         float clear = clearance(0);
-        // Don't curl a digit fully into empty space before its open pose is near the sphere.
-        // Each digit starts wrapping at a different distance, avoiding a hard correction when
-        // a moving collider first intersects a previously over-curled finger.
-        const float openGap = f.Evaluate(surface, 0, 1);
+        // Each digit starts wrapping at a different distance; the diagonal pose
+        // supplies a coordinated contact seed rather than the final joint solution.
+        const float openGap = f.Evaluate(surface, {}, 1);
         const float wrapGoal = std::min(close, GripSmooth(1 - openGap / (reach * 0.55F)));
         const float goal = first ? wrapGoal : EaseGrip(state.curl[d], wrapGoal, s.response, dt);
         if (clear >= 0) {
-            // Stop at first surface hit, never pick a pose that passed through the sphere.
+            // Stop at first surface hit, never pick a seed that passed through the prop.
             constexpr int samples = 24;
             for (int i = 1; i <= samples; ++i) {
                 const float candidate = goal * static_cast<float>(i) / static_cast<float>(samples);
@@ -683,10 +762,10 @@ SolveStatus ApplyGrip(AeGraphPose &pose, const GripSettings &s, GripState &state
                 break;
             }
         } else {
-            // A moving sphere can touch even the open finger. Try limited extension and
-            // report an unresolvable overlap; the finger-only modifier never moves the hand.
+            // If the straight pose is already obstructed, try recovery in the allowed
+            // direction only; never "solve" by hyperextending a finger toward its back.
             for (int i = 1; i <= 12; ++i) {
-                const float test = -0.28F * static_cast<float>(i) / 12.0F;
+                const float test = goal * static_cast<float>(i) / 12.0F;
                 const float here = clearance(test);
                 if (here > clear) {
                     curl = test;
@@ -695,18 +774,44 @@ SolveStatus ApplyGrip(AeGraphPose &pose, const GripSettings &s, GripState &state
                 if (here >= 0)
                     break;
             }
-            // An automatic opening can be the thing that intersects an irregular target.
-            // Never introduce that overlap when the incoming finger was already clear.
-            if (surface.mesh && clear < 0 && f.Evaluate(surface, 0, 0) >= 0) {
+            // Preserve a collision-free authored pose if the procedural one cannot clear.
+            if (clear < 0 && f.Evaluate(surface, {}, 0) >= 0) {
                 state.curl[d] = 0;
+                state.jointCurl[d] = {};
                 limited = true;
                 continue;
             }
             limited |= clear < 0;
         }
-        state.curl[d] = std::max(0.0F, curl);
+        auto solved = coupled(curl);
+        if (state.contacts & (1u << d)) {
+            // A proximal hit need not stop the distal phalanges. Refit one bounded
+            // hinge at a time with a swept contact check, keeping all capsule margins.
+            for (int j = f.size - 1; j >= 0; --j) {
+                const float start = solved[j];
+                const float refinementGoal = std::max(start, goal);
+                const float previousCurl = std::clamp(state.jointCurl[d][j], start, refinementGoal);
+                const float end = EaseGrip(previousCurl, refinementGoal, s.response, dt);
+                constexpr int refinementSamples = 6;
+                for (int sample = 1; sample <= refinementSamples; ++sample) {
+                    const float previous = solved[j];
+                    solved[j] = std::lerp(start, end, static_cast<float>(sample) / refinementSamples);
+                    if (f.Evaluate(surface, solved, weight) >= 0) continue;
+                    float free = previous, blocked = solved[j];
+                    for (int n = 0; n < 8; ++n) {
+                        solved[j] = (free + blocked) * 0.5F;
+                        if (f.Evaluate(surface, solved, weight) >= 0) free = solved[j];
+                        else blocked = solved[j];
+                    }
+                    solved[j] = free;
+                    break;
+                }
+            }
+        }
+        state.curl[d] = curl;
+        state.jointCurl[d] = solved;
         std::array<Q, gripJoints> output;
-        f.Evaluate(surface, curl, weight, &output);
+        f.Evaluate(surface, solved, weight, &output);
         for (int i = 0; i < f.size; ++i)
             Write(pose.local[chain.index[i]].rotation, output[i]);
     }

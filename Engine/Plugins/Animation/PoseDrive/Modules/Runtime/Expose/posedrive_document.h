@@ -4,6 +4,7 @@
 
 #include "posedrive_api.h"
 #include "posedrive_schema.h"
+#include "posedrive_turn_preset.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -157,6 +158,7 @@ struct PoseDatabaseFile final {
     /// The plane mirrored copies are reflected in ("x" or "z") and the joints that are each other's left and right.
     std::string mirrorAxis = "x";
     std::vector<std::pair<std::string, std::string>> mirrorPairs;
+    std::vector<TurnPreset> turnPresets;
     [[nodiscard]] bool operator==(const PoseDatabaseFile&) const noexcept = default;
 };
 
@@ -312,6 +314,9 @@ public:
     [[nodiscard]] bool SetCategories(std::vector<CategoryRule> categories);
     /// What is wrong with a category beyond its text: a tag the schema does not have. Empty when nothing is.
     [[nodiscard]] std::string CategoryProblem(const std::string& id) const;
+    [[nodiscard]] const std::vector<TurnPreset>& TurnPresets() const noexcept { return m_asset.turnPresets; }
+    /// Insert or replace this named preset as one Undo step. Invalid data changes nothing.
+    [[nodiscard]] bool SetTurnPreset(TurnPreset preset);
     [[nodiscard]] bool SetQuantization(const std::string& quantization);
     [[nodiscard]] bool SetIndex(const std::string& index);
     /// Changes the schema through `edit`. The change is kept even when the result does not validate (a schema is edited

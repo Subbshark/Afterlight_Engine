@@ -119,6 +119,36 @@ TEST_F(BoneAttachmentPassTest, FollowsTheRuntimePoseWhenTheSkeletonHasOne) {
     EXPECT_NEAR(world.y, 1.0F, kEpsilon);
 }
 
+TEST_F(BoneAttachmentPassTest, PropagatesTheCurrentBonePoseToAnAttachedChildInTheSamePass) {
+    const Entity character = entityManager.CreateEntity();
+    TransformComponent characterTransform{};
+    characterTransform.localPosition = {10.0F, 0.0F, 0.0F};
+    characterTransform.localScale = {2.0F, 2.0F, 2.0F};
+    sceneGraph.AttachTransform(entityManager, character, characterTransform);
+    const Entity skeleton = MakeSkeleton(character);
+    BoneAttachment3DComponent attachment{};
+    attachment.boneName = "hand";
+    const Entity holder = MakeAttachment(character, skeleton, attachment);
+    const Entity prop = entityManager.CreateEntity();
+    TransformComponent propOffset{};
+    propOffset.localPosition.x = 0.25F;
+    sceneGraph.AttachTransform(entityManager, prop, propOffset);
+    sceneGraph.SetParent(entityManager, prop, holder);
+    sceneGraph.Update(entityManager);
+
+    Math::Quaternion turn{};
+    ASSERT_TRUE(Math::TryMakeAxisAngle({0.0F, 0.0F, 1.0F}, 1.5707963F, turn));
+    auto& posed = entityManager.GetComponent<Skeleton3DComponent>(skeleton);
+    posed.pose = {{{0.0F, 1.0F, 0.0F}, turn, {1.0F, 1.0F, 1.0F}}};
+
+    ASSERT_EQ(SyncBoneAttachment3DObjects(entityManager, sceneGraph).bound, 1U);
+    sceneGraph.Update(entityManager);
+    const auto& world = entityManager.GetComponent<WorldTransformComponent>(prop);
+    EXPECT_NEAR(world.worldPosition.x, 10.0F, kEpsilon);
+    EXPECT_NEAR(world.worldPosition.y, 3.5F, kEpsilon);
+    EXPECT_NEAR(Math::RotateVector(world.worldRotation, {1.0F, 0.0F, 0.0F}).y, 1.0F, kEpsilon);
+}
+
 TEST_F(BoneAttachmentPassTest, ResolvesNestedAttachmentsParentsFirst) {
     // A rifle in the hand, a scope on the rifle. The scope has to be composed from the rifle's
     // transform as this pass wrote it, not from the transform it was authored with - which is why the

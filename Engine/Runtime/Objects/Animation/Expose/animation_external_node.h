@@ -2,6 +2,8 @@
 
 #pragma once
 
+#include "character_animation_motion.h"
+
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -18,6 +20,7 @@
 #include "asset_guid.h"
 #include "entity.h"
 #include "quaternion.h"
+#include "vector2.h"
 
 namespace AE::Core {
 struct TransformPose;
@@ -47,6 +50,33 @@ struct AnimationSceneGripTarget final {
     float meshBasis[9]{};
 };
 
+/// Captured before graph evaluation from the controller's actual static floor.
+/// Tokens identify a binding only within this live graph. No world references.
+struct AnimationTerrainHit final {
+    Entity surface;
+    Math::Vector3 position, normal;
+};
+struct AnimationGroundFrame final {
+    Entity skeleton{}, support{};
+    Math::Vector3 position{};
+    Math::Quaternion rotation{};
+    float scale = 1.F, groundY = 0.F;
+    Math::Vector2 minXZ{}, maxXZ{};
+    float stepSeconds = 0.F;
+    bool levelBox = true;
+    std::function<std::optional<AnimationTerrainHit>(Math::Vector3, float)> terrainDown{};
+};
+
+struct AnimationFootWeights final {
+    float left = -1.F, right = -1.F;
+};
+
+struct AnimationLookTarget final {
+    Math::Vector3 position{};
+    std::int32_t aimedBone = -1, targetBone = -1;
+    float alpha = 0.F;
+};
+
 /// What a type is told each step.
 struct AnimationExternalContext final {
     const AnimationGraphNode& node;
@@ -60,7 +90,10 @@ struct AnimationExternalContext final {
     /// The actual AnimationGraph component's entity while the game runs; never supplied by preview playback.
     Entity liveOwner = kInvalidEntity;
     std::optional<AnimationSceneGripTarget> targetPrimitive;
-
+    const AnimationGroundFrame* ground = nullptr;
+    AnimationFootWeights contacts{};
+    std::optional<AnimationLookTarget> lookTarget{};
+    const CharacterAnimationMotion* controllerMotion = nullptr;
 };
 
 /// What a type asks the node to play. Returned only when it wants a change; no answer means "keep going".
@@ -73,6 +106,9 @@ struct AnimationExternalPlayback final {
     /// How long to fade from what was playing (0 cuts).
     float fadeSeconds = 0.2F;
     bool rateOnly = false;
+    bool poseSettle = false;
+    bool plantedSettle = false;
+    bool keepSettleFacing = false;
 };
 
 /// One setting a type offers an author, so the editor can show a control for it instead of a bare name. A type that
@@ -89,6 +125,8 @@ struct AnimationExternalField final {
         Choice,
         /// A bone name chosen from the preview skeleton. Stored as text.
         Bone,
+        /// A saved setting which must not appear as a raw editor row in this mode.
+        Hidden,
     };
     /// The name the setting has in the node (`AnimationExternalParameter::name`).
     std::string name;
@@ -211,6 +249,11 @@ struct AnimationTargetRotation final {
     std::array<std::string, 4> keys;
     Math::Quaternion rotation;
 };
+
+struct AnimationJointGuide final {
+    std::uint32_t from{}, to{};
+    AnimationOverlayTone tone{};
+};
 struct AnimationTargetGuide final {
     std::string label, frameBone, distanceKey;
     std::array<std::string,3> measureBones, offsetKeys;
@@ -296,7 +339,10 @@ public:
         return {};
     }
     [[nodiscard]] virtual bool OfferedInPalette() const noexcept { return true; }
+    [[nodiscard]] virtual bool WantsFootContact() const noexcept { return false; }
     [[nodiscard]] virtual bool AcceptsRestPose() const noexcept { return false; }
+    [[nodiscard]] virtual std::vector<AnimationJointGuide> JointGuides(
+        const AnimationGraphNode&, std::span<const SkeletonBone>) const { return {}; }
 };
 
 /// The types plugins have registered. Thread-safe.

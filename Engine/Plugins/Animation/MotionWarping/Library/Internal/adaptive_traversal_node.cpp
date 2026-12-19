@@ -12,7 +12,10 @@ namespace AE::MotionWarping::Nodes {
 namespace {
 uint32_t DescribeVault(void*, const AeGraphNodeView*, char* out, uint32_t cap) {
     return Copy(
+        "bool\tlocomotion_handoff\tLocomotion handoff\tOpt in to an outer Blend by Bool with vault as True and locomotion as False\t0\t1\t1\t0\t\n"
+        "bool\trequery_locomotion\tQuery fresh locomotion pose\tReseed a direct playback source once after low-vault touchdown\t0\t1\t1\t0\t\n"
         "number\treach\tProbe reach (m)\tHow far the character looks for a barrier\t0.05\t2\t0.01\t0.8\t\n"
+        "number\tvault_takeoff_gap\tVault takeoff gap (m)\tMaximum capsule distance to start a vault; probe reach can stay farther\t0.02\t0.24\t0.01\t0.10\t\n"
         "number\tmin_height\tMin height (m)\tBelow this it is not a vault\t0.1\t1.35\t0.01\t0.30\t\n"
         "number\tmax_height\tMax height (m)\tReject taller obstacles\t0.1\t1.35\t0.01\t0.85\t\n"
         "number\tmax_depth\tMax depth (m)\tReject barriers thicker than this\t0.08\t2\t0.01\t1.10\t\n"
@@ -77,6 +80,7 @@ void PlanRoute(void*, const AeGraphNodeView* node, const AeGraphCharacterRouteRe
     const auto read=[&](const char* key,float fallback){ return static_cast<float>(Number(node,key,fallback)); };
     CharacterRouteSettings s;
     s.reach=read("reach",s.reach); s.minHeight=read("min_height",s.minHeight); s.maxHeight=read("max_height",s.maxHeight);
+    s.vaultTakeoffGap=read("vault_takeoff_gap",s.vaultTakeoffGap);
     s.maxDepth=read("max_depth",s.maxDepth); s.landingGap=read("landing_gap",s.landingGap);
     s.overhead=read("clearance",s.overhead); s.duration=read("duration",s.duration);
     s.mantleHeight=read("mantle_height",s.mantleHeight); s.mantleDuration=read("mantle_duration",s.mantleDuration);

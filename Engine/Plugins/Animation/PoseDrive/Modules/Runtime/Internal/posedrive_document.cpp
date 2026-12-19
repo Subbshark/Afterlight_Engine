@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 
 #include "posedrive_document.h"
+#include "posedrive_movement_turn.h"
 
 
 #include "posedrive_clip_names.h"
@@ -153,6 +154,12 @@ bool IsPoseDatabaseFileValid(const PoseDatabaseFile& file) noexcept {
             return false;
         }
     }
+    if (file.turnPresets.size()>kMaximumTurnPresets) return false;
+    std::unordered_set<std::string> turnIds;
+    for (const auto& preset : file.turnPresets) {
+        std::vector<MovementTurnProfile> decoded;
+        if (!turnIds.insert(preset.id).second || !DecodeTurnPreset(preset,decoded)) return false;
+    }
     std::unordered_set<AssetId> seen;
     for (const ClipRule& rule : file.clipRules) {
         if (rule.clip == 0U || !seen.insert(rule.clip).second || rule.tags.size() > kMaximumRuleTags) {
@@ -211,6 +218,13 @@ std::string SerializePoseDatabaseFile(const PoseDatabaseFile& file) {
             document["movement"].push_back({{"id", category.id}, {"text", category.text}});
         }
     }
+    if (!file.turnPresets.empty()) {
+        Json presets=Json::array();
+        for (const auto& p : file.turnPresets)
+            presets.push_back({{"id",p.id},{"walk",p.rows[0]},{"run",p.rows[1]},{"sprint",p.rows[2]},
+                {"rearm",p.rearm},{"seam",p.seam},{"rate",p.rate},{"settle",p.settle},{"rearRight",p.rearRight}});
+        document["turnProfiles"]={{"version",1},{"presets",std::move(presets)}};
+    }
     return document.dump();
 }
 
@@ -230,6 +244,20 @@ bool ParsePoseDatabaseFile(const std::string& payload, PoseDatabaseFile& out) {
         candidate.schemaAsset = document.value("schemaAsset", AssetId{0U});
         candidate.quantization = document.at("quantization").get<std::string>();
         candidate.index = document.at("index").get<std::string>();
+        if (document.contains("turnProfiles")) {
+            const auto& block=document.at("turnProfiles");
+            if (!block.is_object() || block.value("version",0)!=1) return false;
+            const auto& presets=block.at("presets");
+            if (!presets.is_array() || presets.size()>kMaximumTurnPresets) return false;
+            for (const auto& v : presets) {
+                TurnPreset p;
+                p.id=v.at("id").get<std::string>();
+                p.rows={v.value("walk",std::string{}),v.value("run",std::string{}),v.value("sprint",std::string{})};
+                p.rearm=v.value("rearm",p.rearm);p.seam=v.value("seam",p.seam);p.rate=v.value("rate",p.rate);
+                p.settle=v.value("settle",p.settle);p.rearRight=v.value("rearRight",p.rearRight);
+                candidate.turnPresets.push_back(std::move(p));
+            }
+        }
         const Json& rules = document.at("clipRules");
         if (!rules.is_array() || rules.size() > kMaximumRules) {
             return false;
@@ -709,6 +737,20 @@ std::string PoseDatabaseDocument::CategoryProblem(const std::string& id) const {
         }
     }
     return {};
+}
+
+bool PoseDatabaseDocument::SetTurnPreset(TurnPreset preset) {
+    if (!m_open) return false;
+    PoseDatabaseFile next=m_asset;
+    const auto found=std::ranges::find(next.turnPresets,preset.id,&TurnPreset::id);
+    if (found==next.turnPresets.end()) next.turnPresets.push_back(std::move(preset));
+    else *found=std::move(preset);
+    if (!IsPoseDatabaseFileValid(next)) return false;
+    if (next!=m_asset) {
+        Remember();
+        m_asset=std::move(next);
+    }
+    return true;
 }
 
 bool PoseDatabaseDocument::SetQuantization(const std::string& quantization) {

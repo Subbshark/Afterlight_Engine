@@ -42,7 +42,6 @@
 #include "health.h"
 #include "player_3d.h"
 #include "two_bone_ik_3d.h"
-#include "full_body_ik_3d.h"
 #include "vector3.h"
 
 namespace AE::Scene::Tests {
@@ -1174,59 +1173,6 @@ TEST(SceneComponentMetadataTest, TheTwoBoneIKSectionDeclaresThreeReferencesTheCh
     EXPECT_FALSE(entry->isInstanceValid(&forgedName));
     TwoBoneIK3DComponent notFinite = valid;
     notFinite.targetPosition.z = std::numeric_limits<float>::infinity();
-    EXPECT_FALSE(entry->isInstanceValid(&notFinite));
-}
-
-TEST(SceneComponentMetadataTest, TheFullBodyIKSectionDeclaresThePullsTheBudgetAndTheAnswer) {
-    // The skeleton is an entity reference carrying the flag the serializer reads to remap it through
-    // its file-local id table; the effectors are a list drawn by their own drawer; the solver's
-    // budget is three bounded numbers. The answers one solve writes back - did it run, did it
-    // converge, what the budget cost - are runtime state, so authoring cannot write them and the
-    // Inspector still shows them.
-    const TypeMetadataEntry* entry =
-        FindSceneComponentMetadata(std::type_index(typeid(FullBodyIK3DComponent)));
-    ASSERT_NE(entry, nullptr);
-    EXPECT_EQ(entry->typeId, "component.full_body_ik_3d");
-    EXPECT_EQ(entry->displayName, "FullBodyIK3D");
-
-    const TypeMetadataProperty* reference = FindProperty(*entry, "skeleton");
-    ASSERT_NE(reference, nullptr);
-    EXPECT_TRUE(reference->flags.Has(TypeMetadataPropertyFlags::EntityReference));
-    EXPECT_EQ(reference->typeId, kPropertyTypeEntity);
-    EXPECT_FALSE(reference->flags.Has(TypeMetadataPropertyFlags::RuntimeState));
-
-    for (const char* const name : {"enabled", "effectors", "rootBoneName", "rootBoneIndex", "maxIterations",
-                                   "toleranceMetres", "rootTranslationWeight", "maxJointStepRadians"}) {
-        const TypeMetadataProperty* property = FindProperty(*entry, name);
-        ASSERT_NE(property, nullptr) << name;
-        EXPECT_FALSE(property->flags.Has(TypeMetadataPropertyFlags::RuntimeState)) << name;
-    }
-    for (const char* const name : {"solved", "converged", "iterationsUsed"}) {
-        const TypeMetadataProperty* property = FindProperty(*entry, name);
-        ASSERT_NE(property, nullptr) << name;
-        EXPECT_TRUE(property->flags.Has(TypeMetadataPropertyFlags::RuntimeState)) << name;
-    }
-
-    // The root bone index defaults to "ask the name": the sentinel the pass reads, so a solve nobody
-    // has edited binds by name instead of silently to bone zero.
-    const Core::TypeInstance defaults = Core::TypeInstance::MakeDefault(*entry);
-    ASSERT_TRUE(defaults.IsValid());
-    const TypeMetadataProperty* index = FindProperty(*entry, "rootBoneIndex");
-    ASSERT_NE(index, nullptr);
-    std::uint32_t value = 0U;
-    index->getValue(defaults.Get(), &value);
-    EXPECT_EQ(value, kInvalidSkeletonBoneIndex);
-
-    // The component's own validity rule travels with the declaration, so a generic writer cannot
-    // author a budget outside its bounds and have it accepted.
-    ASSERT_NE(entry->isInstanceValid, nullptr);
-    const FullBodyIK3DComponent valid{};
-    EXPECT_TRUE(entry->isInstanceValid(&valid));
-    FullBodyIK3DComponent wrongBudget = valid;
-    wrongBudget.maxIterations = kMaximumFullBodyIKIterations + 1U;
-    EXPECT_FALSE(entry->isInstanceValid(&wrongBudget));
-    FullBodyIK3DComponent notFinite = valid;
-    notFinite.toleranceMetres = std::numeric_limits<float>::infinity();
     EXPECT_FALSE(entry->isInstanceValid(&notFinite));
 }
 

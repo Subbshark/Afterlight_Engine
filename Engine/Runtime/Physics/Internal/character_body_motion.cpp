@@ -11,6 +11,8 @@ namespace {
 // The coyote clock stops here: past any sensible window, and still finite for the validator.
 constexpr float kMaximumTimeSinceOnFloor = 3600.0F;
 constexpr float kMinimumNormalizableLength = 1.0e-12F;
+constexpr float kGroundAccelerationRate = 14.0F;
+constexpr float kGroundDecelerationRate = 18.0F;
 
 [[nodiscard]] Math::Vector3 CharacterUp(const Scene::CharacterControllerComponent& c) noexcept {
     const float lengthSquared = Math::LengthSquared(c.upDirection);
@@ -32,6 +34,17 @@ void SetAlongUp(Math::Vector3& velocity, const Math::Vector3& up, const float al
 
 } // namespace
 
+bool StockGroundHasMove(const Math::Vector3& requested) noexcept {
+    return std::abs(requested.x) > 1.0e-4F || std::abs(requested.z) > 1.0e-4F;
+}
+
+float PredictStockGroundStopDistance(float speed, float seconds) noexcept {
+    if (!std::isfinite(speed) || !std::isfinite(seconds) || speed <= 0.F || seconds <= 0.F) return 0.F;
+    const float alpha = std::clamp(kGroundDecelerationRate * seconds, 0.F, 1.F);
+    // Future displacements: v*dt*(1-a), v*dt*(1-a)^2, ... .
+    return speed * (1.F - alpha) / kGroundDecelerationRate;
+}
+
 bool StepCharacterIntent(Scene::CharacterControllerComponent& c, const CharacterMotionInput& input,
                             const float gravityY, const float deltaTimeSeconds) noexcept {
     const bool floating = c.motionMode == Scene::CharacterMotionMode::Floating;
@@ -39,11 +52,9 @@ bool StepCharacterIntent(Scene::CharacterControllerComponent& c, const Character
     const float gravity = floating ? 0.0F : gravityY * c.gravityScale;
     bool jumped = false;
     if (c.builtInMovement) {
-        constexpr float kGroundAccelerationRate = 14.0F;
-        constexpr float kGroundDecelerationRate = 18.0F;
         const float targetX = input.move.x * c.moveSpeed;
         const float targetZ = input.move.z * c.moveSpeed;
-        const bool moving = std::abs(targetX) > 1.0e-4F || std::abs(targetZ) > 1.0e-4F;
+        const bool moving = StockGroundHasMove({targetX,0.F,targetZ});
         const float rate = moving ? kGroundAccelerationRate : kGroundDecelerationRate;
         // airControl scales steering only off the floor, and 0.0F means none at all: the body
         // keeps the momentum its jump gave it instead of drifting toward the input target.
