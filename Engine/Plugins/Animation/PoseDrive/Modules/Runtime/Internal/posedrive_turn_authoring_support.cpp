@@ -6,6 +6,19 @@
 
 namespace AE::PoseDrive {
 
+bool ReadAuthoredTurnNumber(const std::string_view text, double& out) {
+    return StopDistanceProfile::Read(text, out);
+}
+
+std::string TrimAuthoredTurnName(const std::string_view text) {
+    return std::string(StopDistanceProfile::Trim(text));
+}
+
+bool ValidateAuthoredTurnPreset(const TurnPreset& preset) {
+    std::vector<MovementTurnProfile> profiles;
+    return DecodeTurnPreset(preset, profiles);
+}
+
 bool ValidateAuthoredTurnTravel(const std::string_view text) {
     return StartDistanceProfile::Parse(text).has_value();
 }
@@ -13,7 +26,7 @@ bool ValidateAuthoredTurnTravel(const std::string_view text) {
 std::string CombineAuthoredTurnRow(std::string_view original, const std::string& row,
     bool replace, std::string& merged) {
     std::vector<MovementTurnProfile> next;
-    if (!AppendTurnProfiles(row,"",next) || next.size()!=1) return "The generated turn row is invalid.";
+    if (!AppendTurnProfiles(row,"",next) || next.size()!=1) return "The generated row is invalid. Check the angle/speed bounds, clip IDs and field length.";
     const auto& n=next.front();
     merged.clear();
     while (!StopDistanceProfile::Trim(original).empty()) {
