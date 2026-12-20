@@ -257,7 +257,6 @@ EditorMeshLayerResult EditorMeshLayer::Render(const ae::camera::OrbitCamera& cam
         gameCameraOverride.has_value() && *gameCameraOverride != AE::Scene::kInvalidEntity &&
         entityManager.HasComponent<AE::Scene::WorldTransformComponent>(*gameCameraOverride) &&
         entityManager.HasComponent<AE::Scene::CameraComponent>(*gameCameraOverride);
-    const AE::Scene::Entity renderCameraEntity = overrideUsable ? *gameCameraOverride : cameraEntity_;
     // Ordered before the camera sync so that sync's own SceneGraph update also propagates the
     // headlight's transform. The game-camera path skips that sync, so it updates explicitly -
     // otherwise the light would keep a stale world transform for as long as the override lasts.
@@ -291,6 +290,9 @@ EditorMeshLayerResult EditorMeshLayer::Render(const ae::camera::OrbitCamera& cam
     }
     // Resolve color only. The surrounding viewport samples the renderer's actual scene depth
     // through GetLastSceneDepth(); tone mapping does not write that depth to its output.
+    // SyncCameraFromOrbit can replace a proxy destroyed by a Level reload.
+    // Submit the new handle even on the very first frame after replacement.
+    const AE::Scene::Entity renderCameraEntity = overrideUsable ? *gameCameraOverride : cameraEntity_;
     auto* const sceneRenderer = dynamic_cast<AE::Render::Renderer3D*>(&renderer);
     if (screenUiExtent.has_value() && sceneRenderer != nullptr) {
         sceneRenderer->RenderFrameToTargetWithUiExtent(entityManager, renderCameraEntity, colorTarget_,

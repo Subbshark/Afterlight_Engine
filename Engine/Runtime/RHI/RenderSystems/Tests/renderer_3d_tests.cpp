@@ -97,6 +97,7 @@ constexpr std::uint32_t kTestShadowPcfKernelRadius = 1;
 
 class Renderer3DTest : public ::testing::Test {
 protected:
+    void CheckMotionBindings(int poses);
     Memory::MemoryManager memoryManager;
     Events::EventSystem eventSystem;
     Scene::EntityManager entityManager{memoryManager.GetDefaultAllocator(), eventSystem};
@@ -1609,6 +1610,16 @@ TEST_F(Renderer3DTest, RenderFrame_MeshWithExplicitSurfaces_DrawsOneRangePerSurf
 }
 
 TEST_F(Renderer3DTest, RenderFrame_CameraMotionRebindsSharedGeometryAcrossMaterialPipelines) {
+    CheckMotionBindings(2);
+}
+
+// Two profiles,
+// 2,500 moving views each, with an immediate stationary replay of every view.
+TEST_F(Renderer3DTest, LevelMotionTenThousandFrames) {
+    CheckMotionBindings(2500);
+}
+
+void Renderer3DTest::CheckMotionBindings(const int poses) {
     const Scene::Entity camera = MakeCameraEntity();
     const auto colored = assetDatabase.Register("renderer3d_motion_color.aemat");
     const auto floor = MakePrimitiveEntity({}, Scene::PrimitiveMeshComponent{Scene::PrimitiveMeshKind::Plane});
@@ -1630,7 +1641,9 @@ TEST_F(Renderer3DTest, RenderFrame_CameraMotionRebindsSharedGeometryAcrossMateri
         ASSERT_TRUE(renderer3D->ResizeTargets(1600U, 720U));
         PrimeMaterialProgram(*renderer3D, camera);
         std::vector<float> previousOrder;
-        for (const float yaw : {-0.12F, 0.12F}) {
+        for (int step = 0; step < poses; ++step) {
+            const float yaw = -0.12F + 0.24F * static_cast<float>(step) / static_cast<float>(poses - 1);
+            SCOPED_TRACE(step);
             SCOPED_TRACE(yaw);
             Scene::TransformComponent pose;
             pose.localPosition = Math::Vector3{yaw, 1.0F, 0.0F};
@@ -1681,9 +1694,12 @@ TEST_F(Renderer3DTest, RenderFrame_CameraMotionRebindsSharedGeometryAcrossMateri
                 }
                 EXPECT_EQ(draws, 6U);
                 ASSERT_EQ(order.size(), 5U);
+                auto sorted = order;
+                std::sort(sorted.begin(), sorted.end());
+                EXPECT_EQ(sorted, (std::vector<float>{-3.0F, -1.5F, 0.0F, 1.5F, 3.0F}));
                 if (stationary) {
                     EXPECT_EQ(order, previousOrder);
-                } else if (!previousOrder.empty()) {
+                } else if (step == poses / 2) {
                     std::reverse(previousOrder.begin(), previousOrder.end());
                     EXPECT_EQ(order, previousOrder);
                 }
