@@ -1768,6 +1768,56 @@ static void testUtilityPanelDocking(Application& app, TestPlatform& plat) {
   app.setRoot(make<Spacer>());
 }
 
+static void testExternalDockLauncher(Application& app) {
+  SECTION("external_dock_launcher");
+  DockSpace docks("external-launcher");
+  auto home = make<TabView>();
+  auto target = make<TabView>();
+  auto asset = make<Spacer>();
+  auto plugin = make<Spacer>();
+  home->setStripFilter([page = asset.get()](const Widget* w) { return w != page; });
+  home->addTab("Asset Table", Icon::AssetBrowser, asset, true);
+  home->addTab("Extension", Icon::Plus, plugin, true);
+  target->addTab("Outliner", Icon::Layers, make<Spacer>());
+  docks.attach(*home);
+  docks.attach(*target);
+  auto panes = make<Splitter>(Orientation::Horizontal);
+  panes->add(home, {.size = 300, .minSize = 90, .flex = true});
+  panes->add(target, {.size = 290, .minSize = 90});
+  app.setRoot(panes);
+  home->setCurrent(home->indexOf(asset.get()));
+  app.tick();
+  CHECK(home->tabRect(home->indexOf(asset.get())).h == 0.f);
+  CHECK(home->tabRect(home->indexOf(plugin.get())).h == theme().tabH);
+
+  auto extension = home->takeTab(home->indexOf(plugin.get()));
+  app.tick();
+  CHECK(near(asset->rect().y, home->rect().y));
+  const Vec2 start{home->rect().x + 40.f, home->rect().bottom() - 15.f};
+  const Rect dest = target->rect();
+  MouseEvent e;
+  e.pos = {dest.center().x, dest.bottom() - 12.f};
+  CHECK(home->armTabDrag(home->indexOf(asset.get()), start));
+  CHECK(home->onMouseMove(e));
+  home->cancelTabDrag();
+  CHECK(asset->parent() == home.get());
+  CHECK(!home->onMouseUp(e));
+
+  CHECK(home->armTabDrag(home->indexOf(asset.get()), start));
+  CHECK(home->onMouseMove(e));
+  CHECK(home->onMouseUp(e));
+  app.tick();
+  auto* split = dynamic_cast<TabView*>(asset->parent());
+  CHECK(split && split != home.get() && split != target.get());
+  if (split && split != home.get() && split != target.get()) {
+    CHECK(split->tabRect(split->indexOf(asset.get())).h == theme().tabH);
+    CHECK(split->rect().y >= target->rect().bottom());
+  }
+  docks.dissolve(*home);
+  home->insertTab(home->count(), std::move(extension));
+  app.setRoot(make<Spacer>());
+}
+
 static void testLocalization() {
   SECTION("localization_pipeline");
   auto& loc = LocalizationService::get();
@@ -5556,6 +5606,7 @@ int main(int argc, char** argv) {
   testDockEdgeSplitting(app);
   testAdaptiveDockAllocation(app);
   testUtilityPanelDocking(app, *plat);
+  testExternalDockLauncher(app);
   testLocalization();
   testCurveEditor();
   testCurveEditorTouchCancel(app);

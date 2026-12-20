@@ -59,23 +59,30 @@ void TabView::arrange(Rect r) {
   Vec2 extras{};
   if (m_extras) extras = m_extras->measure({r.w, t.tabH});
   const float width = std::max(0.0f, r.w - (m_extras ? extras.x + 4.0f : 0.0f));
-  m_stripHeight = t.tabH;
-  if (m_adaptiveStrip && !m_tabs.empty()) {
+  std::vector<Tab*> shown;
+  shown.reserve(m_tabs.size());
+  for (auto& tab : m_tabs) {
+    if (!m_stripFilter || m_stripFilter(tab.page.get())) shown.push_back(&tab);
+    else tab.rect = {};
+  }
+  const int shownCount = static_cast<int>(shown.size());
+  m_stripHeight = (shownCount == 0 && m_stripFilter && !m_extras) ? 0.0f : t.tabH;
+  if (m_adaptiveStrip && shownCount > 0) {
     // Preserve natural widths when there is room, then compress. Wrap only when a
     // single strip would make targets too small, and leave room for the page.
     const int capacity = std::max(1, static_cast<int>(width / std::max(42.0f, t.minTarget)));
     const int maxRows = std::max(1, static_cast<int>(std::max(0.0f, r.h - t.tabH) / t.tabH));
-    const int rows = std::min(maxRows, (count() + capacity - 1) / capacity);
-    const int perRow = (count() + rows - 1) / rows;
-    m_stripHeight = float((count() + perRow - 1) / perRow) * t.tabH;
-    for (int start = 0, row = 0; start < count(); start += perRow, ++row) {
-      const int end = std::min(count(), start + perRow);
+    const int rows = std::min(maxRows, (shownCount + capacity - 1) / capacity);
+    const int perRow = (shownCount + rows - 1) / rows;
+    m_stripHeight = float((shownCount + perRow - 1) / perRow) * t.tabH;
+    for (int start = 0, row = 0; start < shownCount; start += perRow, ++row) {
+      const int end = std::min(shownCount, start + perRow);
       float natural = 0.0f;
-      for (int i = start; i < end; ++i) natural += tabWidth(m_tabs[size_t(i)]);
+      for (int i = start; i < end; ++i) natural += tabWidth(*shown[size_t(i)]);
       const float equal = width / float(end - start);
       float x = r.x;
       for (int i = start; i < end; ++i) {
-        auto& tab = m_tabs[size_t(i)];
+        auto& tab = *shown[size_t(i)];
         const float w = natural <= width ? tabWidth(tab) : equal;
         tab.rect = {x, r.y + float(row) * t.tabH, w, t.tabH};
         x += w;
@@ -83,9 +90,9 @@ void TabView::arrange(Rect r) {
     }
   } else {
     float x = r.x;
-    for (auto& tab : m_tabs) {
-      const float w = tabWidth(tab);
-      tab.rect = {x, r.y, w, t.tabH};
+    for (auto* tab : shown) {
+      const float w = tabWidth(*tab);
+      tab->rect = {x, r.y, w, t.tabH};
       x += w;
     }
   }
@@ -102,7 +109,10 @@ float TabView::tabWidth(const Tab& tab) const {
 }
 
 int TabView::tabAt(Vec2 p) const {
-  for (int i = 0; i < count(); i++) if (m_tabs[size_t(i)].rect.contains(p)) return i;
+  for (int i = 0; i < count(); i++) {
+    const auto& r = m_tabs[size_t(i)].rect;
+    if (r.w > 0 && r.h > 0 && r.contains(p)) return i;
+  }
   return -1;
 }
 
@@ -125,14 +135,22 @@ bool TabView::onMouseDown(const MouseEvent& e) {
     return true;
   }
   setCurrent(i);
-  if (e.button == MouseButton::Left && !dockGroup.empty()) { m_pressTab = i; m_pressPos = e.pos; }
+  if (e.button == MouseButton::Left) armTabDrag(i, e.pos);
   return true;
 }
 
 // ---- drag & drop of tabs
+bool TabView::armTabDrag(int index, Vec2 position) {
+  if (dockGroup.empty() || index < 0 || index >= count() || m_dragging) return false;
+  m_pressTab = index;
+  m_pressPos = position;
+  return true;
+}
+
 int TabView::insertionIndex(Vec2 p) const {
   for (int i = 0; i < count(); ++i) {
     const Rect r = m_tabs[size_t(i)].rect;
+    if (r.w <= 0 || r.h <= 0) continue;
     if (p.y < r.y || (p.y < r.bottom() && p.x < r.x + r.w * 0.5f)) return i;
   }
   return count();
@@ -183,7 +201,9 @@ TabView::DropTarget TabView::findDrop(Vec2 p) {
 bool TabView::onMouseMove(const MouseEvent& e) {
   if (m_pressTab >= 0 && !m_dragging && (e.pos - m_pressPos).length() > 6) {
     m_dragging = true;
-    Application::get().setDragPainter([this](Canvas& c) { paintDrag(c); });
+    Application::get().setDragPainter([self = weak_from_this()](Canvas& c) {
+      if (auto widget = self.lock()) static_cast<TabView&>(*widget).paintDrag(c);
+    });
   }
   if (m_dragging) {
     m_dragPos = e.pos;
@@ -251,9 +271,16 @@ void TabView::paintDrag(Canvas& c) {
   if (m_drop.view) {
     TabView* v = m_drop.view;
     if (m_drop.strip) {
-      float x = v->count() == 0 ? v->m_rect.x + 2 : (m_drop.index < v->count() ? v->m_tabs[size_t(m_drop.index)].rect.x : v->m_tabs.back().rect.right());
-      const float y = v->count() == 0 ? v->m_rect.y
-          : v->m_tabs[size_t(std::min(m_drop.index, v->count() - 1))].rect.y;
+      Rect anchor{};
+      bool insertBefore = false;
+      for (int i = 0; i < v->count(); ++i) {
+        const Rect r = v->m_tabs[size_t(i)].rect;
+        if (r.w <= 0 || r.h <= 0) continue;
+        anchor = r;
+        if (i >= m_drop.index) { insertBefore = true; break; }
+      }
+      const float x = anchor.w <= 0 ? v->m_rect.x + 2 : (insertBefore ? anchor.x : anchor.right());
+      const float y = anchor.w <= 0 ? v->m_rect.y : anchor.y;
       c.fillRect({x - 1, y + 3, 3, t.tabH - 6}, t.highlight);
     } else {
       Rect highlight = m_drop.indicatorRect.w > 0 ? m_drop.indicatorRect : Rect{v->m_rect.x, v->m_rect.y + v->m_stripHeight, v->m_rect.w, v->m_rect.h - v->m_stripHeight};
@@ -283,6 +310,7 @@ void TabView::paint(Canvas& c) {
     const Tab& tab = m_tabs[size_t(i)];
     bool cur = i == m_cur, hot = i == m_hot;
     Rect r = tab.rect;
+    if (r.w <= 0 || r.h <= 0) continue;
     if (cur) {
       c.fillRect({r.x, r.y, r.w, r.h}, t.panel);
       c.fillRect({r.x, r.y, r.w, 2}, t.highlight);

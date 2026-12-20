@@ -195,6 +195,59 @@ private:
     static constexpr float kButtonHeight = 32.0F;
 };
 
+// The fixed footer owns the home tabs' click and drag gestures. Split or
+// floating groups still have their own visible tab strip and close buttons.
+class UtilityDockButton final : public prism::Button {
+public:
+    UtilityDockButton(const UtilityPanel panel, std::function<prism::TabView*()> host,
+                      const prism::Widget* page)
+        : Button(panel.label, panel.icon, prism::ButtonStyle::Toolbar), m_host(std::move(host)), m_page(page) {}
+
+    bool onMouseDown(const prism::MouseEvent& e) override {
+        if (!Button::onMouseDown(e)) return false;
+        if (auto previous = m_source.lock()) previous->cancelTabDrag();
+        m_source.reset();
+        m_dragging = false;
+        if (auto* source = m_host(); source && source->armTabDrag(source->indexOf(m_page), e.pos)) {
+            m_source = std::static_pointer_cast<prism::TabView>(source->shared_from_this());
+        }
+        return true;
+    }
+
+    bool onMouseMove(const prism::MouseEvent& e) override {
+        if (auto source = m_source.lock(); source && source->onMouseMove(e)) {
+            m_dragging = true;
+            Button::onMouseLeave(); // releasing a drag must not also click the launcher
+            return true;
+        }
+        return false;
+    }
+
+    bool onMouseUp(const prism::MouseEvent& e) override {
+        const bool wasDragging = std::exchange(m_dragging, false);
+        auto source = m_source.lock();
+        m_source.reset();
+        if (source) {
+            // Ignore release on the footer and Android's synthetic off-window cancel.
+            if (wasDragging && e.pos.x >= 0.0F && e.pos.y >= 0.0F && parent() &&
+                !parent()->rect().contains(e.pos)) {
+                source->onMouseMove(e); // resolve the final drop position, not a stale hover
+                return source->onMouseUp(e);
+            }
+            source->cancelTabDrag();
+        }
+        return wasDragging || Button::onMouseUp(e);
+    }
+
+    prism::Cursor cursor() const override { return m_dragging ? prism::Cursor::SizeAll : Button::cursor(); }
+
+private:
+    std::function<prism::TabView*()> m_host;
+    const prism::Widget* m_page;
+    std::weak_ptr<prism::TabView> m_source;
+    bool m_dragging = false;
+};
+
 [[nodiscard]] bool IsUnder(const prism::Widget* widget, const prism::Widget* ancestor) {
     for (; widget != nullptr; widget = widget->parent()) {
         if (widget == ancestor) return true;
@@ -849,6 +902,11 @@ prism::Ref<prism::Widget> EditorShell::BuildTitleBar() {
             const int index = static_cast<int>(i);
             utilityMenus.push_back(prism::MenuItem::Sub(kUtilityPanels[i].label, {
                 prism::MenuItem::Item("Show Panel", [this, index] { ShowDockPanel(index); }),
+                prism::MenuItem::Item("Close Panel", [this, index] {
+                    if (auto* host = DockPanelHost(index); host && host->onClose) {
+                        host->onClose(host->indexOf(m_dockPanelsByIndex[index].get()));
+                    }
+                }),
                 prism::MenuItem::Sep(),
                 prism::MenuItem::Item("Bottom Dock", [this, index] { MoveDockPanel(index, m_bottomTabs.get(), PanelPlacement::Tab); }),
                 prism::MenuItem::Item("Below Outliner", [this, index] { MoveDockPanel(index, PanelHostFor(m_outlinerPage.get()), PanelPlacement::Below); }),
@@ -1383,8 +1441,9 @@ prism::Ref<prism::Widget> EditorShell::BuildDockBar() {
     auto bar = prism::make<UtilityDockBar>();
     for (std::size_t i = 0; i < kUtilityPanels.size(); ++i) {
         const auto& panel = kUtilityPanels[i];
-        auto button = prism::make<prism::Button>(panel.label, panel.icon, prism::ButtonStyle::Toolbar);
-        button->setTooltip(panel.label);
+        auto button = prism::make<UtilityDockButton>(panel,
+            [this, index = static_cast<int>(i)] { return DockPanelHost(index); }, m_dockPanelsByIndex[i].get());
+        button->setTooltip(std::string(panel.label) + " • Drag to move panel");
         button->setCheckable(true);
         button->onClick = [this, index = static_cast<int>(i)] {
             const auto* const host = DockPanelHost(index);
@@ -1404,6 +1463,11 @@ prism::Ref<prism::Widget> EditorShell::BuildDockBar() {
 prism::Ref<prism::Widget> EditorShell::BuildDock() {
     m_bottomTabs = prism::make<prism::TabView>();
     m_bottomTabs->setFramed(true);
+    m_bottomTabs->setStripFilter([this](const prism::Widget* page) {
+        // Leave extension tabs reachable; only the five footer-owned pages are hidden here.
+        return std::none_of(m_dockPanelsByIndex.begin(), m_dockPanelsByIndex.end(),
+                            [page](const auto& utility) { return utility.get() == page; });
+    });
     m_dockPanelsByIndex = {Panel(m_assetTable.Build()), Panel(m_dockPanels.BuildOutputLog()),
                            Panel(m_dockPanels.BuildConsole()), Panel(m_dockPanels.BuildProfiler()),
                            Panel(m_dockPanels.BuildSearch())};
