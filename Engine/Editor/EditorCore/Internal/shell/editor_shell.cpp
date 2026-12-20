@@ -46,6 +46,10 @@
 
 #include <GLFW/glfw3.h>
 
+#if defined(__ANDROID__)
+#include "android_glfw.h"
+#endif
+
 #include <algorithm>
 #include <chrono>
 #include <cctype>
@@ -274,6 +278,23 @@ bool EditorShell::Initialize(GLFWwindow* const window, const std::filesystem::pa
         static_cast<void>(m_editor.ImportExternalFiles(files, root / m_editor.m_assetTableDirectory));
     };
     m_host.SetRoot(BuildLayout());
+#if defined(__ANDROID__)
+    Window::SetAndroidGlfwPlayTouchHooks([this] {
+        const auto loading = m_editor.GetLoadingState();
+        return m_editor.GetPlayModeState() == EditorPlayModeState::Playing &&
+               m_editor.IsGameWorkspaceActive() && m_viewport && m_viewport->visible() &&
+               !loading.startup && !loading.busy && !m_editor.m_playBootSplashActive &&
+               !m_host.HasOpaqueFullPage() && m_host.App().activeWindow() == EditorHost::kMainWindow &&
+               m_editor.GetActiveServices().GetWindowManager().IsFocused() &&
+               !m_host.App().windowHasBlockingPopup(EditorHost::kMainWindow);
+    }, [this](const float x, const float y) {
+        const float scale = PixelsPerUnit(m_host.CaptureViewInput(m_viewport->rect()).dpiScale);
+        const prism::Vec2 point{x / scale, y / scale};
+        return m_viewport->rect().contains(point) &&
+               !m_host.App().windowHasBlockingPopup(EditorHost::kMainWindow) &&
+               !m_host.App().windowWantsPointerAt(EditorHost::kMainWindow, point);
+    });
+#endif
     // Every keyboard shortcut is an editor command's (the same registry the menus use).
     m_host.App().setShortcutHandler([this](const prism::Key key, const std::uint8_t mods) {
         return DispatchShortcut(key, mods);
@@ -291,6 +312,9 @@ bool EditorShell::Initialize(GLFWwindow* const window, const std::filesystem::pa
 }
 
 void EditorShell::Shutdown() {
+#if defined(__ANDROID__)
+    Window::SetAndroidGlfwPlayTouchHooks({}, {});
+#endif
     m_packageGameWindow.Shutdown();
     LevelPanels().clear();
     m_editor.SetFilePickerHost({});

@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "editor_host.h"
+#include "editor_touch_controls.h"
 #include "editor_click_sequence.h"
 #include "editor_ui_scale.h"
 #include "editor_layout_store.h"
@@ -1548,6 +1549,9 @@ void EditorHost::UpdatePointerKind() {
 #endif
     // The preference (or --touch-preview) gives touch-sized controls whatever is pointing.
     m_app->setPointerKind(fingerIsPointer || g_forceTouchTargets.load() || g_touchPreview.load() ? prism::PointerKind::Touch : prism::PointerKind::Mouse);
+#if defined(__ANDROID__)
+    RefreshTouchControlsVisibility();
+#endif
 }
 
 void EditorHost::BeginFrame() {
@@ -1595,7 +1599,7 @@ EditorViewportInput EditorHost::CaptureViewInput(const int id, const prism::Rect
     input.ctrl = (w.mods & prism::ModCtrl) != 0;
     input.alt = (w.mods & prism::ModAlt) != 0;
 #if defined(__ANDROID__)
-    input.touchNavigation = m_singleSurface && !AE::Window::AndroidGlfwHasHardwareInput();
+    input.touchNavigation = m_singleSurface && AE::Window::AndroidGlfwPointerIsTouch();
 #else
     input.touchNavigation = m_singleSurface;
 #endif
@@ -1610,6 +1614,7 @@ EditorViewportInput EditorHost::CaptureViewInput(const int id, const prism::Rect
         input.pressPos[i] = Math::Vector2{w.pressPos[i].x * scale, w.pressPos[i].y * scale};
         input.dragDistance[i] = w.dragDistance[i] * scale;
     }
+    input.RebaseTouchMotion();
     if (!input.wantTextInput) {
         input.keysDown = w.keysDown;
         input.keysPressed = w.keysPressed;
@@ -1963,6 +1968,10 @@ void EditorHost::SetKeyHook(std::function<bool(int key, int action)> hook) {
 }
 
 void EditorHost::OnCursorPos(Window& w, const double x, const double y) {
+#if defined(__ANDROID__)
+    m_app->setEventPointerKind(AE::Window::AndroidGlfwPointerIsTouch() || g_forceTouchTargets.load() ||
+        g_touchPreview.load() ? prism::PointerKind::Touch : prism::PointerKind::Mouse);
+#endif
     const prism::Vec2 pointer = ToUi(w, x, y);
     w.clickSequence.Move(pointer.x, pointer.y, kClickDragSlop);
     if (w.page && w.pageFloating && w.pageResizeEdges != 0 && m_main != nullptr) {
@@ -2056,6 +2065,10 @@ void EditorHost::OnCursorPos(Window& w, const double x, const double y) {
 }
 
 void EditorHost::OnMouseButton(Window& w, const int button, const int action, const int mods) {
+#if defined(__ANDROID__)
+    m_app->setEventPointerKind(AE::Window::AndroidGlfwPointerIsTouch() || g_forceTouchTargets.load() ||
+        g_touchPreview.load() ? prism::PointerKind::Touch : prism::PointerKind::Mouse);
+#endif
     w.mods = ToPrismMods(mods);
     m_app->hostSetModifiers(w.mods);
     const int slot = ToViewButton(button);
@@ -2278,6 +2291,10 @@ void EditorHost::UpdateWindowDrag(Window& w) {
 }
 
 void EditorHost::OnScroll(Window& w, const double dx, const double dy) {
+#if defined(__ANDROID__)
+    m_app->setEventPointerKind(AE::Window::AndroidGlfwPointerIsTouch() || g_forceTouchTargets.load() ||
+        g_touchPreview.load() ? prism::PointerKind::Touch : prism::PointerKind::Mouse);
+#endif
     w.clickSequence.Cancel();
     w.wheel += static_cast<float>(dy);
     m_app->windowMouseWheel(w.id, w.mouse, prism::Vec2{static_cast<float>(dx), static_cast<float>(dy)});

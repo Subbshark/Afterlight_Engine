@@ -420,7 +420,7 @@ BlueprintGraph::PinHit BlueprintGraph::pinAt(Vec2 p) const {
   if (top) {
     if (const auto label = pinLabelAt(top, p)) return label;
   }
-  const float rad = touch ? std::clamp(20.f * m_zoom, 18.f, 26.f) : std::max(9.f, 12.f * m_zoom);
+  const float rad = touch ? std::clamp(24.f * m_zoom, 22.f, 30.f) : std::max(9.f, 12.f * m_zoom);
   PinHit best;
   float bestD = rad;
   for (const auto& n : m_nodes) {
@@ -429,7 +429,9 @@ BlueprintGraph::PinHit BlueprintGraph::pinAt(Vec2 p) const {
       bool in = pass == 0;
       int cnt = int(in ? n.inputs.size() : n.outputs.size());
       for (int i = 0; i < cnt; i++) {
-        float d = (pinScreen(n, i, in) - p).length();
+        const Vec2 delta = pinScreen(n, i, in) - p;
+        // Prefer the closest pin row when zoomed out; side-to-side finger drift is more forgiving.
+        float d = touch ? Vec2{delta.x, delta.y * 1.3f}.length() : delta.length();
         if (d < bestD) { bestD = d; best = {n.id, i, in}; }
       }
     }

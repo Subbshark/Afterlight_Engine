@@ -223,10 +223,8 @@ EditorViewportGizmos::~EditorViewportGizmos() {
 
 bool EditorViewportGizmos::TouchControllerVisible() const {
 #if defined(__ANDROID__)
-    // An external input device is not a reason to remove the touch controls. The
-    // pad toggle remains reachable so users can choose on a mixed-input device.
     const prism::Rect r = rect();
-    if (!visible() || m_gameWorkspace || r.w < 160.0F || r.h < 120.0F) {
+    if (Window::AndroidGlfwHasHardwareInput() || !visible() || m_gameWorkspace || r.w < 160.0F || r.h < 120.0F) {
         return false;
     }
     if (prism::Application::exists()) {

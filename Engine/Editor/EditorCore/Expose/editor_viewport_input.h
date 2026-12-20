@@ -82,6 +82,13 @@ struct EditorViewportInput final {
     [[nodiscard]] bool IsDragging(const Button b, const float threshold) const noexcept {
         return down[Index(b)] && dragDistance[Index(b)] >= threshold;
     }
+    /// A touch jumps the pointer to its starting point. Previews must only see the motion
+    /// after that press, including when a second finger starts a new middle-button pan.
+    void RebaseTouchMotion() noexcept {
+        if (!touchNavigation) return;
+        if (IsClicked(Button::Middle)) mouseDelta = DragDelta(Button::Middle);
+        else if (IsClicked(Button::Left)) mouseDelta = DragDelta(Button::Left);
+    }
     [[nodiscard]] Math::Vector2 DragDelta(const Button b) const noexcept {
         const std::size_t i = Index(b);
         if (!down[i] && !released[i]) {

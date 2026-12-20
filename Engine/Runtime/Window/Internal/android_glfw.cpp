@@ -53,7 +53,10 @@ GLFWmonitor g_monitor;
 GLFWvidmode g_mode{};
 ANativeActivity* g_activity = nullptr;
 std::string g_clipboard;
-bool g_hardwareInputActive = false;
+int g_hardwareInputMask = 0;
+bool g_pointerTouch = true;
+std::function<bool()> g_playTouchActive;
+std::function<bool(float, float)> g_playTouchHit;
 int g_heldMods = 0;
 int g_stickyMods = 0;
 bool g_mouseReleaseCancelled = false;
@@ -195,12 +198,30 @@ void DispatchAndroidGlfwKey(const int glfwKey, const int action, const int mods)
     }
 }
 
-void SetAndroidGlfwHardwareInput(const bool active) {
-    g_hardwareInputActive = active;
+void SetAndroidGlfwPointerTouch(const bool touch) { g_pointerTouch = touch; }
+bool AndroidGlfwPointerIsTouch() { return g_pointerTouch; }
+
+void SetAndroidGlfwPlayTouchHooks(std::function<bool()> active, std::function<bool(float, float)> hit) {
+    g_playTouchActive = std::move(active);
+    g_playTouchHit = std::move(hit);
+}
+bool AndroidGlfwPlayTouchActive() { return g_playTouchActive && g_playTouchActive(); }
+bool AndroidGlfwPlayTouchAt(const float x, const float y) {
+    return AndroidGlfwPlayTouchActive() && g_playTouchHit && g_playTouchHit(x, y);
+}
+
+void SetAndroidGlfwHardwareInput(const int mask) {
+    if ((mask & kAndroidHardwareKeyboard) && !AndroidGlfwHasHardwareKeyboard()) g_stickyMods = 0;
+    g_hardwareInputMask = mask;
+}
+
+bool AndroidGlfwHasHardwareKeyboard() {
+    return (g_hardwareInputMask & kAndroidHardwareKeyboard) != 0;
 }
 
 bool AndroidGlfwHasHardwareInput() {
-    return g_hardwareInputActive;
+    constexpr int desktop = kAndroidHardwareKeyboard | kAndroidHardwareMouse;
+    return (g_hardwareInputMask & desktop) == desktop;
 }
 
 void SetAndroidGlfwHeldMods(const int glfwMods) {
@@ -272,6 +293,9 @@ void ResetAndroidGlfwWindow() {
     w.textInput = false;
     g_touchContacts.clear();
     g_touchClaimHook = nullptr;
+    g_heldMods = g_stickyMods = 0;
+    g_pointerTouch = true;
+    SetAndroidGlfwPlayTouchHooks({}, {});
 }
 
 } // namespace AE::Window

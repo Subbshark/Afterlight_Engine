@@ -10,7 +10,9 @@
 #include "prism/Layouts.h"
 #include "prism/Theme.h"
 
+#include <algorithm>
 #include <array>
+#include <vector>
 #include <cmath>
 #include <initializer_list>
 #include <memory>
@@ -61,6 +63,7 @@ public:
 };
 
 std::weak_ptr<prism::Widget> g_panel;
+std::vector<std::weak_ptr<prism::Widget>> g_buttons;
 prism::Vec2 g_panelPos{-1.0F, -1.0F};   // where the panel was last left, for the session
 
 /// The panel's title bar: dragging it moves the panel.
@@ -133,7 +136,7 @@ void OpenPanel(const prism::Rect anchor) {
         b->setMinSize(76.0F, 34.0F);
         b->onClick = [key, mods] {
             prism::Application::get().addTimer(0, [key, mods] {
-                SendChord(key, mods);
+                if (!Window::AndroidGlfwHasHardwareKeyboard()) SendChord(key, mods);
                 return false;
             });
         };
@@ -186,19 +189,32 @@ void OpenPanel(const prism::Rect anchor) {
 } // namespace
 
 prism::Ref<prism::Widget> MakeTouchControlsButton() {
-    // A connected device can coexist with touch and does not guarantee that the user
-    // has a keyboard handy. Keep these actions reachable on every Android editor.
     auto button = prism::make<PanelButton>("", prism::Icon::Dots, prism::ButtonStyle::Toolbar);
     button->setTooltip("Controls: Undo, Redo, Ctrl/Shift/Alt, Delete, Duplicate, Save, Copy, Paste");
     prism::Button* const self = button.get();
     button->onClick = [self] {
+        if (Window::AndroidGlfwHasHardwareKeyboard()) return;
         if (g_panel.lock()) {
             ClosePanel();
         } else {
             OpenPanel(self->rect());
         }
     };
+    button->setVisible(!Window::AndroidGlfwHasHardwareKeyboard());
+    g_buttons.emplace_back(button);
     return button;
+}
+
+void RefreshTouchControlsVisibility() {
+    const bool desktop = Window::AndroidGlfwHasHardwareKeyboard();
+    if (desktop && !g_panel.expired()) ClosePanel();
+    std::erase_if(g_buttons, [desktop](const auto& entry) {
+        if (const auto button = entry.lock()) {
+            button->setVisible(!desktop);
+            return false;
+        }
+        return true;
+    });
 }
 
 #else
@@ -206,6 +222,8 @@ prism::Ref<prism::Widget> MakeTouchControlsButton() {
 prism::Ref<prism::Widget> MakeTouchControlsButton() {
     return nullptr;
 }
+
+void RefreshTouchControlsVisibility() {}
 
 #endif
 

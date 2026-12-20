@@ -2256,7 +2256,11 @@ static void testBlueprintTouchTargets(Application& app) {
   SECTION("blueprint_touch_targets");
   app.closeAllPopups();
   app.hostResize(1000, 700);
-  app.setPointerKind(PointerKind::Touch);
+  // A tablet with peripherals keeps the compact layout, but a finger should
+  // still get enlarged graph hit targets and touch gesture rules.
+  app.setPointerKind(PointerKind::Mouse);
+  app.setEventPointerKind(PointerKind::Touch);
+  CHECK(app.pointerKind() == PointerKind::Touch && theme().density == Density::Compact);
   auto g = make<BlueprintGraph>();
   app.setRoot(g);
   g->clear();
@@ -2286,7 +2290,7 @@ static void testBlueprintTouchTargets(Application& app) {
 
   // Start on the label and land past the old mouse hit radius. No final MOVE event.
   const Vec2 label = out - Vec2{22.f, 0.f};
-  const Vec2 loose = in - Vec2{15.f, 0.f};
+  const Vec2 loose = in - Vec2{20.f, 0.f};
   app.hostMouseButton(label, MouseButton::Left, true);
   app.hostMouseMove((out + in) * .5f);
   app.hostMouseButton(loose, MouseButton::Left, false);
@@ -2310,7 +2314,8 @@ static void testBlueprintTouchTargets(Application& app) {
   app.hostMouseMove(cancelled);
   app.hostMouseButton(cancelled, MouseButton::Left, false);
   CHECK(g->wireCount() == 1 && g->isPinConnected(b, 0, true));
-  app.setPointerKind(PointerKind::Mouse);
+  app.setEventPointerKind(std::nullopt);
+  CHECK(app.pointerKind() == PointerKind::Mouse && theme().density == Density::Compact);
   app.closeAllPopups();
 }
 
