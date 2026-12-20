@@ -29,10 +29,12 @@ typedef struct AeLevelCameraService {
 } AeLevelCameraService;
 
 #ifdef __cplusplus
-#include <cmath>
 inline bool AeValidLevelPose(const AeLevelPose& p) noexcept {
-    return p.structSize >= sizeof(p) && std::abs(p.x) <= 1e8F && std::abs(p.y) <= 1e8F && std::abs(p.z) <= 1e8F &&
-           std::abs(p.yaw) <= 1e6F && std::abs(p.pitch) <= 3.142F && p.distance >= 0.02F && p.distance <= 50000.F &&
+    // Paired comparisons reject NaN and infinities without a C++ standard header in this ABI header.
+    return p.structSize >= sizeof(p) &&
+           p.x >= -1e8F && p.x <= 1e8F && p.y >= -1e8F && p.y <= 1e8F && p.z >= -1e8F && p.z <= 1e8F &&
+           p.yaw >= -1e6F && p.yaw <= 1e6F && p.pitch >= -3.142F && p.pitch <= 3.142F &&
+           p.distance >= 0.02F && p.distance <= 50000.F &&
            p.fovY >= 0.349F && p.fovY <= 2.095F && p.orthographic <= 1 && p.facing <= 6 &&
            (p.automaticOrtho == 0 || (p.automaticOrtho == 1 && p.orthographic && p.facing));
 }

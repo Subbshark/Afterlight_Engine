@@ -45,6 +45,7 @@
 #include "shader_manager.h"
 #include "scene_graph.h"
 #include "thread_pool.h"
+#include "renderer_instancing_test_shaders.h"
 
 namespace AE::Render::Tests {
 namespace {
@@ -64,35 +65,6 @@ constexpr std::uint32_t kTestShadowPcfKernelRadius = 1;
 
 /// The expected SSBO slot where FrustumCullIndirect visible indices are bound.
 constexpr std::uint32_t kExpectedInstanceVisibleIndexSlot = 3U;
-
-/// The direct path walks every instance. The indirect path reads the compacted
-/// visible indices prepared by the culling pass from storage binding 3.
-void UseInstancingAwareShader(Asset::AssetManager& assetManager) {
-    assetManager.RegisterLoader<Asset::ShaderAsset>(
-        [](const std::filesystem::path& path, Asset::ShaderAsset& shader) {
-            if (path.filename() == "indirect_instancing_test_fragment.aeshader") {
-                shader.sourceCode = "void main() { }";
-                return true;
-            }
-            shader.sourceCode = R"(
-layout(location = 0) in vec3 aPosition;
-layout(std430, binding = 0) readonly buffer InstanceTransformBlock { mat4 instanceModels[]; };
-layout(std430, binding = 2) readonly buffer InstanceBaseBlock { int uInstanceBaseIndex; };
-#ifdef AE_INDIRECT_INSTANCED
-layout(std430, binding = 3) readonly buffer VisibleIndexBlock { uint visibleIndices[]; };
-#endif
-void main() {
-#ifdef AE_INDIRECT_INSTANCED
-    int slot = uInstanceBaseIndex + int(visibleIndices[gl_InstanceID]);
-#else
-    int slot = uInstanceBaseIndex + gl_InstanceID;
-#endif
-    gl_Position = instanceModels[slot] * vec4(aPosition, 1.0);
-}
-)";
-            return true;
-        });
-}
 
 /// Helper functions for inspecting commands submitted to NullRenderDevice.
 [[nodiscard]] std::size_t CountDrawIndexedIndirectCommands(
@@ -298,8 +270,29 @@ TEST_F(Renderer3DIndirectInstancingTest, SSBOSlotConstant_MatchesSpecification) 
 // 2. Instanced Batch Records Indirect Draw Command and Binds Slot 3 SSBO
 // ---------------------------------------------------------------------------
 
+TEST_F(Renderer3DIndirectInstancingTest, RenderFrame_DirectOnlyShaderNeverDrawsCompactedIndices) {
+    UseInstancingTestShaders(assetManager, false);
+    const Asset::AssetGuid meshGuid = assetDatabase.Register("direct_only_test_mesh.aemodel");
+    const Asset::AssetGuid materialGuid = assetDatabase.Register("direct_only_test_mat.aemat");
+    const Scene::Entity cameraEntity = MakeCameraEntity();
+    for (int index = 0; index < 3; ++index) {
+        MakeMeshEntity(Math::Vector3{static_cast<float>(index) * 0.2F, 0.0F, -5.0F},
+                       meshGuid, materialGuid);
+    }
+    WaitUntilAssetsReady(meshGuid, materialGuid, false);
+    PrimeMaterialProgram(*renderer3D, cameraEntity);
+
+    renderer3D->RenderFrame(entityManager, cameraEntity);
+    const Renderer3DFrameDiagnostics diagnostics = renderer3D->GetLastFrameDiagnostics();
+    EXPECT_EQ(diagnostics.meshDrawCallsRecorded, 1U);
+    EXPECT_EQ(diagnostics.instancedDrawCallsRecorded, 1U);
+    EXPECT_EQ(diagnostics.instancedObjectsRecorded, 3U);
+    EXPECT_EQ(diagnostics.indirectInstancedDrawCallsRecorded, 0U);
+    EXPECT_EQ(CountDrawIndexedIndirectCommands(renderDevice.GetLastSubmittedCommands()), 0U);
+}
+
 TEST_F(Renderer3DIndirectInstancingTest, RenderFrame_InstancedBatch_RecordsDrawIndexedIndirectAndBindsSlot3) {
-    UseInstancingAwareShader(assetManager);
+    UseInstancingTestShaders(assetManager, true);
     const Asset::AssetGuid meshGuid = assetDatabase.Register("indirect_test_mesh.aemodel");
     const Asset::AssetGuid materialGuid = assetDatabase.Register("indirect_test_mat.aemat");
     const Scene::Entity cameraEntity = MakeCameraEntity();
@@ -345,7 +338,7 @@ TEST_F(Renderer3DIndirectInstancingTest, RenderFrame_InstancedBatch_RecordsDrawI
 // ---------------------------------------------------------------------------
 
 TEST_F(Renderer3DIndirectInstancingTest, RenderFrame_FrustumCullingDisabled_FallsBackToDirectInstancedDraw) {
-    UseInstancingAwareShader(assetManager);
+    UseInstancingTestShaders(assetManager, true);
     const Asset::AssetGuid meshGuid = assetDatabase.Register("indirect_freeze_mesh.aemodel");
     const Asset::AssetGuid materialGuid = assetDatabase.Register("indirect_freeze_mat.aemat");
     const Scene::Entity cameraEntity = MakeCameraEntity();
@@ -414,7 +407,7 @@ TEST_F(Renderer3DIndirectInstancingTest, RenderFrame_LegacyMaterial_FallsBackToU
 // ---------------------------------------------------------------------------
 
 TEST_F(Renderer3DIndirectInstancingTest, RenderFrame_DiagnosticsResetBetweenFrames) {
-    UseInstancingAwareShader(assetManager);
+    UseInstancingTestShaders(assetManager, true);
     const Asset::AssetGuid meshGuid = assetDatabase.Register("indirect_reset_mesh.aemodel");
     const Asset::AssetGuid materialGuid = assetDatabase.Register("indirect_reset_mat.aemat");
     const Scene::Entity cameraEntity = MakeCameraEntity();
@@ -447,7 +440,7 @@ TEST_F(Renderer3DIndirectInstancingTest, RenderFrame_DiagnosticsResetBetweenFram
 // ---------------------------------------------------------------------------
 
 TEST_F(Renderer3DIndirectInstancingTest, RenderFrame_MultipleInstancedBatches_RecordsMultipleIndirectDraws) {
-    UseInstancingAwareShader(assetManager);
+    UseInstancingTestShaders(assetManager, true);
     const Asset::AssetGuid meshA = assetDatabase.Register("indirect_multibatch_a.aemodel");
     const Asset::AssetGuid matA = assetDatabase.Register("indirect_multibatch_a.aemat");
     const Asset::AssetGuid meshB = assetDatabase.Register("indirect_multibatch_b.aemodel");
@@ -485,7 +478,7 @@ TEST_F(Renderer3DIndirectInstancingTest, RenderFrame_MultipleInstancedBatches_Re
 // ---------------------------------------------------------------------------
 
 TEST_F(Renderer3DIndirectInstancingTest, RenderFrame_SingleObjectBatch_UsesIndirectInstancing) {
-    UseInstancingAwareShader(assetManager);
+    UseInstancingTestShaders(assetManager, true);
     const Asset::AssetGuid meshGuid = assetDatabase.Register("indirect_single_mesh.aemodel");
     const Asset::AssetGuid materialGuid = assetDatabase.Register("indirect_single_mat.aemat");
     const Scene::Entity cameraEntity = MakeCameraEntity();
@@ -513,7 +506,7 @@ TEST_F(Renderer3DIndirectInstancingTest, RenderFrame_SingleObjectBatch_UsesIndir
 // ---------------------------------------------------------------------------
 
 TEST_F(Renderer3DIndirectInstancingTest, RenderFrame_DynamicCullingToggle_SwitchesBetweenIndirectAndDirect) {
-    UseInstancingAwareShader(assetManager);
+    UseInstancingTestShaders(assetManager, true);
     const Asset::AssetGuid meshGuid = assetDatabase.Register("indirect_toggle_mesh.aemodel");
     const Asset::AssetGuid materialGuid = assetDatabase.Register("indirect_toggle_mat.aemat");
     const Scene::Entity cameraEntity = MakeCameraEntity();
@@ -553,7 +546,7 @@ TEST_F(Renderer3DIndirectInstancingTest, RenderFrame_DynamicCullingToggle_Switch
 // ---------------------------------------------------------------------------
 
 TEST_F(Renderer3DIndirectInstancingTest, RenderFrame_TransformedAabbsPassedToCompute) {
-    UseInstancingAwareShader(assetManager);
+    UseInstancingTestShaders(assetManager, true);
     const Asset::AssetGuid meshGuid = assetDatabase.Register("indirect_aabbs_mesh.aemodel");
     const Asset::AssetGuid materialGuid = assetDatabase.Register("indirect_aabbs_mat.aemat");
     const Scene::Entity cameraEntity = MakeCameraEntity();

@@ -1127,11 +1127,13 @@ void EditorDetails::AddProperty(const int category, const Entry& entry, const Pr
                 }
             };
             // Content-relative, as these rows have always stored it; a file outside Content keeps its full path.
-            const std::function<void(const std::filesystem::path&)> useFile = [this, e, p, scriptSlot, skySlot](const std::filesystem::path& picked) {
-                // A shader graph picked for a material slot stands for the material made for it.
+            const bool materialSlot = property.customDrawerId == "file:material";
+            const std::function<void(const std::filesystem::path&)> useFile =
+                [this, e, p, scriptSlot, skySlot, materialSlot](const std::filesystem::path& picked) {
+                // A graph picked for a material slot stands for the material made for it.
                 std::filesystem::path absolute = picked;
-                if (Lower(picked.extension().string()) == ".ashd") {
-                    absolute = PathOfGuid(MaterialForGraph(picked));
+                if (materialSlot) {
+                    absolute = PathOfGuid(PublishPickedMaterial(picked));
                     if (absolute.empty()) {
                         return;
                     }
@@ -1158,7 +1160,7 @@ void EditorDetails::AddProperty(const int category, const Entry& entry, const Pr
                 // The renderer finds a path slot's file through the asset database (Override and
                 // Overlay materials). A file the author just picked is not in it yet, so the slot
                 // would name a file nothing can resolve and the mesh would draw nothing.
-                if (!skySlot) {
+                if (!skySlot && !materialSlot) {
                     static_cast<void>(PublishPicked(absolute));
                 }
                 static_cast<void>(m_editor.SetSelectedComponentProperty(*e, *p, &value));
@@ -1409,8 +1411,8 @@ void EditorDetails::AddProperty(const int category, const Entry& entry, const Pr
                 static_cast<void>(m_editor.SetSelectedMeshSource(guid, std::nullopt));
             };
         } else {
-            useFile = [this, e, p, meshMaterial](const std::filesystem::path& absolute) {
-                const Asset::AssetGuid guid = PublishPicked(absolute);
+            useFile = [this, e, p, material, meshMaterial](const std::filesystem::path& absolute) {
+                const Asset::AssetGuid guid = material ? PublishPickedMaterial(absolute) : PublishPicked(absolute);
                 if (guid == Asset::AssetGuid{}) {
                     m_editor.m_contentStatusMessage = "Could not use " + absolute.filename().string() + ".";
                     return;

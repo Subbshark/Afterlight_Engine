@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -58,6 +59,7 @@ TEST(VfxProgramTest, RejectsEmptyAndDuplicateEmitterNames) {
     {
         auto sys = MakeCompilableBaseSystem();
         ParticleEmitterAsset unnamed;
+        unnamed.name.clear();
         sys.emitters.push_back(std::move(unnamed));
 
         EXPECT_FALSE(CompileParticleEmitter(sys, 0U, program, messages));
@@ -115,6 +117,32 @@ TEST(VfxProgramTest, EveryStarterTemplateIsValidAndCompilesAllEmitters) {
     }
 }
 
+/// The particle envelope omits values equal to the module catalogue defaults. The
+/// authored template may explicitly carry those values; compare after removing only
+/// redundant entries, so losing a nondefault value or graph edit still fails the test.
+void RemoveRedundantModuleDefaults(ParticleSystemAsset& system) {
+    const auto eraseDefaults = [](auto& values, const auto& defaults) {
+        std::erase_if(values, [&defaults](const auto& field) {
+            const auto entry = defaults.find(field.first);
+            return entry != defaults.end() && entry->second == field.second;
+        });
+    };
+    for (ParticleEmitterAsset& emitter : system.emitters) {
+        for (auto* stage : {&emitter.emitterUpdate, &emitter.particleSpawn,
+                            &emitter.particleUpdate, &emitter.render, &emitter.detached}) {
+            for (ParticleModule& module : *stage) {
+                const auto* descriptor = FindParticleModuleDescriptor(module.type);
+                ASSERT_NE(descriptor, nullptr);
+                eraseDefaults(module.floats, descriptor->defaultFloats);
+                eraseDefaults(module.vectors, descriptor->defaultVectors);
+                eraseDefaults(module.colors, descriptor->defaultColors);
+                eraseDefaults(module.ints, descriptor->defaultInts);
+                eraseDefaults(module.strings, descriptor->defaultStrings);
+            }
+        }
+    }
+}
+
 TEST(VfxProgramTest, EveryStarterTemplateSurvivesAefxSaveLoadAndCompiles) {
     const auto dir = ::AE::Tests::MakeTestCaseDirectory("starter-template-roundtrip");
 
@@ -129,7 +157,9 @@ TEST(VfxProgramTest, EveryStarterTemplateSurvivesAefxSaveLoadAndCompiles) {
 
         ParticleSystemAsset loaded;
         ASSERT_TRUE(LoadParticleSystemAsset(assetPath, loaded));
-        EXPECT_EQ(loaded, original);
+        auto expected = original;
+        RemoveRedundantModuleDefaults(expected);
+        EXPECT_EQ(loaded, expected);
 
         for (std::size_t emitterIndex = 0U; emitterIndex < loaded.emitters.size(); ++emitterIndex) {
             ParticleProgram program;

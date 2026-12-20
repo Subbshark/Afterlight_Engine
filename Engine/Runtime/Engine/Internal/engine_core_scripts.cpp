@@ -481,7 +481,8 @@ void EngineCore::SyncUIRuntime() {
         m_uiView3DClock = now;
         SyncUIView3DStages(dt);
     }
-    m_uiRuntime.Tick(*m_entityManager, *m_inputSystem, localization);
+    m_uiRuntime.Tick(*m_entityManager, *m_inputSystem, localization, m_uiTouchFrame);
+    m_uiTouchFrame.reset();
 }
 
 std::optional<Math::Vector2> EngineCore::ScaledCanvasReference() {
@@ -1152,6 +1153,31 @@ void EngineCore::ResetScriptGameState() {
     ClearScriptEffects();
 }
 
+void EngineCore::ReleaseStandaloneLevelState() {
+    m_blueprints.clear();
+    m_liveLevelBlueprints.clear();
+    m_levelInteraction.reset();
+    m_pendingScriptEvents.clear();
+    m_pendingScriptDestroys.clear();
+    m_pendingLevel.reset();
+    m_hoveredButtons.clear();
+    m_oneShotSounds.clear();
+    m_cameraShakeTarget = Scene::kInvalidEntity;
+    m_cameraShakeOffset = {};
+    m_cameraShakeRemaining = 0.0;
+    m_uiRuntime.ClearFocus();
+    m_collisionLifecycleTracker.Reset();
+    m_collisionLifecycleReport = {};
+    m_areaOverlapLifecycleTracker.Reset();
+    m_hitboxStrikeLifecycleTracker.Reset();
+    m_possessionLifecycleTracker.Reset();
+    m_pendingLagShots.clear();
+    ClearScriptEffects();
+    if (m_audioSourceSystem != nullptr && m_audioSystem != nullptr) {
+        m_audioSourceSystem->Clear(*m_audioSystem);
+    }
+}
+
 void EngineCore::ClearScriptEffects() {
     if (m_vfxWorld != nullptr) {
         m_effectAttachments.KillAll(*m_vfxWorld);
@@ -1361,6 +1387,9 @@ void EngineCore::FillScriptServices() {
     // Once this frame's scripts are done: the handler may tear the whole level down.
     s.quit = [this] { m_pendingQuit = true; };
     s.openLevel = [this](const std::string& path) {
+        if (m_standaloneLevelRequestHandler) {
+            return m_standaloneLevelRequestHandler(path);
+        }
         if (!m_openLevelHandler || path.empty() || !m_fileSystem->HasFile(path)) {
             return false;
         }
@@ -1514,7 +1543,10 @@ void EngineCore::FillScriptServices() {
         player.playRequested = true;
         return true;
     };
-    s.saveSlot = [this](const std::string& slot) {
+    const auto blueprintSaveFiles = [this]() -> Asset::IFileSystem& {
+        return m_blueprintSaveFileSystem ? *m_blueprintSaveFileSystem : *m_fileSystem;
+    };
+    s.saveSlot = [this, blueprintSaveFiles](const std::string& slot) {
         const std::string path = SaveSlotPath(slot);
         if (path.empty()) {
             return false;
@@ -1522,11 +1554,19 @@ void EngineCore::FillScriptServices() {
         const std::string text = EncodeGameData(m_scriptServices.gameData);
         std::vector<std::byte> bytes(text.size());
         std::memcpy(bytes.data(), text.data(), text.size());
-        return m_fileSystem->WriteFile(path, bytes);
+        return blueprintSaveFiles().WriteFile(path, bytes);
     };
-    s.loadSlot = [this](const std::string& slot) {
+    s.loadSlot = [this, blueprintSaveFiles](const std::string& slot) {
         const std::string path = SaveSlotPath(slot);
-        const std::optional<std::vector<std::byte>> bytes = path.empty() ? std::nullopt : m_fileSystem->ReadFile(path);
+        if (path.empty()) {
+            return false;
+        }
+        const Asset::IFileSystem& files = blueprintSaveFiles();
+        // An unused slot is normal on a clean install. ReadFile reports missing files as errors.
+        if (!files.HasFile(path)) {
+            return false;
+        }
+        const std::optional<std::vector<std::byte>> bytes = files.ReadFile(path);
         if (!bytes.has_value()) {
             return false;
         }
@@ -1538,13 +1578,13 @@ void EngineCore::FillScriptServices() {
         m_scriptServices.gameData = std::move(*data);
         return true;
     };
-    s.slotExists = [this](const std::string& slot) {
+    s.slotExists = [blueprintSaveFiles](const std::string& slot) {
         const std::string path = SaveSlotPath(slot);
-        return !path.empty() && m_fileSystem->HasFile(path);
+        return !path.empty() && blueprintSaveFiles().HasFile(path);
     };
-    s.deleteSlot = [this](const std::string& slot) {
+    s.deleteSlot = [blueprintSaveFiles](const std::string& slot) {
         const std::string path = SaveSlotPath(slot);
-        const std::filesystem::path real = path.empty() ? std::filesystem::path{} : m_fileSystem->ResolveRealPath(path);
+        const std::filesystem::path real = path.empty() ? std::filesystem::path{} : blueprintSaveFiles().ResolveRealPath(path);
         std::error_code error;
         return !real.empty() && std::filesystem::remove(real, error);
     };

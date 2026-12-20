@@ -142,6 +142,9 @@ std::optional<AssetKind> ExpectedAssetKindForPath(const std::filesystem::path& p
         return actualKind;
     }
 
+    // Widget Blueprints share .acpp with Blueprint Classes, but store a Canvas prefab envelope.
+    if (extension == "acpp" && actualKind == AssetKind::Prefab) return actualKind;
+
     // Specialized extensions (including legacy .aorm) must agree with the envelope header.
     if (!expectedKind.has_value() || *expectedKind != actualKind) return std::nullopt;
     return actualKind;

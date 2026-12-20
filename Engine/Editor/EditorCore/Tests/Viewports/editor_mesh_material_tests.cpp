@@ -7,6 +7,7 @@
 
 #include <gtest/gtest.h>
 
+#include "Support/headless_prism_test_host.h"
 #include "Support/test_scratch.h"
 #include "ae_file_envelope.h"
 #include "asset_database.h"
@@ -18,6 +19,7 @@
 #include "mesh_component.h"
 #include "primitive_mesh_component.h"
 #include "scene_object_type.h"
+#include "shader_asset.h"
 #include "prism/Views.h"
 
 namespace AE::Editor::Tests {
@@ -25,6 +27,9 @@ namespace AE::Editor::Tests {
 struct MaterialEditorAccess final {
     static Asset::AssetGuid PublishPicked(EditorDetails& details, const std::filesystem::path& path) {
         return details.PublishPicked(path);
+    }
+    static Asset::AssetGuid PublishPickedMaterial(EditorDetails& details, const std::filesystem::path& path) {
+        return details.PublishPickedMaterial(path);
     }
     static auto Preview(Editor& editor) { return editor.m_materialColorPreview.lock(); }
     static void RefreshProjectFileIndex(Editor& editor) { editor.RefreshProjectFileIndex(); }
@@ -110,7 +115,9 @@ TEST(EditorMeshMaterialTest, PickingShaderGraphReusesPristineWrapperAcrossMeshes
     const auto wrapperPath = content / "Glow 3.astd";
     const auto ormPath = content / "Packed.astd";
     const auto legacyPath = content / "Legacy.astd";
+    const auto standaloneShader = content / "Stage.ashd";
     ASSERT_TRUE(Asset::SaveMaterialGraphAsset(Asset::CreateDefaultPbrMaterialGraph(), graphPath));
+    ASSERT_TRUE(Asset::SaveShaderAsset({Asset::ShaderStageKind::Fragment, "void main() {}", "main"}, standaloneShader));
 
     auto config = MakeConfig();
     config.projectContentRoot = content;
@@ -153,10 +160,17 @@ TEST(EditorMeshMaterialTest, PickingShaderGraphReusesPristineWrapperAcrossMeshes
         ASSERT_TRUE(beforeCustomized.has_value());
 
         {
+            ::AE::Tests::HeadlessPrismTestHost uiHost;
+            ASSERT_TRUE(uiHost.Init());
             Editor editor(services, scratch / "main.aescene", 16U, &engine);
             editor.Init();
             MaterialEditorAccess::RefreshProjectFileIndex(editor);
             EditorDetails details(editor);
+            const auto shaderGuid = MaterialEditorAccess::PublishPicked(details, standaloneShader);
+            ASSERT_NE(shaderGuid, Asset::kInvalidAssetGuid);
+            EXPECT_EQ(database.Resolve(shaderGuid), standaloneShader);
+            EXPECT_EQ(MaterialEditorAccess::PublishPickedMaterial(details, standaloneShader), Asset::kInvalidAssetGuid);
+            EXPECT_FALSE(std::filesystem::exists(content / "Stage.astd"));
             const auto panel = details.Build();
             const auto findControl = [](const auto& self, const prism::Ref<prism::Widget>& widget,
                                         const std::string_view name) -> prism::Ref<prism::Widget> {
@@ -171,7 +185,7 @@ TEST(EditorMeshMaterialTest, PickingShaderGraphReusesPristineWrapperAcrossMeshes
                 ASSERT_NE(entity, Scene::kInvalidEntity);
                 editor.SelectEntity(entity);
                 ASSERT_TRUE(editor.SetSelectedMeshSource(Asset::kInvalidAssetGuid, Scene::PrimitiveMeshKind::Cube));
-                const auto picked = MaterialEditorAccess::PublishPicked(details, graphPath);
+                const auto picked = MaterialEditorAccess::PublishPickedMaterial(details, graphPath);
                 ASSERT_NE(picked, Asset::kInvalidAssetGuid);
                 if (i == 0) wrapperGuid = picked;
                 ASSERT_EQ(picked, wrapperGuid);
@@ -194,13 +208,17 @@ TEST(EditorMeshMaterialTest, PickingShaderGraphReusesPristineWrapperAcrossMeshes
             ASSERT_TRUE(initial);
             const auto stamp = std::filesystem::last_write_time(ormPath);
             const auto stagedColor = prism::Color(64, 125, 200);
+            // The swatch uses display sRGB bytes, while both preview and serialized material use linear RGB.
+            constexpr Math::Color expectedLinear{0.05126946F, 0.20507874F, 0.57758045F};
             albedo->onColorPreview(stagedColor);
             {
                 const auto preview = MaterialEditorAccess::Preview(editor);
                 ASSERT_TRUE(preview);
                 EXPECT_EQ(preview->material, ormGuid);
                 EXPECT_EQ(preview->channel, Render::MaterialColorPreview::Channel::Albedo);
-                EXPECT_NEAR(preview->rgb.y, 125.0F / 255.0F, 1.0e-6F);
+                EXPECT_NEAR(preview->rgb.x, expectedLinear.r, 1.0e-6F);
+                EXPECT_NEAR(preview->rgb.y, expectedLinear.g, 1.0e-6F);
+                EXPECT_NEAR(preview->rgb.z, expectedLinear.b, 1.0e-6F);
             }
             albedo->onColorPreview(std::nullopt);
             EXPECT_FALSE(MaterialEditorAccess::Preview(editor));
@@ -212,9 +230,9 @@ TEST(EditorMeshMaterialTest, PickingShaderGraphReusesPristineWrapperAcrossMeshes
             albedo->onCommit();
             Asset::MaterialAsset ormSaved;
             ASSERT_TRUE(Asset::LoadMaterialAsset(ormPath, ormSaved));
-            EXPECT_NEAR(ormSaved.albedoColor.r, 64.0F / 255.0F, 1.0e-6F);
-            EXPECT_NEAR(ormSaved.albedoColor.g, 125.0F / 255.0F, 1.0e-6F);
-            EXPECT_NEAR(ormSaved.albedoColor.b, 200.0F / 255.0F, 1.0e-6F);
+            EXPECT_NEAR(ormSaved.albedoColor.r, expectedLinear.r, 1.0e-6F);
+            EXPECT_NEAR(ormSaved.albedoColor.g, expectedLinear.g, 1.0e-6F);
+            EXPECT_NEAR(ormSaved.albedoColor.b, expectedLinear.b, 1.0e-6F);
             EXPECT_EQ(ormSaved.kind, Asset::MaterialKind::Orm);
             EXPECT_FALSE(Asset::MaterialUsesShaderGraph(ormSaved));
 
@@ -268,7 +286,7 @@ TEST(EditorMeshMaterialTest, PickingShaderGraphReusesPristineWrapperAcrossMeshes
             editor.Init();
             MaterialEditorAccess::RefreshProjectFileIndex(editor);
             EditorDetails details(editor);
-            EXPECT_EQ(MaterialEditorAccess::PublishPicked(details, graphPath), wrapperGuid);
+            EXPECT_EQ(MaterialEditorAccess::PublishPickedMaterial(details, graphPath), wrapperGuid);
             EXPECT_FALSE(std::filesystem::exists(occupiedPath));
             EXPECT_FALSE(std::filesystem::exists(content / "Glow 4.astd"));
             editor.Shutdown();

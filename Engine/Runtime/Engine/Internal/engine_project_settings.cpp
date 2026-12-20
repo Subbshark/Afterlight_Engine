@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 
+#include "Core/Strings/Expose/decimal_from_chars.h"
 #include "engine_project_settings.h"
 
 #include <algorithm>
@@ -1183,8 +1184,7 @@ struct EngineProjectSetting final {
     if (text.empty()) {
         return false;
     }
-    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value,
-                                               std::chars_format::general);
+    const auto [end, error] = AE::Core::DecimalFromChars(text.data(), text.data() + text.size(), value);
     return error == std::errc{} && end == text.data() + text.size();
 }
 

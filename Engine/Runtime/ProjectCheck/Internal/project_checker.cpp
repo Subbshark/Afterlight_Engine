@@ -4,13 +4,13 @@
 
 #include <algorithm>
 #include <exception>
-#include <optional>
 #include <string_view>
 #include <system_error>
 
 #include "asset_database.h"
 #include "asset_type_registry.h"
 #include "ae_file_envelope.h"
+#include "material_graph_asset.h"
 
 namespace AE::ProjectCheck {
 namespace {
@@ -33,10 +33,6 @@ namespace {
         }
     }
     return output;
-}
-
-[[nodiscard]] std::optional<Asset::AssetKind> ExpectedKind(const std::filesystem::path& path) {
-    return Asset::ExpectedAssetKindForPath(path);
 }
 
 void Add(ProjectCheckReport& report, const ProjectCheckSeverity severity, std::string code,
@@ -122,14 +118,18 @@ ProjectCheckReport ProjectChecker::Run(const ProjectCheckOptions& options) const
         if (statusError || std::filesystem::is_symlink(status) || !std::filesystem::is_regular_file(status)) continue;
         const std::filesystem::path path = entry.path().lexically_normal();
         try {
-            const std::optional<Asset::AssetKind> expected = ExpectedKind(path);
-            if (!expected.has_value()) continue;
+            const auto extension = Asset::NormalizeAssetPathExtension(path);
+            if (!Asset::IsCookableNativeEnvelopeExtension(extension)) continue;
             const auto decoded = Asset::ReadAeFile(path);
             if (!decoded.has_value()) {
-                Add(report, ProjectCheckSeverity::Error, "envelope.decode.failed", path,
-                       "Universal asset envelope is malformed or unsupported.",
-                       "Restore or re-export this asset from a trusted source.");
-            } else if (decoded->first.assetType != *expected) {
+                // .ashd also stores editable material graphs, not just native Shader envelopes.
+                Asset::MaterialGraphAsset graph;
+                if (extension != "ashd" || !Asset::LoadMaterialGraphAsset(path, graph)) {
+                    Add(report, ProjectCheckSeverity::Error, "envelope.decode.failed", path,
+                           "Universal asset envelope is malformed or unsupported.",
+                           "Restore or re-export this asset from a trusted source.");
+                }
+            } else if (Asset::ExpectedAssetKindForPath(path) != decoded->first.assetType) {
                 Add(report, ProjectCheckSeverity::Error, "envelope.kind.mismatch", path,
                        "Envelope asset kind does not match the file extension.",
                        "Use the correct extension or re-export with the correct asset kind.");

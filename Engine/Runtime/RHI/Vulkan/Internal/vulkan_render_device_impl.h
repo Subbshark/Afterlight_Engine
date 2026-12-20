@@ -678,7 +678,7 @@ struct VulkanRenderDevice::Impl {
     // identical to the host-visible path; only placement/traffic differs.
     [[nodiscard]] bool UploadToDeviceLocalBuffer(const BufferRecord& record,
                                                     std::span<const std::byte> data,
-                                                    std::size_t offset) {
+                                                    std::uint64_t offset) {
         if (data.empty()) {
             return true;
         }

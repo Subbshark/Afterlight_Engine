@@ -23,8 +23,8 @@ namespace {
 
 std::string lower(std::string s) { for (auto& ch : s) ch = char(std::tolower(static_cast<unsigned char>(ch))); return s; }
 
-// Touch screens (single-surface hosts): bigger slop and hit areas, one finger pans.
-bool touchUi() { return Application::exists() && Application::get().platform().singleSurface(); }
+// Use the active pointer, including the editor’s desktop touch-preview setting.
+bool touchUi() { return Application::exists() && Application::get().pointerKind() == PointerKind::Touch; }
 float dragSlop() { return touchUi() ? 10.f : 3.f; }
 // A release or move far off the canvas is a host cancel: Android lifts the first finger's button at
 // (-100000, -100000) when a second finger or a long press takes over the gesture.
@@ -411,11 +411,20 @@ void BlueprintGraph::finishSpawn(const BlueprintNodeSpec& spec, Vec2 world, cons
 
 // ============================================================================ hit testing
 BlueprintGraph::PinHit BlueprintGraph::pinAt(Vec2 p) const {
-  float rad = std::max(9.f, 12.f * m_zoom) * (touchUi() ? 2.f : 1.f);
+  const bool touch = touchUi();
+  const auto* top = touch ? nodeAt(p) : nullptr;
+  if (top && top->style == BlueprintNodeStyle::Header) {
+    const float header = top->subtitle.empty() ? kHeaderShort : kHeaderTall;
+    if (p.y < nodeScreenRect(*top).y + header * m_zoom) return {};
+  }
+  if (top) {
+    if (const auto label = pinLabelAt(top, p)) return label;
+  }
+  const float rad = touch ? std::clamp(20.f * m_zoom, 18.f, 26.f) : std::max(9.f, 12.f * m_zoom);
   PinHit best;
   float bestD = rad;
   for (const auto& n : m_nodes) {
-    if (!nodeScreenRect(n).inflated(rad).contains(p)) continue;
+    if ((top && top->id != n.id) || !nodeScreenRect(n).inflated(rad).contains(p)) continue;
     for (int pass = 0; pass < 2; pass++) {
       bool in = pass == 0;
       int cnt = int(in ? n.inputs.size() : n.outputs.size());
@@ -661,7 +670,7 @@ void BlueprintGraph::beginWire(const PinHit& h) {
       for (size_t i = 0; i < m_wires.size(); i++) {
         if (m_wires[i].toNodeId == h.node && m_wires[i].toPinIndex == h.pin) {
           m_wireFrom = {m_wires[i].fromNodeId, m_wires[i].fromPinIndex, false};
-          if (m_features.singleLinkOutputs) m_pickedWire = m_wires[i];
+          if (m_features.singleLinkOutputs || touchUi()) m_pickedWire = m_wires[i];
           m_wires.erase(m_wires.begin() + long(i));
           touch();
           break;
@@ -682,6 +691,14 @@ void BlueprintGraph::finishWire(Vec2 pos) {
     m_pickedWire.reset();
     bool ok = from.input ? connect(target.node, target.pin, from.node, from.pin) : connect(from.node, from.pin, target.node, target.pin);
     commit(ok ? "Connect pins" : "Disconnect");
+    return;
+  }
+  if (touchUi() && m_pickedWire) {
+    // A finger that slips off a destination (or onto the wrong type) should
+    // not erase the existing connection. Explicit disconnect stays in the menu.
+    m_wires.push_back(*m_pickedWire);
+    m_pickedWire.reset();
+    touch();
     return;
   }
   if (!target) {
@@ -807,9 +824,18 @@ bool BlueprintGraph::onMouseDown(const MouseEvent& e) {
   if (e.button != MouseButton::Left) return false;
 
   const bool additive = (e.mods & (ModCtrl | ModShift)) != 0;
+  // Enlarged finger pin targets must not steal an inline field's hit.
+  if (touchUi()) {
+    if (PinHit d = defaultBoxAt(e.pos)) { editDefault(d); return true; }
+  }
   if (PinHit h = pinAt(e.pos)) {
     if (e.mods & ModAlt) { if (disconnectPin(h.node, h.pin, h.input)) commit("Break links"); return true; }
-    beginWire(h);
+    if (touchUi()) {
+      m_wireFrom = h;
+      m_drag = Drag::PendingWire;
+    } else {
+      beginWire(h);
+    }
     return true;
   }
   if (PinHit d = defaultBoxAt(e.pos)) { editDefault(d); return true; }
@@ -915,6 +941,10 @@ bool BlueprintGraph::onMouseMove(const MouseEvent& e) {
   m_hoverPinLabel = {};
   if (cancelPos(e.pos)) { cancelDrag(); return true; }
   if ((e.pos - m_dragStartScreen).length() > dragSlop()) m_dragMoved = true;
+  if (m_drag == Drag::PendingWire) {
+    if (!m_dragMoved) return true;
+    beginWire(m_wireFrom);
+  }
   switch (m_drag) {
     case Drag::Pan:
       m_pan = m_panStart + (e.pos - m_dragStartScreen);
@@ -963,8 +993,10 @@ bool BlueprintGraph::onMouseMove(const MouseEvent& e) {
       break;
     }
     case Drag::Wire: {
-      PinHit t = pinAt(e.pos);
-      if (!t) {            // dropping on a node body connects to its first compatible pin
+      const bool inside = m_graphRect.contains(e.pos) &&
+          !(m_features.minimap && m_showMinimap && m_minimapRect.w > 0 && m_minimapRect.contains(e.pos));
+      PinHit t = inside ? pinAt(e.pos) : PinHit{};
+      if (inside && !t) {            // dropping on a node body connects to its first compatible pin
         if (const BlueprintNode* nh = nodeAt(e.pos)) {
           PT ft = resolvedType(m_wireFrom.node, m_wireFrom.pin, m_wireFrom.input);
           const auto& pins = m_wireFrom.input ? nh->outputs : nh->inputs;
@@ -1023,6 +1055,9 @@ void BlueprintGraph::cancelDrag() {
       for (auto& n : m_nodes)
         n.selected = std::any_of(m_dragOrigin.begin(), m_dragOrigin.end(), [&](auto& o) { return o.first == n.id; });
       break;
+    case Drag::PendingWire:
+      m_wireFrom = {};
+      break;
     case Drag::Wire:
       if (m_pickedWire) {   // the press picked a wire up: put it back
         m_wires.push_back(*m_pickedWire);
@@ -1048,7 +1083,18 @@ void BlueprintGraph::cancelDrag() {
 
 bool BlueprintGraph::onMouseUpInner(const MouseEvent& e) {
   if (cancelPos(e.pos)) { cancelDrag(); return true; }
+  if (touchUi() && (m_drag == Drag::PendingWire || m_drag == Drag::Wire)) {
+    // Android may deliver the final finger position only on release.
+    onMouseMove(e);
+    if (m_drag == Drag::Wire && !m_graphRect.contains(e.pos)) {
+      cancelDrag();
+      return true;
+    }
+  }
   Drag d = m_drag;
+  if (d == Drag::PendingWire) {
+    m_wireFrom = {};
+  }
   if (d == Drag::Wire) { m_dragMoved = m_dragMoved || (e.pos - m_dragStartScreen).length() > dragSlop(); finishWire(e.pos); invalidate(); return true; }
   m_drag = Drag::None;
   const bool leftPan = m_leftPan;
@@ -1344,6 +1390,7 @@ bool BlueprintGraph::onKeyDown(const KeyEvent& e) {
   Vec2 pasteAt = m_graphRect.contains(mouse) ? screenToWorld(mouse) : screenToWorld(m_graphRect.center());
   switch (e.key) {
     case Key::Escape:
+      if (m_drag == Drag::PendingWire || (touchUi() && m_drag == Drag::Wire)) { cancelDrag(); return true; }
       if (m_drag == Drag::Wire) { m_drag = Drag::None; m_wireTarget = {}; commit("Disconnect"); invalidate(); return true; }
       if (selectedCount()) { clearSelection(); return true; }
       return false;

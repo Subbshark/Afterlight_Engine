@@ -23,9 +23,8 @@ constexpr std::string_view kMtlTemporarySuffix = ".ae_mtl_tmp";
 [[nodiscard]] bool ImportMtlSource(const std::filesystem::path& sourcePath,
                                       const std::filesystem::path& destinationPath,
                                       const AssetImportSettings& /*settings*/) {
-    if (destinationPath.extension() != ".aemat" && destinationPath.extension() != ".amat") {
-        AE_ERROR("MtlImporter: destination \"{}\" must use the .aemat extension",
-                  destinationPath.string());
+    if (!Detail::CanPublishNativeImport(destinationPath, AssetKind::Material,
+                                        kMtlImporterName)) {
         return false;
     }
 

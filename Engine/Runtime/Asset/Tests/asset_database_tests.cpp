@@ -13,6 +13,7 @@
 
 #include <gtest/gtest.h>
 
+#include "Support/test_scratch.h"
 #include "log_sink.h"
 #include "logger.h"
 
@@ -134,6 +135,66 @@ TEST(AssetDatabaseTest, RelocateMovedContent_RepointsEntriesToTheCurrentContentF
         << "the new path now maps back to the same GUID";
     EXPECT_EQ(database.RelocateMovedContent(content), 0U) << "nothing left to move";
     std::filesystem::remove_all(root);
+}
+
+TEST(AssetDatabaseTest, AuthoringCatalogKeepsGuidsWhenCopiedWhileOriginalExists) {
+    const auto fixture = ::AE::Tests::MakeTestCaseDirectory();
+    const auto original = fixture / "Original";
+    const auto clone = fixture / "Clone";
+    const auto external = fixture / "external.asset";
+    std::filesystem::create_directories(original / "content");
+    const auto firstFile = original / "content" / "tile.asset";
+    WriteFixtureFile(firstFile, "original");
+    WriteFixtureFile(external, "external");
+    AssetDatabase authoring;
+    ASSERT_TRUE(authoring.BindAuthoringRoot(original));
+    const AssetGuid tile = authoring.Register(firstFile);
+    const AssetGuid outside = authoring.Register(external);
+    EXPECT_EQ(authoring.Register("content/tile.asset"), tile);
+    ASSERT_TRUE(authoring.Save(original / ".aeassetdb"));
+    ASSERT_FALSE(authoring.BindAuthoringRoot(clone));
+
+    AssetDatabase serialized;
+    ASSERT_TRUE(serialized.Load(original / ".aeassetdb"));
+    EXPECT_EQ(serialized.Resolve(tile), std::filesystem::path("content/tile.asset"));
+    EXPECT_EQ(serialized.Resolve(outside), external);
+    std::filesystem::copy(original, clone, std::filesystem::copy_options::recursive);
+    const auto secondFile = clone / "content" / "tile.asset";
+    WriteFixtureFile(secondFile, "cloned");
+
+    AssetDatabase copied;
+    ASSERT_TRUE(copied.BindAuthoringRoot(clone));
+    ASSERT_TRUE(copied.Load(clone / ".aeassetdb"));
+    EXPECT_EQ(copied.Resolve(tile), secondFile);
+    EXPECT_EQ(copied.Resolve(outside), external);
+    EXPECT_EQ(copied.Register(secondFile), tile);
+    EXPECT_EQ(copied.Register("content/tile.asset"), tile);
+    EXPECT_EQ(copied.GetRegisteredAssets().size(), 2U);
+    ASSERT_TRUE(copied.Save());
+    EXPECT_EQ(authoring.Resolve(tile), firstFile);
+    EXPECT_TRUE(std::filesystem::exists(firstFile));
+}
+
+TEST(AssetDatabaseTest, BindingAuthoringRootDoesNotRepointAnExistingLegacyExternalPath) {
+    const auto fixture = ::AE::Tests::MakeTestCaseDirectory();
+    const auto root = fixture / "Game";
+    const auto other = fixture / "Elsewhere";
+    std::filesystem::create_directories(root / "content");
+    std::filesystem::create_directories(other / "content");
+    const auto external = other / "content" / "tile.asset";
+    const auto local = root / "content" / "tile.asset";
+    WriteFixtureFile(external, "intended shared file");
+    WriteFixtureFile(local, "unrelated local file");
+
+    AssetDatabase legacy;
+    const auto original = legacy.Register(external);
+    ASSERT_TRUE(legacy.Save(root / ".aeassetdb"));
+    AssetDatabase bound;
+    ASSERT_TRUE(bound.BindAuthoringRoot(root));
+    ASSERT_TRUE(bound.Load(root / ".aeassetdb"));
+    EXPECT_EQ(bound.RelocateMovedContent(root / "content"), 0U);
+    EXPECT_EQ(bound.Resolve(original), external);
+    EXPECT_NE(bound.Register(local), original);
 }
 
 TEST(AssetDatabaseTest, Register_DifferentPaths_ReturnDifferentGuids) {

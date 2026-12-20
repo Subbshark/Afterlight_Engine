@@ -21,7 +21,7 @@
 namespace {
 
 inline constexpr const char* kEditorRenderedMarker = "AE_EDITOR_RENDERED";
-/// Folders of the engine package beside the editor library (Engine/Tools/package_engine.py).
+/// Folders of the engine package beside the editor library (Engine/Build/package_engine.py).
 inline constexpr std::string_view kPrismAssetsDirectoryName = "prism_assets";
 inline constexpr std::string_view kShadersDirectory = "shaders";
 inline constexpr std::string_view kShaderCacheDirectory = "shader_cache";

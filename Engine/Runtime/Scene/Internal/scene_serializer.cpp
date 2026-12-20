@@ -4152,8 +4152,16 @@ void RollbackRestoredEntities(IEntityManager& entityManager, std::vector<Entity>
                 AE_ERROR("SceneSerializer: malformed entity list in \"{}\"", sourceDescription);
                 return std::nullopt;
             }
+            std::unordered_set<std::string_view> canonicalComponents;
             for (const auto& [componentName, componentJson] : components.items()) {
                 const std::string_view canonicalKey = CanonicalComponentName(componentName);
+                // A legacy alias plus the modern spelling would otherwise attempt to add the
+                // same ECS type twice, aborting a debug build before restore can unwind.
+                if (!canonicalComponents.insert(canonicalKey).second) {
+                    AE_ERROR("SceneSerializer: duplicate component \"{}\" on local id {} in \"{}\"",
+                             canonicalKey, localId, sourceDescription);
+                    return std::nullopt;
+                }
                 if (canonicalKey == "DisabledComponent") {
                     if (!componentJson.is_object()) {
                         AE_ERROR("SceneSerializer: malformed disabled-component data in \"{}\"", sourceDescription);

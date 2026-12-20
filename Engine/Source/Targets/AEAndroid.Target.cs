@@ -2,7 +2,7 @@
 
 using AEBuildTool;
 
-/// libae_android.so: the Android runtime APK's native code (see Engine/Tools/android/build_apk.py).
+/// libae_android.so: the Android runtime APK's native code (see Engine/Build/android/build_apk.py).
 public class AEAndroidTarget : TargetRules
 {
     public AEAndroidTarget(TargetInfo Target) : base(Target)

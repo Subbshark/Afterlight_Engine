@@ -235,12 +235,20 @@ jobs:
           PY
 
       - name: Test
+        id: engine_tests
         env:
-          GTEST_FILTER: ${{ github.event.inputs.gtest_filter }}
+          AE_CI_GTEST_FILTER: ${{ github.event.inputs.gtest_filter }}
         run: |
           set -o pipefail
           status=0
-          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a ./.aebt/bin/Linux/${{ matrix.mode }}/AETests ${GTEST_FILTER:+--gtest_filter="$GTEST_FILTER"} 2>&1 | tee test-output.txt || status=$?
+          # Keep the real miniaudio/ALSA mixer active on runners without a sound card.
+          alsa_config="$(mktemp "$RUNNER_TEMP/afterlight-alsa.XXXXXX")"
+          trap 'rm -f "$alsa_config"' EXIT
+          printf 'pcm.!default { type null }\n' > "$alsa_config"
+          ALSA_CONFIG_PATH="$alsa_config" LIBGL_ALWAYS_SOFTWARE=1 python3 Engine/Tools/ci/run_gtest.py --filter "$AE_CI_GTEST_FILTER" \
+            --require-suite EditorPackageGameTest --require-suite DesktopGamePackagerTest \
+            --require-suite AssetCookerTest --require-suite MacGamePackagerTest \
+            -- xvfb-run -a ./.aebt/bin/Linux/${{ matrix.mode }}/AETests 2>&1 | tee test-output.txt || status=$?
           if [ "$status" -eq 0 ]; then
             exit 0
           fi
@@ -248,11 +256,14 @@ jobs:
           exit "$status"
 
       - name: PRISM UI tests
+        if: ${{ !cancelled() && (steps.engine_tests.outcome == 'success' || steps.engine_tests.outcome == 'failure') }}
         # PRISM's own harness: unit checks, fuzzing and golden visual regression (tests/golden).
         run: ./.aebt/bin/Linux/${{ matrix.mode }}/ae_prism_tests Engine/Runtime/Prism/assets
 
       - name: Verify the Vulkan device tests actually ran
+        if: ${{ !cancelled() && (steps.engine_tests.outcome == 'success' || steps.engine_tests.outcome == 'failure') }}
         run: |
+          set -o pipefail
           ./.aebt/bin/Linux/${{ matrix.mode }}/AETests --gtest_filter='VulkanRenderDeviceTest.*' | tee /tmp/vulkan.log
           executed=$(grep -c '^\[       OK \] VulkanRenderDeviceTest' /tmp/vulkan.log)
           echo "Vulkan device cases executed: $executed"
@@ -262,6 +273,7 @@ jobs:
           fi
 
       - name: Verify software OpenGL device tests actually ran
+        if: ${{ !cancelled() && (steps.engine_tests.outcome == 'success' || steps.engine_tests.outcome == 'failure') }}
         run: |
           set -o pipefail
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a ./.aebt/bin/Linux/${{ matrix.mode }}/AETests --gtest_filter='GlRenderDeviceTest.*' | tee /tmp/opengl.log
@@ -277,6 +289,7 @@ jobs:
           fi
 
       - name: Verify GLES 3.0 mesh materials and tone mapping
+        if: ${{ !cancelled() && (steps.engine_tests.outcome == 'success' || steps.engine_tests.outcome == 'failure') }}
         env:
           EGL_PLATFORM: surfaceless
           LIBGL_ALWAYS_SOFTWARE: '1'
@@ -301,14 +314,21 @@ jobs:
           retention-days: 7
 
       - name: Validate process measurement runner
+        if: ${{ !cancelled() && (steps.engine_tests.outcome == 'success' || steps.engine_tests.outcome == 'failure') }}
         run: python3 -m unittest discover -s Engine/Tools/performance -p 'test_*.py'
 
       - name: Validate the CI annotation helper
+        if: ${{ !cancelled() && (steps.engine_tests.outcome == 'success' || steps.engine_tests.outcome == 'failure') }}
         run: python3 -m unittest discover -s Engine/Tools/ci -p 'test_*.py'
 
       - name: Validate the engine packager and shared contracts
+        if: ${{ !cancelled() && (steps.engine_tests.outcome == 'success' || steps.engine_tests.outcome == 'failure') }}
         run: |
-          python3 -m unittest discover -s Engine/Tools -p 'test_package_engine.py'
+          python3 -m unittest discover -s Engine/Build -p 'test_package_engine.py'
+          python3 -m unittest discover -s Engine/Build -p 'test_stage_export_template.py'
+          python3 -m unittest discover -s Engine/Build/ci -p 'test_*.py'
+          python3 -m unittest discover -s Engine/Build/ios -p 'test_*.py'
+          python3 -m unittest discover -s Engine/Build/android -p 'test_*.py'
           python3 -m unittest discover -s Engine/Tools -p 'test_shared_names.py'
           python3 -m unittest discover -s Engine/Tools -p 'test_aebt.py'
           python3 -m unittest discover -s Engine/Tools -p 'test_compile_shaders.py'
@@ -320,6 +340,7 @@ jobs:
   # ---------------------------------------------------------------------------------------------
   release-linux:
     name: Release / Linux
+    needs: release-android
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     outputs:
@@ -364,6 +385,21 @@ jobs:
         with:
           path: .ccache
           key: ccache-linux-Release-${{ github.sha }}
+      - name: Collect the matching Android export template
+        uses: actions/download-artifact@v4
+        with:
+          name: android-game-export-template
+          path: Engine/Build/ExportTemplates/android-arm64-v8a
+      - name: Install host Android export tools
+        run: |
+          set -euo pipefail
+          "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0" "platforms;android-35" \
+            "build-tools;36.0.0" "platforms;android-36"
+          jar="${RUNNER_TEMP}/bundletool-all-1.18.2.jar"
+          curl --fail --location --silent --show-error --retry 3 \
+            https://github.com/google/bundletool/releases/download/1.18.2/bundletool-all-1.18.2.jar -o "${jar}"
+          echo "378b5434cd1378bef6b2bc527b8c7f0ff2584b273830335bce54d6d0813c8584  ${jar}" | sha256sum --check
+          echo "AFTERLIGHT_BUNDLETOOL_JAR=${jar}" >> "${GITHUB_ENV}"
       - name: Package the engine
         id: package
         run: |
@@ -372,7 +408,8 @@ jobs:
           # A tag names its version; a master or PR build uses the built engine version.
           tag="${GITHUB_REF_NAME}"
           [ "${GITHUB_REF_TYPE}" = "tag" ] || tag="v$("$bin/ae_editor" --version)-beta"
-          python3 Engine/Tools/package_engine.py --bin "$bin" --target linux --tag "${tag}" --output dist
+          python3 Engine/Build/package_engine.py --bin "$bin" --target linux --tag "${tag}" --output dist \
+            --android-export-kit Engine/Build/ExportTemplates/android-arm64-v8a
           echo "release-tag=${tag}" >> "${GITHUB_OUTPUT}"
       - name: Verify extracted Linux engine package
         run: |
@@ -396,6 +433,18 @@ jobs:
             --runtime "${extract}/ae_runtime" --output "${RUNNER_TEMP}/cooked"
           rm -rf "${RUNNER_TEMP}/cook-src"
           "${RUNNER_TEMP}/cooked/ae_runtime" --headless --project "${RUNNER_TEMP}/cooked/sample.aeproject" --frames 3
+          python3 Engine/Build/ci/verify_desktop_export.py --package "${pkg}" \
+            --workload .aebt/bin/Linux/Release/ae_asset_workload
+      - name: Verify the tracked Android device-smoke fixture still loads
+        run: |
+          python3 Engine/Build/ci/verify_cooked_runtime_startup.py \
+            --fixture Engine/Build/ci/fixtures/CookedRuntimeSmoke \
+            --runtime "${RUNNER_TEMP}/linux-engine-extracted/ae_runtime"
+      - name: Verify Android APK and App Bundle export from the Linux engine archive
+        run: |
+          python3 Engine/Build/ci/verify_android_game_export.py \
+            --package dist/afterlight-engine-*-linux.aepackage --workload .aebt/bin/Linux/Release/ae_asset_workload \
+            --verify-bundle
       - name: Hand the release files to the publish job or PR package job
         if: success()
         uses: actions/upload-artifact@v4
@@ -405,11 +454,12 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # Built as an actual Windows application; the staged editor is started once with a cooked project
-  # so the DLLs beside it are proven to be the ones it needs. A cold MinGW build takes about an hour;
+  # Build and smoke-test the actual Windows engine archive, including standalone game export.
+  # A cold MinGW build takes about an hour;
   # with the compiler cache warm it is minutes.
   release-windows:
     name: Release / Windows
+    needs: release-android
     runs-on: windows-latest
     # Runs on pull requests, master, version tags, and manual dispatch so breakage never reaches master.
     timeout-minutes: 120
@@ -471,58 +521,27 @@ jobs:
         with:
           path: .ccache
           key: ccache-windows-release-${{ github.sha }}
-      - name: Package editor and runtime DLLs
-        shell: msys2 {0}
-        run: |
-          set -euo pipefail
-          mkdir -p package/AfterlightEngine-Editor/Content/Viewport
-          cp .aebt/bin/Windows/Release/ae_editor.exe package/AfterlightEngine-Editor/
-          cp .aebt/bin/Windows/Release/ae_runtime.exe package/AfterlightEngine-Editor/
-          cp .aebt/bin/Windows/Release/ae_pack.exe package/AfterlightEngine-Editor/
-          cp .aebt/bin/Windows/Release/ae_asset_workload.exe package/AfterlightEngine-Editor/
-          cp -r .aebt/bin/Windows/Release/prism_assets package/AfterlightEngine-Editor/
-          cp -r Engine/Runtime/RHI/Shader/built_in package/AfterlightEngine-Editor/shaders
-          python - <<'PY'
-          import pathlib
-          import re
-          import shutil
-          import subprocess
-          destination = pathlib.Path('package/AfterlightEngine-Editor')
-          pending = list(destination.glob('*.exe'))
-          copied = set()
-          while pending:
-              binary = pending.pop()
-              imports = subprocess.check_output(['objdump', '-p', str(binary)], text=True)
-              for name in re.findall(r'DLL Name:\s*(\S+)', imports):
-                  key = name.lower()
-                  source = pathlib.Path(shutil.which('g++')).parent / name
-                  if key in copied or not source.is_file():
-                      continue
-                  copied.add(key)
-                  target = destination / name
-                  shutil.copy2(source, target)
-                  pending.append(target)
-          PY
-          printf '@echo off\r\nstart "" /D "%%~dp0" "%%~dp0ae_editor.exe"\r\n' > package/AfterlightEngine-Editor/Start-Editor.bat
       - name: PRISM UI tests
         shell: msys2 {0}
         run: ./.aebt/bin/Windows/Release/ae_prism_tests.exe Engine/Runtime/Prism/assets
-      - name: Verify executable starts
-        shell: msys2 {0}
+      - name: Collect the matching Android export template
+        uses: actions/download-artifact@v4
+        with:
+          name: android-game-export-template
+          path: Engine/Build/ExportTemplates/android-arm64-v8a
+      - name: Install host Android export tools
+        shell: pwsh
         run: |
-          set -euo pipefail
-          cd package/AfterlightEngine-Editor
-          objdump -p ./ae_editor.exe > /tmp/editor-pe.txt
-          grep -q 'Subsystem.*Windows GUI' /tmp/editor-pe.txt
-          objdump -p ./ae_runtime.exe > /tmp/runtime-pe.txt
-          grep -q 'Subsystem.*Windows GUI' /tmp/runtime-pe.txt
-          objdump -p ./ae_pack.exe > /tmp/pack-pe.txt
-          grep -q 'Subsystem.*Windows CUI' /tmp/pack-pe.txt
-          ./ae_editor.exe --bridge-stdio < /dev/null
-          ./ae_asset_workload.exe --create-fixture ../cook-source
-          ./ae_pack.exe --project ../cook-source/sample.aeproject --runtime ./ae_runtime.exe --output ../cooked --cook windows
-          mv ../cook-source ../source-unavailable
-          ../cooked/ae_runtime.exe --headless --project ../cooked/sample.aeproject --frames 3
+          & (Join-Path $env:ANDROID_HOME 'cmdline-tools/latest/bin/sdkmanager.bat') 'build-tools;35.0.0' 'platforms;android-35' 'build-tools;36.0.0' 'platforms;android-36'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $jar = Join-Path $env:RUNNER_TEMP 'bundletool-all-1.18.2.jar'
+          curl.exe --fail --location --silent --show-error --retry 3 https://github.com/google/bundletool/releases/download/1.18.2/bundletool-all-1.18.2.jar -o $jar
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $hash = (Get-FileHash -LiteralPath $jar -Algorithm SHA256).Hash
+          if ($hash -ne '378b5434cd1378bef6b2bc527b8c7f0ff2584b273830335bce54d6d0813c8584') {
+            throw 'bundletool SHA-256 mismatch'
+          }
+          "AFTERLIGHT_BUNDLETOOL_JAR=$jar" >> $env:GITHUB_ENV
       - name: Package the engine
         shell: msys2 {0}
         run: |
@@ -530,7 +549,29 @@ jobs:
           bin=.aebt/bin/Windows/Release
           tag="${GITHUB_REF_NAME}"
           [ "${GITHUB_REF_TYPE}" = "tag" ] || tag="v$("$bin/ae_editor.exe" --version | tr -d '\r')-beta"
-          python Engine/Tools/package_engine.py --bin "$bin" --target windows --tag "${tag}" --output dist
+          python Engine/Build/package_engine.py --bin "$bin" --target windows --tag "${tag}" --output dist \
+            --android-export-kit Engine/Build/ExportTemplates/android-arm64-v8a
+      - name: Verify standalone export from the distributed Windows archive
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          bin=.aebt/bin/Windows/Release
+          pe_dir=$(mktemp -d)
+          for pair in ae_editor:GUI ae_runtime:GUI ae_pack:CUI; do
+            exe=${pair%:*}
+            subsystem=${pair#*:}
+            objdump -p "$bin/$exe.exe" > "${pe_dir}/$exe-pe.txt"
+            grep -q "Subsystem.*Windows $subsystem" "${pe_dir}/$exe-pe.txt"
+          done
+          python Engine/Build/ci/verify_desktop_export.py \
+            --package dist/afterlight-engine-*-windows.aepackage \
+            --workload "$bin/ae_asset_workload.exe"
+      - name: Verify Android APK and App Bundle export from the Windows engine archive
+        shell: msys2 {0}
+        run: |
+          python Engine/Build/ci/verify_android_game_export.py \
+            --package dist/afterlight-engine-*-windows.aepackage --workload .aebt/bin/Windows/Release/ae_asset_workload.exe \
+            --verify-bundle
       - name: Hand the release files to the publish job or PR package job
         if: success()
         uses: actions/upload-artifact@v4
@@ -578,7 +619,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends ninja-build ccache
           packages=$(python3 - <<'PY'
           import sys
-          sys.path.insert(0, "Engine/Tools/android")
+          sys.path.insert(0, "Engine/Build/android")
           import build_apk
           print(f"ndk;{build_apk.aebt.ANDROID_NDK_VERSION} build-tools;{build_apk.ANDROID_BUILD_TOOLS} "
                 f"platforms;{build_apk.ANDROID_PLATFORM}")
@@ -610,7 +651,7 @@ jobs:
           set -euo pipefail
           read -r ndk host <<< "$(python3 -c "import sys; sys.path.insert(0, 'Engine/Tools/AEBT'); import aebt; print(aebt.ANDROID_NDK_VERSION, aebt.ANDROID_NDK_HOST_TAG)")"
           ndk_bin="${ANDROID_HOME}/ndk/${ndk}/toolchains/llvm/prebuilt/${host}/bin"
-          read -r editor_lib runtime_lib <<< "$(python3 -c "import sys; sys.path.insert(0, 'Engine/Tools'); import package_engine; print(package_engine.ANDROID_EDITOR_LIBRARY, package_engine.ANDROID_RUNTIME_LIBRARY)")"
+          read -r editor_lib runtime_lib <<< "$(python3 -c "import sys; sys.path.insert(0, 'Engine/Build'); import package_engine; print(package_engine.ANDROID_EDITOR_LIBRARY, package_engine.ANDROID_RUNTIME_LIBRARY)")"
           for abi in arm64-v8a x86_64; do
             bin=".aebt/bin/Android/${abi}/Release"
             stage="build/android-editor/${abi}"
@@ -635,10 +676,22 @@ jobs:
               echo "::error::${abi}/${editor_lib} leaks unexpected dynamic symbols: ${unexpected}"
               exit 1
             fi
-            engine_tag=$(python3 -c "import sys; sys.path.insert(0, 'Engine/Tools/android'); import build_apk; M,m,p,b = build_apk.read_source_version('runtime'); print(f'v{M}.{m}.{p}+build.{b}-beta')")
-            python3 Engine/Tools/package_engine.py --bin "${stage}" --target "android-${abi}" \
+            engine_tag=$(python3 -c "import sys; sys.path.insert(0, 'Engine/Build/android'); import build_apk; M,m,p,b = build_apk.read_source_version('runtime'); print(f'v{M}.{m}.{p}+build.{b}-beta')")
+            python3 Engine/Build/package_engine.py --bin "${stage}" --target "android-${abi}" \
               --tag "${engine_tag}" --skip-version-check --require-runtime --output "${RUNNER_TEMP}/android-verify"
           done
+      - name: Stage the portable ARM64 game export template
+        run: |
+          python3 Engine/Build/android/stage_export_template.py --sdk "${ANDROID_HOME}" \
+            --native-lib .aebt/bin/Android/arm64-v8a/Release/libae_android.so \
+            --output-root Engine/Build/ExportTemplates
+      - name: Hand the ARM64 game export template to desktop packaging
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-game-export-template
+          path: Engine/Build/ExportTemplates/android-arm64-v8a/
+          if-no-files-found: error
+          retention-days: 7
       - name: Hand the Android builds to the publish job or PR package job
         if: success()
         uses: actions/upload-artifact@v4
@@ -699,6 +752,12 @@ jobs:
         with:
           sparse-checkout: |
             Engine/Tools
+            Engine/Build
+            THIRD_PARTY_NOTICES.md
+            Engine/Runtime/UI/assets/fonts/THIRD_PARTY_NOTICES.md
+            Engine/Editor/EditorCore/assets/fonts/THIRD_PARTY_NOTICES.md
+            Engine/Runtime/Prism/assets/fonts/LICENSE-Inter.txt
+            Engine/Runtime/Prism/assets/fonts/LICENSE-DejaVu.txt
             Engine/Runtime/RHI/Shader/built_in
             Engine/Runtime/Engine/Internal/engine_core.cpp
           sparse-checkout-cone-mode: false
@@ -717,8 +776,8 @@ jobs:
         run: |
           set -euo pipefail
           for abi in arm64-v8a x86_64; do
-            python3 Engine/Tools/package_engine.py --bin "build/android-editor/${abi}" --target "android-${abi}" \
-              --tag "v$(python3 -c "import sys; sys.path.insert(0, 'Engine/Tools/android'); import build_apk; M,m,p,b = build_apk.read_source_version('runtime'); print(f'{M}.{m}.{p}+build.{b}-beta')")" \
+            python3 Engine/Build/package_engine.py --bin "build/android-editor/${abi}" --target "android-${abi}" \
+              --tag "v$(python3 -c "import sys; sys.path.insert(0, 'Engine/Build/android'); import build_apk; M,m,p,b = build_apk.read_source_version('runtime'); print(f'{M}.{m}.{p}+build.{b}-beta')")" \
               --skip-version-check --require-runtime --output dist
           done
       - name: Upload green-checked PR packages
@@ -765,6 +824,12 @@ jobs:
           sparse-checkout: |
             ${{ env.ENGINE_FEED_FILE }}
             Engine/Tools
+            Engine/Build
+            THIRD_PARTY_NOTICES.md
+            Engine/Runtime/UI/assets/fonts/THIRD_PARTY_NOTICES.md
+            Engine/Editor/EditorCore/assets/fonts/THIRD_PARTY_NOTICES.md
+            Engine/Runtime/Prism/assets/fonts/LICENSE-Inter.txt
+            Engine/Runtime/Prism/assets/fonts/LICENSE-DejaVu.txt
             Engine/Runtime/RHI/Shader/built_in
           sparse-checkout-cone-mode: false
       - name: Choose the releases repository
@@ -798,7 +863,7 @@ jobs:
         run: |
           set -euo pipefail
           for abi in arm64-v8a x86_64; do
-            python3 Engine/Tools/package_engine.py --bin "build/android-editor/${abi}" --target "android-${abi}" \
+            python3 Engine/Build/package_engine.py --bin "build/android-editor/${abi}" --target "android-${abi}" \
               --tag "${{ needs.release-linux.outputs.release-tag }}" --skip-version-check --require-runtime --output dist
           done
       - name: Publish the release

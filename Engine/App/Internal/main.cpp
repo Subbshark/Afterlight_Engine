@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <optional>
 #include <sstream>
@@ -23,6 +24,9 @@
 #else
 #include <unistd.h>
 #endif
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 
 #include "engine_core.h"
 #include "engine_project_settings.h"
@@ -36,6 +40,11 @@
 #include "vector2.h"
 #include "vector3.h"
 #include "project_launcher.h"
+#include "logging_macros.h"
+#include "desktop_game_packager.h"
+#if defined(__APPLE__) && TARGET_OS_OSX
+#include "macos_game_packager.h"
+#endif
 #include "process_launcher.h"
 #include "camera_component.h"
 #include "transform_component.h"
@@ -412,14 +421,27 @@ int main(int argc, char** argv) {
     // The runtime ships beside the same Plugins directory as the editor. Resolve the actual
     // executable rather than argv[0], which may be only a PATH lookup name.
     const std::filesystem::path executablePath = AE::Platform::CurrentExecutablePath();
+    auto resourcesDirectory = executablePath.parent_path();
+    auto projectDirectory = resourcesDirectory;
+#if defined(__APPLE__) && TARGET_OS_OSX
+    const auto contents = resourcesDirectory.parent_path();
+    if (executablePath.filename() == AE::Pack::MacGameExecutable && resourcesDirectory.filename() == "MacOS" &&
+        contents.filename() == "Contents" && contents.parent_path().extension() == ".app") {
+        resourcesDirectory = contents / AE::Pack::MacGameResources;
+        projectDirectory = resourcesDirectory / AE::Pack::MacGameProject;
+    }
+#endif
     if (!executablePath.empty()) {
-        config.enginePluginsDirectory = executablePath.parent_path() / "Plugins";
+        config.enginePluginsDirectory = resourcesDirectory / "Plugins";
+        const auto shaders = resourcesDirectory / "shaders";
+        if (std::filesystem::is_directory(shaders)) config.shaderSourceRealDirectory = shaders;
     }
 
     // Roadmap item #7: configure all project/application paths before EngineCore startup, then
     // load the manifest's launch scene and run the game. The setup snapshot is reused afterward so
     // the runtime configuration and startup scene cannot come from different manifest revisions.
     const auto projectFlagIt = std::find(config.commandLineArgs.begin(), config.commandLineArgs.end(), "--project");
+    std::optional<std::filesystem::path> projectPath;
     if (projectFlagIt != config.commandLineArgs.end()) {
         if (std::count(config.commandLineArgs.begin(), config.commandLineArgs.end(), "--project") != 1) {
             std::cerr << "ae_runtime: --project may only be supplied once\n";
@@ -430,8 +452,35 @@ int main(int argc, char** argv) {
             std::cerr << "ae_runtime: --project requires a path to a .aeproject file\n";
             return 2;
         }
-        const std::filesystem::path projectPath = *projectPathIt;
+        projectPath = *projectPathIt;
         config.commandLineArgs.erase(projectFlagIt, std::next(projectPathIt));
+    } else if (!executablePath.empty()) {
+        const auto boot = resourcesDirectory / AE::Pack::DesktopGameBootFile;
+        std::error_code error;
+        if (std::filesystem::exists(boot, error)) {
+            // A relocated package resolves its own saved project, never the working directory.
+            std::array<char, 257> filename{};
+            std::ifstream input(boot, std::ios::binary);
+            input.read(filename.data(), filename.size());
+            const auto count = input.gcount();
+            const std::string_view raw(filename.data(), static_cast<std::size_t>(count));
+            if (input.bad() || count <= 0 || count >= static_cast<std::streamsize>(filename.size()) ||
+                raw.find_first_of("/\\\r\n") != std::string_view::npos || raw.find('\0') != std::string_view::npos) {
+                std::cerr << "ae_runtime: invalid standalone launch descriptor\n";
+                return 2;
+            }
+            const std::filesystem::path relative(std::u8string(raw.begin(), raw.end()));
+            if (relative.has_root_path() || relative.filename() != relative || relative.extension() != ".aeproject") {
+                std::cerr << "ae_runtime: invalid standalone project filename\n";
+                return 2;
+            }
+            projectPath = projectDirectory / relative;
+        } else if (error || executablePath.filename().u8string().starts_with(u8"Play-")) {
+            std::cerr << "ae_runtime: standalone launch descriptor is missing; keep the entire game folder together\n";
+            return 2;
+        }
+    }
+    if (projectPath) {
         int frameLimit = 0;
         const auto frames = std::find(config.commandLineArgs.begin(),config.commandLineArgs.end(),"--frames");
         if (frames != config.commandLineArgs.end()) {
@@ -448,7 +497,7 @@ int main(int argc, char** argv) {
         }
 
         const AE::Pack::ProjectRuntimeSetupResult setupResult =
-            AE::Pack::PrepareProjectRuntime(projectPath, config);
+            AE::Pack::PrepareProjectRuntime(*projectPath, config);
         if (!setupResult.IsReady()) {
             std::cerr << "ae_runtime: " << setupResult.message << '\n';
             return 1;
@@ -471,6 +520,7 @@ int main(int argc, char** argv) {
             }
         }
 
+        AE::Pack::StandaloneLevelTravel travel(*setupResult.setup);
         AE::Core::EngineCore engine(config);
         AE::Platform::CrashReporter crashReporter;
         try {
@@ -509,11 +559,27 @@ int main(int argc, char** argv) {
                 return 1;
             }
 
+            const auto startupName = setupResult.setup->package.startupScenePath.stem().u8string();
+            engine.SetCurrentLevelName(std::string(startupName.begin(), startupName.end()));
+            engine.SetStandaloneLevelRequestHandler([&travel](const std::string& path) { return travel.Request(path); });
+            const auto applyTravel = [&] {
+                if (const auto result = travel.ApplyPending(engine)) {
+                    if (result->IsAccepted()) {
+                        AE_INFO("AE_STANDALONE_LEVEL_LOADED {}", result->message);
+                    } else {
+                        AE_WARNING("AE_STANDALONE_LEVEL_REJECTED {}", result->message);
+                        std::cerr << "ae_runtime: " << result->message << '\n';
+                    }
+                }
+            };
             RunProjectBootSplash(engine, *setupResult.setup);
             if (engine.IsQuitRequested()) {
+                engine.SetStandaloneLevelRequestHandler({});
                 engine.Shutdown();
                 return 0;
             }
+
+            applyTravel();
 
             // A CPU-only build can have a Null window manager even when --headless was not passed;
             // treat either case as headless so a packaged run never waits forever for a close event
@@ -525,16 +591,20 @@ int main(int argc, char** argv) {
             while (!engine.IsQuitRequested() && (!headlessRun || frame < kMaximumHeadlessFrames) &&
                    (frameLimit == 0 || frame < frameLimit)) {
                 engine.TickFrame();
+                applyTravel();
                 ++frame;
                 if (headlessRun) {
                     std::this_thread::sleep_for(std::chrono::milliseconds(16));
                 }
             }
+            engine.SetStandaloneLevelRequestHandler({});
             engine.Shutdown();
             return 0;
         } catch (const std::exception& exception) {
+            engine.SetStandaloneLevelRequestHandler({});
             std::cerr << "ae_runtime: unhandled exception: " << exception.what() << '\n';
         } catch (...) {
+            engine.SetStandaloneLevelRequestHandler({});
             std::cerr << "ae_runtime: unhandled non-standard exception\n";
         }
         if (engine.GetState() == AE::Core::EngineState::Running) {

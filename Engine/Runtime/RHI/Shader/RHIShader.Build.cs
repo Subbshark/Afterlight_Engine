@@ -10,6 +10,7 @@ public class RHIShaderModule : ModuleRules
 
         PublicDependencyModuleNames.AddRange(new string[] {
             "RHI",
+            "RHIShaderDialect",
             "Logging",
             "Math",
             "Asset",

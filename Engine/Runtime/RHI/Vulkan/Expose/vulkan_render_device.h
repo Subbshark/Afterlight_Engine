@@ -276,7 +276,7 @@ public:
                                                   std::span<const std::byte> initialData = {}) override;
     void DestroyBuffer(BufferHandle buffer) override;
     [[nodiscard]] bool UpdateBuffer(BufferHandle buffer, std::span<const std::byte> data,
-                                       std::size_t offset = 0) override;
+                                       std::uint64_t offset = 0) override;
     [[nodiscard]] bool ReadbackBuffer(BufferHandle buffer, std::span<std::byte> outData,
                                          std::uint64_t offsetBytes = 0) override;
     [[nodiscard]] TextureHandle CreateTexture(const TextureDesc& desc,

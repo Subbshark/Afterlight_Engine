@@ -61,8 +61,6 @@ namespace {
 
 // ------------------------------------------------------------------------------------------ logo
 
-// The slot is as wide as the logo plus its 1px border: the logo keeps its size, the empty space that
-// stood beside it is gone.
 prism::Vec2 LogoBox::measure(prism::Vec2) {
     if (m_compact) {
         if (m_spansTwoRows) {
@@ -70,20 +68,23 @@ prism::Vec2 LogoBox::measure(prism::Vec2) {
         }
         return m_desired = constrain(prism::Vec2(kCompactLogoBox - 3.0F, kCompactTitleRow));
     }
-    return m_desired = constrain(prism::Vec2(std::min(TitleRowHeight() + TabRowHeight(), 48.0F) - 6.0F, TitleRowHeight() + TabRowHeight()));
+    return m_desired = constrain({kEditorLogoSize, TitleRowHeight() + TabRowHeight()});
 }
 
 void LogoBox::paint(prism::Canvas& c) {
     const prism::Theme& t = prism::theme();
     const prism::Rect r = rect();
     c.fillRect(r, t.header);
-    const float side = std::max(10.0F, std::floor(std::min(r.w, r.h) - 6.0F));
-    const prism::Rect mark{r.x + (r.w - side) * 0.5F, r.y + (r.h - side) * 0.5F, side, side};
+    const float side = std::max(0.0F, std::floor(std::min(r.w, r.h) - (m_compact ? 6.0F : 0.0F)));
+    if (side <= 0.0F) return;
+    const prism::Rect mark{std::floor(r.x + (r.w - side) * 0.5F),
+                           std::floor(r.y + (r.h - side) * 0.5F), side, side};
     if (prism::hasBrandMark()) {
         prism::drawBrandMark(c, mark);
     } else {
         c.fillRoundRect(mark, side * 0.5F, t.accent);
     }
+    if (!m_compact) c.hline(r.x, r.right(), r.bottom() - 1.0F, t.borderStrong);
 }
 
 // ---------------------------------------------------------------------------------- document tab
@@ -131,25 +132,34 @@ void DocumentTab::setCompact(const bool compact) {
 }
 
 bool DocumentTab::onMouseDown(const prism::MouseEvent& e) {
-    if (e.button == prism::MouseButton::Left && onClick) {
-        onClick();
-        return true;
-    }
-    return false;
+    return e.button == prism::MouseButton::Left && accessActivate();
+}
+
+bool DocumentTab::onKeyDown(const prism::KeyEvent& e) {
+    return (e.key == prism::Key::Enter || e.key == prism::Key::Space) && accessActivate();
+}
+
+bool DocumentTab::accessActivate() {
+    if (!enabled() || !onClick) return false;
+    onClick();
+    return true;
 }
 
 prism::Vec2 DocumentTab::measure(prism::Vec2) {
-    const float minW = m_compact ? 112.0F : 152.0F;
+    const float minW = m_compact ? 112.0F : m_nominalWidth;
     const float extra = m_compact ? 44.0F : 54.0F;
-    const float w = std::max(minW, std::ceil(prism::theme().ui->width(m_name)) + extra);
+    const float w = std::clamp(std::ceil(prism::theme().ui->width(m_name)) + extra, minW, 220.0F);
     return m_desired = constrain(prism::Vec2(w, m_compact ? kCompactTitleRow : TabRowHeight()));
 }
 
 void DocumentTab::paint(prism::Canvas& c) {
     const prism::Theme& t = prism::theme();
     const prism::Rect r = rect();
-    const float leftPad = m_compact ? 3.0F : 6.0F;
-    const prism::Rect tab{r.x + leftPad, r.y + 2.0F, std::max(24.0F, r.w - leftPad), r.h - 2.0F};
+    const float leftPad = m_compact ? 3.0F : 0.0F;
+    const prism::Rect tab{r.x + leftPad, r.y + 2.0F, std::max(0.0F, r.w - leftPad),
+                          r.h - 2.0F - (m_active ? 0.0F : 1.0F)};
+    if (tab.empty()) return;
+    c.pushClip(r);
     const prism::Color fill = m_active ? t.panel : t.control;
     c.fillRoundRect(tab, 4.0F, fill);
     c.fillRect(prism::Rect{tab.x, tab.bottom() - 4.0F, tab.w, 4.0F}, fill);
@@ -162,15 +172,17 @@ void DocumentTab::paint(prism::Canvas& c) {
     if (m_icon != nullptr && m_iconSize > 0) {
         c.blitBlend(m_icon, m_iconSize, m_iconSize, m_iconSize, iconBox);
     } else {
-        prism::drawIcon(c, m_fallback, iconBox, t.highlight);
+        prism::drawIcon(c, m_fallback, iconBox, enabled() ? t.highlight : t.textDisabled);
     }
     const float textX = m_compact ? 24.0F : 28.0F;
     const float textPadR = m_compact ? 18.0F : 20.0F;
     c.textIn(*t.ui, prism::Rect{tab.x + textX, tab.y, std::max(16.0F, tab.w - textX - textPadR), tab.h}, m_name,
-             t.textBright, prism::HAlign::Left, true);
+             enabled() ? t.textBright : t.textDisabled, prism::HAlign::Left, true);
     if (m_dirty) {
         c.fillCircle(prism::Vec2{tab.right() - 10.0F, tab.y + tab.h * 0.5F}, 3.0F, t.textBright);
     }
+    prism::drawFocusRing(c, *this, tab.deflated(prism::Margin(2.0F)));
+    c.popClip();
 }
 
 // ------------------------------------------------------------------------------------ tab strip
@@ -265,12 +277,13 @@ prism::Rect DocumentTabStrip::tabRect(const int index) const {
     const prism::Rect r = rect();
     const float x = r.x + m_x[static_cast<std::size_t>(index)];
     const float limitRight = r.right() - (m_overflow ? kStripArrowW : 0.0F);
-    return prism::Rect{x, r.y + 2.0F, std::min(tabWidth(index), std::max(0.0F, limitRight - x)), r.h - 2.0F};
+    return prism::Rect{x, r.y + 2.0F, std::min(tabWidth(index), std::max(0.0F, limitRight - x)),
+                       r.h - 2.0F - (index == m_selected ? 0.0F : 1.0F)};
 }
 
 prism::Rect DocumentTabStrip::closeRect(const int index) const {
     const prism::Rect t = tabRect(index);
-    if (t.empty()) {
+    if (t.empty() || t.w < kStripCloseW + 14.0F) {
         return {};
     }
     return prism::Rect{t.right() - kStripCloseW - 4.0F, t.y + (t.h - kStripCloseW) * 0.5F, kStripCloseW, kStripCloseW};
@@ -305,12 +318,12 @@ void DocumentTabStrip::paint(prism::Canvas& c) {
         c.textIn(*t.ui, prism::Rect{r.x + 28.0F, r.y, std::max(16.0F, r.w - 28.0F - kStripCloseW - 8.0F), r.h}, tab.name,
                  active ? t.textBright : t.text, prism::HAlign::Left, true);
         const prism::Rect x = closeRect(i);
-        if (i == m_hotClose) {
+        if (!x.empty() && i == m_hotClose) {
             c.fillRoundRect(x, 3.0F, t.controlPress);
         }
-        if (tab.dirty && i != m_hotClose) {
+        if (!x.empty() && tab.dirty && i != m_hotClose) {
             c.fillCircle(x.center(), 3.0F, t.textBright);
-        } else {
+        } else if (!x.empty()) {
             prism::drawIcon(c, prism::Icon::Close, prism::Rect{x.x + 5.0F, x.y + 5.0F, 8.0F, 8.0F},
                             i == m_hotClose ? t.textBright : t.textDim, 1.3F);
         }
@@ -368,7 +381,9 @@ bool DocumentTabStrip::onMouseWheel(const prism::MouseEvent& e) {
     if (!m_overflow) {
         return false;
     }
-    const int step = e.wheel.y > 0.0F ? -1 : 1;
+    const float wheel = e.wheel.x != 0.0F ? -e.wheel.x : e.wheel.y;
+    if (wheel == 0.0F) return false;
+    const int step = wheel > 0.0F ? -1 : 1;
     const int next = std::clamp(m_first + step, 0, std::max(0, static_cast<int>(m_tabs.size()) - 1));
     if (step > 0 && m_lastVisible >= static_cast<int>(m_tabs.size()) - 1) {
         return true;
@@ -647,6 +662,131 @@ prism::Ref<prism::Widget> BuildToolWindowTitleBar(std::string title, const prism
     return bar;
 }
 
+namespace {
+
+// Paint the divider behind the tabs. An active tab reaches the command bar and covers just its
+// own segment. Neither the title-bar drag area nor an inactive tab covers the divider.
+class EditorTabsRow final : public prism::Box {
+public:
+    EditorTabsRow() : Box(prism::Orientation::Horizontal) {}
+
+    void arrange(prism::Rect r) override {
+        float fixed = 0.0F;
+        for (const auto& child : children()) {
+            if (child->visible() && child->slot.fill == 0.0F) {
+                fixed += child->desired().x + child->slot.pad.horizontal();
+            }
+        }
+        if (fixed <= r.w || fixed <= 0.0F) {
+            Box::arrange(r);
+            return;
+        }
+        // Keep the full tab height but share the available width. Labels already ellipsize and
+        // plugin tab strips already scroll their own items, so all remaining hit areas are real.
+        Widget::arrange(r);
+        float x = r.x;
+        const float factor = r.w / fixed;
+        for (const auto& child : children()) {
+            if (!child->visible()) continue;
+            const float left = child->slot.pad.l * factor;
+            const float width = child->slot.fill == 0.0F ? child->desired().x * factor : 0.0F;
+            child->arrange({x + left, r.y, width, r.h});
+            x += left + width + child->slot.pad.r * factor;
+        }
+    }
+
+    void paint(prism::Canvas& c) override {
+        const auto r = rect();
+        c.hline(r.x, r.right(), r.bottom() - 1.0F, prism::theme().borderStrong);
+        c.pushClip(r);
+        paintChildren(c);
+        c.popClip();
+    }
+};
+
+// Legacy asset-editor toolbars reserve different widths. Keep their original buttons/anchors,
+// but make overflow reachable without growing the top chrome or copying Level's commands.
+class EditorCommandViewport final : public prism::Widget {
+public:
+    explicit EditorCommandViewport(prism::Ref<prism::Widget> toolbar) : m_toolbar(std::move(toolbar)) {
+        addChild(m_toolbar);
+    }
+
+    prism::Vec2 measure(prism::Vec2 avail) override {
+        m_natural = m_toolbar->measure(avail);
+        return m_desired = constrain({0.0F, std::max(kEditorCommandRowH, m_natural.y)});
+    }
+
+    void arrange(prism::Rect r) override {
+        Widget::arrange(r);
+        m_overflow = m_natural.x > r.w + 0.5F && r.w >= 2.0F * kArrow + 1.0F;
+        const float gutter = m_overflow ? kArrow : 0.0F;
+        m_visible = {r.x + gutter, r.y, std::max(0.0F, r.w - 2.0F * gutter), r.h};
+        m_maxScroll = m_overflow ? std::max(0.0F, m_natural.x - m_visible.w) : 0.0F;
+        m_offset = std::clamp(m_offset, 0.0F, m_maxScroll);
+        m_toolbar->arrange({m_visible.x - m_offset, r.y, std::max(m_natural.x, m_visible.w), r.h});
+    }
+
+    void paint(prism::Canvas& c) override {
+        const auto& t = prism::theme();
+        const auto r = rect();
+        c.fillRect(r, t.panel);
+        c.pushClip(m_visible);
+        paintChildren(c);
+        c.popClip();
+        if (m_overflow) {
+            const auto arrow = [&](const float x, const float direction, const bool enabled) {
+                const float y = r.center().y;
+                const auto ink = enabled ? t.textBright : t.textDisabled;
+                c.line({x - 3.0F * direction, y - 5.0F}, {x + 2.0F * direction, y}, ink, 1.5F);
+                c.line({x + 2.0F * direction, y}, {x - 3.0F * direction, y + 5.0F}, ink, 1.5F);
+            };
+            arrow(r.x + kArrow * 0.5F, -1.0F, m_offset > 0.0F);
+            arrow(r.right() - kArrow * 0.5F, 1.0F, m_offset < m_maxScroll);
+        }
+    }
+
+    prism::Widget* hitTest(const prism::Vec2 p) override {
+        if (!rect().contains(p) || !visible() || !enabled()) return nullptr;
+        if (m_visible.contains(p)) {
+            if (auto* child = m_toolbar->hitTest(p)) return child;
+        }
+        return m_overflow ? this : nullptr;
+    }
+
+    bool onMouseDown(const prism::MouseEvent& e) override {
+        if (!m_overflow || e.button != prism::MouseButton::Left || m_visible.contains(e.pos)) return false;
+        Scroll(e.pos.x < m_visible.x ? -m_visible.w * 0.75F : m_visible.w * 0.75F);
+        return true;
+    }
+
+    bool onMouseWheel(const prism::MouseEvent& e) override {
+        if (!m_overflow) return false;
+        const float step = e.wheel.x != 0.0F ? e.wheel.x : -e.wheel.y;
+        if (step == 0.0F) return false;
+        Scroll(step * 48.0F);
+        return true;
+    }
+
+private:
+    void Scroll(float by) {
+        const float next = std::clamp(m_offset + by, 0.0F, m_maxScroll);
+        if (next == m_offset) return;
+        m_offset = next;
+        relayout();
+    }
+
+    static constexpr float kArrow = 22.0F;
+    prism::Ref<prism::Widget> m_toolbar;
+    prism::Vec2 m_natural{};
+    prism::Rect m_visible{};
+    float m_offset = 0.0F;
+    float m_maxScroll = 0.0F;
+    bool m_overflow = false;
+};
+
+} // namespace
+
 prism::Ref<prism::Widget> BuildEditorHeader(EditorHeaderDesc desc) {
     // The header: the menu bar on the first row, the document tab on the second, the logo beside both.
     auto row = prism::hbox();
@@ -660,14 +800,19 @@ prism::Ref<prism::Widget> BuildEditorHeader(EditorHeaderDesc desc) {
     row->add(prism::make<DragStrip>(), prism::Slot{1.0F});
     AddWindowButtons(*row, std::move(desc.onClose), desc.mainWindow);
 
-    auto tabRow = prism::hbox();
+    auto tabRow = prism::make<EditorTabsRow>();
     if (desc.documentTab) {
         desc.documentTab->setCompact(false);
+        desc.documentTab->setAccessRole(prism::AccessRole::Tab);
         tabRow->add(desc.documentTab, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Fill});
     }
     for (const prism::Ref<prism::Widget>& extra : desc.afterDocumentTab) {
         if (extra) {
-            tabRow->add(extra, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Fill});
+            if (auto* document = dynamic_cast<DocumentTab*>(extra.get())) {
+                document->setAccessRole(prism::AccessRole::Tab);
+            }
+            tabRow->add(extra, prism::Slot{0.0F, prism::Margin(6.0F, 0.0F, 0.0F, 0.0F),
+                                          prism::HAlign::Left, prism::VAlign::Fill});
         }
     }
     tabRow->add(prism::make<DragStrip>(true), prism::Slot{1.0F});
@@ -696,7 +841,7 @@ prism::Ref<prism::Widget> BuildEditorHeader(EditorHeaderDesc desc) {
     if (desc.toolbarRow != nullptr) {
         auto combined = prism::vbox();
         combined->add(bar);
-        combined->add(desc.toolbarRow);
+        combined->add(prism::make<EditorCommandViewport>(std::move(desc.toolbarRow)));
         return combined;
     }
     return bar;

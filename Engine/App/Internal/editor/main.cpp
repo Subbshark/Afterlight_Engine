@@ -4,6 +4,7 @@
 // <GLFW/glfw3.h>, or GLFW's own bundled GL header conflicts with GLEW's - see GlApi.h's own
 // comment. Nothing else in this file currently drags in GLFW, but this ordering is cheap
 // insurance and matches every other translation unit in Engine/Editor/Viewport that mixes the two.
+#include "Core/Strings/Expose/decimal_from_chars.h"
 #include "ae/render/gl_api.h"
 #include <GLFW/glfw3.h>
 
@@ -242,7 +243,7 @@ struct EditorLaunchOptions final {
             // A soft keyboard of this height (layout units) while a text field is focused.
             const std::string_view text{argv[++index]};
             float height = 0.0F;
-            const auto [end, parseError] = std::from_chars(text.data(), text.data() + text.size(), height);
+            const auto [end, parseError] = AE::Core::DecimalFromChars(text.data(), text.data() + text.size(), height);
             if (parseError == std::errc{} && end == text.data() + text.size() && height > 0.0F) {
                 AE::Editor::SetSimulatedKeyboardHeight(height);
             }
@@ -251,7 +252,7 @@ struct EditorLaunchOptions final {
         if (argument == "--ui-scale" && index + 1 < argc) {
             const std::string_view text{argv[++index]};
             float zoom = 0.0F;
-            const auto [end, parseError] = std::from_chars(text.data(), text.data() + text.size(), zoom);
+            const auto [end, parseError] = AE::Core::DecimalFromChars(text.data(), text.data() + text.size(), zoom);
             if (parseError == std::errc{} && end == text.data() + text.size() && zoom > 0.0F) {
                 AE::Editor::SetUserInterfaceScale(zoom);
                 options.uiScaleExplicit = true;

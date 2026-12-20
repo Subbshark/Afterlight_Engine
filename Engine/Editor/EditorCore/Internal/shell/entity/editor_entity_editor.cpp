@@ -692,10 +692,7 @@ prism::Ref<prism::Widget> EditorEntityEditor::BuildToolbarRow() {
     statusBox->setContent(m_statusLabel);
     row->add(statusBox, prism::Slot{0.0F, {}, prism::HAlign::Right, prism::VAlign::Center});
 
-    auto border = prism::make<prism::Border>();
-    border->setBackground(prism::ThemeColor(&prism::Theme::header));
-    border->setChild(row);
-    return border;
+    return row;
 }
 
 prism::Ref<prism::Widget> EditorEntityEditor::BuildComponents() {

@@ -1,0 +1,114 @@
+# Copyright (c) 2026 Westward Studio. All Rights Reserved.
+name: macOS experimental runtime compile
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/macos-runtime-dev.yml'
+      - 'Engine/Tools/AEBT/**'
+      - 'Engine/Runtime/RHI/OpenGL/**'
+      - 'Engine/Runtime/RHI/RHI/**'
+      - 'Engine/Runtime/RHI/Vulkan/**'
+      - 'Engine/Runtime/Core/Strings/**'
+      - 'Engine/Build/ci/decimal_from_chars_probe.cpp'
+      - 'Engine/Build/ci/macos_fmt_probe.cpp'
+      - 'Engine/Build/ci/verify_cooked_runtime_startup.py'
+      - 'Engine/Build/ci/verify_macos_development_app.py'
+      - 'Engine/Build/Pack/**'
+      - 'Engine/Source/Targets/AEPack.Target.cs'
+      - 'Engine/Build/ci/verify_desktop_export.py'
+      - 'Engine/Build/ci/fixtures/macos-cooked/**'
+      - 'Engine/Runtime/Core/Logging/**'
+      - 'Engine/Runtime/Networking/**'
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: Standard Apple Silicon runner image
+        type: choice
+        options: [macos-26, xcode-27]
+        default: macos-26
+
+permissions:
+  contents: read
+
+jobs:
+  runtime-dev:
+    name: Apple Silicon Debug runtime and development packer
+    runs-on: ${{ inputs.runner || 'macos-26' }}
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Verify the guarded build entry point
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          xcodebuild -version
+          xcrun --sdk macosx --show-sdk-version
+          # Check the actual fallback at the supported deployment target before the full build.
+          dependency="$RUNNER_TEMP/fast_float-8.3.3.tar.gz"
+          curl --fail --location --silent --show-error --retry 3 \
+            https://codeload.github.com/fastfloat/fast_float/tar.gz/refs/tags/v8.3.3 -o "$dependency"
+          echo "4dd695f051893c8218faf2ed9871fa4a4990aa6aee2d3190ed7bfa2e83092245  $dependency" | shasum -a 256 -c
+          mkdir -p ThirdParty/fast_float
+          tar -xzf "$dependency" --strip-components 1 -C ThirdParty/fast_float
+          xcrun clang++ -std=c++20 -arch arm64 -mmacosx-version-min=13.3 \
+            -DAE_DECIMAL_FROM_CHARS_USE_FAST_FLOAT=1 \
+            -IEngine/Runtime -IThirdParty/fast_float/include \
+            Engine/Build/ci/decimal_from_chars_probe.cpp -o "$RUNNER_TEMP/afterlight-charconv"
+          "$RUNNER_TEMP/afterlight-charconv"
+          fmt_archive="$RUNNER_TEMP/fmt-12.1.0.tar.gz"
+          curl --fail --location --silent --show-error --retry 3 \
+            https://codeload.github.com/fmtlib/fmt/tar.gz/refs/tags/12.1.0 -o "$fmt_archive"
+          echo "ea7de4299689e12b6dddd392f9896f08fb0777ac7168897a244a6d6085043fea  $fmt_archive" | shasum -a 256 -c
+          mkdir -p ThirdParty/fmt-12.1.0
+          tar -xzf "$fmt_archive" --strip-components 1 -C ThirdParty/fmt-12.1.0
+          xcrun clang++ -std=c++20 -arch arm64 -mmacosx-version-min=13.3 \
+            -DAE_HAS_STD_FORMAT=0 -DFMT_HEADER_ONLY=1 \
+            -IEngine/Runtime -IThirdParty/fmt-12.1.0/include \
+            Engine/Build/ci/macos_fmt_probe.cpp -o "$RUNNER_TEMP/afterlight-fmt"
+          "$RUNNER_TEMP/afterlight-fmt"
+          python3 -m unittest discover -s Engine/Tools -p 'test_aebt.py'
+      - name: Compile and link without shipping plugins or export templates
+        run: |
+          set -euo pipefail
+          ./aebt build AERuntime MacOS Debug --macos-runtime-dev -j 2
+      - name: Verify the executable machine type, dependency paths and loader
+        run: |
+          set -euo pipefail
+          runtime=.aebt/bin/MacOS/arm64/runtime-dev/Debug/ae_runtime
+          test -x "$runtime"
+          test "$(lipo -archs "$runtime")" = arm64
+          vtool -show-build "$runtime" | tee macos-runtime-build-platform.log
+          grep -E '^[[:space:]]*platform[[:space:]]+MACOS$' macos-runtime-build-platform.log
+          grep -E '^[[:space:]]*minos[[:space:]]+13\.3(\.0)?$' macos-runtime-build-platform.log
+          otool -L "$runtime" | tee macos-runtime-dependencies.log
+          awk 'NR > 1 && $1 !~ /^\/(System\/Library\/|usr\/lib\/)/ { print "Non-system dependency:", $1; bad=1 }
+               END { if (NR < 2 || bad) exit 1 }' macos-runtime-dependencies.log
+          test ! -d "$(dirname "$runtime")/Plugins"
+          "$runtime" --help | tee macos-runtime-help.log
+          grep -F -- '--project' macos-runtime-help.log
+      - name: Boot a relocated cooked fixture in a development app layout
+        run: |
+          set -euo pipefail
+          python3 Engine/Build/ci/verify_cooked_runtime_startup.py \
+            --macos-bundle --fixture Engine/Build/ci/fixtures/macos-cooked \
+            --runtime .aebt/bin/MacOS/arm64/runtime-dev/Debug/ae_runtime | tee macos-runtime-cooked-smoke.log
+      - name: Build the opt-in macOS packer
+        run: |
+          set -euo pipefail
+          ./aebt build AEPack MacOS Debug --macos-runtime-dev -j 2
+          packer=.aebt/bin/MacOS/arm64/runtime-dev/Debug/ae_pack
+          test "$(lipo -archs "$packer")" = arm64
+          vtool -show-build "$packer" | tee macos-packer-build-platform.log
+          grep -E '^[[:space:]]*platform[[:space:]]+MACOS$' macos-packer-build-platform.log
+          grep -E '^[[:space:]]*minos[[:space:]]+13\.3(\.0)?$' macos-packer-build-platform.log
+      - name: Export and boot an ad-hoc-signed development app
+        run: |
+          set -euo pipefail
+          directory=.aebt/bin/MacOS/arm64/runtime-dev/Debug
+          python3 Engine/Build/ci/verify_macos_development_app.py \
+            --runtime "$directory/ae_runtime" --packer "$directory/ae_pack" \
+            --fixture Engine/Build/ci/fixtures/macos-cooked \
+            --shaders Engine/Runtime/RHI/Shader/built_in | tee macos-development-app-smoke.log

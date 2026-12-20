@@ -3,9 +3,9 @@
 Build `ae_pack`, `ae_runtime`, and `ae_asset_workload` with CMake. Run from the repository:
 
 ```sh
-build/Engine/Runtime/Pack/ae_asset_workload --create-fixture /tmp/asset-source
-build/Engine/Runtime/Pack/ae_pack --project /tmp/asset-source/sample.aeproject --runtime build/Engine/App/ae_runtime --output /tmp/asset-cooked --cook android
-python3 Engine/Tools/performance/measure_process.py --runs 3 --timeout 120 --output /tmp/asset-rss.json -- build/Engine/Runtime/Pack/ae_asset_workload /tmp/asset-cooked/.aeassetdb /tmp/asset-cooked /tmp/asset-load.json
+build/Engine/Build/Pack/ae_asset_workload --create-fixture /tmp/asset-source
+build/Engine/Build/Pack/ae_pack --project /tmp/asset-source/sample.aeproject --runtime build/Engine/App/ae_runtime --output /tmp/asset-cooked --cook android
+python3 Engine/Tools/performance/measure_process.py --runs 3 --timeout 120 --output /tmp/asset-rss.json -- build/Engine/Build/Pack/ae_asset_workload /tmp/asset-cooked/.aeassetdb /tmp/asset-cooked /tmp/asset-load.json
 ```
 
 `--cook windows` caps texture axes at 2048 and defaults CPU asset residency to 256 MiB.
@@ -47,7 +47,7 @@ large real game. Run representative game scenes on actual reference hardware for
 For Android:
 
 ```sh
-python3 Engine/Tools/android/build_apk.py --sdk /path/to/sdk --build-dir /tmp/android-build --abi arm64-v8a --cooked-project /tmp/asset-cooked/sample.aeproject
+python3 Engine/Build/android/build_apk.py --sdk /path/to/sdk --build-dir /tmp/android-build --abi arm64-v8a --cooked-project /tmp/asset-cooked/sample.aeproject
 ```
 
 The builder adds a bounded file index and cooked content. Native startup streams files into private

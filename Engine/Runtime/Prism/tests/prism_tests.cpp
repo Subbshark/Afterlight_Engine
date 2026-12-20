@@ -2252,6 +2252,68 @@ static void testBlueprintInteraction(Application& app) {
 
 // A touch host cancels a press by lifting the button far off-screen (Android: -100000) when a second
 // finger or a long press takes over: a node drag in progress goes back, a marquee keeps the selection.
+static void testBlueprintTouchTargets(Application& app) {
+  SECTION("blueprint_touch_targets");
+  app.closeAllPopups();
+  app.hostResize(1000, 700);
+  app.setPointerKind(PointerKind::Touch);
+  auto g = make<BlueprintGraph>();
+  app.setRoot(g);
+  g->clear();
+  g->setView({0, 0}, 0.55f);
+  BlueprintNode source;
+  source.title = "Source";
+  source.pos = {110, 110};
+  source.outputs = {{"Output value", BlueprintPinType::Float, BlueprintPinKind::Output}};
+  BlueprintNode target;
+  target.title = "Target";
+  target.pos = {560, 240};
+  target.inputs = {{"Input value", BlueprintPinType::Float, BlueprintPinKind::Input}};
+  const int a = source.id = 1;
+  g->addNode(source);
+  const int b = target.id = 2;
+  g->addNode(target);
+  g->commit("Setup");
+  app.tick(); app.render();
+
+  const Vec2 out = g->pinScreenPos(a, 0, false);
+  const Vec2 in = g->pinScreenPos(b, 0, true);
+  // A tap in the lower header is still a node tap, even near the first pin.
+  const Vec2 header{out.x, g->worldToScreen({110, 110}).y + (bp::kHeaderShort - 2.f) * .55f};
+  app.hostMouseButton(header, MouseButton::Left, true);
+  app.hostMouseButton(header, MouseButton::Left, false);
+  CHECK(g->findNode(a)->selected);
+
+  // Start on the label and land past the old mouse hit radius. No final MOVE event.
+  const Vec2 label = out - Vec2{22.f, 0.f};
+  const Vec2 loose = in - Vec2{15.f, 0.f};
+  app.hostMouseButton(label, MouseButton::Left, true);
+  app.hostMouseMove((out + in) * .5f);
+  app.hostMouseButton(loose, MouseButton::Left, false);
+  CHECK(g->wireCount() == 1 && g->isPinConnected(b, 0, true));
+
+  // A tap with ordinary finger jitter must not pick up a connected data wire.
+  app.hostMouseButton(in, MouseButton::Left, true);
+  app.hostMouseMove(in + Vec2{5.f, 2.f});
+  app.hostMouseButton(in + Vec2{5.f, 2.f}, MouseButton::Left, false);
+  CHECK(g->wireCount() == 1 && g->isPinConnected(b, 0, true));
+
+  const Vec2 empty{830.f, 590.f};
+  app.hostMouseButton(in, MouseButton::Left, true);
+  app.hostMouseMove(empty);
+  app.hostMouseButton(empty, MouseButton::Left, false);
+  CHECK(g->wireCount() == 1 && g->isPinConnected(b, 0, true));
+
+  const Vec2 cancelled{-100000.f, -100000.f};
+  app.hostMouseButton(in, MouseButton::Left, true);
+  app.hostMouseMove(empty);
+  app.hostMouseMove(cancelled);
+  app.hostMouseButton(cancelled, MouseButton::Left, false);
+  CHECK(g->wireCount() == 1 && g->isPinConnected(b, 0, true));
+  app.setPointerKind(PointerKind::Mouse);
+  app.closeAllPopups();
+}
+
 static void testClippedBlueprintNodeSettings(Application& app) {
   SECTION("clipped_blueprint_node_settings");
   app.closeAllPopups();
@@ -5441,6 +5503,7 @@ int main(int argc, char** argv) {
   testBlueprintInteraction(app);
   testClippedBlueprintNodeSettings(app);
   testBlueprintGestureCancel(app);
+  testBlueprintTouchTargets(app);
   testColorPickerWindow(app);
   testBlueprintGraphTypes(app);
   testBlueprintAdvanced(app);

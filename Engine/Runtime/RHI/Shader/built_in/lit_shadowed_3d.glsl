@@ -203,7 +203,7 @@ in vec4 vLightSpacePosition;
 #if !defined(AE_COMPATIBILITY)
 in vec4 vLightSpacePositions[3];
 #endif
-#if defined(AE_EARLY_Z) && !AE_MOBILE
+#if defined(AE_EARLY_Z) && !AE_MOBILE && !defined(AE_GL_410)
 // Alpha cutout is compiled out of this variant, so the depth test can run before the shader:
 // opaque draws then reject hidden fragments instead of shading them.
 layout(early_fragment_tests) in;

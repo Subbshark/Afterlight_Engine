@@ -3,6 +3,7 @@
 #include <android/log.h>
 #include <filesystem>
 #include <array>
+#include <chrono>
 #include <optional>
 #include <sstream>
 #include "project_launcher.h"
@@ -21,6 +22,8 @@
 #include "primitive_mesh_component.h"
 #include "ui_text_component.h"
 #include "android_motion_event.h"
+#include "android_activity.h"
+#include "primary_touch_pointer.h"
 #include "android_window_manager.h"
 #include "gl_render_device.h"
 #include "i_renderer_3d.h"
@@ -31,29 +34,32 @@ struct Host {
     android_app* app = nullptr;
     std::unique_ptr<AE::Core::EngineCore> engine;
     std::unique_ptr<AE::Input::AndroidTouchRouter> touch;
+    std::optional<AE::Pack::StandaloneLevelTravel> levelTravel;
+    AE::Input::PrimaryTouchPointer uiTouch;
     AE::Scene::Entity cube = AE::Scene::kInvalidEntity;
     AE::Scene::Entity label = AE::Scene::kInvalidEntity;
     bool resumed = false;
     bool focused = false;
     bool failed = false;
     bool frameReported = false;
+    bool startupFrameReported = false;
+    std::chrono::steady_clock::time_point startupStarted = std::chrono::steady_clock::now();
     std::uint64_t presentationBaseline = 0U;
     unsigned frameAttempts = 0U;
     bool previousTouch = false;
     /// Marks the runtime as failed with a reason that survives in logcat.
     ///
-    /// Every failure path ends the same way for the user: the window stays black, because there is
-    /// no engine left to draw into it. Diagnosing that from a phone meant reading a wall of logcat
-    /// and guessing which line mattered. One marker, printed exactly once per failure, is what the
-    /// smoke script greps for and what a bug report can quote.
+    /// The Java window can show an error even when EGL never produced a frame.
     void Fail(const char* reason) {
         // The first failure is the one that matters: a later one is a consequence of it, and a stack
         // of markers would bury the run's actual cause.
         if (failed) return;
         failed = true;
         __android_log_print(ANDROID_LOG_ERROR, "AfterlightEngine", "AE_ANDROID_FAILED %s", reason);
+        AE::Window::ReportAndroidGameStartup(app->activity, false);
     }
     void Cancel() {
+        uiTouch.Cancel();
         if (touch) AE::Input::CancelAndroidInput(*touch, engine->GetServices().GetMobileGestureSystem());
     }
     void ResetPresentationProof() {
@@ -74,7 +80,26 @@ struct Host {
     }
     void Stop() {
         Cancel(); touch.reset();
-        if (engine) { engine->Shutdown(); engine.reset(); }
+        if (engine) {
+            engine->SetStandaloneLevelRequestHandler({});
+            engine->Shutdown();
+            engine.reset();
+        }
+        levelTravel.reset();
+    }
+    void ApplyLevelTravel() {
+        if (!levelTravel) return;
+        const auto result = levelTravel->ApplyPending(*engine);
+        if (!result) return;
+        if (result->IsAccepted()) {
+            // Don't replay queued touches that targeted the outgoing level's controls.
+            Cancel();
+            __android_log_print(ANDROID_LOG_INFO, "AfterlightEngine", "AE_ANDROID_LEVEL_LOADED %s",
+                result->message.c_str());
+        } else {
+            __android_log_print(ANDROID_LOG_WARN, "AfterlightEngine", "AE_ANDROID_LEVEL_REJECTED %s",
+                result->message.c_str());
+        }
     }
     bool recoveryAttempted = false;
     void RecoverGraphics() {
@@ -104,6 +129,16 @@ struct Host {
                 diagnostics.primitiveDrawCallsRecorded, diagnostics.glDrawCallsIssued);
         }
         const auto* window = dynamic_cast<AE::Window::AndroidWindowManager*>(&services.GetWindowManager());
+        // Presentation, not a timer or a 3D draw count, gates the loading window. UI-only
+        // games can present a valid first frame without issuing any 3D draw calls.
+        if (!startupFrameReported && window != nullptr && window->GetPresentationCount() > presentationBaseline) {
+            const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - startupStarted).count();
+            __android_log_print(ANDROID_LOG_INFO, "AfterlightEngine", "AE_ANDROID_STARTUP_PRESENTED ms=%lld",
+                static_cast<long long>(elapsed));
+            startupFrameReported = true;
+            AE::Window::ReportAndroidGameStartup(app->activity, true);
+        }
         if (!frameReported && window != nullptr && window->GetPresentationCount() > presentationBaseline &&
             diagnostics.glDrawCallsIssued > 0U) {
             __android_log_print(ANDROID_LOG_INFO, "AfterlightEngine", "AE_ANDROID_RENDERED");
@@ -116,9 +151,7 @@ struct Host {
     }
     /// The runtime's own scene: a camera, a cube and the label that says what to do with it.
     ///
-    /// It is what a cooked apk falls back to when the packed project is rejected, so a build that
-    /// cannot show its project still shows that the engine works - and the logcat line beside it
-    /// says which of the two failed.
+    /// Only the runtime demo has no authored project. A failed export must never look like a demo.
     void BuildDemoScene() {
         auto& entities = engine->GetServices().GetEntityManager();
         auto& graph = engine->GetServices().GetSceneGraph();
@@ -159,10 +192,10 @@ struct Host {
                 if (prepared.setup.has_value()) {
                     setup = std::move(prepared.setup);
                 } else {
-                    // The content is broken, not the runtime. Refusing to start here is what turned a
-                    // bad apk into an unexplained black window.
                     __android_log_print(ANDROID_LOG_ERROR, "AfterlightEngine",
                                         "AE_ANDROID_COOKED_PROJECT_REJECTED %s", prepared.message.c_str());
+                    Fail(prepared.message.c_str());
+                    return;
                 }
             }
             engine = std::make_unique<AE::Core::EngineCore>(config);
@@ -178,17 +211,25 @@ struct Host {
             if (setup.has_value()) {
                 const auto loaded = AE::Pack::LoadAndActivateProjectScene(*engine,*setup);
                 if (loaded.IsAccepted()) {
+                    const auto name = setup->package.startupScenePath.stem().u8string();
+                    engine->SetCurrentLevelName(std::string(name.begin(), name.end()));
+                    levelTravel.emplace(*setup);
+                    engine->SetStandaloneLevelRequestHandler(
+                        [this](const std::string& path) { return levelTravel->Request(path); });
                     __android_log_print(ANDROID_LOG_INFO,"AfterlightEngine","AE_ANDROID_COOKED_PROJECT_LOADED");
                 } else {
                     __android_log_print(ANDROID_LOG_ERROR, "AfterlightEngine",
                                         "AE_ANDROID_COOKED_PROJECT_REJECTED %s", loaded.message.c_str());
-                    BuildDemoScene();
+                    Stop();
+                    Fail(loaded.message.c_str());
+                    return;
                 }
             } else {
                 BuildDemoScene();
             }
             touch = std::make_unique<AE::Input::AndroidTouchRouter>(
                 engine->GetServices().GetMobileInputSystem());
+            ResetPresentationProof();
             __android_log_print(ANDROID_LOG_INFO, "AfterlightEngine", "AE_ANDROID_INITIALIZED");
         } catch (const std::exception& error) {
             __android_log_print(ANDROID_LOG_ERROR, "AfterlightEngine", "Startup failed: %s", error.what());
@@ -206,7 +247,7 @@ void Command(android_app* app, int32_t command) {
                 __android_log_print(ANDROID_LOG_ERROR, "AfterlightEngine", "EGL context recovery failed; restarting runtime");
                 host.RecoverGraphics();
             } else __android_log_print(ANDROID_LOG_INFO, "AfterlightEngine", "AE_ANDROID_SURFACE_ATTACHED");
-        } else host.Start();
+        }
         break;
     case APP_CMD_TERM_WINDOW:
         host.ResetPresentationProof();
@@ -232,7 +273,7 @@ int32_t Input(android_app* app, AInputEvent* event) {
     auto& host = *static_cast<Host*>(app->userData);
     const bool handled = host.touch && host.resumed && host.focused &&
         AE::Input::RouteAndroidMotionEvent(*host.touch, event,
-            &host.engine->GetServices().GetMobileGestureSystem());
+            &host.engine->GetServices().GetMobileGestureSystem(), &host.uiTouch);
     if (handled) {
         const auto action = AMotionEvent_getAction(event) & AMOTION_EVENT_ACTION_MASK;
         if (action != AMOTION_EVENT_ACTION_MOVE)
@@ -242,7 +283,15 @@ int32_t Input(android_app* app, AInputEvent* event) {
 }
 void ExtractProject(android_app* app) {
     AAsset* index = AAssetManager_open(app->activity->assetManager,"project-files.txt",AASSET_MODE_BUFFER);
-    if (index == nullptr) return;
+    if (index == nullptr) {
+        AAsset* required = AAssetManager_open(app->activity->assetManager,
+            "afterlight-cooked-game.required", AASSET_MODE_BUFFER);
+        if (required != nullptr) {
+            AAsset_close(required);
+            throw std::runtime_error("Packaged game has no project index");
+        }
+        return;
+    }
     const auto length = AAsset_getLength64(index);
     if (length < 1 || length > 16*1024*1024) { AAsset_close(index); throw std::runtime_error("Invalid project index"); }
     std::string names(static_cast<std::size_t>(length),'\0');
@@ -420,11 +469,7 @@ void CopyShaders(android_app* app) {
 extern "C" void android_main(android_app* app) {
     Host host; host.app = app;
     app->userData = &host; app->onAppCmd = Command; app->onInputEvent = Input;
-    try { CopyShaders(app); CopyPlugins(app); ExtractProject(app); }
-    catch (const std::exception& error) {
-        __android_log_print(ANDROID_LOG_ERROR, "AfterlightEngine", "Assets failed: %s", error.what());
-        host.Fail(error.what());
-    }
+    bool assetsPrepared = false;
     while (app->destroyRequested == 0) {
         const bool active = host.engine && host.resumed && app->window != nullptr;
         for (int dispatched = 0; dispatched < 16 && !app->destroyRequested; ++dispatched) {
@@ -434,12 +479,32 @@ extern "C" void android_main(android_app* app) {
             if (source != nullptr) source->process(app, source);
         }
         if (app->destroyRequested != 0) break;
+        // Acknowledge the initial window and resume commands before doing blocking asset
+        // I/O. NativeActivity waits for those acknowledgments on the Java UI thread.
+        if (!host.engine && !host.failed && host.resumed && app->window != nullptr) {
+            try {
+                if (!assetsPrepared) {
+                    CopyShaders(app);
+                    CopyPlugins(app);
+                    ExtractProject(app);
+                    assetsPrepared = true;
+                }
+                host.Start();
+            } catch (const std::exception& error) {
+                __android_log_print(ANDROID_LOG_ERROR, "AfterlightEngine", "Assets failed: %s", error.what());
+                host.Fail(error.what());
+            }
+        }
         if (host.engine && host.resumed && app->window != nullptr) {
             try {
+                host.engine->SetUiTouchFrame(host.uiTouch.NextFrame());
                 host.engine->TickFrame(); host.UpdateDemo();
                 if (!host.engine->GetServices().GetWindowManager().IsValid()) {
                     __android_log_print(ANDROID_LOG_ERROR, "AfterlightEngine", "EGL context lost; restarting runtime");
                     host.RecoverGraphics();
+                } else {
+                    // Commit after TickFrame unwinds so the scene never changes mid-Blueprint.
+                    host.ApplyLevelTravel();
                 }
             }
             catch (const std::exception& error) {

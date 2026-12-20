@@ -7,13 +7,16 @@
 
 #include <gtest/gtest.h>
 
+#include "Support/test_scratch.h"
+#include "posedrive_turn_authoring_support.h"
+
 namespace {
 
 /// The plugin's own code - the runtime core and the library - is built the way an outside plugin is, and may include
 /// its own headers, the plugin SDK's `ae_*` headers, the standard library and nlohmann/json. AEBT compiles it against
 /// those include paths alone; this keeps a header that happens to be found some other way out of it.
 TEST(PoseDriveApiBoundary, ThePluginsOwnCodeIncludesNothingOfTheEngine) {
-    const std::filesystem::path modules = std::filesystem::path(__FILE__).parent_path().parent_path() / "Modules";
+    const std::filesystem::path modules = AE::Tests::RepositoryRoot() / "Engine/Plugins/Animation/PoseDrive" / "Modules";
     std::set<std::string> own;
     for (const char* module : {"Runtime", "Library"}) {
         for (const auto& entry : std::filesystem::recursive_directory_iterator(modules / module)) {
@@ -49,6 +52,29 @@ TEST(PoseDriveApiBoundary, ThePluginsOwnCodeIncludesNothingOfTheEngine) {
         }
     }
     EXPECT_GT(checked, 0U);
+}
+
+TEST(PoseDriveTurnAuthoring, ExposedValidationMatchesRuntimeRules) {
+    using namespace AE::PoseDrive;
+
+    double number = 0.0;
+    ASSERT_TRUE(ReadAuthoredTurnNumber(" 0.72 ", number));
+    EXPECT_DOUBLE_EQ(number, 0.72);
+    EXPECT_FALSE(ReadAuthoredTurnNumber("0.72s", number));
+    EXPECT_FALSE(ReadAuthoredTurnNumber("-1", number));
+
+    TurnPreset preset;
+    preset.id = TrimAuthoredTurnName("  Turn Right  ");
+    EXPECT_EQ(preset.id, "Turn Right");
+    const std::string row = "30;65;1;5;left;right;0;.72;0:0,.72:1;-";
+    ASSERT_TRUE(CombineAuthoredTurnRow("", row, false, preset.rows[0]).empty());
+    EXPECT_TRUE(ValidateAuthoredTurnPreset(preset));
+
+    preset.rows[1] = row;
+    EXPECT_FALSE(ValidateAuthoredTurnPreset(preset)); // Overlap even across gaits.
+    preset.rows[1].clear();
+    preset.rearm = 30;
+    EXPECT_FALSE(ValidateAuthoredTurnPreset(preset)); // Must be below the first angle.
 }
 
 } // namespace

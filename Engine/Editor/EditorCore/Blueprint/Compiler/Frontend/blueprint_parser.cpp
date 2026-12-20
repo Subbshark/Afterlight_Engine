@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 
+#include "Core/Strings/Expose/decimal_from_chars.h"
 #include "blueprint_parser.h"
 
 #include <algorithm>
@@ -772,7 +773,7 @@ private:
             expr->kind = ExprKind::Number;
             expr->isInteger = token.isInteger;
             const auto [end, error] =
-                std::from_chars(token.text.data(), token.text.data() + token.text.size(), expr->number);
+                AE::Core::DecimalFromChars(token.text.data(), token.text.data() + token.text.size(), expr->number);
             if (error != std::errc{} || end != token.text.data() + token.text.size()) {
                 m_diagnostics.push_back({token.at, "'" + token.text + "' is not a number Blueprint can hold"});
             }

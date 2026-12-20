@@ -6,12 +6,14 @@
 
 #include <gtest/gtest.h>
 
+#include "Support/test_scratch.h"
+
 namespace {
 
 /// What an outside plugin vendors is the `ae_*.h` headers in Expose/. They must stand alone: C standard headers only,
 /// no engine header and no C++ standard header, or a plugin repository could not build against them.
 TEST(PluginSdkPurity, TheVendoredHeadersIncludeOnlyCStandardHeaders) {
-    const std::filesystem::path expose = std::filesystem::path(__FILE__).parent_path().parent_path() / "Expose";
+    const std::filesystem::path expose = AE::Tests::RepositoryRoot() / "Engine/PluginSDK/Expose";
     ASSERT_TRUE(std::filesystem::exists(expose)) << expose;
     const char* const allowed[] = {"<stddef.h>", "<stdint.h>", "<stdbool.h>", "<stdarg.h>", "<limits.h>", "<string.h>"};
     std::size_t checked = 0U;

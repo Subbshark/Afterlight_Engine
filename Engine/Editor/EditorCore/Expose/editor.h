@@ -541,6 +541,7 @@ class Editor final {
     friend class EditorNetworkCaptureWindow;
     friend class EditorAudioMixerWindow;
     friend class EditorPluginsWindow;
+    friend class EditorPackageGameWindow;
     friend void ShowPluginsWindow(Editor& editor);
     friend class PacketList;
     friend class PacketDetail;
@@ -2321,6 +2322,7 @@ private:
     bool m_showCaptureWindow = false;
     bool m_captureFocusPending = false;
     bool m_showPluginsWindow = false;
+    bool m_packageGameRequested = false;
     bool m_pluginsFocusPending = false;
     bool m_showAudioMixerWindow = false;
     bool m_audioMixerFocusPending = false;
