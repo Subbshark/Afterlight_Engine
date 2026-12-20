@@ -3561,7 +3561,11 @@ vec3 ApplyNormalMap(vec3 geometricNormal, UvSet uv1, UvSet uv2) {
 
 int ActiveLightCount(int limit) {
 #if defined(AE_DEFAULT_DIRECTIONAL)
+#if defined(AE_SECOND_DIRECTIONAL)
+    return 2;
+#else
     return uActiveLightCount > 0 ? 1 : 0;
+#endif
 #else
     return uActiveLightCount < 0 ? 0 : (uActiveLightCount > 0 ? min(uActiveLightCount, limit) : limit);
 #endif
@@ -3572,6 +3576,9 @@ Light ReadLight(int index) {
     // A constant slot and type allow the compiler to remove local-light
     // attenuation and atlas lookups. The directional BRDF and shadows stay shared.
     Light light = uLights[0];
+#if defined(AE_SECOND_DIRECTIONAL)
+    if (index == 1) light = uLights[1];
+#endif
     light.type = 0;
     return light;
 #else

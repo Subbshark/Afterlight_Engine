@@ -189,10 +189,12 @@ AeMaterialSurface EvaluateMaterialGraph(vec2 uv, vec3 n, vec3 v, vec3 w, float t
         source = self.mesh_shader_source()
         texture = self.bind_mesh_triangle()
 
-        def render(profile, specialized):
+        def render(profile, specialized, paired=False):
             defs = {"AE_MOBILE": 1, profile: 1, "AE_EARLY_Z": 1}
             if specialized:
                 defs["AE_DEFAULT_DIRECTIONAL"] = 1
+                if paired:
+                    defs["AE_SECOND_DIRECTIONAL"] = 1
             uniform, samplers = self.use_mesh_program(source, defs, texture)
             for name in ("Albedo", "Normal", "MetallicRoughness", "Occlusion", "Emissive"):
                 gl.glUniform4f(uniform("u" + name + "MapControl"), FLOAT(0), FLOAT(0), FLOAT(1), FLOAT(0))
@@ -210,8 +212,15 @@ AeMaterialSurface EvaluateMaterialGraph(vec2 uv, vec3 n, vec3 v, vec3 w, float t
             gl.glUniform1f(uniform("uLights[0].specular"), FLOAT(1))
             pixels = []
             # Retain slot zero when switching the light off. The CPU sends -1 for an empty list.
-            for lights, mask, mode, ortho in ((1, 1, 0, 0), (-1, 1, 0, 0), (1, 2, 0, 0),
-                                              (1, 1, 3, 0), (1, 1, 4, 0), (1, 1, 0, 1)):
+            cases = ((1, 1, 0, 0), (-1, 1, 0, 0), (1, 2, 0, 0),
+                     (1, 1, 3, 0), (1, 1, 4, 0), (1, 1, 0, 1))
+            if paired:
+                gl.glUniform3f(uniform("uLights[1].direction"), FLOAT(.6), FLOAT(.4), FLOAT(-.8))
+                gl.glUniform3f(uniform("uLights[1].color"), FLOAT(.1), FLOAT(.7), FLOAT(.24))
+                gl.glUniform1f(uniform("uLights[1].intensity"), FLOAT(1.5))
+                gl.glUniform1i(uniform("uLights[1].cullMask"), 1)
+                cases = ((2, 1, 0, 0), (2, 2, 0, 0), (2, 1, 0, 1))
+            for lights, mask, mode, ortho in cases:
                 gl.glUniform1i(uniform("uActiveLightCount"), lights)
                 gl.glUniform1i(uniform("uLights[0].cullMask"), mask)
                 gl.glUniform1i(uniform("uShadingMode"), mode)
@@ -227,6 +236,12 @@ AeMaterialSurface EvaluateMaterialGraph(vec2 uv, vec3 n, vec3 v, vec3 w, float t
         for profile in ("AE_COMPATIBILITY", "AE_MOBILE_PROFILE"):
             with self.subTest(profile=profile):
                 regular, full_units = render(profile, False)
+                pair, pair_units = render(profile, False, True)
+                fast_pair, fast_units = render(profile, True, True)
+                self.assertLess(fast_units, pair_units)
+                self.assertNotEqual(pair[0], regular[0])
+                self.assertNotEqual(pair[0], pair[1])
+                self.assertEqual(pair, fast_pair)
                 optimized, reduced_units = render(profile, True)
                 self.assertLess(reduced_units, full_units)
                 self.assertNotEqual(regular[0], regular[1])
