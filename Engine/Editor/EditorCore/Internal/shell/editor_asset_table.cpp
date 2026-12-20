@@ -5,7 +5,6 @@
 #include "editor_asset_type_extension.h"
 #include "editor_folder_kind.h"
 #include "editor_layout_store.h"
-#include "editor_project_package.h"
 #include <functional>
 #include <iterator>
 #include <fstream>
@@ -3008,55 +3007,6 @@ void EditorAssetTable::DeleteContent(const std::vector<std::filesystem::path>& r
     Changed();
 }
 
-void EditorAssetTable::ShowLevelPicker(const prism::Rect anchor) {
-    if (!m_editor.IsAuthoringCommandAllowed()) {
-        prism::Application::get().notify("Stop Play before switching levels.", prism::ToastLevel::Warning);
-        return;
-    }
-    const auto snapshot = m_editor.m_services->GetProjectFileIndex().GetSnapshot();
-    const auto current = m_editor.GetActiveScenePath();
-    const auto same = [](const std::filesystem::path& left, const std::filesystem::path& right) {
-        if (left.empty() || right.empty()) return false;
-        std::error_code error;
-        return std::filesystem::equivalent(left, right, error) && !error;
-    };
-    const auto utf8 = [](const std::filesystem::path& path) {
-        const auto value = path.generic_u8string();
-        return std::string(value.begin(), value.end());
-    };
-    std::vector<prism::MenuItem> items;
-    std::error_code error;
-    if (!same(m_previousLevel, current) && std::filesystem::is_regular_file(m_previousLevel, error)) {
-        items.push_back(prism::MenuItem::Item("Previous level  /  " + utf8(m_previousLevel.stem()),
-            [this, path = m_previousLevel] { OpenSavedLevel(path); }, "", prism::Icon::ChevronLeft));
-    }
-    const auto& projectFile = m_editor.GetProjectFilePath();
-    if (!projectFile.empty()) {
-        const auto project = Platform::EditorProjectPackageCodec::Load(projectFile);
-        if (project.IsAccepted() && !project.package->startupScenePath.empty()) {
-            const auto path = projectFile.parent_path() / project.package->contentRoot / project.package->startupScenePath;
-            if (Asset::ExpectedAssetKindForPath(path) == Asset::AssetKind::Scene) {
-                items.push_back(prism::MenuItem::Check("Project startup  /  " + utf8(path.stem()), same(path, current),
-                    [this, path] { OpenSavedLevel(path); }));
-            }
-        }
-    }
-    if (!items.empty()) items.push_back(prism::MenuItem::Sep());
-    items.push_back(prism::MenuItem::Header("Saved levels"));
-    bool anySaved = false;
-    for (const auto& entry : snapshot.entries) {
-        if (!entry.sceneLevel) continue;
-        anySaved = true;
-        const auto path = snapshot.contentRoot / entry.relativePath;
-        auto label = entry.relativePath;
-        label.replace_extension();
-        items.push_back(prism::MenuItem::Check(utf8(label), same(path, current),
-            [this, path] { OpenSavedLevel(path); }));
-    }
-    if (!anySaved) items.push_back(prism::MenuItem::Item("No saved levels. Create one in Asset Table → + Add → Level.", {}).disabled());
-    prism::showSearchMenu(std::move(items), anchor, prism::PopupPlacement::Below, "Find a level...");
-}
-
 void EditorAssetTable::OpenSavedLevel(const std::filesystem::path& path) {
     if (!m_editor.IsAuthoringCommandAllowed() || m_editor.m_entityDocumentActive) return;
     const auto current = m_editor.GetActiveScenePath();
@@ -3078,8 +3028,6 @@ void EditorAssetTable::OpenSavedLevel(const std::filesystem::path& path) {
             prism::Application::get().notify("Could not open the saved level.", prism::ToastLevel::Warning);
             return;
         }
-        std::error_code error;
-        if (std::filesystem::is_regular_file(current, error)) m_previousLevel = current;
         if (onLevelOpened) onLevelOpened();
     };
     if (!m_editor.IsSceneDirty()) {

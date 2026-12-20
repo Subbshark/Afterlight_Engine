@@ -62,7 +62,6 @@ public:
     void RevealFile(const std::filesystem::path& absolutePath);
 
     /// Main editor level switcher, independent of the Asset Table's current folder or visibility.
-    void ShowLevelPicker(prism::Rect anchor);
     std::function<void()> onLevelOpened;
 
     /// Drag payload tag for a content item (the payload is its content-relative path).
@@ -137,7 +136,6 @@ private:
     [[nodiscard]] EditorIcons::Image TypeIcon(ItemType type, int size);
 
     Editor& m_editor;
-    std::filesystem::path m_previousLevel;
     EditorLoadSessionId m_loadingSession = 0U;
     EditorLoadRequestId m_factsRequest = 0U;
     std::uint64_t m_factsRequestSignature = 0U;

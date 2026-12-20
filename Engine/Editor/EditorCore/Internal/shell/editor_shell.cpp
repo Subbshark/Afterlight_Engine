@@ -823,13 +823,6 @@ prism::Ref<prism::Widget> EditorShell::BuildTitleBar() {
     EditorHeaderDesc desc;
     desc.documentTab = viewportTab;
     desc.afterDocumentTab.push_back(m_levelBlueprintTab);
-    auto levels = prism::make<prism::Button>("Levels", prism::Icon::ChevronDown, prism::ButtonStyle::Flat);
-    levels->setTooltip("Open a saved level or return to the previous level");
-    const std::weak_ptr<prism::Button> levelsButton = levels;
-    levels->onClick = [this, levelsButton] {
-        if (const auto button = levelsButton.lock()) m_assetTable.ShowLevelPicker(button->rect());
-    };
-    desc.afterDocumentTab.push_back(levels);
     desc.toolbarRow = BuildToolbarRow();
     desc.onClose = [] { prism::Application::get().quit(); };
     desc.mainWindow = true;
@@ -837,9 +830,6 @@ prism::Ref<prism::Widget> EditorShell::BuildTitleBar() {
 
     desc.menus.push_back({"File", [this] {
         std::vector<prism::MenuItem> items = CommandItems({"file.saveScene", "file.saveAll", "file.loadScene"});
-        items.push_back(prism::MenuItem::Item("Open Level...", [this] {
-            m_assetTable.ShowLevelPicker({52.0F, 30.0F, 240.0F, 1.0F});
-        }, "", prism::Icon::Globe));
         items.push_back(prism::MenuItem::Sep());
         items.push_back(prism::MenuItem::Item("Import Files...", [this] {
             const std::filesystem::path root = m_editor.m_services->GetProjectFileIndex().GetSnapshot().contentRoot;
