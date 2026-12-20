@@ -316,6 +316,7 @@ EditorShell::EditorShell(Editor& editor)
                                   Config::SettingsDocument& project = editor.m_services->GetProjectSettings();
                                   EditorSettingsWindow::Source source;
                                   source.title = "Project Settings";
+                                  source.projectHeader = [&editor] { return BuildProjectMainLevelSettings(editor); };
                                   source.registry = &project.GetRegistry();
                                   source.get = [&project](const std::string_view id) { return project.GetValue(id); };
                                   source.set = [&project](const std::string_view id, const Config::SettingValue& value) {

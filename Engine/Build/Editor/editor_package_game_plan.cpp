@@ -8,6 +8,7 @@
 
 #include <exception>
 #include <filesystem>
+#include <limits>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -99,9 +100,35 @@ fs::path ResolveAndroidGameTemplate(const fs::path& editorExecutable) {
 #endif
 }
 
-PackageGamePlan InspectPackageGame(const fs::path& project, const fs::path& savedLevel,
-                                   const fs::path& runtime, const fs::path& destinationParent,
-                                   bool useCurrent, const bool android, const bool androidBundle) {
+std::string SaveProjectMainLevel(const fs::path& project, const fs::path& contentRelativeScene,
+                                 const std::uint64_t expectedRevision) {
+    try {
+        const auto manifestPath = fs::canonical(project);
+        auto loaded = Platform::EditorProjectPackageCodec::Load(manifestPath);
+        if (!loaded.IsAccepted()) return loaded.result.message;
+        auto& manifest = *loaded.package;
+        if (manifest.revision != expectedRevision) return "Project settings changed. Reopen this window and try again.";
+        if (contentRelativeScene.empty() || contentRelativeScene.has_root_path() ||
+            contentRelativeScene != contentRelativeScene.lexically_normal()) return "Choose a saved level in this project.";
+        const auto root = manifestPath.parent_path();
+        const auto content = fs::canonical(root / manifest.contentRoot);
+        const auto saved = SavedScene(content, content / contentRelativeScene);
+        if (Inside(root, content).empty() || saved.empty() || saved != contentRelativeScene) {
+            return "That path is not a saved level inside this project's Content folder.";
+        }
+        if (manifest.startupScenePath == saved) return {};
+        if (manifest.revision == std::numeric_limits<std::uint64_t>::max()) return "The project revision cannot be increased.";
+        manifest.startupScenePath = saved;
+        ++manifest.revision;
+        const auto result = Platform::EditorProjectPackageCodec::ApplyUpdate(manifestPath, expectedRevision, manifest);
+        return result.IsAccepted() ? std::string{} : result.message;
+    } catch (const std::exception& error) {
+        return std::string("Could not save the main level: ") + error.what();
+    }
+}
+
+PackageGamePlan InspectPackageGame(const fs::path& project, const fs::path& runtime,
+                                   const fs::path& destinationParent, const bool android, const bool androidBundle) {
     PackageGamePlan plan;
     plan.android = android;
     plan.androidBundle = android && androidBundle;
@@ -130,12 +157,11 @@ PackageGamePlan InspectPackageGame(const fs::path& project, const fs::path& save
             plan.problem = "The content folder points outside this project.";
             return plan;
         }
+        plan.projectRevision = package.revision;
         plan.projectLevel = package.startupScenePath;
         plan.projectLevelAvailable = !SavedScene(content, content / plan.projectLevel).empty();
-        plan.currentLevel = SavedScene(content, savedLevel);
-        plan.useCurrent = useCurrent || (!plan.projectLevelAvailable && !plan.currentLevel.empty());
-        if (plan.useCurrent ? plan.currentLevel.empty() : !plan.projectLevelAvailable) {
-            plan.problem = "The startup level is missing or invalid. Save a level in this project's content folder, then refresh.";
+        if (!plan.projectLevelAvailable) {
+            plan.problem = "Set a saved Main Level in Project Settings. The open viewport is not used for export.";
         }
 #if defined(_WIN32)
         constexpr auto desktopSuffix = "-Windows";
@@ -143,7 +169,7 @@ PackageGamePlan InspectPackageGame(const fs::path& project, const fs::path& save
         constexpr auto desktopSuffix = "-Linux";
 #else
         constexpr auto desktopSuffix = "-Game";
-        plan.problem = "Open this project on Windows or Linux to package a desktop game.";
+        if (plan.problem.empty()) plan.problem = "Open this project on Windows or Linux to package a desktop game.";
 #endif
         const auto suffix = plan.androidBundle ? "-Android-AAB" : (android ? "-Android" : desktopSuffix);
         if (!android && plan.problem.empty() && (runtime.empty() || !fs::is_regular_file(runtime))) {

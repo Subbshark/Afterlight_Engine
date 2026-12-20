@@ -332,6 +332,7 @@ void EditorSettingsWindow::RebuildRows() {
 prism::Ref<prism::Widget> EditorSettingsWindow::Build() {
     auto window = prism::vbox();
     window->add(BuildToolWindowTitleBar(m_source.title, prism::Icon::Settings, [this] { Close(); }));
+    if (m_source.projectHeader) window->add(m_source.projectHeader());
 
     auto filters = prism::hbox(10.0F);
     filters->setPadding(prism::Margin(8.0F, 6.0F, 8.0F, 6.0F));
