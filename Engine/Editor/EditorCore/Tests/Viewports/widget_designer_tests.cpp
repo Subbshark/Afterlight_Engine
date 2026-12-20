@@ -177,6 +177,14 @@ TEST(WidgetDesignerViewTest, WheelZoomsAroundTheCursorAndKeepsThePointUnderIt) {
     EXPECT_NEAR(f.designer.Zoom(), fit, fit * 0.01F);
 }
 
+TEST(WidgetDesignerViewTest, FractionalPinchDoesNotZoomByAFullMouseNotch) {
+    DesignerFixture f;
+    const auto focus = f.Window({1000.0F, 540.0F});
+    const float start = f.designer.Zoom();
+    ASSERT_TRUE(f.Wheel(focus, 0.25F));
+    EXPECT_NEAR(f.designer.Zoom() / start, std::pow(1.15F, 0.25F), 1e-5F);
+}
+
 TEST(WidgetDesignerViewTest, PicksTheWidgetUnderTheCursorWhenZoomedAndPanned) {
     DesignerFixture f;
     f.Click(f.Window(prism::Vec2{1000.0F, 540.0F}));
@@ -194,6 +202,34 @@ TEST(WidgetDesignerViewTest, PicksTheWidgetUnderTheCursorWhenZoomedAndPanned) {
     // canvas picks nothing.
     f.Click(f.Window(prism::Vec2{1500.0F, 540.0F}));
     EXPECT_EQ(f.picked, Scene::kInvalidEntity);
+}
+
+TEST(WidgetDesignerViewTest, SimulatePointerActivatesOnlyTheButtonWithoutEditing) {
+    DesignerFixture f;
+    int presses = 0;
+    f.designer.onSimulationButton = [&](const Scene::Entity button) {
+        EXPECT_EQ(button, f.button);
+        ++presses;
+    };
+    const auto at = f.Window({1000.0F, 540.0F});
+    f.designer.SetSimulating(true);
+    f.Click(at);
+    f.Click(f.Window({200.0F, 180.0F}));
+    EXPECT_EQ(presses, 1);
+    EXPECT_EQ(f.picked, Scene::kInvalidEntity);
+
+    prism::MouseEvent press{};
+    press.pos = at;
+    press.button = prism::MouseButton::Left;
+    ASSERT_TRUE(f.designer.onMouseDown(press));
+    press.pos = {-100000.0F, -100000.0F}; // second finger or Android cancellation
+    ASSERT_TRUE(f.designer.onMouseUp(press));
+    EXPECT_EQ(presses, 1);
+
+    f.designer.SetSimulating(false);
+    f.Click(at);
+    EXPECT_EQ(presses, 1);
+    EXPECT_EQ(f.picked, f.button);
 }
 
 TEST(WidgetDesignerViewTest, MiddleButtonDragPansTheCanvas) {

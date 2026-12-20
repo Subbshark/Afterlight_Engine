@@ -1405,7 +1405,8 @@ public:
     bool StopEntitySimulation();
     [[nodiscard]] EntitySimulationState GetEntitySimulationState() const noexcept;
     /// Advances a running simulation by `deltaSeconds` (the Entity Editor calls it each frame).
-    void TickEntitySimulation(double deltaSeconds);
+    void TickEntitySimulation(double deltaSeconds, bool allowInput = false);
+    void QueueEntitySimulationButton(Scene::Entity button);
     /// Updates bone followers after the Entity Editor has sampled the graph/clip preview pose.
     void TickEntityPosePreview(double deltaSeconds);
     /// One place the open entity mentions a searched text: an object's name or type, a component,

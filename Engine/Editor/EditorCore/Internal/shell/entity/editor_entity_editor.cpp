@@ -5,7 +5,6 @@
 
 #include "editor.h"
 #include "editor_chrome.h"
-#include "editor_touch_controls.h"
 #include "editor_ui_scale.h"
 #include "editor_viewport_resize.h"
 #include "editor_host.h"
@@ -308,6 +307,7 @@ prism::Ref<prism::Widget> EditorEntityEditor::Build() {
         } else {
             static_cast<void>(m_editor.StopEntitySimulation());
         }
+        if (m_designer) m_designer->SetSimulating(m_editor.GetEntitySimulationState() == Editor::EntitySimulationState::Running);
     };
     auto subRowExtra = prism::hbox(4.0F);
     if (!m_widgetMode) {
@@ -676,9 +676,6 @@ prism::Ref<prism::Widget> EditorEntityEditor::BuildToolbarRow() {
         }
     };
     row->add(classSettings, Centre());
-    if (prism::Ref<prism::Widget> controls = MakeTouchControlsButton()) {   // touch screens: Undo, Ctrl, ...
-        row->add(controls, Centre());
-    }
     row->add(HSeparator());
 
     // Simulate is on the sub row, beside the Blueprint button.
@@ -809,6 +806,9 @@ prism::Ref<prism::Widget> EditorEntityEditor::BuildCentre() {
     m_viewport->mode = prism::EngineView::Mode::Hole;
     m_viewport->onInput = [](const prism::EngineInput&) {};
     m_gizmos = prism::make<EditorViewportGizmos>(m_editor);
+    m_gizmos->SetTouchMapping([this](const float x, const float y) {
+        return m_host.ViewportTouchPoint(m_window, x, y);
+    });
     m_gizmos->SetAnimGraphPanel(&m_animGraphPanel);
     m_cameraScreen = prism::make<CameraScreen>();
     m_cameraScreen->setVisible(false);
@@ -817,6 +817,9 @@ prism::Ref<prism::Widget> EditorEntityEditor::BuildCentre() {
         // A widget is designed flat, at its screen resolution: the Designer, not a 3D view.
         m_viewport->setVisible(false);
         m_designer = prism::make<WidgetDesignerView>();
+        m_designer->onSimulationButton = [this](const Scene::Entity widget) {
+            m_editor.QueueEntitySimulationButton(widget);
+        };
         m_designer->onPicked = [this](const Scene::Entity entity) {
             if (entity != Scene::kInvalidEntity) {
                 m_editor.SelectEntity(entity);
@@ -3641,8 +3644,12 @@ void EditorEntityEditor::Refresh() {
                           ? 0.0
                           : std::chrono::duration<double>(now - m_lastTick).count();
     m_lastTick = now;
-    if (m_editor.GetEntitySimulationState() == Editor::EntitySimulationState::Running) {
-        m_editor.TickEntitySimulation(dt);
+    const bool simulating = m_editor.GetEntitySimulationState() == Editor::EntitySimulationState::Running;
+    if (m_designer) m_designer->SetSimulating(simulating);
+    if (simulating) {
+        const bool ownsInput = m_host.IsWindowFocused(m_window) && m_host.App().activeWindow() == m_window &&
+            !m_host.App().windowWantsKeyboard(m_window) && !m_host.App().windowHasBlockingPopup(m_window);
+        m_editor.TickEntitySimulation(dt, ownsInput);
     }
     m_host.App().runInWindow(m_window, [this, dt] {
         RefreshComponents();

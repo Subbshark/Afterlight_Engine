@@ -63,6 +63,7 @@ public:
 };
 
 std::weak_ptr<prism::Widget> g_panel;
+int g_panelWindow = 0;
 std::vector<std::weak_ptr<prism::Widget>> g_buttons;
 prism::Vec2 g_panelPos{-1.0F, -1.0F};   // where the panel was last left, for the session
 
@@ -104,7 +105,8 @@ private:
 
 void ClosePanel() {
     if (const auto p = g_panel.lock()) {
-        prism::Application::get().closePopup(p.get());
+        auto& app = prism::Application::get();
+        app.runInWindow(g_panelWindow, [&] { app.closePopup(p.get()); });
     }
     g_panel.reset();
 }
@@ -135,8 +137,11 @@ void OpenPanel(const prism::Rect anchor) {
         auto b = prism::make<PanelButton>(std::move(label), icon, prism::ButtonStyle::Default);
         b->setMinSize(76.0F, 34.0F);
         b->onClick = [key, mods] {
-            prism::Application::get().addTimer(0, [key, mods] {
-                if (!Window::AndroidGlfwHasHardwareKeyboard()) SendChord(key, mods);
+            auto& app = prism::Application::get();
+            const int window = app.activeWindow();
+            app.addTimer(0, [key, mods, window] {
+                if (prism::Application::get().activeWindow() == window && !Window::AndroidGlfwHasHardwareKeyboard())
+                    SendChord(key, mods);
                 return false;
             });
         };
@@ -182,7 +187,9 @@ void OpenPanel(const prism::Rect anchor) {
     o.modal = false;
     o.dismissOnOutside = false;   // it floats: the work goes on under it
     o.onClose = [] { g_panel.reset(); };
-    prism::Application::get().showPopup(root, o);
+    auto& app = prism::Application::get();
+    g_panelWindow = app.activeWindow();
+    app.showPopup(root, o);
     g_panel = root;
 }
 
@@ -194,11 +201,10 @@ prism::Ref<prism::Widget> MakeTouchControlsButton() {
     prism::Button* const self = button.get();
     button->onClick = [self] {
         if (Window::AndroidGlfwHasHardwareKeyboard()) return;
-        if (g_panel.lock()) {
-            ClosePanel();
-        } else {
-            OpenPanel(self->rect());
-        }
+        const int current = prism::Application::get().activeWindow();
+        const bool wasOpenHere = !g_panel.expired() && g_panelWindow == current;
+        ClosePanel();
+        if (!wasOpenHere) OpenPanel(self->rect());
     };
     button->setVisible(!Window::AndroidGlfwHasHardwareKeyboard());
     g_buttons.emplace_back(button);

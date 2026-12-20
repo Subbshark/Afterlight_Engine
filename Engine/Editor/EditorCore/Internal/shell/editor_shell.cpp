@@ -1218,6 +1218,9 @@ prism::Ref<prism::Widget> EditorShell::BuildViewport() {
     // Every gizmo (navigation, transform, object gizmos and billboards) is PRISM's, drawn over the
     // engine's image of the scene; the renderer draws none of its own (hostDrawsGizmos).
     m_gizmos = prism::make<EditorViewportGizmos>(m_editor);
+    m_gizmos->SetTouchMapping([this](const float x, const float y) {
+        return m_host.ViewportTouchPoint(EditorHost::kMainWindow, x, y);
+    });
     m_cameraScreen = prism::make<CameraScreen>();
     m_cameraScreen->setVisible(false);
     // Content dragged from the Asset Table can be dropped straight into the view.

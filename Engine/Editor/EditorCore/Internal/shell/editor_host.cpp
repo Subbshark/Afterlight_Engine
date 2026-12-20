@@ -751,7 +751,7 @@ struct EditorHost::Chain final {
     template <typename F>
     [[nodiscard]] static bool ToPage(F&& fn) {
         Window* const page = g_activeHost != nullptr ? g_activeHost->VisiblePage() : nullptr;
-        if (page == nullptr) {
+        if (page == nullptr || (page->pageFloating && g_activeHost->m_app->activeWindow() != page->id)) {
             return false;
         }
         if (page->scope) {
@@ -827,6 +827,15 @@ struct EditorHost::Chain final {
         }
     }
     static void Key(GLFWwindow* w, const int key, const int scancode, const int action, const int mods) {
+        if (Window* main = Main(); main && g_activeHost->m_singleSurface && action == GLFW_RELEASE) {
+            // A key held while switching pages must not remain held in the old viewport.
+            const ViewKey viewKey = ToViewKey(key);
+            if (viewKey != ViewKey::Count) {
+                const auto index = static_cast<std::size_t>(viewKey);
+                main->keysDown.reset(index);
+                for (auto& [id, page] : g_activeHost->m_windows) page->keysDown.reset(index);
+            }
+        }
         if (ToPage([=](Window& page) { g_activeHost->OnKey(page, key, scancode, action, mods); })) {
             return;
         }
@@ -1891,6 +1900,21 @@ void EditorHost::HidePage(const int id) {
         if (wasVisible) m_main->clickSequence.Cancel();
         m_app->activateWindow(kMainWindow);
     }
+}
+
+std::optional<prism::Vec2> EditorHost::ViewportTouchPoint(const int id, const float x, const float y) const {
+    const Window* const view = Find(id);
+    if (!view || !view->window || !m_app || m_app->activeWindow() != id ||
+        glfwGetWindowAttrib(view->window, GLFW_FOCUSED) == 0 ||
+        m_app->windowHasBlockingPopup(id)) return std::nullopt;
+    if (id == kMainWindow) {
+        if (const Window* page = VisiblePage(); page &&
+            (!page->pageFloating || page->pageBounds.contains(ToUi(*view, x, y)))) return std::nullopt;
+    }
+    const auto p = ToUi(*view, x, y);
+    if (!prism::Rect{0.0F, 0.0F, static_cast<float>(view->uiWidth), static_cast<float>(view->uiHeight)}.contains(p))
+        return std::nullopt;
+    return p;
 }
 
 bool EditorHost::HasOpaqueFullPage() const {

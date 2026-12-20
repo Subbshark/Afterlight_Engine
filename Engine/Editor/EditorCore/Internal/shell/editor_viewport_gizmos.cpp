@@ -55,7 +55,8 @@ constexpr float kCameraGlyphWorld = 1.1F;
 constexpr float kLightGlyphWorld = 0.9F;
 
 #if defined(__ANDROID__)
-EditorViewportGizmos* g_activeTouchController = nullptr;
+std::vector<EditorViewportGizmos*> g_touchControllers;
+EditorViewportGizmos* g_touchOwner = nullptr;
 
 [[nodiscard]] bool RectContainsExpanded(const prism::Rect& rect, const prism::Vec2 p, const float pad) {
     return p.x >= rect.x - pad && p.x <= rect.right() + pad && p.y >= rect.y - pad && p.y <= rect.bottom() + pad;
@@ -205,19 +206,29 @@ EditorViewportGizmos::EditorViewportGizmos(Editor& editor) : m_editor(editor) {
     // Snapping is the editor's (PreviewTranslate/PreviewTransformGesture quantise), not the gizmo's.
     m_gizmo.snap = false;
 #if defined(__ANDROID__)
-    g_activeTouchController = this;
+    g_touchControllers.push_back(this);
     Window::SetAndroidGlfwTouchClaimHook([](const float px, const float py) -> bool {
-        return g_activeTouchController != nullptr && g_activeTouchController->TryClaimAndroidTouch(px, py);
+        // A captured stick belongs to the window it started in; draw order has no say.
+        const auto contacts = Window::AndroidGlfwTouchContacts();
+        if (g_touchOwner && std::any_of(contacts.begin(), contacts.end(), [](const auto& c) { return c.claimed; }))
+            return g_touchOwner->TryClaimAndroidTouch(px, py);
+        g_touchOwner = nullptr;
+        for (auto* controller : g_touchControllers) {
+            if (controller->TryClaimAndroidTouch(px, py)) {
+                g_touchOwner = controller;
+                return true;
+            }
+        }
+        return false;
     });
 #endif
 }
 
 EditorViewportGizmos::~EditorViewportGizmos() {
 #if defined(__ANDROID__)
-    if (g_activeTouchController == this) {
-        g_activeTouchController = nullptr;
-        Window::SetAndroidGlfwTouchClaimHook({});
-    }
+    std::erase(g_touchControllers, this);
+    if (g_touchOwner == this) g_touchOwner = nullptr;
+    if (g_touchControllers.empty()) Window::SetAndroidGlfwTouchClaimHook({});
 #endif
 }
 
@@ -272,8 +283,9 @@ bool EditorViewportGizmos::TryClaimAndroidTouch(const float physicalX, const flo
     if (!TouchControllerVisible() || !prism::Application::exists()) {
         return false;
     }
-    const float uiScale = PixelsPerUnit(prism::Application::get().platform().dpiScale());
-    const prism::Vec2 p{physicalX / uiScale, physicalY / uiScale};
+    const auto local = m_touchMapping ? m_touchMapping(physicalX, physicalY) : std::nullopt;
+    if (!local) return false;
+    const prism::Vec2 p = *local;
     const TouchControllerLayout layout = ComputeTouchLayout();
     if (RectContainsExpanded(layout.toggleBtn, p, 5.0F)) {
         m_touchControllerEnabled = !m_touchControllerEnabled;
@@ -321,14 +333,14 @@ void EditorViewportGizmos::ApplyTouchControllerToState(Editor::ViewportOverlaySt
     state.touchZoomDelta = 0.0F;
 
 #if defined(__ANDROID__)
-    g_activeTouchController = this;
     m_touchControllerVisible = TouchControllerVisible();
     m_touchUpHeld = false;
     m_touchDownHeld = false;
     m_touchZoomInHeld = false;
     m_touchZoomOutHeld = false;
 
-    if (!m_touchControllerVisible || !m_touchControllerEnabled || !prism::Application::exists()) {
+    if (g_touchOwner != this || !m_touchMapping || !m_touchControllerVisible || !m_touchControllerEnabled ||
+        !prism::Application::exists()) {
         m_leftStickPointerId = -1;
         m_rightStickPointerId = -1;
         m_leftThumbOffset = prism::Vec2{0.0F, 0.0F};
@@ -336,7 +348,6 @@ void EditorViewportGizmos::ApplyTouchControllerToState(Editor::ViewportOverlaySt
         return;
     }
 
-    const float uiScale = PixelsPerUnit(prism::Application::get().platform().dpiScale());
     const TouchControllerLayout layout = ComputeTouchLayout();
     const std::vector<Window::AndroidTouchContact> contacts = Window::AndroidGlfwTouchContacts();
 
@@ -379,7 +390,9 @@ void EditorViewportGizmos::ApplyTouchControllerToState(Editor::ViewportOverlaySt
         if (!c.claimed) {
             continue;
         }
-        const prism::Vec2 p{c.x / uiScale, c.y / uiScale};
+        const auto local = m_touchMapping(c.x, c.y);
+        if (!local) continue;
+        const prism::Vec2 p = *local;
         if (c.id == m_leftStickPointerId) {
             updateStick(p, layout.leftCenter, m_leftThumbOffset);
             continue;

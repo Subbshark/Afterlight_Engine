@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "editor_chrome.h"
+#include "editor_touch_controls.h"
 
 #include "prism/Icons.h"
 
@@ -617,6 +618,9 @@ bool CameraScreen::onMouseDown(const prism::MouseEvent& e) {
 
 void AddWindowButtons(prism::Box& row, std::function<void()> onClose, const bool mainWindow) {
     const bool singleSurface = prism::Application::exists() && prism::Application::get().platform().singleSurface();
+    // Both document windows and tool/dialog windows use this chrome.
+    if (const auto controls = MakeTouchControlsButton())
+        row.add(controls, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Center});
     if (singleSurface && mainWindow) {
         return;
     }

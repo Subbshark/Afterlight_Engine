@@ -1753,6 +1753,27 @@ static void testLocalization() {
   loc.setLocale("en-US");
 }
 
+static void testCurveEditorTouchCancel(Application& app) {
+  SECTION("curve_editor_touch_cancel");
+  app.setPointerKind(PointerKind::Touch);
+  CurveEditor curve;
+  curve.arrange({0.f, 0.f, 800.f, 500.f});
+  curve.clearKeyframes();
+  MouseEvent press{};
+  press.button = MouseButton::Left;
+  press.pos = {520.f, 240.f};
+  CHECK(curve.onMouseDown(press));
+  CHECK(curve.keyframes().empty());
+  MouseEvent cancelled = press;
+  cancelled.pos = {-100000.f, -100000.f};
+  CHECK(curve.onMouseUp(cancelled));
+  CHECK(curve.keyframes().empty());
+  CHECK(curve.onMouseDown(press));
+  CHECK(curve.onMouseUp(press));
+  CHECK(curve.keyframes().size() == 1);
+  app.setPointerKind(PointerKind::Mouse);
+}
+
 static void testCurveEditor() {
   SECTION("curve_editor");
   CurveEditor curve;
@@ -5493,6 +5514,7 @@ int main(int argc, char** argv) {
   testUtilityPanelDocking(app);
   testLocalization();
   testCurveEditor();
+  testCurveEditorTouchCancel(app);
   testCodeEditor();
   testAssetBrowser();
   testColorPicker();

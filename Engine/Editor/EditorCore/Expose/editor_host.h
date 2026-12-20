@@ -164,6 +164,7 @@ public:
     /// True on single-surface platforms when a full-screen sub-editor/tool page completely covers
     /// the main window (so the Level Editor can skip rendering its occluded 3D viewport).
     [[nodiscard]] bool HasOpaqueFullPage() const;
+    [[nodiscard]] std::optional<prism::Vec2> ViewportTouchPoint(int windowId, float surfaceX, float surfaceY) const;
 
     /// Saves the main window's current frame as PNG (CPU readback of the GL backend).
     bool SaveScreenshot(const std::filesystem::path& path);

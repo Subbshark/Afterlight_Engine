@@ -9,7 +9,6 @@
 #include "editor_blend_space_view.h"
 #include "editor_chrome.h"
 #include "editor_state_machine_view.h"
-#include "editor_touch_controls.h"
 
 #include "animation_external_node.h"
 #include "animation_graph.h"
@@ -325,9 +324,6 @@ prism::Ref<prism::Widget> EditorAnimGraphPanel::BuildToolbar() {
         m_editor.m_animGraph.previewStepOnce = true;
     };
     row->add(step, CentreSlot());
-    if (prism::Ref<prism::Widget> controls = MakeTouchControlsButton()) {   // touch screens: Undo, Ctrl, ...
-        row->add(controls, CentreSlot());
-    }
     auto rate =prism::make<prism::ComboBox>(std::vector<std::string>{"0.25x", "0.5x", "1x", "2x"}, 2);
     rate->onChange = [this](const int i) {
         static constexpr std::array<float, 4> kRates{0.25F, 0.5F, 1.0F, 2.0F};
