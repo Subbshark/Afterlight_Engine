@@ -146,7 +146,11 @@ using Role = Asset::BlueprintNodeRole;
         return pin;
     };
     for (const Asset::BlueprintPinSpec& spec : pins.inputs) {
-        node.inputs.push_back(pinOf(spec, prism::BlueprintPinKind::Input));
+        auto pin = pinOf(spec, prism::BlueprintPinKind::Input);
+        if (type.key == "open_level" && spec.name == "Level") {
+            pin.valuePlaceholder = "Choose saved level...";
+        }
+        node.inputs.push_back(std::move(pin));
     }
     for (const Asset::BlueprintPinSpec& spec : pins.outputs) {
         node.outputs.push_back(pinOf(spec, prism::BlueprintPinKind::Output));
@@ -314,12 +318,16 @@ prism::Ref<prism::Widget> EditorBlueprintPanel::Build() {
     // A widget pin lists the widget's own widgets of the kind the node acts on.
     m_graph->pinChoices = [this](const prism::BlueprintNode& node, const int pin) -> std::vector<std::string> {
         // An Anim node's Parameter pin lists the entity's Animation Graph parameters.
-        if (animParametersProvider && NodeKey(node).rfind("anim_", 0U) == 0U && pin >= 0 &&
+        const std::string key = NodeKey(node);
+        if (key == "open_level" && pin >= 0 && pin < static_cast<int>(node.inputs.size()) &&
+            node.inputs[static_cast<std::size_t>(pin)].name == "Level") {
+            return SavedLevelChoices();
+        }
+        if (animParametersProvider && key.rfind("anim_", 0U) == 0U && pin >= 0 &&
             pin < static_cast<int>(node.inputs.size()) && node.inputs[static_cast<std::size_t>(pin)].name == "Parameter") {
             return animParametersProvider();
         }
         if (pin != WidgetPinOf(node)) return {};
-        const std::string key = NodeKey(node);
         if (Asset::FindBlueprintInputNode(key)) return InputEventChoices(key);
         return WidgetChoices(key);
     };
@@ -1129,6 +1137,29 @@ std::vector<std::string> EditorBlueprintPanel::InputEventChoices(const std::stri
     return values;
 }
 
+std::vector<std::string> EditorBlueprintPanel::SavedLevelChoices() const {
+    // The cached index has checked the envelope header and excludes symlinks.
+    // Use the same project-relative path that the runtime and packager read.
+    const auto& projectFile = m_editor.GetProjectFilePath();
+    if (projectFile.empty()) return {};
+    const auto snapshot = m_editor.m_services->GetProjectFileIndex().GetSnapshot();
+    if (snapshot.contentRoot.empty()) return {};
+    std::error_code error;
+    const auto projectRoot = std::filesystem::absolute(projectFile, error).lexically_normal().parent_path();
+    if (error) return {};
+    const auto content = std::filesystem::absolute(snapshot.contentRoot, error).lexically_normal();
+    if (error) return {};
+    const auto contentRelative = content.lexically_relative(projectRoot);
+    if (contentRelative.empty() || *contentRelative.begin() == "..") return {};
+    std::vector<std::string> choices;
+    for (const auto& entry : snapshot.entries) {
+        if (!entry.sceneLevel) continue;
+        const auto path = (contentRelative / entry.relativePath).lexically_normal().generic_u8string();
+        choices.emplace_back(path.begin(), path.end());
+    }
+    return choices;
+}
+
 void EditorBlueprintPanel::AddNodeDetails(prism::PropertyGrid& grid, const prism::BlueprintNode& node) {
     const std::string key = NodeKey(node);
     const Asset::BlueprintNodeType* const type = key.empty() ? nullptr : Asset::FindBlueprintNodeType(key);
@@ -1172,7 +1203,9 @@ void EditorBlueprintPanel::AddNodeDetails(prism::PropertyGrid& grid, const prism
             }
         };
         prism::Ref<prism::Widget> editor;
-        std::vector<std::string> choices = i == widgetPin ? WidgetChoices(key) : std::vector<std::string>{};
+        const bool levelPicker = key == "open_level" && pin.name == "Level";
+        std::vector<std::string> choices = levelPicker ? SavedLevelChoices()
+            : (i == widgetPin ? WidgetChoices(key) : std::vector<std::string>{});
         if (choices.empty() && i == widgetPin) {
             choices = InputEventChoices(key);
             if (choices.empty()) choices = FixedChoicesFor(key);
@@ -1184,7 +1217,9 @@ void EditorBlueprintPanel::AddNodeDetails(prism::PropertyGrid& grid, const prism
                 current = items[c] == pin.defaultValue ? static_cast<int>(c) : current;
             }
             if (current < 0) {
-                items.insert(items.begin(), pin.defaultValue.empty() ? std::string("(any)") : pin.defaultValue + "  (missing)");
+                items.insert(items.begin(), pin.defaultValue.empty()
+                    ? std::string(levelPicker ? "Choose saved level..." : "(any)")
+                    : pin.defaultValue + (levelPicker ? "  (not in list)" : "  (missing)"));
                 current = 0;
             }
             const bool extra = items.size() > choices.size();
@@ -1219,7 +1254,8 @@ void EditorBlueprintPanel::AddNodeDetails(prism::PropertyGrid& grid, const prism
             };
             editor = number;
         } else {
-            auto field = prism::make<prism::TextInput>(pin.defaultValue, pin.type == PT::Color ? "r,g,b (0..1)" : "");
+            auto field = prism::make<prism::TextInput>(pin.defaultValue,
+                levelPicker ? "No saved levels in project" : (pin.type == PT::Color ? "r,g,b (0..1)" : ""));
             field->onCommit = [set](const std::string& v) { set(v); };
             editor = field;
         }

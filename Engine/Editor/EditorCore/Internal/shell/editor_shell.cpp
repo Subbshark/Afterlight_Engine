@@ -241,6 +241,7 @@ EditorShell::EditorShell(Editor& editor)
       m_shortcutsWindow(editor, m_host), m_inputMapWindow(editor, m_host), m_captureWindow(editor, m_host), m_audioMixerWindow(editor, m_host), m_pluginsWindow(editor, m_host),
       m_packageGameWindow(editor, m_host), m_montageEditor(editor, m_host), m_materialGraphEditor(editor, m_host), m_vfxEditor(editor, m_host), m_retargetEditor(editor, m_host), m_animationLibraryEditor(editor, m_host), m_assetTable(editor), m_details2(editor), m_dockPanels(editor),
       m_viewToolbar(editor), m_levelBlueprint(editor) {
+    m_assetTable.onLevelOpened = [this] { ShowLevelViewport(); };
     m_entityEditor.onBrowse = [this](const std::filesystem::path& path) {
         ShowDockPanel(0);
         m_assetTable.RevealFile(path);
@@ -729,13 +730,24 @@ prism::Ref<prism::Widget> EditorShell::BuildTitleBar() {
     EditorHeaderDesc desc;
     desc.documentTab = viewportTab;
     desc.afterDocumentTab.push_back(m_levelBlueprintTab);
+    auto levels = prism::make<prism::Button>("Levels", prism::Icon::ChevronDown, prism::ButtonStyle::Flat);
+    levels->setTooltip("Open a saved level or return to the previous level");
+    const std::weak_ptr<prism::Button> levelsButton = levels;
+    levels->onClick = [this, levelsButton] {
+        if (const auto button = levelsButton.lock()) m_assetTable.ShowLevelPicker(button->rect());
+    };
+    desc.afterDocumentTab.push_back(levels);
     desc.toolbarRow = BuildToolbarRow();
     desc.onClose = [] { prism::Application::get().quit(); };
     desc.mainWindow = true;
     desc.outTitleRow = &m_titleBarRow;
 
     desc.menus.push_back({"File", [this] {
-        std::vector<prism::MenuItem> items = CommandItems({"file.saveScene", "file.saveAll", "file.loadScene", nullptr});
+        std::vector<prism::MenuItem> items = CommandItems({"file.saveScene", "file.saveAll", "file.loadScene"});
+        items.push_back(prism::MenuItem::Item("Open Level...", [this] {
+            m_assetTable.ShowLevelPicker({52.0F, 30.0F, 240.0F, 1.0F});
+        }, "", prism::Icon::Globe));
+        items.push_back(prism::MenuItem::Sep());
         items.push_back(prism::MenuItem::Item("Import Files...", [this] {
             const std::filesystem::path root = m_editor.m_services->GetProjectFileIndex().GetSnapshot().contentRoot;
             static_cast<void>(m_editor.PromptImportFiles(root / m_editor.m_assetTableDirectory));
@@ -2089,11 +2101,14 @@ void EditorShell::RefreshToolbar() {
         m_selectionMode->setSelected(mode);
     }
     if (m_viewportNameTab) {
-        // The same Viewport object the Outliner shows: its own name and its own icon.
+        // The file name identifies the active level even when both scenes contain "Viewport3D".
         auto* tab = m_viewportNameTab.get();
         const Scene::Entity viewport = m_editor.GetDocumentViewport();
+        const auto savedName = m_editor.HasSavedLevel() ? m_editor.GetActiveScenePath().stem().generic_u8string()
+                                                       : std::u8string{};
         if (viewport != Scene::kInvalidEntity) {
-            tab->setName(m_editor.GetEntityDisplayLabel(viewport));
+            tab->setName(savedName.empty() ? m_editor.GetEntityDisplayLabel(viewport)
+                                           : std::string(savedName.begin(), savedName.end()));
             const EditorIcons::Image icon = m_icons.Object(
                 Scene::ResolveSceneObjectKind(m_editor.m_services->GetEntityManager(), viewport), 16);
             tab->setIcon(icon.pixels, icon.size);

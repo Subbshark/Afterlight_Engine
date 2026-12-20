@@ -90,6 +90,7 @@ private:
     [[nodiscard]] std::vector<std::string> WidgetChoices(const std::string& key) const;
     /// Selection values for a Key or Action input event.
     [[nodiscard]] std::vector<std::string> InputEventChoices(std::string_view key) const;
+    [[nodiscard]] std::vector<std::string> SavedLevelChoices() const;
     /// The picked node's section of Details: what it is, and an editor for each input.
     void AddNodeDetails(prism::PropertyGrid& grid, const prism::BlueprintNode& node);
     [[nodiscard]] Asset::BlueprintAsset FromGraph() const;

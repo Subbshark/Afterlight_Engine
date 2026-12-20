@@ -5,6 +5,7 @@
 #include "editor_asset_type_extension.h"
 #include "editor_folder_kind.h"
 #include "editor_layout_store.h"
+#include "editor_project_package.h"
 #include <functional>
 #include <iterator>
 #include <fstream>
@@ -2504,7 +2505,7 @@ void EditorAssetTable::ShowItemMenu(const std::size_t entryIndex, const prism::V
         }
     }
     if (type == ItemType::Scene) {
-        add(prism::MenuItem::Item("Open Scene", [this, entryIndex] { OpenEntry(entryIndex); }, "", prism::Icon::Globe));
+        add(prism::MenuItem::Item("Open Level", [this, entryIndex] { OpenEntry(entryIndex); }, "", prism::Icon::Globe), allowed);
     }
     if (extension == ".ashd") {
         add(prism::MenuItem::Item("Edit Shader", [this, entry] {
@@ -3007,6 +3008,99 @@ void EditorAssetTable::DeleteContent(const std::vector<std::filesystem::path>& r
     Changed();
 }
 
+void EditorAssetTable::ShowLevelPicker(const prism::Rect anchor) {
+    if (!m_editor.IsAuthoringCommandAllowed()) {
+        prism::Application::get().notify("Stop Play before switching levels.", prism::ToastLevel::Warning);
+        return;
+    }
+    const auto snapshot = m_editor.m_services->GetProjectFileIndex().GetSnapshot();
+    const auto current = m_editor.GetActiveScenePath();
+    const auto same = [](const std::filesystem::path& left, const std::filesystem::path& right) {
+        if (left.empty() || right.empty()) return false;
+        std::error_code error;
+        return std::filesystem::equivalent(left, right, error) && !error;
+    };
+    const auto utf8 = [](const std::filesystem::path& path) {
+        const auto value = path.generic_u8string();
+        return std::string(value.begin(), value.end());
+    };
+    std::vector<prism::MenuItem> items;
+    std::error_code error;
+    if (!same(m_previousLevel, current) && std::filesystem::is_regular_file(m_previousLevel, error)) {
+        items.push_back(prism::MenuItem::Item("Previous level  /  " + utf8(m_previousLevel.stem()),
+            [this, path = m_previousLevel] { OpenSavedLevel(path); }, "", prism::Icon::ChevronLeft));
+    }
+    const auto& projectFile = m_editor.GetProjectFilePath();
+    if (!projectFile.empty()) {
+        const auto project = Platform::EditorProjectPackageCodec::Load(projectFile);
+        if (project.IsAccepted() && !project.package->startupScenePath.empty()) {
+            const auto path = projectFile.parent_path() / project.package->contentRoot / project.package->startupScenePath;
+            if (Asset::ExpectedAssetKindForPath(path) == Asset::AssetKind::Scene) {
+                items.push_back(prism::MenuItem::Check("Project startup  /  " + utf8(path.stem()), same(path, current),
+                    [this, path] { OpenSavedLevel(path); }));
+            }
+        }
+    }
+    if (!items.empty()) items.push_back(prism::MenuItem::Sep());
+    items.push_back(prism::MenuItem::Header("Saved levels"));
+    bool anySaved = false;
+    for (const auto& entry : snapshot.entries) {
+        if (!entry.sceneLevel) continue;
+        anySaved = true;
+        const auto path = snapshot.contentRoot / entry.relativePath;
+        auto label = entry.relativePath;
+        label.replace_extension();
+        items.push_back(prism::MenuItem::Check(utf8(label), same(path, current),
+            [this, path] { OpenSavedLevel(path); }));
+    }
+    if (!anySaved) items.push_back(prism::MenuItem::Item("No saved levels. Create one in Asset Table → + Add → Level.", {}).disabled());
+    prism::showSearchMenu(std::move(items), anchor, prism::PopupPlacement::Below, "Find a level...");
+}
+
+void EditorAssetTable::OpenSavedLevel(const std::filesystem::path& path) {
+    if (!m_editor.IsAuthoringCommandAllowed() || m_editor.m_entityDocumentActive) return;
+    const auto current = m_editor.GetActiveScenePath();
+    std::error_code error;
+    if (!current.empty() && std::filesystem::equivalent(current, path, error) && !error) {
+        if (onLevelOpened) onLevelOpened();
+        return;
+    }
+    if (Asset::ExpectedAssetKindForPath(path) != Asset::AssetKind::Scene) {
+        prism::Application::get().notify("That saved level is no longer available.", prism::ToastLevel::Warning);
+        return;
+    }
+    static_cast<void>(m_editor.CommitComponentPropertyPreview());
+    const auto open = [this, current, path] {
+        // A dialog can outlive the initial click. Never replace a different active level.
+        if (!m_editor.IsAuthoringCommandAllowed() || m_editor.m_entityDocumentActive ||
+            m_editor.GetActiveScenePath() != current) return;
+        if (!m_editor.OpenSceneAsset(path)) {
+            prism::Application::get().notify("Could not open the saved level.", prism::ToastLevel::Warning);
+            return;
+        }
+        std::error_code error;
+        if (std::filesystem::is_regular_file(current, error)) m_previousLevel = current;
+        if (onLevelOpened) onLevelOpened();
+    };
+    if (!m_editor.IsSceneDirty()) {
+        open();
+        return;
+    }
+    auto info = prism::make<prism::TextBlock>(current.empty()
+        ? "Save the current level before opening another one."
+        : "The current level has unsaved changes. Save them before switching?");
+    std::vector<prism::DialogButton> buttons{{"Cancel", current.empty(), {}}};
+    if (!current.empty()) {
+        buttons.push_back({"Save & Open", true, [this, current, open] {
+            if (!m_editor.IsAuthoringCommandAllowed() || m_editor.m_entityDocumentActive ||
+                m_editor.GetActiveScenePath() != current) return;
+            if (m_editor.SaveScene()) open();
+            else prism::Application::get().notify("Couldn't save. The current level is still open.", prism::ToastLevel::Warning);
+        }});
+    }
+    prism::showDialog("Switch Level", info, std::move(buttons), 400.0F);
+}
+
 void EditorAssetTable::OpenEntry(const std::size_t entryIndex) {
     const Asset::ProjectFileSnapshot snapshot = m_editor.m_services->GetProjectFileIndex().GetSnapshot();
     if (entryIndex >= snapshot.entries.size()) {
@@ -3027,9 +3121,7 @@ void EditorAssetTable::OpenEntry(const std::size_t entryIndex) {
             }
             break;
         case ItemType::Scene:
-            if (!m_editor.OpenSceneAsset(full)) {
-                m_editor.m_contentStatusMessage = "Could not open " + name + " as a scene.";
-            }
+            OpenSavedLevel(full);
             break;
         case ItemType::MotionMontage:
             if (!m_editor.OpenMontageEditor(full)) {

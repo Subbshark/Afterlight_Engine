@@ -61,6 +61,10 @@ public:
     /// Goes to the folder of `absolutePath` (a file under the content root) and picks it there.
     void RevealFile(const std::filesystem::path& absolutePath);
 
+    /// Main editor level switcher, independent of the Asset Table's current folder or visibility.
+    void ShowLevelPicker(prism::Rect anchor);
+    std::function<void()> onLevelOpened;
+
     /// Drag payload tag for a content item (the payload is its content-relative path).
     static constexpr const char* kDragTag = "ae.content";
 
@@ -111,6 +115,7 @@ private:
     void CreateWidgetBlueprint();
     void OpenBlueprint(const std::filesystem::path& full);
     void OpenEntry(std::size_t entryIndex);
+    void OpenSavedLevel(const std::filesystem::path& path);
     /// Right-click a clip > Create Montage: AM_<clip>.aemontage beside it, the clip on its slot
     /// track, opened in the Motion Montage Editor.
     void CreateMontageFromClip(const std::filesystem::path& clipPath);
@@ -132,6 +137,7 @@ private:
     [[nodiscard]] EditorIcons::Image TypeIcon(ItemType type, int size);
 
     Editor& m_editor;
+    std::filesystem::path m_previousLevel;
     EditorLoadSessionId m_loadingSession = 0U;
     EditorLoadRequestId m_factsRequest = 0U;
     std::uint64_t m_factsRequestSignature = 0U;

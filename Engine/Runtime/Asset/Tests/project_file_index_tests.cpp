@@ -109,6 +109,40 @@ TEST(ProjectFileIndexTest, RefreshCachesTypedEntityChoicesAndReclassifiesChanged
     std::filesystem::remove_all(root);
 }
 
+TEST(ProjectFileIndexTest, RefreshListsOnlyCookableSavedLevelsWithoutRequiringRegistration) {
+    const std::filesystem::path root = "ae_project_file_index_tests_levels";
+    std::filesystem::remove_all(root);
+    ASSERT_TRUE(std::filesystem::create_directories(root / "Chapter"));
+    ASSERT_TRUE(WriteAeFile(root / "Menu.asset", AssetKind::Scene, {}));
+    ASSERT_TRUE(WriteAeFile(root / "Chapter" / "Map01.asset", AssetKind::Scene, {}));
+    ASSERT_TRUE(WriteAeFile(root / "Texture.asset", AssetKind::Texture, {}));
+    ASSERT_TRUE(WriteAeFile(root / "WrongExtension.aentity", AssetKind::Scene, {}));
+    WriteFixtureFile(root / "Broken.asset", "not an AE file");
+
+    AssetDatabase db;
+    ProjectFileIndex index(root);
+    const auto levelFiles = [&index] {
+        std::vector<std::string> result;
+        for (const auto& entry : index.GetSnapshot().entries) {
+            if (entry.sceneLevel) result.push_back(entry.relativePath.generic_string());
+        }
+        return result;
+    };
+    const std::vector<std::string> expected{"Chapter/Map01.asset", "Menu.asset"};
+    ASSERT_TRUE(index.Refresh(db));
+    EXPECT_EQ(levelFiles(), expected);
+    ASSERT_TRUE(index.Refresh(db));
+    EXPECT_EQ(levelFiles(), expected);
+
+    const auto previous = std::filesystem::last_write_time(root / "Menu.asset");
+    ASSERT_TRUE(WriteAeFile(root / "Menu.asset", AssetKind::Material, {}));
+    std::filesystem::last_write_time(root / "Menu.asset", previous + std::chrono::seconds(2));
+    EXPECT_EQ(levelFiles(), expected);
+    ASSERT_TRUE(index.Refresh(db));
+    EXPECT_EQ(levelFiles(), (std::vector<std::string>{"Chapter/Map01.asset"}));
+    std::filesystem::remove_all(root);
+}
+
 TEST(ProjectFileIndexTest, Refresh_NormalizesRelativeTrailingSeparatorBeforeRootBoundaryComparison) {
     const std::filesystem::path root = "ae_project_file_index_tests_trailing_separator";
     const std::filesystem::path configuredRoot = root.generic_string() + "/";
