@@ -11,6 +11,9 @@
 #include "editor_package_game_plan.h"
 #include "editor_package_game_targets.h"
 #include "engine_services.h"
+#include "engine_core.h"
+#include "export_templates.h"
+#include "application_runtime.h"
 #include "input_map_document.h"
 #include "process_launcher.h"
 #include "settings_document.h"
@@ -62,7 +65,12 @@ struct PackageResult final {
     std::string androidApplicationIdentifier;
 };
 
-using PackageOptions = std::variant<Pack::DesktopGamePackageOptions, Pack::AndroidGamePackageOptions>;
+struct TemplateInstall final {
+    fs::path zip;
+    fs::path store;
+    std::string version;
+};
+using PackageOptions = std::variant<Pack::DesktopGamePackageOptions, Pack::AndroidGamePackageOptions, TemplateInstall>;
 
 // Only plain values cross the worker boundary. Neither a project document nor any PRISM
 // objects are retained by the job. Destruction requests a stop and joins before releasing data.
@@ -86,6 +94,12 @@ struct PackageJob final {
                     auto result = Pack::PackageAndroidGame(*android, progress, stop);
                     finished = {result.code, std::move(result.message), std::move(result.artifactPath),
                                 std::move(result.applicationIdentifier)};
+                } else if (const auto* install = std::get_if<TemplateInstall>(&options)) {
+                    progress("Installing export templates");
+                    finished.message = Pack::InstallExportTemplates(install->zip, install->store, install->version, stop);
+                    finished.code = finished.message.empty() ? Pack::DesktopGamePackageCode::Success
+                        : stop.stop_requested() ? Pack::DesktopGamePackageCode::Cancelled
+                                               : Pack::DesktopGamePackageCode::Failed;
                 } else {
                     auto result = Pack::PackageDesktopGame(
                         std::get<Pack::DesktopGamePackageOptions>(options), progress, stop);
@@ -115,6 +129,7 @@ struct EditorPackageGameWindow::Session final : std::enable_shared_from_this<Ses
     fs::path launcher;
     PackageGamePlan plan;
     std::unique_ptr<PackageJob> job;
+    bool installing = false;
     bool useCurrent = false;
     bool refresh = true;
     bool start = false;
@@ -137,6 +152,8 @@ struct EditorPackageGameWindow::Session final : std::enable_shared_from_this<Ses
     prism::Ref<prism::Button> logButton = prism::make<prism::Button>(
         "Build Log", prism::Icon::OutputLog, prism::ButtonStyle::Flat);
     prism::Ref<prism::Button> refreshButton = prism::make<prism::Button>("Refresh", prism::Icon::Refresh);
+    prism::Ref<prism::Button> installTemplates = prism::make<prism::Button>("Install Export Templates…", prism::Icon::Bundle);
+    prism::Ref<prism::TextBlock> templateStatus = prism::make<prism::TextBlock>();
     prism::Ref<prism::Button> browse = prism::make<prism::Button>("Browse...", prism::Icon::Folder);
     prism::Ref<prism::Button> package = prism::make<prism::Button>(
         "Package Game", prism::Icon::Bundle, prism::ButtonStyle::Primary);
@@ -163,7 +180,14 @@ struct EditorPackageGameWindow::Session final : std::enable_shared_from_this<Ses
         body->add(heading);
 
         auto platforms = prism::vbox(7.F);
-        platforms->add(Heading("Target platform"));
+        auto targetHeader = prism::hbox(8.F);
+        targetHeader->add(Heading("Target platform"), stretch);
+        installTemplates->onClick = [this] { ChooseTemplates(); };
+        installTemplates->setTooltip("Install a matching .aetemplates bundle for all available targets.");
+        targetHeader->add(installTemplates);
+        platforms->add(targetHeader);
+        templateStatus->setVisible(false);
+        platforms->add(templateStatus);
         for (std::size_t index = 0; index < tiles.size(); ++index) {
             const auto target = PackageGame::kTargets[index];
             auto tile = tiles[index] = prism::make<PackageGame::TargetTile>(target);
@@ -246,6 +270,29 @@ struct EditorPackageGameWindow::Session final : std::enable_shared_from_this<Ses
         }
         window->add(WindowFooter(footer));
         return window;
+    }
+
+    void ChooseTemplates() {
+        FilePickerRequest request;
+        request.title = "Install Export Templates";
+        request.extensions = {".aetemplates"};
+        const auto downloads = Platform::ResolveUserDownloadsDirectory();
+        if (downloads.success) request.startDirectory = downloads.directory;
+        request.onPick = [weak = weak_from_this()](const fs::path& chosen) {
+            if (const auto self = weak.lock(); self && !self->job && !self->closing && self->launcher.empty()) {
+                try {
+                    const auto version = Core::EngineCore::GetEngineVersion().ToString();
+                    self->job = std::make_unique<PackageJob>(TemplateInstall{
+                        chosen, Pack::ExportTemplateStore(version), version});
+                    self->installing = true;
+                    self->templateStatus->setVisible(false);
+                } catch (const std::exception& error) {
+                    self->templateStatus->setText(error.what());
+                    self->templateStatus->setVisible(true);
+                }
+            }
+        };
+        editor.OpenFilePicker(std::move(request));
     }
 
     void Browse() {
@@ -379,10 +426,19 @@ struct EditorPackageGameWindow::Session final : std::enable_shared_from_this<Ses
         history->setText(std::move(log));
         if (!finished) {
             cancel->setEnabled(!stopping);
-            Display(stopping ? "Cancelling build" : "Packaging game", phase, &prism::Theme::warning);
+            Display(stopping ? (installing ? "Cancelling install" : "Cancelling build")
+                             : (installing ? "Installing templates" : "Packaging game"), phase, &prism::Theme::warning);
             return;
         }
         job.reset();
+        if (std::exchange(installing, false)) {
+            const bool success = finished->code == Pack::DesktopGamePackageCode::Success;
+            templateStatus->setColor(success ? &prism::Theme::success : &prism::Theme::warning);
+            templateStatus->setText(success ? "Export templates installed for this engine version." : finished->message);
+            templateStatus->setVisible(true);
+            refresh = true;
+            return;
+        }
         if (finished->code == Pack::DesktopGamePackageCode::Success) {
             launcher = std::move(finished->artifact);
             if (plan.androidBundle) {
@@ -458,6 +514,8 @@ struct EditorPackageGameWindow::Session final : std::enable_shared_from_this<Ses
         refreshButton->setEnabled(!job);
         refreshButton->setText(ready ? "New Build" : "Refresh");
         browse->setEnabled(!job && !ready);
+        installTemplates->setEnabled(!job && !ready);
+        cancel->setText(installing ? "Cancel Install" : "Cancel Build");
         androidFormat->setEnabled(!job && !ready);
         startup->setEnabled(!job && !ready && (plan.projectLevelAvailable || !plan.currentLevel.empty()));
         cancel->setVisible(job != nullptr);

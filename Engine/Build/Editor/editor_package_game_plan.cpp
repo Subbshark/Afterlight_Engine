@@ -1,4 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
+#include "engine_core.h"
+#include "export_templates.h"
 #include "editor_package_game_plan.h"
 
 #include "ae_file_envelope.h"
@@ -48,6 +50,8 @@ fs::path ResolveDesktopGameRuntime(const fs::path& editorExecutable) {
 #endif
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
     const auto bin = editorExecutable.parent_path();
+    if (const auto installed = Pack::InstalledExportTemplates(Core::EngineCore::GetEngineVersion().ToString());
+        !installed.empty()) return installed / platform / runtimeName;
     const auto host = bin.parent_path();
     const auto outputs = host.parent_path();
     const auto aebt = outputs.parent_path();
@@ -76,6 +80,8 @@ fs::path ResolveAndroidGameTemplate(const fs::path& editorExecutable) {
 #endif
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
     if (editorExecutable.empty()) return {};
+    if (const auto shared = Pack::InstalledExportTemplates(Core::EngineCore::GetEngineVersion().ToString());
+        !shared.empty()) return shared / "android-arm64-v8a";
     const auto bin = editorExecutable.parent_path();
     const auto installed = bin / "ExportTemplates" / "android-arm64-v8a";
     std::error_code error;
