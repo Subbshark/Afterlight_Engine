@@ -71,6 +71,8 @@ std::uint64_t LevelViewport::Render(const Math::Vector2& availableSize,
     constexpr bool mobileLevel = false;
 #endif
     m_interaction.ApplyOverlayState(m_surface, overlayState, gameWorkspaceActive);
+    m_surface.RenderPass().Grid().Settings().axisWidthPixels =
+        mobileLevel ? 1.2F : ae::render::GridSettings{}.axisWidthPixels;
 
     std::optional<Scene::Entity> lookThroughCamera;
     if (gameWorkspaceActive) {
