@@ -134,6 +134,8 @@ public class CoreTestsModule : ModuleRules
             "../Runtime/Window/Tests",
             "../Runtime/World/Tests",
             "../Editor/EditorCore/Blueprint/Testing",
+            // CPU camera math only. The rest of the viewport requires a live GL context.
+            "../Editor/Viewport/Internal/camera",
             "../Editor/Viewport/Tests",
             "../Editor/EditorCore/Tests/Viewports"
             // Note: ../Editor/EditorCore/Tests root is intentionally excluded here, matching
