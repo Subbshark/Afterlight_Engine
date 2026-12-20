@@ -259,7 +259,15 @@ void EditorViewToolbar::ShowPreviewSettings(const prism::Rect anchor) {
                      "Last sample. 95% of frame intervals were at or below the p95 time. Lower is smoother.");
     }
 #if defined(__ANDROID__)
-    if (m_editor.GetRendererProfileResolution().effective == Platform::RendererProfile::Mobile) {
+    const auto previewProfile = m_editor.GetRendererProfileResolution().effective;
+    if (previewProfile == Platform::RendererProfile::Mobile ||
+        previewProfile == Platform::RendererProfile::Compatibility) {
+        auto sceneSun = prism::make<prism::CheckBox>("", state.preferSceneSun);
+        sceneSun->onChange = [this](bool on) { m_editor.m_viewportOverlayState.preferSceneSun = on; };
+        grid->addRow(profiling, "Prefer scene sun", sceneSun,
+                     "Use the project's directional light alone. Turn off to add the preview sun to legacy lights.");
+    }
+    if (previewProfile == Platform::RendererProfile::Mobile) {
         auto sand = prism::make<prism::CheckBox>("", state.sandPreviewShadows);
         sand->onChange = [this](bool on) { m_editor.m_viewportOverlayState.sandPreviewShadows = on; };
         grid->addRow(profiling, "Sand shadows", sand, "Smooth sun shadow edges in the Level preview.");
