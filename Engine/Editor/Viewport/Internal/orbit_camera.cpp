@@ -1,6 +1,7 @@
 #include "ae/camera/orbit_camera.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <numbers>
 
@@ -201,13 +202,47 @@ Mat4 OrbitCamera::ProjectionMatrix(float aspect) const {
     return Mat4::Perspective(settings_.fovYRadians, aspect, NearPlane(), FarPlane());
 }
 
+namespace {
+// Grid, picking and overlays query the same camera in one frame. Match all
+// projection inputs by value (Settings is mutable), including viewport aspect.
+// A thread-local entry avoids writes to the camera from const readers.
+struct ProjectionCache {
+    std::array<float, 13> key{};
+    Mat4 viewProjection{};
+    Mat4 inverse{};
+    bool valid = false;
+    bool inverseReady = false;
+};
+
+ProjectionCache& ProjectionFor(const OrbitCamera& camera, float aspect) {
+    thread_local ProjectionCache cache;
+    const auto& settings = camera.Settings();
+    const Vec3 target = camera.Target();
+    const std::array key{target.x, target.y, target.z, camera.Yaw(), camera.Pitch(),
+                         camera.Distance(), aspect, settings.fovYRadians, settings.nearPlaneMin,
+                         settings.nearPlaneScale, settings.farPlaneScale,
+                         float(settings.allowFullOrbit), float(camera.IsOrthographic())};
+    if (!cache.valid || cache.key != key) {
+        cache.viewProjection = Mat4::Multiply(camera.ProjectionMatrix(aspect), camera.ViewMatrix());
+        cache.key = key;
+        cache.valid = true;
+        cache.inverseReady = false;
+    }
+    return cache;
+}
+} // namespace
+
 Mat4 OrbitCamera::ViewProjection(float aspect) const {
-    return Mat4::Multiply(ProjectionMatrix(aspect), ViewMatrix());
+    return ProjectionFor(*this, aspect).viewProjection;
 }
 
 Mat4 OrbitCamera::InverseViewProjection(float aspect) const {
-    const auto inverse = Mat4::Inverse(ViewProjection(aspect));
-    return inverse.value_or(Mat4::Identity());
+    auto& cache = ProjectionFor(*this, aspect);
+    if (!cache.inverseReady) {
+        cache.inverse = Mat4::Inverse(cache.viewProjection).value_or(Mat4::Identity());
+        cache.inverseReady = true;
+    }
+    return cache.inverse;
 }
 
 } // namespace ae::camera

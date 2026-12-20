@@ -224,6 +224,10 @@ void SetAndroidGlfwTouchContacts(std::vector<AndroidTouchContact> contacts, cons
     g_touchContacts = std::move(contacts);
 }
 
+std::span<const AndroidTouchContact> AndroidGlfwTouchView() noexcept {
+    return g_touchContacts;
+}
+
 std::vector<AndroidTouchContact> AndroidGlfwTouchContacts() {
     return g_touchContacts;
 }
