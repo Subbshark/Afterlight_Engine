@@ -3042,7 +3042,7 @@ float ShadowFactorFromPosition(vec4 lightSpacePosition, vec3 normal, vec3 lightD
     }
 
 #if defined(AE_MOBILE_PROFILE) && defined(AE_BACKEND_GL)
-    // Mobile enforces hard shadows even when the light requests soft filtering.
+    // Mobile keeps the hard filter except for the Level preview below.
     const int filterMode = 0;
 #else
     int filterMode = clamp(uShadowPcfKernelRadius, 0, 2);
@@ -3067,6 +3067,26 @@ float ShadowFactorFromPosition(vec4 lightSpacePosition, vec3 normal, vec3 lightD
     visibleWeight = compareDepth > sampledDepth ? 0.0 : 1.0;
     totalWeight = 1.0;
 #else
+#if defined(AE_MOBILE_PROFILE) && defined(AE_BACKEND_GL)
+    if (uShadowPcfKernelRadius < 0 && cascadeIndex >= 0) {
+        // Interpolate comparisons, never raw depths. Anchor the fine grain to
+        // shadow texels and fade it to zero at each boundary to avoid shimmer.
+        vec2 texel = projected.xy * mapDims - 0.5;
+        vec2 cell = floor(texel);
+        vec2 f = fract(texel);
+        vec2 grain = fract(cell * vec2(0.75487767, 0.56984029)) - 0.5;
+        f += grain * f * (1.0 - f) * 0.25;
+        vec2 lo = (max(cell, vec2(0.0)) + 0.5) * texelSize;
+        vec2 hi = (min(cell + 1.0, mapDims - 1.0) + 0.5) * texelSize;
+        vec4 taps = vec4(SampleCascadeDepth(cascadeIndex, lo),
+                         SampleCascadeDepth(cascadeIndex, vec2(hi.x, lo.y)),
+                         SampleCascadeDepth(cascadeIndex, vec2(lo.x, hi.y)),
+                         SampleCascadeDepth(cascadeIndex, hi));
+        vec4 lit = step(vec4(compareDepth), taps);
+        visibleWeight = mix(mix(lit.x, lit.y, f.x), mix(lit.z, lit.w, f.x), f.y);
+        totalWeight = 1.0;
+    } else
+#endif
     if (filterMode == 0) {
         float sampledDepth = cascadeIndex < 0 ? texture(uShadowMapTexture, projected.xy).r
                                               : SampleCascadeDepth(cascadeIndex, projected.xy);

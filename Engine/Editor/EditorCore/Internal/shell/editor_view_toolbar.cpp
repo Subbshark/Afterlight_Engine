@@ -258,6 +258,17 @@ void EditorViewToolbar::ShowPreviewSettings(const prism::Rect anchor) {
         grid->addRow(profiling, m_sampleProfile, prism::make<prism::Label>(m_sampleResult, prism::FontRole::Small),
                      "Last sample. 95% of frame intervals were at or below the p95 time. Lower is smoother.");
     }
+#if defined(__ANDROID__)
+    if (m_editor.GetRendererProfileResolution().effective == Platform::RendererProfile::Mobile) {
+        auto sand = prism::make<prism::CheckBox>("", state.sandPreviewShadows);
+        sand->onChange = [this](bool on) { m_editor.m_viewportOverlayState.sandPreviewShadows = on; };
+        grid->addRow(profiling, "Sand shadows", sand, "Smooth sun shadow edges in the Level preview.");
+        auto skip = prism::make<prism::CheckBox>("", state.skipPreviewSunShadows);
+        skip->onChange = [this](bool on) { m_editor.m_viewportOverlayState.skipPreviewSunShadows = on; };
+        grid->addRow(profiling, "Skip sun shadows", skip,
+                     "Compare direct lighting alone. Overrides Sand shadows without editing the Level.");
+    }
+#endif
     auto skipAa = prism::make<prism::CheckBox>("", state.skipPreviewPostAa);
     skipAa->onChange = [this](const bool on) { m_editor.m_viewportOverlayState.skipPreviewPostAa = on; };
     grid->addRow(profiling, "Skip FXAA / sharpening", skipAa,

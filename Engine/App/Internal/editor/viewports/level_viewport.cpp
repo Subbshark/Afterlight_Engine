@@ -13,6 +13,7 @@
 #include "engine_core.h"
 #include "engine_services.h"
 #include "i_entity_manager.h"
+#include "i_renderer_3d.h"
 #include "player_3d.h"
 #include "profiler_diagnostics.h"
 #include "vector3.h"
@@ -100,6 +101,21 @@ std::uint64_t LevelViewport::Render(const Math::Vector2& availableSize,
         const Core::ScopedDiagnosticSpan scene(capture, Core::DiagnosticCategory::Render,
                                               "Level viewport: scene submission", 0U, frame);
         const auto preview = !gameWorkspaceActive ? overlayState.materialColorPreview.lock() : nullptr;
+#if defined(__ANDROID__)
+        struct ShadowScope {
+            Render::IRenderer3D* renderer;
+            ~ShadowScope() {
+                if (renderer) renderer->SetLevelShadowPreview(Render::LevelShadowPreview::Inactive);
+            }
+        };
+        const ShadowScope scope{mobileLevel && profile == Platform::RendererProfile::Mobile
+                                    ? &m_surface.MutableServices().GetRenderer3D() : nullptr};
+        if (scope.renderer) {
+            using Mode = Render::LevelShadowPreview;
+            scope.renderer->SetLevelShadowPreview(overlayState.skipPreviewSunShadows ? Mode::LightingOnly
+                                                   : overlayState.sandPreviewShadows ? Mode::Sand : Mode::Hard);
+        }
+#endif
         return m_surface.RenderSceneMeshLayer(m_interaction.Camera(), width, height, lookThroughCamera,
                                               gameWorkspaceActive ? std::make_optional(uiExtent) : std::nullopt,
                                               preview.get());

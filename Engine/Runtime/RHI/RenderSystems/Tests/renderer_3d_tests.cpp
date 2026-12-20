@@ -3831,6 +3831,31 @@ TEST_F(Renderer3DTest, RenderFrame_DirectionalLight_PushesThreeOrderedCascadeSpl
     EXPECT_TRUE(foundMatrices[2]);
 }
 
+TEST_F(Renderer3DTest, LevelSunReusesOnlyUnchangedPrimitiveDepth) {
+    renderer3D->SetRendererProfile(Platform::RendererProfile::Mobile);
+    const Scene::Entity camera = MakeCameraEntity();
+    const auto cube = MakePrimitiveEntity(Math::Vector3{0.0F, 0.0F, -5.0F}, Scene::PrimitiveMeshComponent{});
+    MakeLightEntity(Scene::LightComponent{Math::Color{1.0F, 1.0F, 1.0F}, 2.0F});
+    PrimeMaterialProgram(*renderer3D, camera);
+    const auto reused = [this, camera](LevelShadowPreview mode) {
+        renderer3D->SetLevelShadowPreview(mode);
+        renderer3D->RenderFrame(entityManager, camera);
+        return renderer3D->GetLastFrameDiagnostics().reusedLevelShadowCascades;
+    };
+    EXPECT_EQ(reused(LevelShadowPreview::Hard), 0U);
+    EXPECT_EQ(reused(LevelShadowPreview::Sand), 2U);
+    Scene::TransformComponent moved;
+    moved.localPosition = Math::Vector3{1.0F, 0.0F, -5.0F};
+    sceneGraph.SetLocalTransform(entityManager, cube, moved);
+    sceneGraph.Update(entityManager);
+    EXPECT_LT(reused(LevelShadowPreview::Sand), 2U);
+    EXPECT_EQ(reused(LevelShadowPreview::Sand), 2U);
+    EXPECT_EQ(reused(LevelShadowPreview::LightingOnly), 0U);
+    EXPECT_EQ(reused(LevelShadowPreview::Sand), 0U);
+    EXPECT_EQ(reused(LevelShadowPreview::Inactive), 0U);
+    EXPECT_EQ(reused(LevelShadowPreview::Hard), 0U);
+}
+
 TEST_F(Renderer3DTest, RenderFrame_DirectionalCascadeMatrices_SnapToShadowTexelGrid) {
     const Asset::AssetGuid meshGuid = assetDatabase.Register("renderer3d_stabilization_mesh.aemodel");
     const Asset::AssetGuid materialGuid = assetDatabase.Register("renderer3d_stabilization_material.aemat");

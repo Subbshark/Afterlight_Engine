@@ -853,6 +853,8 @@ public:
         int qualityPreset = 0;
         /// Session-only A/B switch; only the authoring Level viewport consumes it.
         bool skipPreviewPostAa = false;
+        bool sandPreviewShadows = true;
+        bool skipPreviewSunShadows = false;
         /// Session-only A/B switch; only the authoring Level viewport consumes it.
         bool trialLowerPreviewResolution = false;
         /// Runtime UI input and layout stay in host pixels, independent of the scene target.

@@ -2124,6 +2124,37 @@ struct Renderer3D::Impl {
         /// here: such a draw keeps the component's material or the plain shadow program.
         Asset::AssetGuid materialGuid = Asset::kInvalidAssetGuid;
     };
+    LevelShadowPreview levelShadowPreview = LevelShadowPreview::Inactive;
+    // The persistent shadow texture already owns the depth pixels. Only retain
+    // the exact inputs to the plain primitive depth shader, never asset pointers.
+    struct LevelShadowHistory {
+        bool valid = false;
+        Math::Matrix4x4 lightSpace{};
+        struct Caster {
+            Math::Matrix4x4 model;
+            Scene::PrimitiveMeshKind kind;
+        };
+        std::vector<Caster> casters;
+    };
+    std::array<LevelShadowHistory, kShadowCascadeCount> levelShadowHistory{};
+
+    [[nodiscard]] bool CanRetainLevelDepth(std::size_t index) const {
+        if (!shadowQueues[index].opaqueItems.empty() || shadowPrimitiveQueues[index].size() > 512U)
+            return false;
+        for (const auto& draw : shadowPrimitiveQueues[index]) {
+            if (draw.mesh != nullptr || draw.skinned != nullptr || draw.meshGuid != Asset::kInvalidAssetGuid)
+                return false;
+            if (draw.materialGuid == Asset::kInvalidAssetGuid) continue;
+            const auto it = primitiveMaterialHandles.find(draw.materialGuid);
+            if (it == primitiveMaterialHandles.end()) return false;
+            const auto* material = it->second.TryGet();
+            if (!material || material->shaderGraph != Asset::kInvalidAssetGuid || material->useCustomShaderCode ||
+                material->vertexShader != Asset::kInvalidAssetGuid || material->customShader != Asset::kInvalidAssetGuid)
+                return false;
+        }
+        return true;
+    }
+
     std::array<RenderQueue, kShadowCascadeCount> shadowQueues;
     std::array<std::vector<ShadowPrimitiveDraw>, kShadowCascadeCount> shadowPrimitiveQueues;
     std::array<std::vector<ShadowPrimitiveDraw>, kMaxShadowTiles> shadowAtlasPrimitiveQueues;
@@ -2389,6 +2420,7 @@ struct Renderer3D::Impl {
         for (std::size_t index = 0; index < shadowMapTargets.size(); ++index) {
             TextureHandle& target = shadowMapTargets[index];
             if (index >= cascadeCount || resolution != shadowMapResolution) {
+                levelShadowHistory[index].valid = false;
                 DestroyTextureIfValid(renderDevice, target);
                 target = kInvalidTextureHandle;
             }
