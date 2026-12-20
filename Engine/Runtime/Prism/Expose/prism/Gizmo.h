@@ -124,8 +124,8 @@ private:
 class NavGizmo {
 public:
   Color axisColor[3] = {Color(230, 78, 78), Color(110, 200, 70), Color(70, 140, 235)};
-  void setCamera(const GizmoCamera& c) { m_cam = c; }
-  void setArea(Rect r) { m_area = r; }          // the square the widget occupies (canvas pixels)
+  void setCamera(const GizmoCamera& c);
+  void setArea(Rect r);          // the square the widget occupies (canvas pixels)
   Rect area() const { return m_area; }
   int hit(Vec2 p) const;
   bool contains(Vec2 p) const;                  // inside the widget's disc
@@ -134,7 +134,11 @@ public:
   void draw(Canvas& c) const;
   static Vec3 facingDirection(int id);          // the world axis direction of a ball
 private:
-  Vec2 ballCentre(int id) const;
+  // Positions and draw order depend on orientation and area, never translation.
+  void updateLayout() const;
+  mutable bool m_layoutDirty = true;
+  mutable Vec2 m_centres[6]{};
+  mutable int m_order[6]{};
   float ballRadius(int id) const;
   GizmoCamera m_cam;
   Rect m_area{0, 0, 96, 96};

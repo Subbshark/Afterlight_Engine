@@ -1937,6 +1937,7 @@ struct Renderer3D::Impl {
     std::array<std::shared_ptr<Shader::ShaderProgram>, 3U> defaultLitBlendedProgramsByProfile{};
     std::array<std::shared_ptr<Shader::ShaderProgram>, 3U> defaultLitEarlyZProgramsByProfile{};
     std::array<std::shared_ptr<Shader::ShaderProgram>, 3U> defaultDirectionalPrograms{};
+    std::array<std::shared_ptr<Shader::ShaderProgram>, 3U> pairedDirectionalPrograms{};
     std::array<std::shared_ptr<Shader::ShaderProgram>, 3U> defaultLitInstancedProgramsByProfile{};
     std::array<std::shared_ptr<Shader::ShaderProgram>, 3U> defaultLitInstancedBlendedProgramsByProfile{};
     std::array<std::shared_ptr<Shader::ShaderProgram>, 3U> defaultLitUboInstancedProgramsByProfile{};
@@ -2123,6 +2124,37 @@ struct Renderer3D::Impl {
         /// here: such a draw keeps the component's material or the plain shadow program.
         Asset::AssetGuid materialGuid = Asset::kInvalidAssetGuid;
     };
+    LevelShadowPreview levelShadowPreview = LevelShadowPreview::Inactive;
+    // The persistent shadow texture already owns the depth pixels. Only retain
+    // the exact inputs to the plain primitive depth shader, never asset pointers.
+    struct LevelShadowHistory {
+        bool valid = false;
+        Math::Matrix4x4 lightSpace{};
+        struct Caster {
+            Math::Matrix4x4 model;
+            Scene::PrimitiveMeshKind kind;
+        };
+        std::vector<Caster> casters;
+    };
+    std::array<LevelShadowHistory, kShadowCascadeCount> levelShadowHistory{};
+
+    [[nodiscard]] bool CanRetainLevelDepth(std::size_t index) const {
+        if (!shadowQueues[index].opaqueItems.empty() || shadowPrimitiveQueues[index].size() > 512U)
+            return false;
+        for (const auto& draw : shadowPrimitiveQueues[index]) {
+            if (draw.mesh != nullptr || draw.skinned != nullptr || draw.meshGuid != Asset::kInvalidAssetGuid)
+                return false;
+            if (draw.materialGuid == Asset::kInvalidAssetGuid) continue;
+            const auto it = primitiveMaterialHandles.find(draw.materialGuid);
+            if (it == primitiveMaterialHandles.end()) return false;
+            const auto* material = it->second.TryGet();
+            if (!material || material->shaderGraph != Asset::kInvalidAssetGuid || material->useCustomShaderCode ||
+                material->vertexShader != Asset::kInvalidAssetGuid || material->customShader != Asset::kInvalidAssetGuid)
+                return false;
+        }
+        return true;
+    }
+
     std::array<RenderQueue, kShadowCascadeCount> shadowQueues;
     std::array<std::vector<ShadowPrimitiveDraw>, kShadowCascadeCount> shadowPrimitiveQueues;
     std::array<std::vector<ShadowPrimitiveDraw>, kMaxShadowTiles> shadowAtlasPrimitiveQueues;
@@ -2388,6 +2420,7 @@ struct Renderer3D::Impl {
         for (std::size_t index = 0; index < shadowMapTargets.size(); ++index) {
             TextureHandle& target = shadowMapTargets[index];
             if (index >= cascadeCount || resolution != shadowMapResolution) {
+                levelShadowHistory[index].valid = false;
                 DestroyTextureIfValid(renderDevice, target);
                 target = kInvalidTextureHandle;
             }
@@ -2417,13 +2450,20 @@ struct Renderer3D::Impl {
     // program available while the optional variant links, or if linking fails.
     [[nodiscard]] Shader::ShaderProgram* ResolveDefaultDirectionalProgram(const LightList& lights) {
         const auto profile = rendererProfileResolution.effective;
-        if (primitiveItems.empty() || lights.Size() > 1U ||
+        // A template light (LightComponent) can coexist with the editor sun.
+        // Preserve both contributions without paying for local lights and atlas lookups.
+        const bool paired = activeMaxLightsPerFrame >= 2U && lights.Size() == 2U &&
+                            (lights[0].isEditorInternal || lights[1].isEditorInternal) &&
+                            lights[0].type == Scene::LightType::Directional &&
+                            lights[1].type == Scene::LightType::Directional;
+        if (primitiveItems.empty() || (lights.Size() > 1U && !paired) ||
             (lights.Size() == 1U && lights[0].type != Scene::LightType::Directional) ||
             (profile != Platform::RendererProfile::Mobile && profile != Platform::RendererProfile::Compatibility) ||
             renderDevice.GetBackendName() != "OpenGL" || defaultLitStagesDesc.vertexLayout.empty()) {
             return nullptr;
         }
-        auto& program = defaultDirectionalPrograms[static_cast<std::size_t>(profile)];
+        auto& programs = paired ? pairedDirectionalPrograms : defaultDirectionalPrograms;
+        auto& program = programs[static_cast<std::size_t>(profile)];
         if (!program) {
             if (std::none_of(primitiveItems.begin(), primitiveItems.end(), [](const PrimitiveRenderItem& item) {
                     return item.materialGuid == Asset::kInvalidAssetGuid && item.opacity >= 1.0F && !item.overlay;
@@ -2433,7 +2473,8 @@ struct Renderer3D::Impl {
             auto desc = MakeLitStagesDescForProfile(profile);
             desc.fragmentSource.extraDefines.emplace_back("AE_EARLY_Z", "1");
             desc.fragmentSource.extraDefines.emplace_back("AE_DEFAULT_DIRECTIONAL", "1");
-            desc.debugName = "BuiltInLit default directional (" +
+            if (paired) desc.fragmentSource.extraDefines.emplace_back("AE_SECOND_DIRECTIONAL", "1");
+            desc.debugName = (paired ? "BuiltInLit paired directional (" : "BuiltInLit default directional (") +
                              std::string(Platform::GetRendererProfileName(profile)) + ")";
             program = shaderManager.CreateProgramFromStages(desc);
         }
@@ -5277,9 +5318,10 @@ struct Renderer3D::Impl {
                                       Math::Vector2{frameUniforms.viewportWidth, frameUniforms.viewportHeight});
             }
         }
-        // The default directional variant only references uLights[0]. Avoid
-        // looking up and queuing every field of the other light slots.
-        const std::size_t slots = &program == frameUniforms.defaultDirectionalProgram ? 1U : kMaxLights;
+        // Clear slot zero for an empty view and upload both slots for the
+        // template light plus preview sun. Other programs retain their full array.
+        const std::size_t slots = &program == frameUniforms.defaultDirectionalProgram
+                                      ? std::max<std::size_t>(1U, activeLightCount) : kMaxLights;
         for (std::size_t lightIndex = 0; lightIndex < slots; ++lightIndex) {
             program.SetInt(uniformNames.lightShadowSlots[lightIndex], frameUniforms.lightShadowSlots[lightIndex]);
             // The shader's light slots are fixed at kMaxLights, but the extracted list only
@@ -5893,6 +5935,12 @@ struct Renderer3D::Impl {
                 program->SetFloat("uSurfaceOpacity", item.opacity);
                 program->ApplyTo(commandBuffer);
                 BindMaterialTextures(*materialResources, frameUniforms, commandBuffer);
+                // Each GL pipeline owns a VAO. Even the same mesh needs both
+                // bindings again after a material changes the active pipeline.
+                if (program != lastProgram) {
+                    lastVertexBuffer = kInvalidBufferHandle;
+                    lastIndexBuffer = kInvalidBufferHandle;
+                }
                 lastProgram = program;
                 lastMaterial = material;
                 lastMaterialResources = materialResources;
@@ -6410,6 +6458,12 @@ struct Renderer3D::Impl {
                     program->SetFloat("uSurfaceOpacity", item.opacity);
                     program->ApplyTo(commandBuffer);
                     BindMaterialTextures(*materialResources, frameUniforms, commandBuffer);
+                    // Each GL pipeline owns a VAO. Even the same mesh needs both
+                    // bindings again after a material changes the active pipeline.
+                    if (program != lastProgram) {
+                        lastVertexBuffer = kInvalidBufferHandle;
+                        lastIndexBuffer = kInvalidBufferHandle;
+                    }
                     lastProgram = program;
                     lastMaterial = material;
                     lastMaterialResources = materialResources;

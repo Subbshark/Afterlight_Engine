@@ -4492,6 +4492,16 @@ static void testHostGizmos() {
   CHECK(nav.hit(Vec2{15, 50}) == 1);
   CHECK(nav.contains(Vec2{50, 50}) && !nav.contains(Vec2{0, 0}));
   CHECK(NavGizmo::facingDirection(5).z == -1.f);
+  GizmoCamera navCamera = persp;
+  navCamera.eye.x += 10.f;
+  nav.setCamera(navCamera);
+  CHECK(nav.hit(Vec2{85, 50}) == 0);
+  navCamera.right = {-1, 0, 0};
+  navCamera.fwd = {0, 0, 1};
+  nav.setCamera(navCamera);
+  CHECK(nav.hit(Vec2{85, 50}) == 1);
+  nav.setArea(Rect{20, 0, 100, 100});
+  CHECK(nav.hit(Vec2{105, 50}) == 1);
 
   // World lines clip at the near plane rather than wrapping behind the camera.
   Canvas c;
