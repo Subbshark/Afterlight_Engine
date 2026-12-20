@@ -6,6 +6,7 @@
 #include "ae_file_envelope.h"
 #include "editor_project_package.h"
 
+#include <cstdint>
 #include <exception>
 #include <filesystem>
 #include <limits>
