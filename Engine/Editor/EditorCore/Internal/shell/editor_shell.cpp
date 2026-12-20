@@ -156,6 +156,45 @@ constexpr std::array<UtilityPanel, 5> kUtilityPanels{{
     {"Search", prism::Icon::Search},
 }};
 
+// Fixed launcher row, separate from the movable panel tabs. Keep all launchers
+// reachable on narrow windows instead of overflowing past the right edge.
+class UtilityDockBar final : public prism::Widget {
+public:
+    prism::Vec2 measure(const prism::Vec2 avail) override {
+        float width = kInset * 2.0F + kGap * static_cast<float>(kUtilityPanels.size() - 1);
+        for (const auto& button : children()) width += button->measure(avail).x;
+        return m_desired = constrain({width, kButtonHeight + kInsetY * 2.0F});
+    }
+
+    void arrange(const prism::Rect r) override {
+        m_rect = r;
+        const float gaps = kGap * static_cast<float>(kUtilityPanels.size() - 1);
+        const float available = std::max(0.0F, r.w - kInset * 2.0F - gaps);
+        const float natural = std::max(0.0F, m_desired.x - kInset * 2.0F - gaps);
+        const float compact = available / static_cast<float>(kUtilityPanels.size());
+        const float height = std::max(0.0F, r.h - kInsetY * 2.0F);
+        float x = r.x + kInset;
+        for (const auto& button : children()) {
+            const float width = available < natural ? compact : button->desired().x;
+            button->arrange({x, r.y + kInsetY, width, height});
+            x += width + kGap;
+        }
+    }
+
+    void paint(prism::Canvas& c) override {
+        c.fillRect(m_rect, prism::theme().statusBar);
+        paintChildren(c);
+    }
+
+    bool hitSelf() const override { return false; }
+
+private:
+    static constexpr float kInset = 4.0F;
+    static constexpr float kInsetY = 1.0F;
+    static constexpr float kGap = 2.0F;
+    static constexpr float kButtonHeight = 32.0F;
+};
+
 [[nodiscard]] bool IsUnder(const prism::Widget* widget, const prism::Widget* ancestor) {
     for (; widget != nullptr; widget = widget->parent()) {
         if (widget == ancestor) return true;
@@ -398,6 +437,7 @@ prism::Ref<prism::Widget> EditorShell::BuildLayout() {
     columns->add(m_detailsColumn, prism::Splitter::Pane{detailsW, 150.0F, 800.0F, false});
     layoutStore.BindSplitter("level.columns", *columns);
     window->add(columns, prism::Slot{1.0F});
+    window->add(BuildDockBar());
 
     // Docking: drag a panel's tab onto another panel's edge to split it there (the Details under
     // or beside the Outliner, say), onto its tab strip to share the area, or anywhere else to float
@@ -1339,6 +1379,28 @@ prism::Ref<prism::Widget> EditorShell::BuildDetails() {
     return m_detailsTabs;
 }
 
+prism::Ref<prism::Widget> EditorShell::BuildDockBar() {
+    auto bar = prism::make<UtilityDockBar>();
+    for (std::size_t i = 0; i < kUtilityPanels.size(); ++i) {
+        const auto& panel = kUtilityPanels[i];
+        auto button = prism::make<prism::Button>(panel.label, panel.icon, prism::ButtonStyle::Toolbar);
+        button->setTooltip(panel.label);
+        button->setCheckable(true);
+        button->onClick = [this, index = static_cast<int>(i)] {
+            const auto* const host = DockPanelHost(index);
+            if (host && IsUnder(host, m_dockArea.get()) && IsDockPanelShown(index)) {
+                SetBottomDockVisible(false);
+            } else {
+                ShowDockPanel(index);
+            }
+        };
+        bar->addChild(button);
+        m_dockButtons[i] = std::move(button);
+    }
+    UpdateDockState();
+    return bar;
+}
+
 prism::Ref<prism::Widget> EditorShell::BuildDock() {
     m_bottomTabs = prism::make<prism::TabView>();
     m_bottomTabs->setFramed(true);
@@ -1561,6 +1623,7 @@ bool EditorShell::IsDockPanelShown(const int index) const {
 void EditorShell::UpdateDockState() {
     if (m_dockArea) m_dockArea->setVisible(m_dockVisible && HasDockPages(*m_dockArea));
     for (std::size_t i = 0; i < m_dockPanelsByIndex.size(); ++i) {
+        if (m_dockButtons[i]) m_dockButtons[i]->setChecked(IsDockPanelShown(static_cast<int>(i)));
         if (m_bottomTabs && DockPanelHost(static_cast<int>(i)) == m_bottomTabs.get() &&
             m_bottomTabs->indexOf(m_dockPanelsByIndex[i].get()) == m_bottomTabs->current()) {
             m_lastBottomPanel = static_cast<int>(i);

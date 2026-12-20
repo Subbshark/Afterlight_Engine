@@ -113,6 +113,7 @@ private:
     void ShowLevelViewport();
     [[nodiscard]] prism::Ref<prism::Widget> BuildDetails();
     [[nodiscard]] prism::Ref<prism::Widget> BuildDock();
+    [[nodiscard]] prism::Ref<prism::Widget> BuildDockBar();
     void ShowDockPanel(int index);
     void SyncLevelPanels();
     enum class PanelPlacement { Tab, Beside, Below, Floating };
@@ -258,6 +259,7 @@ private:
     std::shared_ptr<prism::PanelFrame> m_viewportFrame;
     std::shared_ptr<prism::TabView> m_bottomTabs;
     std::array<std::shared_ptr<prism::Widget>, 5> m_dockPanelsByIndex;
+    std::array<std::shared_ptr<prism::Button>, 5> m_dockButtons;
     int m_lastBottomPanel = 0;
     std::shared_ptr<DocumentTab> m_viewportNameTab;
     std::shared_ptr<DocumentTab> m_levelBlueprintTab;
