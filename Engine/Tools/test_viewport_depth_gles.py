@@ -481,19 +481,162 @@ AeMaterialSurface EvaluateMaterialGraph(vec2 uv, vec3 n, vec3 v, vec3 w, float t
             else:
                 self.assertGreaterEqual(min(receiver), 253, "The empty plane must not occlude itself")
 
+    def editor_shader(self, path, name):
+        header = "#version 300 es\nprecision highp float;\nprecision highp int;\n"
+        match = re.search(rf'{name} = R"\(#version 330 core\n(.*?)\n\)"',
+                          (VIEWPORT / path).read_text(encoding="utf-8"), re.S)
+        self.assertIsNotNone(match, name)
+        return header + match[1]
+
+    def test_level_post_filter_matches_linear_reference(self):
+        gl = self.gl
+        program = self.compile_program(self.editor_shader("viewport_surface.h", "kFullscreenTriangleVertexShader"),
+                                       self.editor_shader("viewport_surface.cpp", "kPostAaCasFragmentShader"))
+        self.addCleanup(gl.glDeleteProgram, program)
+        gl.glUseProgram(program)
+        uniform = lambda name: gl.glGetUniformLocation(program, name.encode())
+        gl.glUniform1i(uniform("uFxaaQuality"), 1)
+        gl.glUniform1f(uniform("uCasSharpen"), FLOAT(0.22))
+        self.assertGreaterEqual(uniform("uMobileLevel"), 0)
+        textures, fbo = (UINT * 2)(), UINT()
+        gl.glGenTextures(2, textures)
+        gl.glGenFramebuffers(1, c.byref(fbo))
+        gl.glBindFramebuffer(0x8D40, fbo)
+        gl.glDisable(0x0BD0)
+        for w, h in ((1, 1), (37, 19), (96, 54)):
+            # Include flat regions, sloping edges and a translucent border.
+            pixels = bytes(channel for y in range(h) for x in range(w)
+                           for channel in ((47, 98, 123, 127) if x == 0 else
+                                           (246, 11, 56, 255) if x < y else (65, 137, 198, 255)))
+            for i in (1, 0):
+                gl.glBindTexture(0x0DE1, textures[i])
+                gl.glTexImage2D(0x0DE1, 0, 0x8058, w, h, 0, 0x1908, 0x1401, pixels if i == 0 else None)
+                for param in (0x2800, 0x2801):
+                    gl.glTexParameteri(0x0DE1, param, 0x2601)
+                for param in (0x2802, 0x2803):
+                    gl.glTexParameteri(0x0DE1, param, 0x812F)
+            gl.glFramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, textures[1], 0)
+            self.assertEqual(gl.glCheckFramebufferStatus(0x8D40), 0x8CD5)
+            gl.glUniform2f(uniform("uInvSize"), FLOAT(1/w), FLOAT(1/h))
+            gl.glViewport(0, 0, w, h)
+            outputs = []
+            for mode in (0, 1):
+                gl.glUniform1i(uniform("uMobileLevel"), mode)
+                gl.glClear(0x4000)
+                gl.glDrawArrays(4, 0, 3)
+                buf = (c.c_ubyte * len(pixels))()
+                gl.glReadPixels(0, 0, w, h, 0x1908, 0x1401, buf)
+                self.assertEqual(gl.glGetError(), 0)
+                outputs.append(bytes(buf))
+            self.assertEqual(*outputs)
+
+    def test_mobile_perspective_blit_preserves_coverage_and_window_depth(self):
+        gl = self.gl
+        vertex = self.editor_shader("viewport_surface.h", "kFullscreenTriangleVertexShader")
+        program = self.compile_program(vertex, self.editor_shader("viewport_surface.cpp", "kMeshBlitFragmentShader"))
+        self.addCleanup(gl.glDeleteProgram, program)
+        # GLES 3.0 cannot read depth pixels directly. Sample the attachment in a second pass.
+        probe = self.compile_program(vertex, """#version 300 es
+precision highp float;
+precision highp int;
+uniform highp sampler2D depth;
+out vec4 code;
+void main() {
+    uint z = uint(texelFetch(depth, ivec2(gl_FragCoord.xy), 0).r * 16777215.0);
+    code = vec4(vec3((uvec3(z) >> uvec3(16, 8, 0)) & 255u) / 255.0, 1.0);
+}
+""")
+        self.addCleanup(gl.glDeleteProgram, probe)
+        width, height = 7, 3
+        textures, fbos = (UINT * 5)(), (UINT * 2)()
+        gl.glGenTextures(len(textures), textures)
+        gl.glGenFramebuffers(len(fbos), fbos)
+        self.addCleanup(gl.glDeleteTextures, len(textures), textures)
+        self.addCleanup(gl.glDeleteFramebuffers, len(fbos), fbos)
+        gl.glViewport(0, 0, width, height)
+        gl.glDisable(0x0BD0)  # GL_DITHER
+
+        def texture(unit, internal=0x8058, fmt=0x1908, kind=0x1401, data=None):
+            gl.glActiveTexture(0x84C0 + unit)
+            gl.glBindTexture(0x0DE1, textures[unit])
+            for parameter in (0x2800, 0x2801):
+                gl.glTexParameteri(0x0DE1, parameter, 0x2600)  # GL_NEAREST
+            gl.glTexImage2D(0x0DE1, 0, internal, width, height, 0, fmt, kind, data)
+
+        def pixels():
+            result = (c.c_ubyte * (width * height * 4))()
+            gl.glReadPixels(0, 0, width, height, 0x1908, 0x1401, result)
+            self.assertEqual(gl.glGetError(), 0)
+            return [result[i:i + 4] for i in range(0, len(result), 4)]
+
+        # Renderer3D projects to [0,1] NDC before the GLES viewport transform.
+        # Exercise the near plane, distant floor, far clear, sky, VFX and a hole.
+        near, far = 0.02, 20000.0
+        a, b = far / (far - near), -far * near / (far - near)
+        distances = (near, 0.08, 1, 5, 100, 190, far)
+        samples = (FLOAT * (width * height))(*(
+            0.5 * (1 + a + b / distances[(x + y) % width]) for y in range(height) for x in range(width)))
+        alpha = [255] * width + [191, 128, 0, 255, 0, 128, 255] + [255] * width
+        texture(0, data=(c.c_ubyte * (4 * len(alpha)))(*(v for value in alpha for v in (230, 82, 51, value))))
+        texture(1, 0x8CAC, 0x1902, 0x1406, samples)  # DEPTH_COMPONENT32F
+        texture(2)
+        texture(3, 0x88F0, 0x84F9, 0x84FA)  # DEPTH24_STENCIL8
+        texture(4)
+        for i, color in enumerate((2, 4)):
+            gl.glBindFramebuffer(0x8D40, fbos[i])
+            gl.glFramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, textures[color], 0)
+            if i == 0:
+                gl.glFramebufferTexture2D(0x8D40, 0x821A, 0x0DE1, textures[3], 0)
+            self.assertEqual(gl.glCheckFramebufferStatus(0x8D40), 0x8CD5)
+        gl.glUseProgram(probe)
+        gl.glUniform1i(gl.glGetUniformLocation(probe, b"depth"), 3)
+        gl.glUseProgram(program)
+        uniform = lambda name: gl.glGetUniformLocation(program, name.encode())
+        self.assertGreaterEqual(uniform("uPerspectiveOrbitDepth"), 0)
+        gl.glUniform1i(uniform("uMeshColor"), 0)
+        gl.glUniform1i(uniform("uSceneDepth"), 1)
+        # The first fast draw must work before any size or matrix upload.
+        for fast, direct, valid in ((1, 0, 1), (0, 0, 1), (0, 1, 1), (0, 0, 0)):
+            with self.subTest(orbit=fast, look_through=direct, valid=valid):
+                gl.glBindFramebuffer(0x8D40, fbos[0])
+                gl.glEnable(0x0B71)  # GL_DEPTH_TEST
+                gl.glDepthFunc(0x0207)  # GL_ALWAYS
+                gl.glClear(0x4100)
+                gl.glUseProgram(program)
+                gl.glUniform1i(uniform("uHasDepth"), valid)
+                gl.glUniform1i(uniform("uDirectSceneDepth"), direct)
+                gl.glUniform1i(uniform("uPerspectiveOrbitDepth"), fast)
+                if not fast:
+                    gl.glUniform2f(uniform("uOutSize"), FLOAT(width), FLOAT(height))
+                    inv = (FLOAT * 16)(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1 / b, 0, 0, -1, -a / b)
+                    orbit = (FLOAT * 16)(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 - 2 * a, -1, 0, 0, 2 * b, 0)
+                    gl.glUniformMatrix4fv(uniform("uSceneInvViewProj"), 1, 0, inv)
+                    gl.glUniformMatrix4fv(uniform("uViewProj"), 1, 0, orbit)
+                gl.glDrawArrays(4, 0, 3)
+                rgba = pixels()
+                gl.glBindFramebuffer(0x8D40, fbos[1])
+                gl.glDisable(0x0B71)
+                gl.glUseProgram(probe)
+                gl.glDrawArrays(4, 0, 3)
+                for i, packed in enumerate(pixels()):
+                    t = min(1.0, max(0.0, (alpha[i] / 255 - 0.01) / 0.73))
+                    self.assertAlmostEqual(rgba[i][3], 255 * t * t * (3 - 2 * t), delta=1)
+                    self.assertEqual(rgba[i][:3], [230, 82, 51] if alpha[i] else [0, 0, 0])
+                    z = samples[i]
+                    expected = z if direct else max(0.0, 2 * z - 1)
+                    if not valid:
+                        expected = 0.0
+                    if not alpha[i] or (valid and z >= 0.999999):
+                        expected = 1.0
+                    code = int.from_bytes(bytes(packed[:3]), "big")
+                    self.assertAlmostEqual(code, expected * 16777215, delta=4, msg=f"Pixel {i}")
+
     def test_distant_geometry_remains_distinct_from_neighbors_and_clear(self):
         gl = self.gl
-        header = "#version 300 es\nprecision highp float;\nprecision highp int;\n"
-
-        def editor_shader(path, name):
-            match = re.search(rf'{name} = R"\(#version 330 core\n(.*?)\n\)"',
-                              (VIEWPORT / path).read_text(encoding="utf-8"), re.S)
-            self.assertIsNotNone(match, name)
-            return header + match[1]
 
         # The ES implementation is the first kHostDepthFragmentShader definition.
-        program = self.compile_program(editor_shader("viewport_surface.h", "kFullscreenTriangleVertexShader"),
-                                       editor_shader("viewport_scene_interaction.cpp", "kHostDepthFragmentShader"))
+        program = self.compile_program(self.editor_shader("viewport_surface.h", "kFullscreenTriangleVertexShader"),
+                                       self.editor_shader("viewport_scene_interaction.cpp", "kHostDepthFragmentShader"))
         gl.glUseProgram(program)
         uniform = lambda name: gl.glGetUniformLocation(program, name.encode())
         gl.glUniform1i(uniform("uDepth"), 0)

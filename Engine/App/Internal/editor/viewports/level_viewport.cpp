@@ -61,6 +61,14 @@ std::uint64_t LevelViewport::Render(const Math::Vector2& availableSize,
     SyncPlayCameraPose();
 
     const bool gameWorkspaceActive = overlayState.gameWorkspaceActive;
+#if defined(__ANDROID__)
+    const auto profile = m_surface.Services()->GetRenderer3D().GetRendererProfileResolution().effective;
+    const bool mobileLevel = !gameWorkspaceActive && m_editor.GetPlayModeState() == Editor::EditorPlayModeState::Edit &&
+                             (profile == Platform::RendererProfile::Mobile ||
+                              profile == Platform::RendererProfile::Compatibility);
+#else
+    constexpr bool mobileLevel = false;
+#endif
     m_interaction.ApplyOverlayState(m_surface, overlayState, gameWorkspaceActive);
 
     std::optional<Scene::Entity> lookThroughCamera;
@@ -122,7 +130,7 @@ std::uint64_t LevelViewport::Render(const Math::Vector2& availableSize,
         {
             const Core::ScopedDiagnosticSpan meshComposite(capture, Core::DiagnosticCategory::Render,
                 "Level viewport: mesh color and depth composite (CPU submission)", 0U, frame);
-            m_surface.BlitMeshLayer(meshResult, m_interaction.Camera(), width, height);
+            m_surface.BlitMeshLayer(meshResult, m_interaction.Camera(), width, height, mobileLevel);
         }
 
         overlayState.selectionMask.clear();
@@ -145,7 +153,7 @@ std::uint64_t LevelViewport::Render(const Math::Vector2& availableSize,
         const Core::ScopedDiagnosticSpan resolve(capture, Core::DiagnosticCategory::Render,
                                                 "Level viewport: resolve and post-AA", 0U, frame);
         return m_surface.EndPassAndResolve(width, height, previousFbos,
-                                           !gameWorkspaceActive && overlayState.skipPreviewPostAa);
+                                           !gameWorkspaceActive && overlayState.skipPreviewPostAa, mobileLevel);
     }();
     // Renderer3D already includes the runtime HUD in the scene layer. Drawing it again here
     // duplicates glyphs (at a different scale on Mobile/Compatibility) and covers image widgets.
