@@ -90,6 +90,13 @@ public:
 
     /// A widget clicked (kInvalidEntity: the empty canvas).
     std::function<void(Scene::Entity)> onPicked;
+    std::function<void(Scene::Entity)> onSimulationButton;
+    void SetSimulating(bool active) {
+        if (m_simulating == active) return;
+        m_simulating = active;
+        m_simulationPress = m_hover = Scene::kInvalidEntity;
+        invalidate();
+    }
     /// The selection changed (a click, a toggle, a marquee), the primary one last.
     std::function<void(const std::vector<Scene::Entity>&)> onSelectionChanged;
     /// A picture from the Content Browser dropped on the canvas: its content path, and where (design
@@ -136,6 +143,7 @@ public:
     void paint(prism::Canvas& c) override;
     bool onMouseDown(const prism::MouseEvent& e) override;
     bool onMouseMove(const prism::MouseEvent& e) override;
+    void onMouseLeave() override;
     bool onMouseUp(const prism::MouseEvent& e) override;
     bool onMouseWheel(const prism::MouseEvent& e) override;
     bool onKeyDown(const prism::KeyEvent& e) override;
@@ -149,6 +157,9 @@ public:
     prism::Cursor cursor() const override;
 
 private:
+    [[nodiscard]] Scene::Entity SimulatedButtonAt(prism::Vec2 position) const;
+    bool m_simulating = false;
+    Scene::Entity m_simulationPress = Scene::kInvalidEntity;
     /// The part of the view the canvas lives in (below the title strip).
     [[nodiscard]] prism::Rect Viewport() const;
     /// Where the design canvas sits in the view, and its scale.

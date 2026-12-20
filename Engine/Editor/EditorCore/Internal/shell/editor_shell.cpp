@@ -46,6 +46,10 @@
 
 #include <GLFW/glfw3.h>
 
+#if defined(__ANDROID__)
+#include "android_glfw.h"
+#endif
+
 #include <algorithm>
 #include <chrono>
 #include <cctype>
@@ -274,6 +278,23 @@ bool EditorShell::Initialize(GLFWwindow* const window, const std::filesystem::pa
         static_cast<void>(m_editor.ImportExternalFiles(files, root / m_editor.m_assetTableDirectory));
     };
     m_host.SetRoot(BuildLayout());
+#if defined(__ANDROID__)
+    Window::SetAndroidGlfwPlayTouchHooks([this] {
+        const auto loading = m_editor.GetLoadingState();
+        return m_editor.GetPlayModeState() == EditorPlayModeState::Playing &&
+               m_editor.IsGameWorkspaceActive() && m_viewport && m_viewport->visible() &&
+               !loading.startup && !loading.busy && !m_editor.m_playBootSplashActive &&
+               !m_host.HasOpaqueFullPage() && m_host.App().activeWindow() == EditorHost::kMainWindow &&
+               m_editor.GetActiveServices().GetWindowManager().IsFocused() &&
+               !m_host.App().windowHasBlockingPopup(EditorHost::kMainWindow);
+    }, [this](const float x, const float y) {
+        const float scale = PixelsPerUnit(m_host.CaptureViewInput(m_viewport->rect()).dpiScale);
+        const prism::Vec2 point{x / scale, y / scale};
+        return m_viewport->rect().contains(point) &&
+               !m_host.App().windowHasBlockingPopup(EditorHost::kMainWindow) &&
+               !m_host.App().windowWantsPointerAt(EditorHost::kMainWindow, point);
+    });
+#endif
     // Every keyboard shortcut is an editor command's (the same registry the menus use).
     m_host.App().setShortcutHandler([this](const prism::Key key, const std::uint8_t mods) {
         return DispatchShortcut(key, mods);
@@ -291,6 +312,9 @@ bool EditorShell::Initialize(GLFWwindow* const window, const std::filesystem::pa
 }
 
 void EditorShell::Shutdown() {
+#if defined(__ANDROID__)
+    Window::SetAndroidGlfwPlayTouchHooks({}, {});
+#endif
     m_packageGameWindow.Shutdown();
     LevelPanels().clear();
     m_editor.SetFilePickerHost({});
@@ -772,6 +796,8 @@ prism::Ref<prism::Widget> EditorShell::BuildTitleBar() {
         for (std::size_t i = 0; i < kUtilityPanels.size(); ++i) {
             const int index = static_cast<int>(i);
             utilityMenus.push_back(prism::MenuItem::Sub(kUtilityPanels[i].label, {
+                prism::MenuItem::Item("Show Panel", [this, index] { ShowDockPanel(index); }),
+                prism::MenuItem::Sep(),
                 prism::MenuItem::Item("Bottom Dock", [this, index] { MoveDockPanel(index, m_bottomTabs.get(), PanelPlacement::Tab); }),
                 prism::MenuItem::Item("Below Outliner", [this, index] { MoveDockPanel(index, PanelHostFor(m_outlinerPage.get()), PanelPlacement::Below); }),
                 prism::MenuItem::Item("Beside Outliner", [this, index] { MoveDockPanel(index, PanelHostFor(m_outlinerPage.get()), PanelPlacement::Beside); }),
@@ -1194,6 +1220,9 @@ prism::Ref<prism::Widget> EditorShell::BuildViewport() {
     // Every gizmo (navigation, transform, object gizmos and billboards) is PRISM's, drawn over the
     // engine's image of the scene; the renderer draws none of its own (hostDrawsGizmos).
     m_gizmos = prism::make<EditorViewportGizmos>(m_editor);
+    m_gizmos->SetTouchMapping([this](const float x, const float y) {
+        return m_host.ViewportTouchPoint(EditorHost::kMainWindow, x, y);
+    });
     m_cameraScreen = prism::make<CameraScreen>();
     m_cameraScreen->setVisible(false);
     // Content dragged from the Asset Table can be dropped straight into the view.
@@ -1305,7 +1334,7 @@ prism::Ref<prism::Widget> EditorShell::BuildDock() {
                            Panel(m_dockPanels.BuildConsole()), Panel(m_dockPanels.BuildProfiler()),
                            Panel(m_dockPanels.BuildSearch())};
     for (std::size_t i = 0; i < kUtilityPanels.size(); ++i) {
-        m_bottomTabs->addTab(kUtilityPanels[i].label, kUtilityPanels[i].icon, m_dockPanelsByIndex[i]);
+        m_bottomTabs->addTab(kUtilityPanels[i].label, kUtilityPanels[i].icon, m_dockPanelsByIndex[i], true);
     }
     // Keep this splitter inside a stable frame. A dynamic split can collapse,
     // but it must not replace the whole bottom dock with the remaining tab group.
@@ -1476,11 +1505,13 @@ void EditorShell::ResetPanelLayout() {
     };
     moveTo(*m_detailsTabs, *m_outlinerTabs, "Outliner");
     moveTo(*m_outlinerTabs, *m_detailsTabs, "Inspector");
-    for (const auto& panel : m_dockPanelsByIndex) {
-        auto* const src = dynamic_cast<prism::TabView*>(panel->parent());
-        if (src != nullptr && src != m_bottomTabs.get()) {
-            m_bottomTabs->insertTab(m_bottomTabs->count(), src->takeTab(src->indexOf(panel.get())));
-        }
+    // A reset reopens closed utilities as well as returning moved tabs to their original order.
+    for (std::size_t i = 0; i < kUtilityPanels.size(); ++i) {
+        const auto& panel = m_dockPanelsByIndex[i];
+        auto* const src = DockPanelHost(static_cast<int>(i));
+        auto page = src ? src->takeTab(src->indexOf(panel.get()))
+                        : prism::TabView::Page{kUtilityPanels[i].label, kUtilityPanels[i].icon, panel, true};
+        m_bottomTabs->insertTab(static_cast<int>(i), std::move(page));
     }
     m_bottomTabs->setVisible(true);
     m_bottomTabs->setCurrent(m_bottomTabs->indexOf(m_dockPanelsByIndex[0].get()));
@@ -1592,7 +1623,10 @@ void EditorShell::SyncLevelPanels() {
 
 void EditorShell::ShowDockPanel(const int index) {
     auto* const host = DockPanelHost(index);
-    if (host == nullptr) return;
+    if (host == nullptr) {
+        MoveDockPanel(index, m_bottomTabs.get(), PanelPlacement::Tab);
+        return;
+    }
     const bool inBottomDock = IsUnder(host, m_dockArea.get());
     host->setCurrent(host->indexOf(m_dockPanelsByIndex[static_cast<std::size_t>(index)].get()));
     if (inBottomDock) {
@@ -1605,18 +1639,33 @@ void EditorShell::ShowDockPanel(const int index) {
 }
 
 void EditorShell::MoveDockPanel(const int index, prism::TabView* const target, const PanelPlacement placement) {
+    if (index < 0 || static_cast<std::size_t>(index) >= kUtilityPanels.size() ||
+        !m_dockSpace || (target == nullptr && placement != PanelPlacement::Floating)) return;
     auto* const source = DockPanelHost(index);
-    if (source == nullptr || !m_dockSpace || (target == nullptr && placement != PanelPlacement::Floating)) return;
-    if (source == target && (placement == PanelPlacement::Tab || source->count() == 1)) {
+    if (source && source == target && (placement == PanelPlacement::Tab || source->count() == 1)) {
         ShowDockPanel(index);
         return;
     }
-    const int tab = source->indexOf(m_dockPanelsByIndex[static_cast<std::size_t>(index)].get());
-    auto page = source->takeTab(tab);
+    const auto utility = static_cast<std::size_t>(index);
+    const auto& panel = m_dockPanelsByIndex[utility];
+    auto page = source ? source->takeTab(source->indexOf(panel.get()))
+                       : prism::TabView::Page{kUtilityPanels[utility].label, kUtilityPanels[utility].icon, panel, true};
     switch (placement) {
-    case PanelPlacement::Tab:
-        target->insertTab(target->count(), std::move(page));
+    case PanelPlacement::Tab: {
+        int slot = target->count();
+        if (!source && target == m_bottomTabs.get()) {
+            // Reopening a closed tab uses its familiar place, without moving open tabs.
+            for (std::size_t next = utility + 1; next < kUtilityPanels.size(); ++next) {
+                const int neighbour = target->indexOf(m_dockPanelsByIndex[next].get());
+                if (neighbour >= 0) {
+                    slot = neighbour;
+                    break;
+                }
+            }
+        }
+        target->insertTab(slot, std::move(page));
         break;
+    }
     case PanelPlacement::Below:
         static_cast<void>(m_dockSpace->split(target, prism::TabView::DockZone::Bottom, std::move(page)));
         break;
@@ -1629,7 +1678,8 @@ void EditorShell::MoveDockPanel(const int index, prism::TabView* const target, c
         static_cast<void>(m_dockSpace->floatPage(std::move(page), m_host.App().windowSize() * 0.25F, m_bottomTabs.get()));
         break;
     }
-    if (source->onTabsChanged) source->onTabsChanged();
+    if (source && source->onTabsChanged) source->onTabsChanged();
+    if (target && target != source && target->onTabsChanged) target->onTabsChanged();
     ShowDockPanel(index);
 }
 

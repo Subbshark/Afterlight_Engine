@@ -1643,7 +1643,7 @@ static void testAdaptiveDockAllocation(Application& app) {
   app.hostResize(static_cast<int>(previous.x), static_cast<int>(previous.y));
 }
 
-static void testUtilityPanelDocking(Application& app) {
+static void testUtilityPanelDocking(Application& app, TestPlatform& plat) {
   SECTION("utility_panel_docking");
   DockSpace docks("utility-panels");
   auto outliner = make<TabView>();
@@ -1653,8 +1653,8 @@ static void testUtilityPanelDocking(Application& app) {
   auto profiler = make<Spacer>();
   outliner->addTab("Outliner", Icon::Layers, make<Spacer>());
   inspector->addTab("Inspector", Icon::Properties, make<Spacer>());
-  bottom->addTab("Asset Table", Icon::AssetBrowser, assets);
-  bottom->addTab("Profiler", Icon::Profiler, profiler);
+  bottom->addTab("Asset Table", Icon::AssetBrowser, assets, true);
+  bottom->addTab("Profiler", Icon::Profiler, profiler, true);
   docks.attach(*bottom);
   docks.attach(*outliner);
   docks.attach(*inspector);
@@ -1721,6 +1721,50 @@ static void testUtilityPanelDocking(Application& app) {
   CHECK(bottomFrame->parent() == root.get());
   CHECK(outliner->count() == 1);
   CHECK(inspector->count() == 1);
+
+  const auto closeTab = [&](TabView& view, const Widget* page) {
+    const int index = view.indexOf(page);
+    CHECK(index >= 0);
+    if (index < 0) return;
+    const Rect tab = view.tabRect(index);
+    const Vec2 close{tab.right() - 14.0f, tab.center().y + 1.0f};
+    app.hostMouseMove(close);
+    app.hostMouseButton(close, MouseButton::Left, true);
+    app.hostMouseButton(close, MouseButton::Left, false);
+    plat.ms += 2;
+    app.tick();
+    app.render();
+  };
+
+  app.render();
+  closeTab(*bottom, assets.get());
+  CHECK(assets->parent() == nullptr);
+  CHECK(bottom->count() == 1);
+  CHECK(profiler->parent() == bottom.get());
+  bottom->insertTab(0, {"Asset Table", Icon::AssetBrowser, assets, true});
+  app.tick();
+  app.render();
+  const Rect bottomArea = bottom->rect();
+  drag(*bottom, profiler.get(), {bottomArea.right() - 8, bottomArea.center().y});
+  auto* const profilerSplit = dynamic_cast<TabView*>(profiler->parent());
+  CHECK(profilerSplit != nullptr && profilerSplit != bottom.get());
+  if (profilerSplit && profilerSplit != bottom.get()) closeTab(*profilerSplit, profiler.get());
+  CHECK(profiler->parent() == nullptr);
+  CHECK(bottomGroups->paneCount() == 1);
+  CHECK(assets->parent() == bottom.get());
+
+  bottom->insertTab(1, {"Profiler", Icon::Profiler, profiler, true});
+  app.tick();
+  app.render();
+  drag(*bottom, profiler.get(), {panels->rect().center().x, panels->rect().y + 35});
+  auto* const profilerFloat = dynamic_cast<TabView*>(profiler->parent());
+  CHECK(docks.floatingCount() == 1);
+  CHECK(profilerFloat != nullptr && profilerFloat != bottom.get());
+  if (profilerFloat && profilerFloat != bottom.get()) closeTab(*profilerFloat, profiler.get());
+  CHECK(docks.floatingCount() == 0);
+  CHECK(profiler->parent() == nullptr);
+  CHECK(bottomFrame->parent() == root.get());
+  CHECK(assets->parent() == bottom.get());
   app.setRoot(make<Spacer>());
 }
 
@@ -1751,6 +1795,27 @@ static void testLocalization() {
 
   // Reset to en-US
   loc.setLocale("en-US");
+}
+
+static void testCurveEditorTouchCancel(Application& app) {
+  SECTION("curve_editor_touch_cancel");
+  app.setPointerKind(PointerKind::Touch);
+  CurveEditor curve;
+  curve.arrange({0.f, 0.f, 800.f, 500.f});
+  curve.clearKeyframes();
+  MouseEvent press{};
+  press.button = MouseButton::Left;
+  press.pos = {520.f, 240.f};
+  CHECK(curve.onMouseDown(press));
+  CHECK(curve.keyframes().empty());
+  MouseEvent cancelled = press;
+  cancelled.pos = {-100000.f, -100000.f};
+  CHECK(curve.onMouseUp(cancelled));
+  CHECK(curve.keyframes().empty());
+  CHECK(curve.onMouseDown(press));
+  CHECK(curve.onMouseUp(press));
+  CHECK(curve.keyframes().size() == 1);
+  app.setPointerKind(PointerKind::Mouse);
 }
 
 static void testCurveEditor() {
@@ -2256,7 +2321,11 @@ static void testBlueprintTouchTargets(Application& app) {
   SECTION("blueprint_touch_targets");
   app.closeAllPopups();
   app.hostResize(1000, 700);
-  app.setPointerKind(PointerKind::Touch);
+  // A tablet with peripherals keeps the compact layout, but a finger should
+  // still get enlarged graph hit targets and touch gesture rules.
+  app.setPointerKind(PointerKind::Mouse);
+  app.setEventPointerKind(PointerKind::Touch);
+  CHECK(app.pointerKind() == PointerKind::Touch && theme().density == Density::Compact);
   auto g = make<BlueprintGraph>();
   app.setRoot(g);
   g->clear();
@@ -2286,7 +2355,7 @@ static void testBlueprintTouchTargets(Application& app) {
 
   // Start on the label and land past the old mouse hit radius. No final MOVE event.
   const Vec2 label = out - Vec2{22.f, 0.f};
-  const Vec2 loose = in - Vec2{15.f, 0.f};
+  const Vec2 loose = in - Vec2{20.f, 0.f};
   app.hostMouseButton(label, MouseButton::Left, true);
   app.hostMouseMove((out + in) * .5f);
   app.hostMouseButton(loose, MouseButton::Left, false);
@@ -2310,7 +2379,8 @@ static void testBlueprintTouchTargets(Application& app) {
   app.hostMouseMove(cancelled);
   app.hostMouseButton(cancelled, MouseButton::Left, false);
   CHECK(g->wireCount() == 1 && g->isPinConnected(b, 0, true));
-  app.setPointerKind(PointerKind::Mouse);
+  app.setEventPointerKind(std::nullopt);
+  CHECK(app.pointerKind() == PointerKind::Mouse && theme().density == Density::Compact);
   app.closeAllPopups();
 }
 
@@ -5485,9 +5555,10 @@ int main(int argc, char** argv) {
   testPropertyReflection();
   testDockEdgeSplitting(app);
   testAdaptiveDockAllocation(app);
-  testUtilityPanelDocking(app);
+  testUtilityPanelDocking(app, *plat);
   testLocalization();
   testCurveEditor();
+  testCurveEditorTouchCancel(app);
   testCodeEditor();
   testAssetBrowser();
   testColorPicker();

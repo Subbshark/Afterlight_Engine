@@ -215,8 +215,8 @@ public:
         return was;
     }
     bool onMouseWheel(const prism::MouseEvent& e) override {
-        if (onZoom && e.wheel.y != 0.0F) {
-            onZoom(e.wheel.y > 0.0F ? 0.9F : 1.0F / 0.9F);
+        if (onZoom && std::isfinite(e.wheel.y) && e.wheel.y != 0.0F) {
+            onZoom(std::pow(0.9F, std::clamp(e.wheel.y, -8.0F, 8.0F)));
         }
         return true;
     }

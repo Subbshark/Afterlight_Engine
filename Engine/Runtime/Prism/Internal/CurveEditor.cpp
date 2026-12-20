@@ -105,13 +105,16 @@ std::pair<float, float> CurveEditor::toCurve(Vec2 screenPos) const {
 }
 
 int CurveEditor::findKeyAt(Vec2 screenPos, float radius) const {
+  int result = -1;
+  float best = radius;
   for (size_t i = 0; i < m_keys.size(); i++) {
-    Vec2 sp = toScreen(m_keys[i].time, m_keys[i].value);
-    if ((sp - screenPos).length() <= radius) {
-      return int(i);
+    const float distance = (toScreen(m_keys[i].time, m_keys[i].value) - screenPos).length();
+    if (distance <= radius && (result < 0 || distance < best)) {
+      result = int(i);
+      best = distance;
     }
   }
-  return -1;
+  return result;
 }
 
 void CurveEditor::paint(Canvas& c) {
@@ -318,12 +321,14 @@ void CurveEditor::paint(Canvas& c) {
 }
 
 bool CurveEditor::onMouseDown(const MouseEvent& e) {
+  const bool finger = Application::exists() && Application::get().pointerKind() == PointerKind::Touch;
   if (e.button == MouseButton::Left) {
     Rect pr = plotRect();
 
     // Check click on playhead
     float needleX = pr.x + m_playheadTime * pr.w;
     if (std::abs(e.pos.x - needleX) < 8.0f && e.pos.y >= pr.y - 12.0f && e.pos.y <= pr.bottom()) {
+      m_playheadStart = m_playheadTime;
       m_draggingPlayhead = true;
       return true;
     }
@@ -334,7 +339,8 @@ bool CurveEditor::onMouseDown(const MouseEvent& e) {
       Vec2 sp = toScreen(sk.time, sk.value);
       Vec2 oh = sp + Vec2(40.0f, -sk.outTangent * 24.0f);
       Vec2 ih = sp + Vec2(-40.0f, sk.inTangent * 24.0f);
-      auto near = [&](Vec2 a) { return std::abs(a.x - e.pos.x) < 7.0f && std::abs(a.y - e.pos.y) < 7.0f; };
+      const float radius = finger ? 14.0f : 7.0f;
+      auto near = [&](Vec2 a) { return std::abs(a.x - e.pos.x) < radius && std::abs(a.y - e.pos.y) < radius; };
       if (near(oh) || near(ih)) {
         m_dragHandle = near(oh) ? 2 : 1;
         m_dragStartKey = sk;
@@ -342,7 +348,7 @@ bool CurveEditor::onMouseDown(const MouseEvent& e) {
       }
     }
 
-    int keyIdx = findKeyAt(e.pos, 10.0f);
+    int keyIdx = findKeyAt(e.pos, finger ? 18.0f : 10.0f);
     if (keyIdx >= 0) {
       m_selectedKey = keyIdx;
       m_dragKey = keyIdx;
@@ -354,6 +360,11 @@ bool CurveEditor::onMouseDown(const MouseEvent& e) {
 
     // Clicked in plot area without hitting key: add keyframe
     if (pr.contains(e.pos)) {
+      if (finger) {
+        m_touchAddPending = true;
+        m_dragStartPos = e.pos;
+        return true;
+      }
       auto [t, v] = toCurve(e.pos);
       addKeyframe(t, v);
       m_selectedKey = findKeyAt(toScreen(t, v), 10.0f);
@@ -411,7 +422,33 @@ bool CurveEditor::onMouseMove(const MouseEvent& e) {
   return false;
 }
 
-bool CurveEditor::onMouseUp(const MouseEvent&) {
+bool CurveEditor::onMouseUp(const MouseEvent& e) {
+  const bool cancelled = std::abs(e.pos.x) > 1e4f || std::abs(e.pos.y) > 1e4f;
+  if (m_touchAddPending) {
+    m_touchAddPending = false;
+    if (!cancelled && (e.pos - m_dragStartPos).length() <= 8.0f && plotRect().contains(e.pos)) {
+      const auto [t, v] = toCurve(m_dragStartPos);
+      addKeyframe(t, v);
+      m_selectedKey = findKeyAt(toScreen(t, v), 10.0f);
+      invalidate();
+    }
+    return true;
+  }
+  if (cancelled) {
+    if (m_draggingPlayhead) m_playheadTime = m_playheadStart;
+    const int key = m_dragHandle ? m_selectedKey : m_dragKey;
+    if (key >= 0 && key < int(m_keys.size())) {
+      m_keys[size_t(key)] = m_dragStartKey;
+      std::sort(m_keys.begin(), m_keys.end());
+      m_selectedKey = findKeyAt(toScreen(m_dragStartKey.time, m_dragStartKey.value));
+      if (onCurveModified) onCurveModified(m_dragStartKey.value);
+    }
+    m_draggingPlayhead = false;
+    m_dragHandle = 0;
+    m_dragKey = -1;
+    invalidate();
+    return true;
+  }
   m_draggingPlayhead = false;
   if (m_dragHandle) {
     m_dragHandle = 0;

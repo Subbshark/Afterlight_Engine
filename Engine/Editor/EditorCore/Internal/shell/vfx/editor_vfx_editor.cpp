@@ -5,7 +5,6 @@
 #include "editor.h"
 #include "editor_chrome.h"
 #include "editor_fit_width.h"
-#include "editor_touch_controls.h"
 #include "editor_ui_scale.h"
 #include "editor_host.h"
 #include "editor_vfx_graph.h"
@@ -506,9 +505,6 @@ prism::Ref<prism::Widget> EditorVfxEditor::BuildToolbar() {
     focus->setCheckable(true);
     focus->onToggle = [this](const bool on) { SetGraphFocus(on); };
     row->add(focus, CentreSlot());
-    if (prism::Ref<prism::Widget> controls = MakeTouchControlsButton()) {   // touch screens: Undo, Ctrl, ...
-        row->add(controls, CentreSlot());
-    }
 
     m_status =prism::make<prism::Label>("", prism::FontRole::Small);
     m_status->setColor(prism::ThemeColor(&prism::Theme::textDim));

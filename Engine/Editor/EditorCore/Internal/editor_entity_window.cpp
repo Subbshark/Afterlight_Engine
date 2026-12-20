@@ -39,6 +39,10 @@
 #include "prefab_instance_component.h"
 #include "ragdoll_3d.h"
 #include "script_component.h"
+#include "ui_button_component.h"
+#include "hierarchy_component.h"
+#include "i_input_system.h"
+#include "input_names.h"
 #include "spring_bone_simulator_3d.h"
 #include "blueprint_object_host.h"
 #include "blueprint_compiler.h"
@@ -97,16 +101,24 @@ struct Editor::PendingEntityRevert final {
 /// The Entity Editor's Simulate: each scripted object's compiled Blueprint, and the entity as it
 /// was when Play was pressed.
 struct EntitySimulation final {
+    struct InputBinding final {
+        std::string event;
+        std::string selector;
+        std::optional<Input::KeyCode> key;
+        bool released = false;
+    };
     struct Script final {
         Scene::Entity entity = Scene::kInvalidEntity;
         std::unique_ptr<Core::BlueprintObjectHost> host;
         std::unique_ptr<Blueprint::BlueprintInstance> instance;
         bool ready = false;
+        std::vector<InputBinding> input;
     };
     Scene::SceneSnapshot snapshot;
     bool dirtyBefore = false;
     bool paused = false;
     std::vector<Script> scripts;
+    std::vector<Scene::Entity> buttonPresses;
 };
 
 Scene::Entity Editor::LoadEntityIntoDocument(const Asset::AssetGuid guid) {
@@ -1350,8 +1362,13 @@ bool Editor::PlayEntitySimulation() {
                 }
                 return nullptr;
             });
-        const Blueprint::CompileResult compiled =
-            Asset::CompileBlueprintGraph(*source->graph, source->objectName, source->objectKind, *script.host).result;
+        const auto direct = Asset::CompileBlueprintGraph(*source->graph, source->objectName, source->objectKind, *script.host);
+        const auto& compiled = direct.result;
+        for (const auto& binding : direct.inputSubscriptions) {
+            const auto key = binding.spec.keyboard ? Input::ParseKeyName(binding.selector) : std::nullopt;
+            if (!binding.spec.keyboard || key)
+                script.input.push_back({std::string(binding.spec.event), binding.selector, key, binding.spec.released});
+        }
         if (!compiled.IsSuccess()) {
             ++failed;
             continue;
@@ -1421,7 +1438,13 @@ Editor::EntitySimulationState Editor::GetEntitySimulationState() const noexcept 
     return m_entityEditSession->simulation->paused ? EntitySimulationState::Paused : EntitySimulationState::Running;
 }
 
-void Editor::TickEntitySimulation(const double deltaSeconds) {
+void Editor::QueueEntitySimulationButton(const Scene::Entity button) {
+    if (GetEntitySimulationState() != EntitySimulationState::Running || button == Scene::kInvalidEntity) return;
+    auto& presses = m_entityEditSession->simulation->buttonPresses;
+    if (presses.size() < 32U) presses.push_back(button);
+}
+
+void Editor::TickEntitySimulation(const double deltaSeconds, const bool allowInput) {
     if (!m_entityEditSession.has_value() || m_entityEditSession->simulation == nullptr ||
         m_entityEditSession->simulation->paused || !(deltaSeconds >= 0.0)) {
         return;
@@ -1430,13 +1453,45 @@ void Editor::TickEntitySimulation(const double deltaSeconds) {
     Scene::IEntityManager& entityManager = m_services->GetEntityManager();
     Scene::ISceneGraph& sceneGraph = m_services->GetSceneGraph();
     const double dt = std::min(deltaSeconds, 0.1);
-    for (EntitySimulation::Script& script : m_entityEditSession->simulation->scripts) {
+    auto& input = m_services->GetInputSystem();
+    auto& simulation = *m_entityEditSession->simulation;
+    const auto buttonPresses = std::exchange(simulation.buttonPresses, {});
+    for (EntitySimulation::Script& script : simulation.scripts) {
         if (script.instance == nullptr || !entityManager.IsAlive(script.entity)) {
             continue;
         }
         if (!script.ready) {
             script.ready = true;
             static_cast<void>(script.instance->RaiseEvent("ready"));
+        }
+        if (allowInput) {
+            for (const auto& binding : script.input) {
+                const bool edge = binding.key ? (binding.released ? input.WasKeyReleasedThisFrame(*binding.key)
+                                                                   : input.WasKeyPressedThisFrame(*binding.key))
+                    : (binding.released ? input.IsActionReleased(binding.selector)
+                                        : input.IsActionTriggered(binding.selector));
+                if (edge) {
+                    const Blueprint::Value args[] = {binding.selector};
+                    static_cast<void>(script.instance->RaiseEvent(binding.event, args));
+                }
+            }
+            for (const Scene::Entity button : buttonPresses) {
+                if (!entityManager.IsAlive(button) || !entityManager.HasComponent<Scene::UIButtonComponent>(button))
+                    continue;
+                Scene::Entity parent = button;
+                for (int depth = 0; depth < 256 && entityManager.IsAlive(parent); ++depth) {
+                    if (parent == script.entity) {
+                        const Blueprint::Value args[] = {entityManager.HasComponent<Scene::NameComponent>(button)
+                            ? entityManager.GetComponent<Scene::NameComponent>(button).name : std::string{}};
+                        static_cast<void>(script.instance->RaiseEvent("ui_clicked", args));
+                        break;
+                    }
+                    if (!entityManager.HasComponent<Scene::HierarchyComponent>(parent)) break;
+                    const auto next = entityManager.GetComponent<Scene::HierarchyComponent>(parent).parent;
+                    if (next == parent) break;
+                    parent = next;
+                }
+            }
         }
         const Blueprint::Value args[] = {dt};
         static_cast<void>(script.instance->RaiseEvent("tick", args));

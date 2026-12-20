@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 
 #include "android_activity.h"
+#include <android/input.h>
 
 #include <android/native_activity.h>
 #include <jni.h>
@@ -296,15 +297,6 @@ std::string TakeAndroidLaunchProject(ANativeActivity* const activity) {
 
 namespace {
 
-[[nodiscard]] bool ReadBoolField(JNIEnv* const env, jobject const object, jclass const type, const char* const name) {
-    const jfieldID field = env->GetFieldID(type, name, "Z");
-    if (field == nullptr) {
-        env->ExceptionClear();
-        return false;
-    }
-    return env->GetBooleanField(object, field) != JNI_FALSE;
-}
-
 [[nodiscard]] std::string CallStringMethod(JNIEnv* const env, jobject const object, jclass const type,
                                               const char* const name) {
     const jmethodID method = env->GetMethodID(type, name, "()Ljava/lang/String;");
@@ -353,23 +345,55 @@ AndroidSafeArea ReadAndroidSafeArea(ANativeActivity* const activity) {
     return area;
 }
 
-bool HasAndroidHardwareInput(ANativeActivity* const activity) {
+int AndroidHardwareInputMask(ANativeActivity* const activity) {
     if (activity == nullptr) {
-        return false;
+        return 0;
     }
     const ScopedJniEnv scope(activity->vm);
     JNIEnv* const env = scope.Env();
     if (env == nullptr) {
-        return false;
+        return 0;
     }
-    const jclass type = env->GetObjectClass(activity->clazz);
-    if (type == nullptr) {
+    // Query on the native app thread so an editor update does not require a Hub reinstall.
+    const jclass device = env->FindClass("android/view/InputDevice");
+    if (device == nullptr) {
         env->ExceptionClear();
-        return false;
+        return 0;
     }
-    const bool connected = ReadBoolField(env, activity->clazz, type, "hardwareInputConnected");
-    env->DeleteLocalRef(type);
-    return connected;
+    const jmethodID idsMethod = env->GetStaticMethodID(device, "getDeviceIds", "()[I");
+    const jmethodID get = env->GetStaticMethodID(device, "getDevice", "(I)Landroid/view/InputDevice;");
+    const jmethodID sources = env->GetMethodID(device, "getSources", "()I");
+    const jmethodID virtualDevice = env->GetMethodID(device, "isVirtual", "()Z");
+    const jmethodID keyboardType = env->GetMethodID(device, "getKeyboardType", "()I");
+    int mask = 0;
+    const auto ids = idsMethod && get && sources && virtualDevice && keyboardType
+        ? static_cast<jintArray>(env->CallStaticObjectMethod(device, idsMethod)) : nullptr;
+    if (ids && !env->ExceptionCheck()) {
+        const jsize count = env->GetArrayLength(ids);
+        for (jsize i = 0; i < count; ++i) {
+            jint id = 0;
+            env->GetIntArrayRegion(ids, i, 1, &id);
+            const jobject item = env->CallStaticObjectMethod(device, get, id);
+            if (env->ExceptionCheck()) break;
+            if (item == nullptr) continue;
+            const bool usable = env->CallBooleanMethod(item, virtualDevice) == JNI_FALSE;
+            const int source = env->ExceptionCheck() ? 0 : env->CallIntMethod(item, sources);
+            const int keyboard = env->ExceptionCheck() ? 0 : env->CallIntMethod(item, keyboardType);
+            env->DeleteLocalRef(item);
+            if (env->ExceptionCheck()) break;
+            if (!usable) continue;
+            constexpr int kAlphabeticKeyboard = 2; // InputDevice.KEYBOARD_TYPE_ALPHABETIC
+            if ((source & AINPUT_SOURCE_KEYBOARD) == AINPUT_SOURCE_KEYBOARD &&
+                keyboard == kAlphabeticKeyboard) mask |= kAndroidHardwareKeyboard;
+            if ((source & AINPUT_SOURCE_MOUSE) == AINPUT_SOURCE_MOUSE ||
+                (source & AINPUT_SOURCE_MOUSE_RELATIVE) == AINPUT_SOURCE_MOUSE_RELATIVE) mask |= kAndroidHardwareMouse;
+            if (mask == (kAndroidHardwareMouse | kAndroidHardwareKeyboard)) break;
+        }
+        env->DeleteLocalRef(ids);
+    }
+    env->DeleteLocalRef(device);
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    return mask;
 }
 
 bool HasAndroidAllFilesAccess(ANativeActivity* const activity) {

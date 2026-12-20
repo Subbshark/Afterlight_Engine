@@ -332,6 +332,14 @@ void DockSpace::wire(TabView& v) {
     scheduleSweep();
     if (onChanged) onChanged();
   };
+  // A closable page must still close after a split or float creates a new host.
+  // Views that own document-close policies keep their own handler.
+  if (!v.onClose) {
+    v.onClose = [&v](int index) {
+      auto page = v.takeTab(index);
+      if (page.page && v.onTabsChanged) v.onTabsChanged();
+    };
+  }
   v.onDockSplit = [this](TabView* target, TabView::DockZone z, TabView::Page p) { split(target, z, std::move(p)); };
   v.onTabTorn = [this](TabView* src, TabView::Page p, Vec2 pos) {
     std::weak_ptr<TabView> keepAlive;
