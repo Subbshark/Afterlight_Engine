@@ -46,6 +46,22 @@ struct GpuFrame {
   void clear() { vertices.clear(); indices.clear(); batches.clear(); images.clear(); }
 };
 
+// One bounded set of checkpoints for one retained frame. The backend moves
+// this with its geometry. No atlas pixels or borrowed image data are retained.
+struct GpuBuildCache {
+  struct Checkpoint {
+    size_t commands, vertices, indices, batches, images;
+    GpuBatch::Texture lastTexture;
+  };
+  DrawList input;
+  std::vector<Checkpoint> checkpoints;
+  std::vector<size_t> imageCommands;
+  const class GlyphAtlas* owner = nullptr;
+  uint64_t generation = 0;
+  float scale = 0;
+  size_t reusedCommands = 0;
+};
+
 // Packs glyph coverage bitmaps into one R8 texture (shelf packing). Backends upload `pixels` when `version` changes.
 class GlyphAtlas {
 public:
@@ -57,6 +73,9 @@ public:
   bool grow(int maxSize = 4096);
   int size;
   std::vector<uint8_t> pixels;
+  // New glyphs are shelf-packed. A row range keeps GL unpack strides
+  // contiguous on ES without changing pixel-store row length.
+  int dirtyBegin = 0, dirtyEnd = 0;
   uint64_t version = 1;     // bumps whenever pixels changed
   uint64_t generation = 1;  // bumps on reset (entries invalidated)
 private:
@@ -68,7 +87,8 @@ private:
 
 // Builds the GPU frame at `pixelScale` physical pixels per logical unit. Returns false only if it
 // could not fit the glyphs even after resetting the atlas.
-bool buildGpuFrame(const DrawList& list, GlyphAtlas& atlas, GpuFrame& out, float pixelScale = 1.0f);
+bool buildGpuFrame(const DrawList& list, GlyphAtlas& atlas, GpuFrame& out, float pixelScale = 1.0f,
+                   GpuBuildCache* cache = nullptr);
 
 // Reference fragment program (GLSL 3.30). `uH` = target height in pixels; p = (gl_FragCoord.x, uH - gl_FragCoord.y).
 // Modes: Solid: colour. BoxFill/BoxStroke: rounded-box SDF with s0=(cx,cy,hx,hy), s1.x=radius, s1.y=stroke width.

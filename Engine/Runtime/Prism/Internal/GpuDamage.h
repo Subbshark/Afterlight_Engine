@@ -35,6 +35,10 @@ struct VertexUpload {
     if (!same(end - count, count)) break;
     end -= count;
   }
+  // Refine just the two edge blocks. Moving a single quad should not
+  // upload another 28 vertices from a neighbouring toolbar.
+  while (first < common && first < end && same(first, 1)) ++first;
+  while (end <= common && end > first && same(end - 1, 1)) --end;
   return {first, end - first};
 }
 
