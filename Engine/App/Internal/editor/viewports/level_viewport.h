@@ -3,12 +3,15 @@
 
 #include "ae/render/gl_api.h"
 
+#include <chrono>
 #include <cstdint>
 #include <optional>
 #include <string>
 
+#include "ae/gizmo/gizmo_geometry.h"
 #include "editor.h"
 #include "vector2.h"
+#include "trajectory_ribbon.h"
 #include "viewport_scene_interaction.h"
 #include "viewport_surface.h"
 
@@ -53,6 +56,7 @@ private:
         std::string level;
     };
 
+    void UpdatePlayTrajectoryMesh(bool active);
     void SyncPlayInEditorHooks(const Math::Vector2& uiExtent, const Math::Vector2& uiOrigin);
     void SyncPlayCameraPose();
     void UpdatePlayCapturedCamera(const Editor::EditorViewportInput& input);
@@ -62,6 +66,9 @@ private:
     ViewportSurface m_surface;
     ViewportSceneInteraction m_interaction;
 
+    ae::gizmo::GizmoMesh m_floorRibbon;
+    std::vector<Editor::TrajectoryRibbonTriangle> m_floorTriangles;
+    std::chrono::steady_clock::time_point m_floorRibbonRefresh{};
     bool m_pieCallbacksRegistered = false;
     std::optional<GameRequest> m_gameRequest;
     std::optional<ViewportCameraPose> m_poseBeforePlay;

@@ -1101,3 +1101,71 @@ on the floor. The Prism suite passed 16,218 checks (including an opaque
 wall clipping check and a separate silhouette margin check). This is
 not a transparent-material, irregular-terrain, or full-animation-bank
 verification; the exact full engine gates are separate.
+
+### Level Play trajectory ribbon
+
+Use one small transient world mesh in the level viewport, rendered
+against the scene's current GPU depth with depth writes disabled. Reuse
+the existing editor triangle batch; no scene mesh entity, collision,
+asset, or CPU depth readback is required for this Play ribbon. Keep the
+current root, bounded future curve, five sampled points, facing arrows,
+and exact numeric query. Past motion is one solid pink ribbon, not
+dashes. Green rings mark the same future samples, and the facing arrows
+remain separate. Only rendering changes; do not feed floor-projected
+positions or colors back into the query, movement, or database.
+
+Project both edges of each connected strip through bounded downward
+queries. Reuse a collider query session for the mesh refresh and
+exclude the tracked character's collision hierarchy. Reuse the mesh
+between refreshes; never connect across missing support or an excessive
+height discontinuity. Reproject against physics support, not arbitrary
+non-colliding render meshes. Omit world ink when scene depth is absent.
+Exercise exactly five markers around a bend, continuity on a ramp, no
+bridging over a gap, and renderer occlusion independently.
+
+The geometry function is independent of the OpenGL viewport, so the
+same tests verify connected history, immutable search stages, five
+markers, an inclined plane, a support gap, steep-wall rejection, and
+missing-floor markers. This is an editor preview, not a navigation or
+collision predictor. Projection follows colliders within the local ray
+height window; a render-only or intentionally non-depth-writing surface
+does not provide the same occlusion or floor contact guarantee.
+
+Linux Debug: seven targeted trajectory geometry and graph-link tests
+passed. The Editor built and a fresh manual W then W+A run on the flat
+test floor showed an unbroken pink past trail, five green rings with
+blue facing marks, and opaque character occlusion. The level Play view
+does not request a CPU depth readback just to draw this ribbon. The
+separate flat-ground diagnostic bank remains the same 22 loops.
+
+### Hairline trail refinement
+
+Reduce the Play ribbon's full stroke width from 52 mm to 18 mm so the
+pink history reads as one fine line instead of a band. Apply the same
+thin weight to the green forecast stroke, leaving its rings, digits,
+facing arrows, colors, depth, and search samples unchanged.
+
+Second visual pass: narrow the strip to 12 mm. Give the two strokes
+brighter pink and green tints for contrast at the same rear view.
+Keep the marker palette separate so rings, digits, arrows and blocked
+warning symbols do not change with stroke styling.
+
+### Purpose-coded monochrome palette
+
+Use a charcoal historical core with a subdued narrow ivory edge and a
+matte black future core with a brighter ivory edge inside the same 12 mm width. Edges are
+adjacent geometry within the same probed strip, not stacked rasters.
+Number rings and glyphs use black rims around ivory ink; the root is a
+solid ivory dot and facing uses ivory chevrons. Blocked support ends the
+predictive strip at the break and gets an amber X where it has a floor
+hit. Gaps have no floating marks. The palette has no gameplay input.
+
+Eight focused geometry and graph-link checks pass, including that amber
+is confined to the blocked cross and an explicit no-floor marker leaves
+no incoming or outgoing ribbon. Manual flat-ground Play confirms the
+monochrome palette without changing the query or stage values.
+
+Final Linux Debug gate: 7,222 passed, zero failures, and 106 skipped.
+The AEditor build and all five handoff checks passed. Manual visual
+confirmation covers the flat opaque test floor; it does not verify all
+render backends, transparent materials, or Editor frame rate.

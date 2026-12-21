@@ -174,7 +174,7 @@ void DrawRouteOverlay(prism::Canvas& c, const prism::Rect& view, const prism::Gi
 
 // Thin floor lines. Green is clear, orange is an obstacle or no floor.
 void DrawSwingFloor(prism::Canvas& canvas,const prism::Rect& view,const prism::GizmoCamera& camera,
-                    const Scene::AnimationGraphComponent& graph,const prism::GizmoDepth* depth) {
+                    const Scene::AnimationGraphComponent& graph,const prism::GizmoDepth* depth,bool worldOnGpu) {
     const auto& path=graph.swingFloor;
     if (!path.valid) return;
     bool show=false;
@@ -189,11 +189,11 @@ void DrawSwingFloor(prism::Canvas& canvas,const prism::Rect& view,const prism::G
     using Kind=Scene::SwingFloorKind;
     const auto& skin=prism::theme();
     const auto line=[&](prism::Vec3 a,prism::Vec3 b,prism::Color color,float width) {
-        if (depth) prism::drawWorldLine(canvas,camera,a,b,color,width,depth,0.F);
+        if (depth && !worldOnGpu) prism::drawWorldLine(canvas,camera,a,b,color,width,depth,0.F);
     };
     const auto projectVisible=[&](prism::Vec3 point,prism::Vec2& screen) {
         float z{};
-        return depth && camera.project(point,screen,&z) && depth->visible(screen,z);
+        return depth && !worldOnGpu && camera.project(point,screen,&z) && depth->visible(screen,z);
     };
     auto older=path.root;
     for (std::size_t i=0;i<path.pastCount && i<path.past.size();++i) {
@@ -216,7 +216,7 @@ void DrawSwingFloor(prism::Canvas& canvas,const prism::Rect& view,const prism::G
         std::snprintf(row,sizeof(row),"P%zu  %+.1fs  x %.2f  z %.2f",i+1U,-.2F*static_cast<float>(i+1U),
             d.x*c-d.z*sn,d.x*sn+d.z*c);
         canvas.textIn(*skin.small,{panel.x+8.F,panel.y+4.F+18.F*static_cast<float>(2U-i),panel.w-16.F,16.F},
-            row,skin.success,prism::HAlign::Left,false);
+            row,skin.text,prism::HAlign::Left,false);
     }
     for (std::size_t i=0;i<path.points.size();++i) { // facing arrow per query
         if (path.kinds[i]==Kind::NoFloor) continue;
@@ -236,8 +236,9 @@ void DrawSwingFloor(prism::Canvas& canvas,const prism::Rect& view,const prism::G
         char row[96];
         std::snprintf(row,sizeof(row),"Q%zu  %+.1fs  x %.2f  z %.2f  yaw %.0f",i+1U,q[0],q[1],q[2],q[3]);
         canvas.textIn(*skin.small,{panel.x+8.F,panel.y+4.F+18.F*static_cast<float>(i+3U),panel.w-16.F,16.F},
-            row,skin.success,prism::HAlign::Left,false);
+            row,skin.text,prism::HAlign::Left,false);
     }
+    if (worldOnGpu) return;
     const auto& theme=prism::theme();
     const auto vector=[](const auto p){return prism::Vec3{p.x,p.y+.02F,p.z};};
     std::array<Math::Vector3,6> p{path.root};
@@ -1536,7 +1537,7 @@ void EditorViewportGizmos::paint(prism::Canvas& c) {
             }
             em.ForEach<Scene::AnimationGraphComponent>(
                 [&](Scene::Entity,const Scene::AnimationGraphComponent& graph) {
-                    DrawSwingFloor(c,r,*camera,graph,depth ? &trajectoryDepth : nullptr);
+                    DrawSwingFloor(c,r,*camera,graph,depth ? &trajectoryDepth : nullptr,m_gameWorkspace);
                 });
         }
     }

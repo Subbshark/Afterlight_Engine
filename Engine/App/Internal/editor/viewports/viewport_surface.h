@@ -131,7 +131,7 @@ void main() {
     [[nodiscard]] FramebufferBindings BeginPass(int width, int height);
 
     /// Writes `EditorMeshLayer` colour and real scene depth into the currently bound framebuffer.
-    void BlitMeshLayer(const ae::integration::EditorMeshLayerResult& meshResult,
+    bool BlitMeshLayer(const ae::integration::EditorMeshLayerResult& meshResult,
                           const ae::camera::OrbitCamera& camera,
                           int width,
                           int height,
