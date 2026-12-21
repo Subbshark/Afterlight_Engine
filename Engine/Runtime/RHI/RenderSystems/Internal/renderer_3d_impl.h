@@ -1847,6 +1847,8 @@ struct Renderer3D::Impl {
         BufferHandle transformBuffer = kInvalidBufferHandle;
         BufferHandle normalTransformBuffer = kInvalidBufferHandle;
         std::size_t capacity = 0U;
+        // Mirrors the last successful pair of GL uploads for this pool slot.
+        std::vector<Math::Matrix4x4> residentModels;
     };
     static constexpr std::size_t kMaxInstanceUboBufferSlots = 512U;
     std::vector<InstancePassBuffers> instancePassBuffers;
@@ -5204,6 +5206,8 @@ struct Renderer3D::Impl {
         }
         InstancePassBuffers& slot = instancePassBuffers[slotIndex];
         const bool needGrow = slot.transformBuffer == kInvalidBufferHandle || slot.capacity < instanceCount;
+        // A shadow pass can overwrite the transform SSBO without the normals.
+        if (needGrow || !needNormals) slot.residentModels.clear();
         if (needGrow) {
             DestroyBufferIfValid(renderDevice, slot.transformBuffer);
             DestroyBufferIfValid(renderDevice, slot.normalTransformBuffer);
@@ -5265,8 +5269,19 @@ struct Renderer3D::Impl {
 
     /// Uploads one pass's instance transforms, TRANSPOSED - Matrix4x4 is row-major and std430
     /// mat4 is column-major. Same convention as mesh_skin.glsl, deliberately: one rule, not two.
-    [[nodiscard]] bool UploadInstanceTransforms(const InstancePassBuffers& passBuffers,
+    [[nodiscard]] bool UploadInstanceTransforms(InstancePassBuffers& passBuffers,
                                                 const std::vector<Math::Matrix4x4>& modelMatrices) {
+        // Only the immediate GL backend can reuse storage across submissions
+        // this way. Bound the mirrors to the first eight slots, 128 KiB each.
+        auto& resident = passBuffers.residentModels;
+        const bool retain = nextInstancePassBufferIndex <= 8U && modelMatrices.size() <= 2048U &&
+                            renderDevice.GetBackendName() == "OpenGL";
+        if (retain && !resident.empty() && resident.size() == modelMatrices.size() &&
+            std::memcmp(resident.data(), modelMatrices.data(), modelMatrices.size() * sizeof(Math::Matrix4x4)) == 0) {
+            return true;
+        }
+        // The first UpdateBuffer may succeed even if the second one fails.
+        resident.clear();
         instanceNormalMatrixStaging.clear();
         instanceNormalMatrixStaging.reserve(modelMatrices.size());
         instanceTransposeStaging.clear();
@@ -5275,10 +5290,12 @@ struct Renderer3D::Impl {
             instanceTransposeStaging.push_back(Math::Transpose(model));
             instanceNormalMatrixStaging.push_back(Math::Transpose(Math::ToMatrix4x4(ComputeNormalMatrix(model))));
         }
-        return renderDevice.UpdateBuffer(passBuffers.transformBuffer,
-                                            std::as_bytes(std::span(instanceTransposeStaging))) &&
-               renderDevice.UpdateBuffer(passBuffers.normalTransformBuffer,
-                                            std::as_bytes(std::span(instanceNormalMatrixStaging)));
+        if (!renderDevice.UpdateBuffer(passBuffers.transformBuffer, std::as_bytes(std::span(instanceTransposeStaging))) ||
+            !renderDevice.UpdateBuffer(passBuffers.normalTransformBuffer, std::as_bytes(std::span(instanceNormalMatrixStaging)))) {
+            return false;
+        }
+        if (retain) resident = modelMatrices;
+        return true;
     }
 
     /// Sets every uniform that does not vary per object. Shared verbatim by the per-object and
@@ -6325,10 +6342,6 @@ struct Renderer3D::Impl {
     /// bucket was sorted into survives.
     void BuildPrimitiveBatches(const std::vector<PrimitiveRenderItem>& items) {
         primitiveBatches.Clear();
-        primitiveBatches.instanceMatrices.reserve(items.size());
-        for (const PrimitiveRenderItem& item : items) {
-            primitiveBatches.instanceMatrices.push_back(item.worldMatrix);
-        }
         const auto sameRun = [](const PrimitiveRenderItem& lhs, const PrimitiveRenderItem& rhs) {
             return lhs.kind == rhs.kind && lhs.materialGuid == rhs.materialGuid &&
                    lhs.meshGuid == rhs.meshGuid && lhs.mesh == rhs.mesh && lhs.skinned == rhs.skinned &&
@@ -6525,14 +6538,15 @@ struct Renderer3D::Impl {
             }
         };
 
+        if (items.empty()) return 0U;
+        if (items.size() == 1U || items.size() > activeMaxInstancesPerFrame ||
+            renderDevice.GetCapabilities().storageBuffers == RenderFeatureSupport::Unsupported) {
+            recordRange(0U, items.size());
+            return drawCalls;
+        }
         BuildPrimitiveBatches(items);
-        const bool primitiveSsboInstancingAvailable =
-            renderDevice.GetCapabilities().storageBuffers != RenderFeatureSupport::Unsupported;
         bool anyBatchableInstanced = false;
         for (const RenderBatch& batch : primitiveBatches.batches) {
-            if (!primitiveSsboInstancingAvailable) {
-                break;
-            }
             if (batch.itemCount < 2U) {
                 continue;
             }
@@ -6553,10 +6567,13 @@ struct Renderer3D::Impl {
                 }
             }
         }
-        InstancePassBuffers* const passBuffers =
-            (anyBatchableInstanced && primitiveBatches.instanceMatrices.size() <= activeMaxInstancesPerFrame)
-                ? AcquireInstancePassBuffers(primitiveBatches.instanceMatrices.size(), true)
-                : nullptr;
+        if (!anyBatchableInstanced) {
+            recordRange(0U, items.size());
+            return drawCalls;
+        }
+        primitiveBatches.instanceMatrices.reserve(items.size());
+        for (const auto& item : items) primitiveBatches.instanceMatrices.push_back(item.worldMatrix);
+        InstancePassBuffers* const passBuffers = AcquireInstancePassBuffers(items.size(), true);
         const bool instancingUsable =
             passBuffers != nullptr &&
             UploadInstanceTransforms(*passBuffers, primitiveBatches.instanceMatrices);
