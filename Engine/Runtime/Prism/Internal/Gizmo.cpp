@@ -694,7 +694,19 @@ float GizmoDepth::sample(Vec2 p) const {
 }
 
 bool GizmoDepth::visible(Vec2 p, float z) const {
-  const float d = sample(p);
+  const float center = sample(p);
+  float d = center;
+  const float m = occlusionMarginPixels;
+  if (m > 0.f) {
+    for (const Vec2 o : {Vec2{m, 0}, Vec2{-m, 0}, Vec2{0, m}, Vec2{0, -m},
+                         Vec2{m, m}, Vec2{-m, m}, Vec2{m, -m}, Vec2{-m, -m}}) {
+      const float near = sample(p + o);
+      // Dilation is for a silhouette edge, not a continuous surface such as
+      // the floor, which can be slightly nearer in an adjacent texel.
+      if (near < farDepth && center - near > std::max(.08f, near * .06f))
+        d = std::min(d, near);
+    }
+  }
   if (!(d < farDepth)) return true;
   z -= zOffset;
   return z <= d + std::max(minTolerance, std::fabs(d) * bias);

@@ -23,6 +23,14 @@ TEST(HostDepthRefresh, MissingOrResizedSnapshotCanPrimeThePbosImmediately) {
     }
 }
 
+TEST(HostDepthRefresh, PlayOverlayDoesNotUseMissingOrStaleSceneDepth) {
+    EXPECT_FALSE(IsFreshPlayDepth(0, 1));
+    EXPECT_FALSE(IsFreshPlayDepth(10, 9));
+    EXPECT_TRUE(IsFreshPlayDepth(10, 10));
+    EXPECT_TRUE(IsFreshPlayDepth(10, 12));
+    EXPECT_FALSE(IsFreshPlayDepth(10, 13));
+}
+
 TEST(HostDepthRefresh, HeldPointerAloneDoesNotExportDepthOnEveryFrame) {
     int idle = 0, held = 0, moving = 0, dragging = 0;
     for (std::uint64_t frame = 1; frame <= 96; ++frame) {

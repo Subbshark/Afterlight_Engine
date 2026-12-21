@@ -164,6 +164,7 @@ struct GizmoDepth {
   float minTolerance = 0.02f;   // and at least this far (world units)
   float farDepth = 1e30f;
   float zOffset = 0.f;          // subtracted from a tested depth (the drawing camera's eye sits this far behind the host's)
+  float occlusionMarginPixels = 0.f;  // optional conservative coverage around an overlay stroke
   bool valid() const { return data != nullptr && width > 0 && height > 0 && area.w > 0 && area.h > 0; }
   float sample(Vec2 p) const;   // depth under canvas point p (+inf outside the buffer)
   // True when a point at canvas p and view depth z is in front of the scene there.

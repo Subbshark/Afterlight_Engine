@@ -598,14 +598,33 @@ void ViewportSceneInteraction::ExportSceneDepthForHost(
     ViewportSurface& surface,
     const Editor::Editor::ViewportOverlayState& overlayState,
     const int width,
-    const int height) {
+    const int height,
+    const std::optional<Scene::Entity> lookThroughCamera) {
     overlayState.sceneDepth.reset();
     overlayState.sceneDepthWidth = overlayState.sceneDepthHeight = 0;
+
+    ae::math::Vec3 eye=m_camera.Eye();
+    ae::math::Vec3 forward=ae::math::Normalize(m_camera.Target()-eye);
+    if (lookThroughCamera) {
+        if (!m_entityManager.HasComponent<Scene::WorldTransformComponent>(*lookThroughCamera)) return;
+        const auto& transform=m_entityManager.GetComponent<Scene::WorldTransformComponent>(*lookThroughCamera);
+        if (!Scene::IsWorldTransformComponentValid(transform)) return;
+        const auto fwd=Math::RotateVector(transform.worldRotation,{0,0,-1});
+        eye={transform.worldPosition.x,transform.worldPosition.y,transform.worldPosition.z};
+        forward={fwd.x,fwd.y,fwd.z};
+    }
 
     if (surface.IsCompatibilityProfile()) {
         // Compatibility profile skips the extra depth-linearization FBO pass and glReadPixels
         // GPU->CPU readback altogether to maximize frame pacing on low-end TBDR GPUs.
         return;
+    }
+
+    const bool livePlay=overlayState.gameWorkspaceActive;
+    if (m_hostDepthIsPlay != livePlay) {
+        m_hostDepthIsPlay = livePlay;
+        ++m_hostDepthTargetGeneration;
+        m_cachedHostDepth.reset();
     }
 
     // Keep rendering at the exact panel size. Only the asynchronous CPU
@@ -628,10 +647,12 @@ void ViewportSceneInteraction::ExportSceneDepthForHost(
         return;
     }
 
+    ++m_hostDepthFrameCounter;
     // Drain completed transfers independently of the schedule for new captures. Never submit
     // when both buffers are still in use, even on the first frame or during a resize.
     PollHostDepthReadbacks();
-    if (m_cachedHostDepth) {
+    if (m_cachedHostDepth &&
+        (!livePlay || ae::render::IsFreshPlayDepth(m_cachedHostDepthFrame, m_hostDepthFrameCounter))) {
         overlayState.sceneDepth = m_cachedHostDepth;
         overlayState.sceneDepthWidth = m_hostDepthWidth;
         overlayState.sceneDepthHeight = m_hostDepthHeight;
@@ -666,8 +687,7 @@ void ViewportSceneInteraction::ExportSceneDepthForHost(
     const bool pointerActive = touchDriving || overlayState.input.IsDown(VpBtn::Left) ||
                                overlayState.input.IsDown(VpBtn::Middle) ||
                                overlayState.input.IsDown(VpBtn::Right);
-    ++m_hostDepthFrameCounter;
-    if (!ae::render::ShouldExportHostDepth(hasCachedDepth, depthKey != m_cachedHostDepthKey,
+    if (!livePlay && !ae::render::ShouldExportHostDepth(hasCachedDepth, depthKey != m_cachedHostDepthKey,
                                             pointerActive, m_hostDepthFrameCounter)) {
         return;
     }
@@ -739,8 +759,6 @@ void ViewportSceneInteraction::ExportSceneDepthForHost(
     }
     glUniformMatrix4fv(m_hostDepthProgram->UniformLocation("uInvViewProj"), 1, GL_FALSE,
                        invViewProjColMajor.data());
-    const ae::math::Vec3 eye = m_camera.Eye();
-    const ae::math::Vec3 forward = ae::math::Normalize(m_camera.Target() - eye);
     glUniform3f(m_hostDepthProgram->UniformLocation("uEye"), eye.x, eye.y, eye.z);
     glUniform3f(m_hostDepthProgram->UniformLocation("uForward"), forward.x, forward.y, forward.z);
     glUniform2f(m_hostDepthProgram->UniformLocation("uOutSize"), static_cast<float>(m_hostDepthWidth),

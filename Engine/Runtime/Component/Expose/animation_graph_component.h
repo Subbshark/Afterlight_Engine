@@ -657,6 +657,21 @@ struct AnimationLowVault final {
 // Play-in-editor only. These are observations from the existing clearance queries, not
 // additional collision bodies, serialized graph state, or guessed contacts.
 enum class TraversalDebugState : std::uint8_t { None, Flying, Landed, Refused, Interrupted };
+// Viewport-only floor preview. A producer fills it each physics step.
+enum class SwingFloorKind : std::uint8_t { Ground, Traverse, Blocked, NoFloor };
+struct SwingFloorOverlay final {
+    bool valid{};
+    Math::Vector3 root{};
+    std::array<Math::Vector3,5> points{}; // world space, [0] is #1
+    std::array<SwingFloorKind,5> kinds{};
+    std::array<Math::Vector3,3> past{}; // recorded world positions, newest first
+    std::uint8_t pastCount{};
+    float rootYaw{}; // radians, yaw 0 faces -Z
+    // The same values the search receives: seconds, x, z, yaw in degrees (root relative).
+    std::array<std::array<float,4>,5> query{};
+    std::array<std::int32_t,5> stageRows{-1,-1,-1,-1,-1};
+    [[nodiscard]] bool operator==(const SwingFloorOverlay&) const = default;
+};
 struct TraversalDebugTrace final {
     TraversalDebugState state = TraversalDebugState::None;
     bool mantle = false;
@@ -690,6 +705,7 @@ struct AnimationGraphComponent final {
     AnimationGraphRootWarp rootWarp;
     AnimationLowVault lowVault;
     TraversalDebugTrace traversalDebug;
+    SwingFloorOverlay swingFloor;
     /// Clip events the last step passed, in the clips that counted most (weight at least a half).
     std::vector<std::string> firedEvents;
     /// Montages playing on this graph's Slot nodes, set by the engine before each step.

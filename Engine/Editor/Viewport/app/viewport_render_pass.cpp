@@ -281,6 +281,17 @@ void ViewportRenderPass::RenderGrid(const OrbitCamera& camera,
     grid_.Draw(camera, framebufferWidth, framebufferHeight);
 }
 
+void ViewportRenderPass::RenderFloorRibbon(const ae::gizmo::GizmoMesh& mesh,const ae::math::Mat4& viewProjection,
+                                          int framebufferWidth,int framebufferHeight) const {
+    ae::render::GizmoDrawParams params;
+    params.viewProjection=viewProjection;
+    params.viewportWidth=static_cast<float>(framebufferWidth);
+    params.viewportHeight=static_cast<float>(framebufferHeight);
+    params.depthTest=true;
+    params.depthWrite=false;
+    gizmos_.Draw(mesh,params);
+}
+
 void ViewportRenderPass::RenderOverlay(const OrbitCamera& camera,
                                           int framebufferWidth,
                                           int framebufferHeight) const {

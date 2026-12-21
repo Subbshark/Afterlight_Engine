@@ -14,5 +14,6 @@ struct CharacterAnimationMotion final {
     bool grounded = false, braking = false, blocked = false;
     Math::Vector3 actual{}, desired{}, travel{}, position{}, right{}, forward{};
     float remainingStopMetres = 0.F;
+    float floorY = 0.F;
 };
 } // namespace AE::Scene

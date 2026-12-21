@@ -19,6 +19,11 @@ struct HostDepthExtent final {
     }
 };
 
+/// A moving Play overlay may not use an older authoring snapshot as scene depth.
+[[nodiscard]] constexpr bool IsFreshPlayDepth(std::uint64_t capturedFrame, std::uint64_t currentFrame) noexcept {
+    return capturedFrame != 0U && capturedFrame <= currentFrame && currentFrame - capturedFrame <= 2U;
+}
+
 /// A matching depth snapshot is an occlusion aid for editor gizmos, not the rendered scene.
 /// Budget exports in rendered viewport frames, including when a stationary finger is held.
 [[nodiscard]] constexpr bool ShouldExportHostDepth(bool hasUsableSnapshot, bool viewChanged,

@@ -68,6 +68,8 @@ public:
     /// Entity Editor, Retarget, standalone viewport, or authored WorldEnvironment presentation.
     void RenderBackground(bool neutralEditorFallback = false) const;
     void RenderGrid(const OrbitCamera& camera, int framebufferWidth, int framebufferHeight) const;
+    void RenderFloorRibbon(const ae::gizmo::GizmoMesh& mesh,const ae::math::Mat4& viewProjection,
+                           int framebufferWidth,int framebufferHeight) const;
     void RenderOverlay(const OrbitCamera& camera, int framebufferWidth, int framebufferHeight) const;
 
     [[nodiscard]] ae::render::InfiniteGridRenderer& Grid() { return grid_; }

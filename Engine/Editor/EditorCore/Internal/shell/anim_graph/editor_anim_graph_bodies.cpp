@@ -4,6 +4,7 @@
 // most, right on the node - the clip and its loop and speed, a blend's weight (or the parameter
 // that drives it), a one-shot's trigger - so the graph reads and edits without a side trip.
 
+#include "animation_trajectory_link.h"
 #include "editor_anim_graph_panel.h"
 
 #include "animation_external_node.h"
@@ -93,8 +94,9 @@ struct ExternalLayout final {
                                                                               : Scene::AnimationExternalField::Kind::Text;
         layout.fields.push_back(std::move(raw));
     }
-    std::erase_if(layout.fields, [](const Scene::AnimationExternalField& field) {
-        return field.kind == Scene::AnimationExternalField::Kind::Hidden;
+    std::erase_if(layout.fields, [&](const Scene::AnimationExternalField& field) {
+        return field.kind == Scene::AnimationExternalField::Kind::Hidden ||
+            (Scene::HasAnimationTrajectoryWire(node) && Scene::IsAnimationTrajectorySetting(field.name));
     });
     const auto registered = Scene::AnimationExternalNodes().Find(node.externalType);
     layout.rows += layout.fields.size() + (registered &&
@@ -745,7 +747,10 @@ prism::Ref<prism::Widget> EditorAnimGraphPanel::BuildBody(const Node& node) {
         case Kind::External: {
             const std::shared_ptr<const Scene::IAnimationExternalNodeType> type = Scene::AnimationExternalNodes().Find(node.externalType);
             const ExternalLayout layout = LayoutOf(node);
-            std::string status = type == nullptr ? "The plugin for " + node.externalType + " is not loaded." : Scene::ValidateAnimationExternalNode(node);
+            const auto linked=graph ? Scene::ResolveAnimationTrajectoryWire(node,graph->nodes) : std::nullopt;
+            std::string status = !type ? "The plugin for " + node.externalType + " is not loaded."
+                : Scene::HasAnimationTrajectoryWire(node) && !linked ? "Connect a Trajectory source"
+                : Scene::ValidateAnimationExternalNode(linked ? *linked : node);
             auto line = prism::make<prism::Label>(status.empty() ? node.externalType : status, prism::FontRole::Small);
             line->setColor(status.empty() ? prism::ThemeColor(&prism::Theme::textDim) : prism::ThemeColor(&prism::Theme::error));
             line->setTooltip(status.empty() ? "The type of this node" : "What is wrong with the settings");

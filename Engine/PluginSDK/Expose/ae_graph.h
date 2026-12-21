@@ -36,6 +36,7 @@ extern "C" {
 #define AE_GRAPH_CONTROLLER_MOTION_VERSION 9u
 #define AE_GRAPH_POSE_SETTLE_VERSION 10u
 #define AE_GRAPH_SETTLE_FACING_VERSION 11u
+#define AE_GRAPH_TRAJECTORY_TRACE_VERSION 18u
 
 /* What a node holds: its settings. Valid for the call it is passed to. */
 typedef struct AeGraphNodeView AeGraphNodeView;
@@ -57,6 +58,15 @@ typedef struct AeGraphControllerMotion {
     float actual[3], desired[3], travel[3], position[3], right[3], forward[3];
 } AeGraphControllerMotion;
 
+/* Exact controller-root-relative query samples in the baked planar basis,
+ * plus measured past positions in world metres. Borrowed for the callback only. */
+typedef struct AeGraphTrajectoryTrace {
+    float query[5][4]; /* seconds, lateral, forward, facing degrees */
+    float past[3][3];
+    uint32_t pastCount;
+    int32_t stageRows[5]; /* slot #1..#5, -1 means no eligible row */
+} AeGraphTrajectoryTrace;
+
 typedef struct AeGraphStep {
     uint32_t structSize;
     float deltaSeconds;
@@ -73,6 +83,10 @@ typedef struct AeGraphStep {
     uint32_t reserved; /* separates capability bits from legacy tail padding */
     uint32_t playbackCapabilities; /* optional; covered by structSize */
     const AeGraphControllerMotion* controllerMotion; /* v9 suffix */
+    /* Reserved, zero: do not reuse the experimental trajectory callback offsets. */
+    void* reservedExperimentalTrajectory[2];
+    void* trajectoryContext; /* v18, borrowed until Step returns */
+    void (*publishTrajectory)(void*, const AeGraphTrajectoryTrace*); /* v18 */
 } AeGraphStep;
 
 /* Advertised in AeGraphStep::playbackCapabilities. Set the rate of the same active clip without a seek, restarting

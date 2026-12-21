@@ -166,6 +166,29 @@ public:
                 {m->right.x,m->right.y,m->right.z}, {m->forward.x,m->forward.y,m->forward.z}};
             step.controllerMotion = &motion;
         }
+        if (context.publishTrajectory) {
+            step.trajectoryContext=const_cast<Scene::AnimationExternalContext*>(&context);
+            step.publishTrajectory=[](void* opaque,const AeGraphTrajectoryTrace* trace) {
+                if (!opaque || !trace || trace->pastCount>3) return;
+                const auto& ctx=*static_cast<const Scene::AnimationExternalContext*>(opaque);
+                std::array<std::array<float,4>,5> query{};
+                std::array<Math::Vector3,3> past{};
+                std::array<std::int32_t,5> stages{};
+                for (std::size_t i=0;i<query.size();++i) {
+                    for (std::size_t j=0;j<query[i].size();++j) {
+                        if (!std::isfinite(trace->query[i][j])) return;
+                        query[i][j]=trace->query[i][j];
+                    }
+                    if (query[i][0]<=0.F || (i && query[i][0]<=query[i-1][0])) return;
+                    stages[i]=trace->stageRows[i];
+                }
+                for (std::size_t i=0;i<trace->pastCount;++i) {
+                    past[i]={trace->past[i][0],trace->past[i][1],trace->past[i][2]};
+                    if (!Math::IsFinite(past[i])) return;
+                }
+                ctx.publishTrajectory(query,past,trace->pastCount,stages);
+            };
+        }
         AeGraphPlayback out{};
         out.structSize = sizeof(out);
         if (m_binding->type.step(m_binding->type.user, m_handle, &view, &step, &out) == 0) {
@@ -1026,7 +1049,7 @@ AeResult ParameterVector(const AeGraphStepContext* context, const char* name, fl
 }
 
 const AeGraphService kTable{
-    {static_cast<std::uint32_t>(sizeof(AeGraphService)), AE_GRAPH_SETTLE_FACING_VERSION},
+    {static_cast<std::uint32_t>(sizeof(AeGraphService)), AE_GRAPH_TRAJECTORY_TRACE_VERSION},
     &RegisterNodeType,
     &SettingCount,
     &SettingName,
