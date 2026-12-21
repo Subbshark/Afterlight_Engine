@@ -1053,3 +1053,51 @@ Linux Debug: 48 focused tests passed, full suite 7,220 passed with
 103 skipped and no failures, AEditor built, and all five handoff
 checks passed. The floor fix does not rebind relocated animation
 assets, change which pose wins, or verify other platforms.
+
+### Manual locomotion: floor overlay must not paint over the player
+
+With W held in native Play, the projected trajectory can cross the
+character's silhouette because it paints after the scene without testing
+the scene depth. Use the existing viewport depth for lines, sample dots
+and world labels. Keep the five scored points, color scheme, swing,
+and past trace intact. Bound the ribbon interpolation to each segment's
+endpoints on every axis so it cannot overshoot its samples or leave a flat
+segment in a tight cluster. The screen-space query readout is unchanged.
+Check W press/hold/release and a diagonal in the saved native scene.
+This is a presentation fix, not a change to data selection or playback.
+
+Play's game camera normally does not export CPU depth for authoring
+gizmos. Request the existing asynchronous export while a Play trace is
+available, using the actual game camera's depth basis. Without depth
+(for example Compatibility mode), keep the numeric readout and suppress
+the world ribbon rather than falling back to X-ray.
+
+A live skim of the moving mannequin exposed a second issue: Play used the
+authoring camera to linearize depth, and the cached authoring cadence can
+lag the moving silhouette. Linearize against the game camera and submit
+asynchronously while the live floor trace is shown, with the same two
+in-flight buffers. Omit world strokes when Play depth is more than two
+viewport frames old. Idle authoring retains its existing budget.
+
+Manual W isolated a separate asset-authoring regression: the replacement
+QA database retained the animation library but dropped its per-clip rules
+and loop flags. In native Play a constant forward input accepted
+a one-shot slide row, then repeatedly jumped from 0.433 s to 0.233 s
+at 0.20 s intervals. The diagnostic database created in the editor keeps
+the animation library and marks its ground loops as looping, with the
+unclassified one-shots out of the W-only test. In that test the run cycle
+plays visibly instead of the slide restart. This is not validation of
+all one-shot transitions or a new global eligibility policy.
+
+Use conservative silhouette coverage for the ribbon, dots and numeral
+footprints. Testing only glyph anchors can still let the ink overlap a
+moving leg. Opaque depth remains the occluder; translucent materials
+that do not write scene depth are outside this validation.
+
+Observed on Linux in an uninterrupted manual Editor Play take:
+straight run, right diagonal, release. The mannequin occludes the
+ribbon in the rear view while the exposed diagonal markers stay visible
+on the floor. The Prism suite passed 16,218 checks (including an opaque
+wall clipping check and a separate silhouette margin check). This is
+not a transparent-material, irregular-terrain, or full-animation-bank
+verification; the exact full engine gates are separate.

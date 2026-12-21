@@ -4520,6 +4520,14 @@ static void testHostGizmos() {
   GizmoDepth depth;
   depth.data = depthTexels.data(); depth.width = 4; depth.height = 4; depth.area = Rect{0, 0, 200, 200};
   CHECK(depth.visible(Vec2{60, 60}, 9.f) && !depth.visible(Vec2{60, 60}, 12.f));
+  CHECK(depth.visible(Vec2{101, 60}, 12.f));                    // the anchor misses a nearby silhouette
+  depth.occlusionMarginPixels = 3.f;
+  CHECK(!depth.visible(Vec2{101, 60}, 12.f));
+  CHECK(depth.visible(Vec2{101, 60}, 9.f));
+  depthTexels[1 * 4 + 2] = 10.3f;
+  CHECK(depth.visible(Vec2{101, 60}, 10.3f));                  // continuous floor is not widened into an edge
+  depthTexels[1 * 4 + 2] = 1e30f;
+  depth.occlusionMarginPixels = 0.f;
   CHECK(depth.visible(Vec2{160, 160}, 500.f));                  // nothing drawn there
   depth.zOffset = 5.f;
   CHECK(depth.visible(Vec2{60, 60}, 14.f));                      // the drawing eye sits 5 behind the host's

@@ -9,6 +9,7 @@
 #include <string>
 #include <utility>
 
+#include "animation_graph_component.h"
 #include "camera_3d.h"
 #include "engine_core.h"
 #include "engine_services.h"
@@ -128,15 +129,22 @@ std::uint64_t LevelViewport::Render(const Math::Vector2& availableSize,
     m_interaction.ExportViewForHost(overlayState, width, height, wantOverlay);
     outUsedSize = Math::Vector2{static_cast<float>(width), static_cast<float>(height)};
 
+    bool playTrajectoryDepth = false;
+    if (gameWorkspaceActive && m_editor.GetPlayModeState() != Editor::EditorPlayModeState::Edit) {
+        m_surface.EntityManager().ForEach<Scene::AnimationGraphComponent>(
+            [&](Scene::Entity, const Scene::AnimationGraphComponent& graph) {
+                playTrajectoryDepth = playTrajectoryDepth || graph.swingFloor.valid;
+            });
+    }
     const auto previousFbos = [&] {
         const Core::ScopedDiagnosticSpan overlays(capture, Core::DiagnosticCategory::Render,
                                                  "Level viewport: composite and overlays", 0U, frame);
         // Read Renderer3D depth before opening the overlay pass so a capture
         // does not force a mid-pass store and reload on tile-based GPUs.
-        if (overlayState.hostDrawsGizmos && !lookThroughCamera.has_value()) {
+        if ((overlayState.hostDrawsGizmos && !lookThroughCamera.has_value()) || playTrajectoryDepth) {
             const Core::ScopedDiagnosticSpan hostDepth(capture, Core::DiagnosticCategory::Render,
                 "Level viewport: editor depth export (CPU submission)", 0U, frame);
-            m_interaction.ExportSceneDepthForHost(m_surface, overlayState, width, height);
+            m_interaction.ExportSceneDepthForHost(m_surface, overlayState, width, height, lookThroughCamera);
         } else {
             overlayState.sceneDepth.reset();
             overlayState.sceneDepthWidth = overlayState.sceneDepthHeight = 0;
