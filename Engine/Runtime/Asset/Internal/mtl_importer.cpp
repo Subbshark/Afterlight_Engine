@@ -24,9 +24,8 @@ constexpr std::string_view kMtlTemporarySuffix = ".ae_mtl_tmp";
 [[nodiscard]] bool ImportMtlSource(const std::filesystem::path& sourcePath,
                                       const std::filesystem::path& destinationPath,
                                       const AssetImportSettings& /*settings*/) {
-    if (!HasCanonicalAssetExtension(destinationPath, AssetKind::Material)) {
-        AE_ERROR("MtlImporter: destination \"{}\" must use the .astd extension",
-                  destinationPath.string());
+    if (!Detail::CanPublishNativeImport(destinationPath, AssetKind::Material,
+                                        kMtlImporterName)) {
         return false;
     }
 

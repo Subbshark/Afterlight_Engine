@@ -68,11 +68,11 @@ TEST(ObjImporterTest, Import_ValidObjPublishesAeModelAndRegistersGuid) {
 TEST(ObjImporterTest, Import_ObjWithMtl_PublishesItsMaterialsAndTextures) {
     const std::filesystem::path sourcePath = "ae_obj_importer_tests_material.obj";
     const std::filesystem::path libraryPath = "ae_obj_importer_tests_material.mtl";
-    const std::filesystem::path textureSourcePath = "ae_obj_importer_tests_diffuse.png";
+    const std::filesystem::path textureSourcePath = "ae_obj_importer_tests_material.png";
     const std::filesystem::path destinationPath = "ae_obj_importer_tests_material.asset";
     const std::filesystem::path greenPath = "ae_obj_importer_tests_material.GreenPaint.astd";
     const std::filesystem::path redPath = "ae_obj_importer_tests_material.RedPaint.astd";
-    const std::filesystem::path texturePath = "ae_obj_importer_tests_diffuse.asset";
+    const std::filesystem::path texturePath = "ae_obj_importer_tests_material.texture.asset";
     for (const auto& path : {sourcePath, libraryPath, textureSourcePath, destinationPath, greenPath, redPath,
                              texturePath}) {
         std::filesystem::remove(path);
@@ -87,7 +87,7 @@ TEST(ObjImporterTest, Import_ObjWithMtl_PublishesItsMaterialsAndTextures) {
     WriteObjFixture(libraryPath,
                        "newmtl RedPaint\n"
                        "Kd 0.9 0.2 0.1\n"
-                       "map_Kd ae_obj_importer_tests_diffuse.png\n"
+                       "map_Kd ae_obj_importer_tests_material.png\n"
                        "newmtl GreenPaint\n"
                        "Kd 0.1 0.8 0.2\n");
     WriteObjFixture(sourcePath,

@@ -13,6 +13,7 @@
 #include "engine_core.h"
 #include "engine_services.h"
 #include "i_entity_manager.h"
+#include "i_renderer_3d.h"
 #include "player_3d.h"
 #include "profiler_diagnostics.h"
 #include "vector3.h"
@@ -61,7 +62,17 @@ std::uint64_t LevelViewport::Render(const Math::Vector2& availableSize,
     SyncPlayCameraPose();
 
     const bool gameWorkspaceActive = overlayState.gameWorkspaceActive;
+#if defined(__ANDROID__)
+    const auto profile = m_surface.Services()->GetRenderer3D().GetRendererProfileResolution().effective;
+    const bool mobileLevel = !gameWorkspaceActive && m_editor.GetPlayModeState() == Editor::EditorPlayModeState::Edit &&
+                             (profile == Platform::RendererProfile::Mobile ||
+                              profile == Platform::RendererProfile::Compatibility);
+#else
+    constexpr bool mobileLevel = false;
+#endif
     m_interaction.ApplyOverlayState(m_surface, overlayState, gameWorkspaceActive);
+    m_surface.RenderPass().Grid().Settings().axisWidthPixels =
+        mobileLevel ? 1.2F : ae::render::GridSettings{}.axisWidthPixels;
 
     std::optional<Scene::Entity> lookThroughCamera;
     if (gameWorkspaceActive) {
@@ -92,6 +103,21 @@ std::uint64_t LevelViewport::Render(const Math::Vector2& availableSize,
         const Core::ScopedDiagnosticSpan scene(capture, Core::DiagnosticCategory::Render,
                                               "Level viewport: scene submission", 0U, frame);
         const auto preview = !gameWorkspaceActive ? overlayState.materialColorPreview.lock() : nullptr;
+#if defined(__ANDROID__)
+        struct ShadowScope {
+            Render::IRenderer3D* renderer;
+            ~ShadowScope() {
+                if (renderer) renderer->SetLevelShadowPreview(Render::LevelShadowPreview::Inactive);
+            }
+        };
+        const ShadowScope scope{mobileLevel && profile == Platform::RendererProfile::Mobile
+                                    ? &m_surface.MutableServices().GetRenderer3D() : nullptr};
+        if (scope.renderer) {
+            using Mode = Render::LevelShadowPreview;
+            scope.renderer->SetLevelShadowPreview(overlayState.skipPreviewSunShadows ? Mode::LightingOnly
+                                                   : overlayState.sandPreviewShadows ? Mode::Sand : Mode::Hard);
+        }
+#endif
         return m_surface.RenderSceneMeshLayer(m_interaction.Camera(), width, height, lookThroughCamera,
                                               gameWorkspaceActive ? std::make_optional(uiExtent) : std::nullopt,
                                               preview.get());
@@ -105,20 +131,8 @@ std::uint64_t LevelViewport::Render(const Math::Vector2& availableSize,
     const auto previousFbos = [&] {
         const Core::ScopedDiagnosticSpan overlays(capture, Core::DiagnosticCategory::Render,
                                                  "Level viewport: composite and overlays", 0U, frame);
-        const auto previousFbos = m_surface.BeginPass(width, height);
-        const bool neutralMainFallback = !m_surface.HasActiveWorldEnvironment();
-        m_surface.RenderPass().RenderBackground(neutralMainFallback);
-        {
-            const Core::ScopedDiagnosticSpan meshComposite(capture, Core::DiagnosticCategory::Render,
-                "Level viewport: mesh color and depth composite (CPU submission)", 0U, frame);
-            m_surface.BlitMeshLayer(meshResult, m_interaction.Camera(), width, height);
-        }
-
-        overlayState.selectionMask.clear();
-        overlayState.selectionMaskWidth = overlayState.selectionMaskHeight = 0;
-        overlayState.hoverMask.clear();
-        overlayState.hoverMaskWidth = overlayState.hoverMaskHeight = 0;
-        m_interaction.ExportGridForHost(m_surface, overlayState, false);
+        // Read Renderer3D depth before opening the overlay pass so a capture
+        // does not force a mid-pass store and reload on tile-based GPUs.
         if (overlayState.hostDrawsGizmos && !lookThroughCamera.has_value()) {
             const Core::ScopedDiagnosticSpan hostDepth(capture, Core::DiagnosticCategory::Render,
                 "Level viewport: editor depth export (CPU submission)", 0U, frame);
@@ -127,6 +141,21 @@ std::uint64_t LevelViewport::Render(const Math::Vector2& availableSize,
             overlayState.sceneDepth.reset();
             overlayState.sceneDepthWidth = overlayState.sceneDepthHeight = 0;
         }
+
+        const auto previousFbos = m_surface.BeginPass(width, height);
+        const bool neutralMainFallback = !m_surface.HasActiveWorldEnvironment();
+        m_surface.RenderPass().RenderBackground(neutralMainFallback);
+        {
+            const Core::ScopedDiagnosticSpan meshComposite(capture, Core::DiagnosticCategory::Render,
+                "Level viewport: mesh color and depth composite (CPU submission)", 0U, frame);
+            m_surface.BlitMeshLayer(meshResult, m_interaction.Camera(), width, height, mobileLevel);
+        }
+
+        overlayState.selectionMask.clear();
+        overlayState.selectionMaskWidth = overlayState.selectionMaskHeight = 0;
+        overlayState.hoverMask.clear();
+        overlayState.hoverMaskWidth = overlayState.hoverMaskHeight = 0;
+        m_interaction.ExportGridForHost(m_surface, overlayState, false);
 
         if (!m_interaction.IsPreviewingCamera()) {
             m_surface.RenderPass().RenderGrid(m_interaction.Camera(), width, height);
@@ -142,7 +171,7 @@ std::uint64_t LevelViewport::Render(const Math::Vector2& availableSize,
         const Core::ScopedDiagnosticSpan resolve(capture, Core::DiagnosticCategory::Render,
                                                 "Level viewport: resolve and post-AA", 0U, frame);
         return m_surface.EndPassAndResolve(width, height, previousFbos,
-                                           !gameWorkspaceActive && overlayState.skipPreviewPostAa);
+                                           !gameWorkspaceActive && overlayState.skipPreviewPostAa, mobileLevel);
     }();
     // Renderer3D already includes the runtime HUD in the scene layer. Drawing it again here
     // duplicates glyphs (at a different scale on Mobile/Compatibility) and covers image widgets.

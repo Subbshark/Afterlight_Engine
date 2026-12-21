@@ -7,6 +7,25 @@ import prepare_viewport_fixture as fixture
 
 
 class ViewportFixtureChecks(unittest.TestCase):
+    def test_large_floor_is_one_mesh_at_the_same_height_in_each_control(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            manifest = root / 'engine.json'
+            manifest.write_text('{"format":"aeengine","version":"0.6.5"}')
+            project_ids = set()
+            for profile in fixture.PROFILES:
+                for scene, kind, height in (('flat-box', 'cube', 0.0), ('thin-box', 'cube', 0.1),
+                                            ('flat-plane', 'plane', 0.0)):
+                    folder = root / f'{profile}-{scene}'
+                    project = json.loads(fixture.prepare(folder, manifest, profile, scene).read_text())
+                    self.assertEqual(project['rendererProfile'], profile)
+                    self.assertNotIn(project['projectId'], project_ids)
+                    project_ids.add(project['projectId'])
+                    floor, = json.loads((folder / 'starter_scene.aestarter').read_text())['starterObjects']
+                    self.assertEqual(floor['kind'], kind)
+                    self.assertEqual(floor['scale'], [100.0, height, 100.0])
+                    self.assertEqual(floor['position'], [0.0, -height * 0.5, 0.0])
+
     def test_same_geometry_for_all_three_profiles_and_empty_control(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

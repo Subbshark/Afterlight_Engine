@@ -42,6 +42,7 @@ TEST(PoseTakedownAssetTest, SaveThenLoadRoundTripsTheText) {
     std::filesystem::remove(path);
     const PoseTakedownAsset original = MakeAsset();
     ASSERT_TRUE(SavePoseTakedownAsset(original, path));
+    EXPECT_EQ(ExpectedAssetKindForPath(path), AssetKind::PoseTakedown);
     PoseTakedownAsset reloaded;
     ASSERT_TRUE(LoadPoseTakedownAsset(path, reloaded));
     EXPECT_EQ(reloaded, original);

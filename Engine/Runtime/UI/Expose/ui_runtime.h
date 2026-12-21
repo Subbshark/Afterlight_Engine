@@ -3,10 +3,12 @@
 #pragma once
 
 #include <functional>
+#include <optional>
 
 #include "accessibility_bridge.h"
 #include "entity.h"
 #include "i_input_system.h"
+#include "primary_touch_pointer.h"
 #include "localization.h"
 #include "i_entity_manager.h"
 #include "ui_draw_batch.h"
@@ -74,7 +76,8 @@ public:
     /// exactly as it always did. An authored string is its own translation key: a table maps
     /// "Play" to "Maglaro", and a string with no entry is drawn as authored.
     void Tick(Scene::IEntityManager& entityManager, const Input::IInputSystem& inputSystem,
-                 const UITextLocalization& localization = {});
+                 const UITextLocalization& localization = {},
+                 std::optional<Input::TouchPointerFrame> touchPointer = std::nullopt);
 
     [[nodiscard]] const UIDrawBatch& GetDrawBatch() const noexcept { return m_drawBatch; }
     [[nodiscard]] const UIFontAtlas& GetFontAtlas() const noexcept { return m_fontAtlas; }

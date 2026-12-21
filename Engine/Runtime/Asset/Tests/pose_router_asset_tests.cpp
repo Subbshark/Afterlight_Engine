@@ -42,6 +42,7 @@ TEST(PoseRouterAssetTest, SaveThenLoadRoundTripsTheText) {
     std::filesystem::remove(path);
     const PoseRouterAsset original = MakeAsset();
     ASSERT_TRUE(SavePoseRouterAsset(original, path));
+    EXPECT_EQ(ExpectedAssetKindForPath(path), AssetKind::PoseRouter);
     PoseRouterAsset reloaded;
     ASSERT_TRUE(LoadPoseRouterAsset(path, reloaded));
     EXPECT_EQ(reloaded, original);

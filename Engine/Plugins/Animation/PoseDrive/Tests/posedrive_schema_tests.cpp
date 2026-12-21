@@ -2,12 +2,13 @@
 
 #include "posedrive_schema.h"
 
-#include "Support/test_scratch.h"
 
 #include <filesystem>
 #include <string>
 
 #include <gtest/gtest.h>
+
+#include "Support/test_scratch.h"
 
 namespace AE::PoseDrive {
 namespace {

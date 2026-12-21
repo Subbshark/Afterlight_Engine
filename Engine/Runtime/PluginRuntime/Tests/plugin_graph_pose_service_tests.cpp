@@ -448,6 +448,37 @@ TEST(PluginGraphPoseService, FlagsOnlyDescriptorNeverReadsTheAdjacentModifier) {
     EXPECT_EQ(GraphServiceTable()->registerNodeType(host.Host(), &descriptor), AE_ERR_INVALID_ARGUMENT);
     host.RunUnload();
 }
+TEST(PluginGraphPoseService, HiddenDescriptionsDoNotDisplaceEditableFields) {
+    using Kind = Scene::AnimationExternalField::Kind;
+    const auto limit = Scene::kMaximumAnimationExternalParameters;
+    std::string description;
+    for (std::size_t i = 0; i <= limit; ++i) {
+        description += "hidden\thidden." + std::to_string(i) + "\t\t\t\t\t\t\t\n";
+    }
+    // A visible setting must survive even if the hidden budget is full.
+    description += "text\ttraversal.request\tTraversal ask\t\t\t\t\t\t\n";
+    for (std::size_t i = 1; i <= limit; ++i) {
+        description += "text\tvisible." + std::to_string(i) + "\t\t\t\t\t\t\t\n";
+    }
+    const auto fields = Scene::ParseAnimationExternalFields(description);
+    ASSERT_EQ(fields.size(), 2U * limit);
+    EXPECT_EQ(fields[limit - 1U].kind, Kind::Hidden);
+    EXPECT_EQ(fields[limit].kind, Kind::Text);
+    EXPECT_EQ(fields[limit].name, "traversal.request");
+    EXPECT_EQ(fields.back().name, "visible." + std::to_string(limit - 1U));
+
+    Scene::AnimationGraphNode node;
+    node.kind = Scene::AnimationGraphNodeKind::External;
+    for (std::size_t i = 1; i < limit; ++i) {
+        ASSERT_TRUE(Scene::SetAnimationExternalSetting(node, fields[limit + i], 0, ""));
+    }
+    EXPECT_TRUE(Scene::SetAnimationExternalSetting(node, fields[limit], 0, "jump"));
+    EXPECT_EQ(Scene::AnimationExternalText(node, fields[limit]), "jump");
+    auto extra = fields[limit];
+    extra.name = "extra";
+    EXPECT_FALSE(Scene::SetAnimationExternalSetting(node, extra, 0, ""));
+    EXPECT_EQ(node.externalParameters.size(), limit);
+}
 TEST(PluginGraphPoseService, BoneFieldsRetainTextStorage) {
     const auto fields = Scene::ParseAnimationExternalFields("bone\tupper\tUpper arm\tSelect a bone\t\t\t\t\tarm\n");
     ASSERT_EQ(fields.size(), 1U);

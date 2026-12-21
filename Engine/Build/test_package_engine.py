@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 Westward Studio. All Rights Reserved.
+"""Unit tests for Engine/Build/package_engine.py."""
+
+import hashlib
+import json
+import tarfile
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import package_engine
+
+
+def make_build(root: Path) -> Path:
+    bin_dir = root / "bin"
+    bin_dir.mkdir()
+    for stem in package_engine.EXECUTABLE_STEMS:
+        (bin_dir / stem).write_text("binary")
+    for directory in package_engine.DATA_DIRECTORIES:
+        (bin_dir / directory / "nested").mkdir(parents=True)
+        (bin_dir / directory / "nested" / "file.txt").write_text("data")
+    plugin = bin_dir / package_engine.PLUGINS_DIRECTORY / "PoseDrive"
+    plugin.mkdir(parents=True)
+    (plugin / "plugin.plugin").write_text(json.dumps({
+        "id": "ae.posedrive", "version": "0.1.0",
+        "libraries": {"linux": "libPoseDriveLibrary.so"}
+    }))
+    (plugin / "libPoseDriveLibrary.so").write_text("plugin")
+    return bin_dir
+
+
+class PackageEngineTest(unittest.TestCase):
+    def test_parse_tag(self) -> None:
+        self.assertEqual(package_engine.parse_tag("v1.2.3"), ("1.2.3+build.0", "stable"))
+        self.assertEqual(package_engine.parse_tag("v1.2.3+build.4"), ("1.2.3+build.4", "stable"))
+        self.assertEqual(package_engine.parse_tag("v1.2.3.4-beta"), ("1.2.3+build.4", "beta"))
+        with self.assertRaises(package_engine.PackagingError):
+            package_engine.parse_tag("release-1")
+
+    def test_builds_archive_manifest_and_checksum(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            archive = package_engine.build_package(make_build(root), "linux", "v0.3.0-beta", root / "dist",
+                                                   check_version=False)
+            self.assertEqual(archive.name, "afterlight-engine-0.3.0+build.0-linux.aepackage")
+            with tarfile.open(archive, "r:gz") as tar:
+                members = {member.name: member for member in tar.getmembers()}
+                manifest = json.loads(tar.extractfile("engine.json").read())
+            self.assertEqual(manifest["version"], "0.3.0+build.0")
+            self.assertEqual(manifest["channel"], "beta")
+            self.assertEqual(manifest["target"], "linux")
+            self.assertTrue(members["ae_editor"].mode & 0o111)
+            self.assertFalse(members["prism_assets/nested/file.txt"].mode & 0o111)
+            self.assertTrue(any(name.startswith("shaders/") for name in members))
+            self.assertIn("Plugins/PoseDrive/plugin.plugin", members)
+            self.assertIn("Plugins/PoseDrive/libPoseDriveLibrary.so", members)
+            self.assertNotIn("project_templates", {name.split("/")[0] for name in members})
+            self.assertTrue(all(m.isfile() or m.isdir() for m in members.values()))
+            checksum = archive.with_name(archive.name + ".sha256").read_text().split()[0]
+            self.assertEqual(checksum, hashlib.sha256(archive.read_bytes()).hexdigest())
+
+    def test_archive_can_include_matching_android_export_kit(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            kit = root / "kit"
+            shader = kit / "assets" / "shaders" / "basic_3d.glsl"
+            shader.parent.mkdir(parents=True)
+            shader.touch()
+            for name in ("export_apk.py", "android_apk_payload.py", "AndroidManifest.xml",
+                         "classes.dex", "resources.zip"):
+                (kit / name).touch()
+            elf = bytearray(20)
+            elf[:4] = b"\x7fELF"
+            elf[4:6] = bytes((2, 1))
+            elf[16] = 3
+            elf[18] = 183
+            (kit / "libae_android.so").write_bytes(elf)
+            marker = kit / "template.marker"
+            marker.write_text("afterlight.android.arm64.v1 0.3.0.0\n")
+            binary = make_build(root)
+            archive = package_engine.build_package(binary, "linux", "v0.3.0-beta", root / "dist",
+                                                   check_version=False, android_export_kit=kit)
+            with tarfile.open(archive, "r:gz") as tar:
+                self.assertIn("ExportTemplates/android-arm64-v8a/libae_android.so", tar.getnames())
+                self.assertIn("ae_runtime", tar.getnames())
+            marker.write_text("afterlight.android.arm64.v1 0.2.0.0\n")
+            with self.assertRaisesRegex(package_engine.PackagingError, "does not match"):
+                package_engine.stage_android_export_kit(kit, root / "other", "0.3.0+build.0")
+
+    def test_windows_copies_transitive_plugin_dependencies(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            stage = root / "engine"
+            plugin = stage / "Plugins" / "Example"
+            plugin.mkdir(parents=True)
+            compiler = root / "compiler"
+            compiler.mkdir()
+            exe = stage / "ae_runtime.exe"
+            exe.touch()
+            plugin_dll = plugin / "Example.dll"
+            plugin_dll.touch()
+            for name in ("runtime.dll", "plugin-dependency.dll", "transitive.dll"):
+                (compiler / name).write_text(name)
+            imports = {
+                exe.name: "DLL Name: KERNEL32.dll\nDLL Name: runtime.dll\n",
+                plugin_dll.name: "DLL Name: plugin-dependency.dll\n",
+                "plugin-dependency.dll": "DLL Name: transitive.dll\n",
+            }
+
+            def objdump(command, *, text):
+                self.assertTrue(text)
+                self.assertEqual(command[:2], ["objdump", "-p"])
+                return imports.get(Path(command[2]).name, "")
+
+            with mock.patch.object(package_engine.shutil, "which", return_value=str(compiler / "g++")), \
+                    mock.patch.object(package_engine.subprocess, "check_output", side_effect=objdump):
+                package_engine.copy_windows_dlls(stage)
+            self.assertEqual({item.name for item in stage.glob("*.dll")},
+                             {"runtime.dll", "plugin-dependency.dll", "transitive.dll"})
+
+    def test_android_package_is_the_editor_library(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            (bin_dir / package_engine.ANDROID_EDITOR_LIBRARY).write_bytes(b"\x7fELF")
+            plugin = bin_dir / package_engine.PLUGINS_DIRECTORY / "PoseDrive"
+            plugin.mkdir(parents=True)
+            (plugin / "PoseDrive.plugin").write_text(json.dumps({
+                "id": "ae.posedrive", "version": "0.1.0",
+                "libraries": {"android": "libPoseDriveLibrary.so"}
+            }))
+            (plugin / "libPoseDriveLibrary.so").write_bytes(b"\x7fELF")
+            for directory in package_engine.DATA_DIRECTORIES:
+                (bin_dir / directory).mkdir()
+                (bin_dir / directory / "file.txt").write_text("data")
+            with self.assertRaises(package_engine.PackagingError):
+                package_engine.build_package(bin_dir, "android", "v0.3.0-beta", root / "dist")
+            archive = package_engine.build_package(bin_dir, "android", "v0.3.0-beta", root / "dist",
+                                                   check_version=False)
+            self.assertEqual(archive.name, "afterlight-engine-0.3.0+build.0-android.aepackage")
+            with tarfile.open(archive, "r:gz") as tar:
+                members = {member.name: member for member in tar.getmembers()}
+                manifest = json.loads(tar.extractfile("engine.json").read())
+            self.assertEqual(manifest["target"], "android")
+            self.assertIn("ae_editor", members)
+            self.assertEqual(members["ae_editor"].mode, package_engine.ANDROID_LIBRARY_MODE)
+            self.assertIn("prism_assets/file.txt", members)
+            self.assertIn("Plugins/PoseDrive/PoseDrive.plugin", members)
+            self.assertIn("Plugins/PoseDrive/libPoseDriveLibrary.so", members)
+            self.assertEqual(members["Plugins/PoseDrive/libPoseDriveLibrary.so"].mode,
+                             package_engine.ANDROID_LIBRARY_MODE)
+            self.assertTrue(any(name.startswith("shaders/") for name in members))
+            self.assertNotIn("ae_runtime", members)
+            self.assertNotIn(package_engine.ANDROID_EDITOR_LIBRARY, members)
+
+    def test_android_abi_targets_validate_elf_and_bundle_runtime(self) -> None:
+        import struct
+
+        def fake_elf(machine: int) -> bytes:
+            return b"\x7fELF" + (b"\x00" * 14) + struct.pack("<H", machine) + (b"\x00" * 44)
+
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            (bin_dir / package_engine.ANDROID_EDITOR_LIBRARY).write_bytes(fake_elf(183))  # EM_AARCH64
+            plugin = bin_dir / package_engine.PLUGINS_DIRECTORY / "PoseDrive"
+            plugin.mkdir(parents=True)
+            (plugin / "PoseDrive.plugin").write_text(json.dumps({
+                "id": "ae.posedrive", "version": "0.1.0",
+                "libraries": {"android": "libPoseDriveLibrary.so"}
+            }))
+            (plugin / "libPoseDriveLibrary.so").write_bytes(fake_elf(183))
+            for directory in package_engine.DATA_DIRECTORIES:
+                (bin_dir / directory).mkdir()
+                (bin_dir / directory / "file.txt").write_text("data")
+
+            # Missing runtime fails when require_runtime=True.
+            with self.assertRaises(package_engine.PackagingError):
+                package_engine.build_package(bin_dir, "android-arm64-v8a", "v0.3.0-beta", root / "dist",
+                                             check_version=False, require_runtime=True)
+
+            # The plugin shared object is validated independently against the package ABI.
+            with tempfile.TemporaryDirectory() as plugin_stage:
+                with self.assertRaises(package_engine.PackagingError):
+                    package_engine.stage_plugins(bin_dir, Path(plugin_stage), android_abi="x86_64")
+
+            # The editor and plugin ELF must both match the requested ABI.
+            with self.assertRaises(package_engine.PackagingError):
+                package_engine.build_package(bin_dir, "android-x86_64", "v0.3.0-beta", root / "dist",
+                                             check_version=False)
+
+            (bin_dir / package_engine.ANDROID_RUNTIME_LIBRARY).write_bytes(fake_elf(183))
+            archive = package_engine.build_package(bin_dir, "android-arm64-v8a", "v0.3.0-beta", root / "dist",
+                                                   check_version=False, require_runtime=True)
+            self.assertEqual(archive.name, "afterlight-engine-0.3.0+build.0-android-arm64-v8a.aepackage")
+            with tarfile.open(archive, "r:gz") as tar:
+                members = {member.name: member for member in tar.getmembers()}
+                manifest = json.loads(tar.extractfile("engine.json").read())
+            self.assertEqual(manifest["target"], "android-arm64-v8a")
+            self.assertEqual(members["ae_editor"].mode, 0o555)
+            self.assertEqual(members[package_engine.ANDROID_RUNTIME_LIBRARY].mode, 0o555)
+            self.assertEqual(members["Plugins/PoseDrive/libPoseDriveLibrary.so"].mode, 0o555)
+
+            # The x86_64 build uses the same plugin name but a different ABI-specific binary.
+            (bin_dir / package_engine.ANDROID_EDITOR_LIBRARY).write_bytes(fake_elf(62))
+            (bin_dir / package_engine.ANDROID_RUNTIME_LIBRARY).write_bytes(fake_elf(62))
+            (plugin / "libPoseDriveLibrary.so").write_bytes(fake_elf(62))
+            x86_archive = package_engine.build_package(bin_dir, "android-x86_64", "v0.3.0-beta", root / "dist",
+                                                       check_version=False, require_runtime=True)
+            self.assertEqual(x86_archive.name, "afterlight-engine-0.3.0+build.0-android-x86_64.aepackage")
+
+    def test_android_manifest_discovery_keeps_legacy_plugin_json_support(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            plugin = root / "Plugins" / "Legacy"
+            plugin.mkdir(parents=True)
+            (plugin / "plugin.plugin").write_text(json.dumps({
+                "id": "legacy.plugin", "libraries": {"android": "liblegacy.so"}
+            }))
+            self.assertEqual(package_engine.plugin_manifests(root), [plugin / "plugin.plugin"])
+
+
+    def test_linux_system_lib_filter(self) -> None:
+        for system_lib in ("libc.so.6", "libGL.so.1", "libX11.so.6", "libstdc++.so.6", "libcurl.so.4", "libz.so.1"):
+            self.assertTrue(package_engine.is_linux_system_lib(system_lib), system_lib)
+        for bundle_lib in ("libglfw.so.3", "libGLEW.so.2.2", "libjpeg.so.8", "libjpeg.so.62", "libfreetype.so.6",
+                           "libpng16.so.16"):
+            self.assertFalse(package_engine.is_linux_system_lib(bundle_lib), bundle_lib)
+
+    def test_display_version(self) -> None:
+        self.assertEqual(package_engine.display_version("1.2.3+build.0"), "1.2.3")
+        self.assertEqual(package_engine.display_version("1.2.3+build.4"), "1.2.3+build.4")
+
+    def test_missing_executable_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            bin_dir = make_build(root)
+            (bin_dir / "ae_pack").unlink()
+            with self.assertRaises(package_engine.PackagingError):
+                package_engine.build_package(bin_dir, "linux", "v1.0.0", root / "dist", check_version=False)
+
+
+if __name__ == "__main__":
+    unittest.main()

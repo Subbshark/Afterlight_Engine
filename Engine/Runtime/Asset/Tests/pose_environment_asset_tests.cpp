@@ -42,6 +42,7 @@ TEST(PoseEnvironmentAssetTest, SaveThenLoadRoundTripsTheText) {
     std::filesystem::remove(path);
     const PoseEnvironmentAsset original = MakeAsset();
     ASSERT_TRUE(SavePoseEnvironmentAsset(original, path));
+    EXPECT_EQ(ExpectedAssetKindForPath(path), AssetKind::PoseEnvironment);
     PoseEnvironmentAsset reloaded;
     ASSERT_TRUE(LoadPoseEnvironmentAsset(path, reloaded));
     EXPECT_EQ(reloaded, original);

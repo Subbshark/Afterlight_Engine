@@ -13,6 +13,8 @@ public class BlueprintModule : ModuleRules
             "Logging",
         });
 
+        PrivateDependencyModuleNames.Add("Input");
+
         PublicIncludePaths.AddRange(new string[] {
             "Assets",
             "Core",

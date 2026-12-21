@@ -8,6 +8,8 @@
 #include <gtest/gtest.h>
 #include <zlib.h>
 
+#include "Support/test_scratch.h"
+#include "ae_file_envelope.h"
 #include "asset_database.h"
 #include "texture_asset.h"
 #include "texture_import_settings.h"
@@ -154,6 +156,24 @@ TEST(PngImporterTest, Import_CompressesDecodedMipChainToPortableBasisKtx2) {
     std::filesystem::remove(destinationPath);
 }
 #endif
+
+TEST(PngImporterTest, RefusesToReplaceDifferentKindAtCanonicalPath) {
+    const auto directory = ::AE::Tests::MakeTestCaseDirectory("shared-stem");
+    const auto source = directory / "shared.png";
+    const auto destination = directory / "shared.asset";
+    WriteBytes(source, MakePngTwoByOneRgba8());
+    const std::vector<std::byte> original{std::byte{1U}, std::byte{2U}};
+    ASSERT_TRUE(WriteAeFile(destination, AssetKind::Blob, original));
+    AssetImporter importer;
+    AssetDatabase assets;
+    const AssetGuid guid = assets.Register(destination);
+    EXPECT_EQ(importer.Import(source, destination, assets), kInvalidAssetGuid);
+    const auto retained = ReadAeFile(destination);
+    ASSERT_TRUE(retained);
+    EXPECT_EQ(retained->first.assetType, AssetKind::Blob);
+    EXPECT_EQ(retained->second, original);
+    EXPECT_EQ(assets.Resolve(guid), destination);
+}
 
 TEST(PngImporterTest, Import_InvalidPngPreservesExistingDestination) {
     const std::filesystem::path sourcePath = "ae_png_importer_invalid_source.png";

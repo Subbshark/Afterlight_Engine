@@ -15,6 +15,9 @@
 #include "blueprint_asset.h"
 #include "blueprint_graph_lowering.h"
 #include "blueprint_nodes.h"
+#include "Level/blueprint_level_nodes.h"
+#include "level_blueprint_component.h"
+#include "scene_root.h"
 #include "widget_blueprint_asset.h"
 
 #include "raycast_audio_occlusion.h"
@@ -94,6 +97,7 @@
 #include "event_system.h"
 #include "gamepad_input_system.h"
 #include "input_system.h"
+#include "input_names.h"
 #include "ai_events.h"
 #include "perception.h"
 #include "utility_ai.h"
@@ -477,7 +481,8 @@ void EngineCore::SyncUIRuntime() {
         m_uiView3DClock = now;
         SyncUIView3DStages(dt);
     }
-    m_uiRuntime.Tick(*m_entityManager, *m_inputSystem, localization);
+    m_uiRuntime.Tick(*m_entityManager, *m_inputSystem, localization, m_uiTouchFrame);
+    m_uiTouchFrame.reset();
 }
 
 std::optional<Math::Vector2> EngineCore::ScaledCanvasReference() {
@@ -926,6 +931,12 @@ void EngineCore::ReconcileBlueprintInstances() {
             slot.path = component.scriptAssetPath;
             slot.hash = file.hash;
             slot.program = compiled.program;
+            slot.jumpGraphValid = direct.problems.empty();
+            for (const auto& binding : direct.inputSubscriptions) {
+                const auto key = binding.spec.keyboard ? Input::ParseKeyName(binding.selector) : std::nullopt;
+                if (binding.spec.keyboard && !key) continue;
+                slot.inputEvents.push_back({binding.spec.event, binding.selector, key, binding.spec.released});
+            }
             slot.instance = std::make_unique<Blueprint::BlueprintInstance>(compiled.program, *host);
             // The object's own values for the script's exports, before `ready` sees them. A value
             // for a field the script no longer exports, or of the wrong type, is skipped.
@@ -941,6 +952,130 @@ void EngineCore::ReconcileBlueprintInstances() {
             }
             slot.host = std::move(host);
             m_blueprints.emplace(entity, std::move(slot));
+        });
+}
+
+void EngineCore::RouteBlueprintJump() {
+    const Scene::Entity player = Scene::ResolvePossessedPlayer(*m_entityManager);
+    if (player == Scene::kInvalidEntity || !m_entityManager->HasComponent<Scene::PawnComponent>(player) ||
+        !Scene::IsTicking(ResolvedTickMode(*m_sceneGraph, player), false)) return;
+    auto& input = m_entityManager->GetComponent<Scene::PawnComponent>(player).input;
+    if (!input.jumpPressed) return;
+
+    const auto slot = m_blueprints.find(player);
+    if (slot == m_blueprints.end() || !slot->second.instance || !slot->second.jumpGraphValid ||
+        !slot->second.instance->HasEvent(Asset::kPlayerJumpEvent)) return;
+
+    // Custom graphs use the action map, never the stock raw Space fallback.
+    if (!m_inputSystem->IsActionTriggered(Gameplay::kJumpAction)) {
+        input.jumpPressed = false;
+        return;
+    }
+
+    if (!m_scriptServices.trace) FillScriptServices();
+    Blueprint::BlueprintInstance& instance = *slot->second.instance;
+    if (!slot->second.readyRaised) {
+        slot->second.readyRaised = true;
+        static_cast<void>(instance.RaiseEvent("ready"));
+    }
+    // Raise once in the variable frame before any fixed steps. Character Jump
+    // writes the existing one-shot script request, consumed by the first step.
+    const bool handled = instance.RaiseEvent(Asset::kPlayerJumpEvent);
+    if (handled && m_entityManager->IsAlive(player) && m_entityManager->HasComponent<Scene::PawnComponent>(player)) {
+        m_entityManager->GetComponent<Scene::PawnComponent>(player).input.jumpPressed = false;
+    }
+}
+
+void EngineCore::RouteBlueprintInputEvents() {
+    if (m_simulationExecutionMode != SimulationExecutionMode::Running ||
+        (m_windowedRenderingActive && !m_windowManager->IsFocused() && !(m_focusProvider && m_focusProvider()))) {
+        return;
+    }
+    const Scene::Entity player = Scene::ResolvePossessedPlayer(*m_entityManager);
+    const auto it = m_blueprints.find(player);
+    if (it == m_blueprints.end() || !it->second.instance || it->second.inputEvents.empty() ||
+        !Scene::IsTicking(ResolvedTickMode(*m_sceneGraph, player), false)) return;
+
+    auto& slot = it->second;
+    for (const auto& binding : slot.inputEvents) {
+        const bool edge = binding.key
+            ? (binding.released ? m_inputSystem->WasKeyReleasedThisFrame(*binding.key)
+                                : m_inputSystem->WasKeyPressedThisFrame(*binding.key))
+            : (binding.released ? m_inputSystem->IsActionReleased(binding.selector)
+                                : m_inputSystem->IsActionTriggered(binding.selector));
+        if (!edge) continue;
+
+        if (!m_scriptServices.trace) FillScriptServices();
+        if (!slot.readyRaised) {
+            slot.readyRaised = true;
+            static_cast<void>(slot.instance->RaiseEvent("ready"));
+        }
+        // Ready or a previous handler may have paused play or handed possession to another player.
+        if (m_simulationExecutionMode != SimulationExecutionMode::Running ||
+            Scene::ResolvePossessedPlayer(*m_entityManager) != player ||
+            !Scene::IsTicking(ResolvedTickMode(*m_sceneGraph, player), false)) return;
+        const std::array args{Blueprint::Value{binding.selector}};
+        static_cast<void>(slot.instance->RaiseEvent(binding.event, args));
+    }
+}
+
+void EngineCore::SyncLevelBlueprints(const double gameDelta) {
+    const auto interaction = std::exchange(m_levelInteraction, std::nullopt);
+    std::erase_if(m_liveLevelBlueprints, [this](const auto& entry) {
+        return !m_entityManager->IsAlive(entry.first) ||
+               !m_entityManager->HasComponent<Scene::LevelBlueprintComponent>(entry.first) ||
+               !m_entityManager->HasComponent<Scene::SceneRootComponent>(entry.first);
+    });
+    // Editor authoring and paused Play neither start graphs nor advance Level timers.
+    if (m_simulationExecutionMode != SimulationExecutionMode::Running) return;
+    m_entityManager->ForEach<Scene::LevelBlueprintComponent>(
+        [this, &interaction, gameDelta](const Scene::Entity root, const Scene::LevelBlueprintComponent& level) {
+            if (!m_entityManager->HasComponent<Scene::SceneRootComponent>(root)) return;
+            auto [entry, firstFrame] = m_liveLevelBlueprints.try_emplace(root);
+            auto& slot = entry->second;
+            if (firstFrame) {
+                const auto graph = Asset::ParseBlueprintAsset(level.graph);
+                if (!graph || graph->parentKind != Asset::kLevelBlueprintKind ||
+                    !Scene::IsLevelBlueprintComponentValid(level)) {
+                    AE_WARNING("Level Blueprint: invalid level graph");
+                    return;
+                }
+                auto host = std::make_unique<BlueprintObjectHost>(*m_entityManager, nullptr, root);
+                host->SetServices(&m_scriptServices);
+                const auto compiled = Asset::CompileBlueprintGraph(*graph, "LevelBlueprint", Asset::kLevelBlueprintKind, *host);
+                if (!compiled.IsSuccess()) {
+                    for (const auto& [id, problem] : compiled.problems) {
+                        AE_WARNING("Level Blueprint node {}: {}", id, problem);
+                    }
+                    for (const auto& diagnostic : compiled.result.diagnostics) {
+                        AE_WARNING("Level Blueprint node {}: {}", diagnostic.at.line, diagnostic.message);
+                    }
+                    AE_WARNING("Level Blueprint: compile failed; level actions skipped");
+                    return;
+                }
+                slot.host = std::move(host);
+                slot.instance = std::make_unique<Blueprint::BlueprintInstance>(compiled.result.program, *slot.host);
+                static_cast<void>(slot.instance->RaiseEvent(Asset::kLevelStartEvent));
+            }
+            if (!slot.instance) return;
+            // Process already-running timers before this frame's input starts a new timer.
+            if (!firstFrame && gameDelta > 0.0 && std::isfinite(gameDelta)) {
+                for (const auto& timer : slot.host->AdvanceTimers(gameDelta)) {
+                    const Blueprint::Value args[]{timer};
+                    static_cast<void>(slot.instance->RaiseEvent("timer", args));
+                }
+            }
+            if (!interaction) return;
+            const auto [player, area] = *interaction;
+            if (!m_entityManager->IsAlive(player) || !m_entityManager->IsAlive(area) ||
+                !m_entityManager->HasComponent<Scene::InteractionArea3DComponent>(area)) return;
+            for (const auto& ref : level.references) {
+                if (ref.target != area || Scene::ResolveLevelBlueprintReference(*m_entityManager, root, ref.id) != area) continue;
+                const auto handler = Asset::LevelInteractHandler(ref.id);
+                if (!slot.instance->HasEvent(handler)) continue;
+                const Blueprint::Value args[]{slot.host->ObjectValue(player), slot.host->ObjectValue(area)};
+                static_cast<void>(slot.instance->RaiseEvent(handler, args));
+            }
         });
 }
 
@@ -1005,6 +1140,8 @@ void EngineCore::SyncBlueprints(const bool simulationPaused) {
 }
 
 void EngineCore::ResetScriptGameState() {
+    m_liveLevelBlueprints.clear();
+    m_levelInteraction.reset();
     m_scriptGameTime = 0.0;
     m_scriptGameDelta = 0.0;
     m_pendingScriptEvents.clear();
@@ -1014,6 +1151,31 @@ void EngineCore::ResetScriptGameState() {
     m_cameraShakeRemaining = 0.0;
     m_scriptServices.gameData.clear();
     ClearScriptEffects();
+}
+
+void EngineCore::ReleaseStandaloneLevelState() {
+    m_blueprints.clear();
+    m_liveLevelBlueprints.clear();
+    m_levelInteraction.reset();
+    m_pendingScriptEvents.clear();
+    m_pendingScriptDestroys.clear();
+    m_pendingLevel.reset();
+    m_hoveredButtons.clear();
+    m_oneShotSounds.clear();
+    m_cameraShakeTarget = Scene::kInvalidEntity;
+    m_cameraShakeOffset = {};
+    m_cameraShakeRemaining = 0.0;
+    m_uiRuntime.ClearFocus();
+    m_collisionLifecycleTracker.Reset();
+    m_collisionLifecycleReport = {};
+    m_areaOverlapLifecycleTracker.Reset();
+    m_hitboxStrikeLifecycleTracker.Reset();
+    m_possessionLifecycleTracker.Reset();
+    m_pendingLagShots.clear();
+    ClearScriptEffects();
+    if (m_audioSourceSystem != nullptr && m_audioSystem != nullptr) {
+        m_audioSourceSystem->Clear(*m_audioSystem);
+    }
 }
 
 void EngineCore::ClearScriptEffects() {
@@ -1187,7 +1349,9 @@ void EngineCore::FillScriptServices() {
         return root;
     };
     s.destroy = [this](const Scene::Entity entity) {
-        if (m_entityManager->IsAlive(entity) && std::ranges::find(m_pendingScriptDestroys, entity) == m_pendingScriptDestroys.end()) {
+        if (m_entityManager->IsAlive(entity) && !m_entityManager->HasComponent<Scene::SceneRootComponent>(entity) &&
+            !m_entityManager->HasComponent<Scene::LevelBlueprintComponent>(entity) &&
+            std::ranges::find(m_pendingScriptDestroys, entity) == m_pendingScriptDestroys.end()) {
             m_pendingScriptDestroys.push_back(entity);
         }
     };
@@ -1223,6 +1387,9 @@ void EngineCore::FillScriptServices() {
     // Once this frame's scripts are done: the handler may tear the whole level down.
     s.quit = [this] { m_pendingQuit = true; };
     s.openLevel = [this](const std::string& path) {
+        if (m_standaloneLevelRequestHandler) {
+            return m_standaloneLevelRequestHandler(path);
+        }
         if (!m_openLevelHandler || path.empty() || !m_fileSystem->HasFile(path)) {
             return false;
         }
@@ -1376,7 +1543,10 @@ void EngineCore::FillScriptServices() {
         player.playRequested = true;
         return true;
     };
-    s.saveSlot = [this](const std::string& slot) {
+    const auto blueprintSaveFiles = [this]() -> Asset::IFileSystem& {
+        return m_blueprintSaveFileSystem ? *m_blueprintSaveFileSystem : *m_fileSystem;
+    };
+    s.saveSlot = [this, blueprintSaveFiles](const std::string& slot) {
         const std::string path = SaveSlotPath(slot);
         if (path.empty()) {
             return false;
@@ -1384,11 +1554,19 @@ void EngineCore::FillScriptServices() {
         const std::string text = EncodeGameData(m_scriptServices.gameData);
         std::vector<std::byte> bytes(text.size());
         std::memcpy(bytes.data(), text.data(), text.size());
-        return m_fileSystem->WriteFile(path, bytes);
+        return blueprintSaveFiles().WriteFile(path, bytes);
     };
-    s.loadSlot = [this](const std::string& slot) {
+    s.loadSlot = [this, blueprintSaveFiles](const std::string& slot) {
         const std::string path = SaveSlotPath(slot);
-        const std::optional<std::vector<std::byte>> bytes = path.empty() ? std::nullopt : m_fileSystem->ReadFile(path);
+        if (path.empty()) {
+            return false;
+        }
+        const Asset::IFileSystem& files = blueprintSaveFiles();
+        // An unused slot is normal on a clean install. ReadFile reports missing files as errors.
+        if (!files.HasFile(path)) {
+            return false;
+        }
+        const std::optional<std::vector<std::byte>> bytes = files.ReadFile(path);
         if (!bytes.has_value()) {
             return false;
         }
@@ -1400,13 +1578,13 @@ void EngineCore::FillScriptServices() {
         m_scriptServices.gameData = std::move(*data);
         return true;
     };
-    s.slotExists = [this](const std::string& slot) {
+    s.slotExists = [blueprintSaveFiles](const std::string& slot) {
         const std::string path = SaveSlotPath(slot);
-        return !path.empty() && m_fileSystem->HasFile(path);
+        return !path.empty() && blueprintSaveFiles().HasFile(path);
     };
-    s.deleteSlot = [this](const std::string& slot) {
+    s.deleteSlot = [blueprintSaveFiles](const std::string& slot) {
         const std::string path = SaveSlotPath(slot);
-        const std::filesystem::path real = path.empty() ? std::filesystem::path{} : m_fileSystem->ResolveRealPath(path);
+        const std::filesystem::path real = path.empty() ? std::filesystem::path{} : blueprintSaveFiles().ResolveRealPath(path);
         std::error_code error;
         return !real.empty() && std::filesystem::remove(real, error);
     };
@@ -1415,6 +1593,7 @@ void EngineCore::FillScriptServices() {
 void EngineCore::FinishScriptFrame(const double dt, const bool simulationPaused) {
     m_scriptGameDelta = simulationPaused ? 0.0 : dt * static_cast<double>(m_simulationSpeedScale);
     m_scriptGameTime += m_scriptGameDelta;
+    SyncLevelBlueprints(m_scriptGameDelta);
     const auto instanceOf = [this](const Scene::Entity entity) -> Blueprint::BlueprintInstance* {
         const auto slot = m_blueprints.find(entity);
         return slot != m_blueprints.end() ? slot->second.instance.get() : nullptr;
@@ -1457,7 +1636,8 @@ void EngineCore::FinishScriptFrame(const double dt, const bool simulationPaused)
         std::vector<Scene::Entity> doomed;
         std::swap(doomed, m_pendingScriptDestroys);
         const std::function<void(Scene::Entity)> destroy = [this, &destroy, &instanceOf](const Scene::Entity root) {
-            if (!m_entityManager->IsAlive(root)) {
+            if (!m_entityManager->IsAlive(root) || m_entityManager->HasComponent<Scene::SceneRootComponent>(root) ||
+                m_entityManager->HasComponent<Scene::LevelBlueprintComponent>(root)) {
                 return;
             }
             for (const Scene::Entity child : m_sceneGraph->GetChildren(*m_entityManager, root)) {

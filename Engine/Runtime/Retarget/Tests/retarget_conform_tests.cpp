@@ -160,8 +160,10 @@ TEST(RetargetConformTest, ConformMesh_CarriesTheSkinIntoTheAPoseAndRebindsIt) {
     ASSERT_TRUE(ConformMesh(mesh, *conformed, &error)) << error;
     ASSERT_TRUE(Asset::IsMeshSkinningDataValid(mesh));
     ASSERT_EQ(mesh.joints.size(), conformed->skeleton.bones.size());
-    EXPECT_EQ(mesh.joints[static_cast<std::size_t>(FindBone(conformed->skeleton, "UpperArm_L"))].name, "AE_UpperArm_LE");
-    EXPECT_EQ(mesh.skinningInfluences[0].joints[0], static_cast<std::uint32_t>(FindBone(conformed->skeleton, "UpperArm_L")));
+    const std::int32_t upperArm = FindBone(conformed->skeleton, "AE_UpperArm_LE");
+    ASSERT_GE(upperArm, 0);
+    EXPECT_EQ(mesh.joints[static_cast<std::size_t>(upperArm)].name, "AE_UpperArm_LE");
+    EXPECT_EQ(mesh.skinningInfluences[0].joints[0], static_cast<std::uint32_t>(upperArm));
 
     // The vertex went down with the arm: still half way along it.
     const std::vector<WorldTransform> world = ComputeWorldTransforms(conformed->skeleton);

@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "AEBT"))
-sys.path.insert(0, str(Path(__file__).resolve().parent / "android"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Build" / "android"))
 
 import aebt  # noqa: E402
 import build_apk  # noqa: E402
@@ -54,6 +54,132 @@ class SelectForPlatformTest(unittest.TestCase):
         self.assertNotIn("android_window_manager.cpp", linux)
         self.assertIn("android_window_manager.cpp", android)
         self.assertNotIn("window_manager.cpp", android)
+
+
+class MacOSWindowProbeToolchainTest(unittest.TestCase):
+    def test_apple_fmt_cache_does_not_reuse_other_platform_headers(self) -> None:
+        for platform in ("MacOS", "Linux", "Windows", "Android"):
+            with self.subTest(platform=platform):
+                tc = mock.Mock(is_macos=platform == "MacOS")
+                expected = ("fmt-12.1.0", "12.1.0") if platform == "MacOS" else ("fmt", "11.0.2")
+                self.assertEqual(aebt.EngineBuilder.fmt_dependency(tc), expected)
+
+    def test_mac_selects_desktop_sources_and_frameworks_not_linux_libs(self) -> None:
+        window = Path(__file__).resolve().parents[1] / "Runtime" / "Window" / "Window.Build.cs"
+        module = aebt.CSharpParser.parse_build_cs(window, "MacOS")
+        source_names = {p.name for p in module.source_files}
+        self.assertIn("window_manager.cpp", source_names)
+        self.assertNotIn("android_window_manager.cpp", source_names)
+        self.assertNotIn("android_glfw.cpp", source_names)
+        self.assertNotIn("android_activity.cpp", source_names)
+        self.assertNotIn("X11", module.public_sys_libs)
+        flags = aebt.system_link_flags(module.public_sys_libs, "MacOS")
+        self.assertIn("OpenGL", flags)
+        self.assertIn("Cocoa", flags)
+        self.assertIn("IOKit", flags)
+        self.assertIn("CoreFoundation", flags)
+        self.assertIn("QuartzCore", flags)
+        self.assertEqual(flags[::2], ["-framework"] * 5)
+        self.assertEqual(aebt.system_link_flags(["GL", "X11"], "Linux"), ["-lGL", "-lX11"])
+
+    def test_mac_does_not_fall_back_to_linux_or_intel_toolchains(self) -> None:
+        for os_name, machine in (("linux", "aarch64"), ("darwin", "x86_64")):
+            with (self.subTest(os_name=os_name, machine=machine),
+                  mock.patch.object(aebt.sys, "platform", os_name),
+                  mock.patch.object(aebt.host_platform, "machine", return_value=machine),
+                  mock.patch.object(aebt.Toolchain, "_xcrun") as xcrun):
+                with self.assertRaisesRegex(RuntimeError, "native Apple Silicon"):
+                    aebt.Toolchain("MacOS")
+                xcrun.assert_not_called()
+
+    def test_mac_selects_native_sdk_and_architecture(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="mac sdk ") as temporary:
+            sdk = Path(temporary) / "macOS SDK"
+            (sdk / "System" / "Library" / "Frameworks" / "OpenGL.framework").mkdir(parents=True)
+            cc, cxx, ar = (Path(temporary) / name for name in ("clang", "clang++", "ar"))
+            with (mock.patch.object(aebt.sys, "platform", "darwin"),
+                  mock.patch.object(aebt.host_platform, "machine", return_value="arm64"),
+                  mock.patch.object(aebt.Toolchain, "_xcrun", side_effect=[sdk, cxx, cc, ar]) as xcrun):
+                toolchain = aebt.Toolchain("MacOS")
+            self.assertEqual(xcrun.call_args_list, [mock.call("--show-sdk-path"), mock.call("--find", "clang++"),
+                                                    mock.call("--find", "clang"), mock.call("--find", "ar")])
+            self.assertEqual(toolchain.output_dir, "MacOS/arm64")
+            self.assertEqual(toolchain.target_flags, ["-arch", "arm64", "-isysroot", str(sdk),
+                                                      "-mmacosx-version-min=13.0"])
+            self.assertIn("-DCMAKE_OSX_ARCHITECTURES=arm64", toolchain.cmake_toolchain_args())
+            self.assertIn(f"-DCMAKE_OSX_SYSROOT={sdk}", toolchain.cmake_toolchain_args())
+
+    def test_probe_link_closure_excludes_full_runtime_and_editor(self) -> None:
+        root = Path(__file__).resolve().parents[2]
+        builder = aebt.EngineBuilder(root)
+        builder.discover("MacOS")
+        target = builder.targets[aebt.MACOS_WINDOW_PROBE]
+        names = {m.name for m in builder.resolve_host_modules(target, white_box_tests=False)}
+        self.assertEqual(names, {"WindowProbeApp", "Window", "Platform", "Input", "Events", "Logging", "Math", "RHIShaderDialect", "RHI"})
+        with mock.patch.object(aebt, "Toolchain") as toolchain:
+            with self.assertRaisesRegex(RuntimeError, "builds AEWindowProbe only"):
+                builder.build_target("AERuntime", "MacOS")
+            toolchain.assert_not_called()
+
+
+class MacOSRuntimeDevTest(unittest.TestCase):
+    def setUp(self):
+        self.builder = aebt.EngineBuilder(Path(__file__).resolve().parents[2])
+        self.builder.discover("MacOS")
+
+    def test_opt_in_is_limited_to_debug_runtime_and_pack_before_toolchain_setup(self):
+        for target, platform, configuration in (("AEditor", "MacOS", "Debug"),
+                                                ("AERuntime", "MacOS", "Release"),
+                                                ("AERuntime", "Linux", "Debug"),
+                                                ("AEPack", "MacOS", "Release"),
+                                                ("AEPack", "Linux", "Debug"),
+                                                ("AEWindowProbe", "MacOS", "Debug")):
+            with (self.subTest(target=target, platform=platform, configuration=configuration),
+                  mock.patch.object(aebt, "Toolchain") as toolchain):
+                with self.assertRaisesRegex(RuntimeError, "only for AERuntime or AEPack MacOS Debug"):
+                    self.builder.build_target(target, platform, configuration, macos_runtime_dev=True)
+                toolchain.assert_not_called()
+
+    def test_opt_in_reaches_native_toolchain_without_enabling_production_rust(self):
+        with (mock.patch.dict(os.environ, {"AEBT_REQUIRE_RUST": "0"}),
+              mock.patch.object(aebt, "Toolchain", side_effect=RuntimeError("native toolchain reached")) as toolchain):
+            with self.assertRaisesRegex(RuntimeError, "native toolchain reached"):
+                self.builder.build_target("AERuntime", "MacOS", macos_runtime_dev=True)
+            toolchain.assert_called_once_with("MacOS", macos_runtime_dev=True)
+            toolchain.reset_mock()
+            with self.assertRaisesRegex(RuntimeError, "native toolchain reached"):
+                self.builder.build_target("AEPack", "MacOS", macos_runtime_dev=True)
+            toolchain.assert_called_once_with("MacOS", macos_runtime_dev=True)
+        with (mock.patch.dict(os.environ, {"AEBT_REQUIRE_RUST": "1"}),
+              mock.patch.object(aebt, "Toolchain") as toolchain):
+            with self.assertRaisesRegex(RuntimeError, "does not support AEBT_REQUIRE_RUST"):
+                self.builder.build_target("AERuntime", "MacOS", macos_runtime_dev=True)
+            toolchain.assert_not_called()
+
+    def test_runtime_sdk_minimum_and_cache_cannot_contaminate_the_probe(self):
+        with tempfile.TemporaryDirectory(prefix="mac sdk ") as temporary:
+            sdk = Path(temporary)
+            (sdk / "System/Library/Frameworks/OpenGL.framework").mkdir(parents=True)
+            cc, cxx, ar = (sdk / name for name in ("clang", "clang++", "ar"))
+            with (mock.patch.object(aebt.sys, "platform", "darwin"),
+                  mock.patch.object(aebt.host_platform, "machine", return_value="arm64"),
+                  mock.patch.object(aebt.Toolchain, "_xcrun", side_effect=[sdk, cxx, cc, ar])):
+                toolchain = aebt.Toolchain("MacOS", macos_runtime_dev=True)
+        self.assertEqual(toolchain.output_dir, "MacOS/arm64/runtime-dev")
+        self.assertIn("-mmacosx-version-min=13.3", toolchain.target_flags)
+        self.assertIn("-DCMAKE_OSX_DEPLOYMENT_TARGET=13.3", toolchain.cmake_toolchain_args())
+
+    def test_runtime_builds_real_engine_modules_not_window_probe_or_editor(self):
+        target = self.builder.targets["AERuntime"]
+        names = {m.name for m in self.builder.resolve_host_modules(target, white_box_tests=False)}
+        self.assertTrue({"EngineApp", "Engine", "Window", "RHIOpenGL", "Asset", "Pack", "Prism"} <= names)
+        self.assertFalse({"WindowProbeApp", "EditorCore"} & names)
+
+    def test_opted_in_packer_uses_native_pack_not_editor_or_runtime_entry_point(self):
+        target = self.builder.targets["AEPack"]
+        names = {m.name for m in self.builder.resolve_host_modules(target, white_box_tests=False)}
+        self.assertTrue({"PackApp", "Pack", "Engine", "Asset"} <= names)
+        self.assertFalse({"WindowProbeApp", "EditorCore", "EngineApp"} & names)
 
 
 class PluginBoundaryTest(unittest.TestCase):
@@ -286,9 +412,23 @@ class NestedPluginModuleTest(unittest.TestCase):
             child_mod = aebt.CSharpParser.parse_build_cs(child / "Child.Build.cs")
             self.assertEqual({p.name for p in parent_mod.source_files}, {"parent.cpp"})
             self.assertEqual([p.parent.name for p in parent_mod.public_includes], ["Parent"])
-            self.assertTrue(all(child not in p.parents for p in parent_mod.public_includes + parent_mod.private_includes))
+            self.assertTrue(all(child.resolve() not in p.parents for p in parent_mod.public_includes + parent_mod.private_includes))
             self.assertEqual({p.name for p in child_mod.source_files}, {"child.cpp"})
-            self.assertEqual({p.parent for p in child_mod.public_includes}, {child})
+            self.assertEqual({p.parent for p in child_mod.public_includes}, {child.resolve()})
+
+    def test_module_under_symlinked_workspace_discovers_relative_sources(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            real = root / "real"
+            real.mkdir()
+            alias = root / "alias"
+            try:
+                alias.symlink_to(real, target_is_directory=True)
+            except (OSError, NotImplementedError) as exc:
+                self.skipTest(f"Directory links unavailable: {exc}")
+            parent, _ = self._make_tree(real, with_marker=True)
+            module = aebt.CSharpParser.parse_build_cs(alias / parent.name / "Parent.Build.cs")
+            self.assertEqual(module.source_files, [(parent / "Internal" / "parent.cpp").resolve()])
 
     def test_without_a_plugin_json_a_parent_still_owns_everything_below_it(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

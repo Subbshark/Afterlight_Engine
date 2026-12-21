@@ -444,10 +444,7 @@ prism::Ref<prism::Widget> EditorAnimationLibraryWindow::BuildToolbar() {
     m_count = prism::make<prism::Label>("", prism::FontRole::Small);
     m_count->setColor(prism::ThemeColor(&prism::Theme::textDim));
     row->add(m_count, prism::Slot{1.0F, prism::Margin(10.0F, 0.0F, 0.0F, 0.0F), prism::HAlign::Right, prism::VAlign::Center});
-    auto bar = prism::make<prism::Border>();
-    bar->setBackground(prism::ThemeColor(&prism::Theme::header));
-    bar->setChild(row);
-    return bar;
+    return row;
 }
 
 std::filesystem::path EditorAnimationLibraryWindow::ClipPath(const std::size_t entry) const {

@@ -8,6 +8,9 @@ public class EditorCoreModule : ModuleRules
     {
         Type = ModuleType.StaticLibrary;
 
+        // The editor's built-in Package Game command uses the same cooker as ae_pack.
+        PrivateDependencyModuleNames.AddRange(new string[] { "Pack" });
+
         PublicDependencyModuleNames.AddRange(new string[] {
             "Engine",
             "World",
@@ -33,7 +36,10 @@ public class EditorCoreModule : ModuleRules
         // The editor's PRISM windows: shared pieces in shell/, each kind of asset editor in a folder
         // of its own (Entity, Animation Graph, Widget Blueprint, Montage, Retarget, Animation Library,
         // VFX, and Blueprint Graph in Blueprint/Editor).
+        ExtraSourceDirectories.Add("../../Build/Editor");
+
         PrivateIncludePaths.AddRange(new string[] {
+            "../../Build/Editor",
             "Internal/shell",
             "Internal/shell/entity",
             "Blueprint/Editor",

@@ -2,7 +2,6 @@
 
 #include "data_table_asset_registration.h"
 #include "asset_type_registry.h"
-
 #include "data_table_asset.h"
 #include "i_asset_database.h"
 #include "logging_macros.h"
@@ -11,8 +10,9 @@ namespace AE::Asset {
 
 std::optional<AssetGuid> RegisterDataTableAsset(IAssetDatabase& database,
                                                       const std::filesystem::path& path) {
-    if (path.empty() || !HasCanonicalAssetExtension(path, AssetKind::DataTable)) {
-        AE_ERROR("DataTableAssetRegistration: path must use the .asset extension");
+    const auto extension = CanonicalAssetExtensionForKind(AssetKind::DataTable);
+    if (!extension || NormalizeAssetPathExtension(path) != *extension) {
+        AE_ERROR("DataTableAssetRegistration: path must use the canonical .asset extension");
         return std::nullopt;
     }
 

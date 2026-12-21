@@ -174,7 +174,7 @@ void BlueprintGraph::openFind(Rect anchor, bool allGraphs) {
                   n.category == BlueprintNodeCategory::State ? Icon::StateGraph : n.category == BlueprintNodeCategory::Behavior ? Icon::BehaviorGraph :
                   n.category == BlueprintNodeCategory::Effect ? Icon::VfxGraph : n.category == BlueprintNodeCategory::Audio ? Icon::AudioGraph :
                   n.category == BlueprintNodeCategory::Material || n.category == BlueprintNodeCategory::Texture ? Icon::Material : Icon::Blueprint;
-        l->hits.push_back({n.id, n.title.empty() ? "(node)" : n.title, detail, bp::chromeFor(n.category).left, ic});
+        l->hits.push_back({n.id, n.title.empty() ? "(node)" : n.title, detail, bp::chromeFor(n.category).accent, ic});
         if (l->hits.size() >= 11) break;
       }
     }

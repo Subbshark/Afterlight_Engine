@@ -14,6 +14,7 @@
 #include "prism/Theme.h"
 #include "prism/Widget.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <functional>
@@ -25,7 +26,12 @@ namespace AE::Editor {
 // The window header's row heights: the menu row, the document-tab row, and the logo that spans both.
 // They follow the interface density (taller for a finger), so they are read when a window is built.
 [[nodiscard]] inline float TitleRowHeight() { return prism::theme().menuBarH; }
-[[nodiscard]] inline float TabRowHeight() { return prism::theme().tabH - 2.0F; }
+// The top chrome has its own document and command rows. Leave viewport/gizmo metrics alone.
+inline constexpr float kEditorLogoSize = 48.0F;
+inline constexpr float kEditorCommandRowH = 40.0F;
+[[nodiscard]] inline float TabRowHeight() {
+    return std::max(prism::theme().tabH + 7.0F, kEditorLogoSize + 1.0F - TitleRowHeight());
+}
 inline constexpr float kCompactTitleRow = 22.0F;
 inline constexpr float kCompactToolbarRow = 22.0F;
 inline constexpr float kCompactLogoBox = 22.0F;
@@ -64,10 +70,15 @@ public:
     void setFallbackIcon(prism::Icon icon);
     void setDirty(bool dirty);
     void setCompact(bool compact);
+    void setNominalWidth(float width) { m_nominalWidth = width; relayout(); }
     /// The tab of the workspace being shown paints raised; another workspace's tab being shown dims this one.
     void setActive(bool active);
     std::function<void()> onClick;
     bool onMouseDown(const prism::MouseEvent& e) override;
+    bool onKeyDown(const prism::KeyEvent& e) override;
+    bool focusable() const override { return static_cast<bool>(onClick); }
+    bool accessActivate() override;
+    std::string accessName() const override { return m_name; }
     prism::Vec2 measure(prism::Vec2) override;
     void paint(prism::Canvas& c) override;
 
@@ -75,6 +86,7 @@ private:
     std::string m_name = "Viewport";
     const std::uint32_t* m_icon = nullptr;
     int m_iconSize = 0;
+    float m_nominalWidth = 152.0F;
     prism::Icon m_fallback = prism::Icon::Globe;
     bool m_dirty = false;
     bool m_compact = false;

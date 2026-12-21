@@ -1,10 +1,14 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "editor_outliner_page.h"
 #include "editor_outliner_search.h"
+#include "prefab_instance_component.h"
 
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -85,11 +89,16 @@ void OutlinerResults::paintRow(prism::Canvas& c, int row, prism::Rect r, bool ho
     c.textIn(*t.small, {x, r.y + half - 1, width, half}, item.path, t.textDim, prism::HAlign::Left, true);
 }
 
-void OutlinerPage::Attach(const prism::Ref<prism::TextInput>& input, const prism::Ref<prism::Widget>& tree) {
+void OutlinerPage::Attach(const prism::Ref<prism::TextInput>& input, const prism::Ref<prism::Button>& prefabToggle,
+                          const prism::Ref<prism::Widget>& tree) {
     m_input = input;
+    m_prefabToggle = prefabToggle;
     m_tree = tree;
     m_title = prism::make<prism::Label>("", prism::FontRole::Semibold);
     results = prism::make<OutlinerResults>();
+    m_notice = prism::make<prism::Label>("", prism::FontRole::Small);
+    m_notice->setColor(&prism::Theme::textDim);
+    m_notice->setVisible(false);
     hint = prism::make<prism::Label>("", prism::FontRole::Small);
     hint->setColor(&prism::Theme::textDim);
     m_title->setVisible(false);
@@ -97,44 +106,142 @@ void OutlinerPage::Attach(const prism::Ref<prism::TextInput>& input, const prism
     hint->setVisible(false);
     add(m_tree, prism::Slot{1.0F});
     add(m_title);
+    add(m_notice);
     add(results, prism::Slot{1.0F});
     add(hint);
 }
 
-bool OutlinerPage::Sync(const void* document, const std::filesystem::path& level, bool available) {
+namespace {
+
+std::uint64_t EntityKey(const Scene::Entity entity) {
+    return (static_cast<std::uint64_t>(entity.index) << 32U) | entity.generation;
+}
+
+} // namespace
+
+void OutlinerPage::ClearPrefabMatches() {
+    m_sources.clear();
+    m_matches.clear();
+    m_nextSource = 0;
+    m_nextPoll = {};
+}
+
+bool OutlinerPage::UpdatePrefabMatches(Core::EngineServices& services, const std::span<const PrefabCandidate> candidates) {
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= m_nextPoll) {
+        m_nextPoll = now + std::chrono::milliseconds(80);
+        std::unordered_set<Asset::AssetGuid> seen;
+        std::vector<Asset::AssetGuid> sources;
+        for (const auto& candidate : candidates) {
+            const auto guid = candidate.instance->sourcePrefabGuid;
+            if (seen.insert(guid).second) sources.push_back(guid);
+        }
+        std::erase_if(m_sources, [&](const auto& item) { return !seen.contains(item.first); });
+        const auto deadline = now + std::chrono::milliseconds(2);
+        // Round-robin; no filesystem calls when off, and many instances of one prefab share the same read.
+        // Stop after a small batch or time budget (an individual bounded read/parse is synchronous).
+        const auto revision = PrefabLightRecheckRevision();
+        std::size_t probes = 0;
+        for (std::size_t considered = 0; considered < sources.size() && probes < 8; ++considered) {
+            m_nextSource %= sources.size();
+            const auto guid = sources[m_nextSource++];
+            auto& snapshot = m_sources[guid];
+            if (snapshot.checked && snapshot.recheckRevision == revision && now < snapshot.nextCheck) continue;
+            snapshot.Poll(services, guid);
+            ++probes;
+            if (std::chrono::steady_clock::now() >= deadline) break;
+        }
+    }
+
+    std::unordered_map<std::uint64_t, PrefabLightMatch> next;
+    next.reserve(candidates.size());
+    for (const auto& candidate : candidates) {
+        const auto found = m_sources.find(candidate.instance->sourcePrefabGuid);
+        const auto match = found == m_sources.end() ? PrefabLightMatch::Pending :
+            ComparePrefabLight(*candidate.instance, candidate.light, found->second.source)
+                .FilterState(*candidate.instance, found->second, m_prefabFields);
+        next.emplace(EntityKey(candidate.entity), match);
+    }
+    if (next == m_matches) return false;
+    m_matches = std::move(next);
+    return true;
+}
+
+PrefabLightMatch OutlinerPage::PrefabMatch(const Scene::Entity entity) const {
+    const auto found = m_matches.find(EntityKey(entity));
+    return found == m_matches.end() ? PrefabLightMatch::OutOfScope : found->second;
+}
+
+bool OutlinerPage::Sync(const void* document, const std::filesystem::path& level, const bool available,
+                        const std::uint32_t prefabFields) {
     const auto& provider = OutlinerSearch();
     const void* owner = available ? provider.owner : nullptr;
-    if (owner != m_provider || (owner && (m_document != document || m_level != level))) {
+    const bool documentChanged = m_document != document || m_level != level;
+    if (owner != m_provider || documentChanged) {
+        // Keep the original Scene Finder scoping of a provider's query. A toggle never clears text.
+        if (owner != m_provider || owner) m_input->setText("");
         m_provider = owner;
         m_document = document;
         m_level = level;
-        m_input->setText("");
         m_input->setPlaceholder(owner ? provider.placeholder : "Search");
         m_input->setTooltip(owner ? provider.help : "");
-        results->setAccessName(owner ? provider.title : "");
         changed = true;
     }
+    const auto fields = available ? prefabFields : 0U;
+    if (documentChanged || fields == 0U) m_prefabToggle->setChecked(false);
+    m_prefabToggle->setVisible(fields != 0U);
+    if (fields != m_prefabFields || documentChanged) {
+        m_prefabFields = fields;
+        ClearPrefabMatches();
+        changed = true;
+    }
+    const bool filtering = FilteringPrefabs();
+    if (filtering != m_filteredPrefabs) {
+        ClearPrefabMatches();
+        m_filteredPrefabs = filtering;
+        changed = true;
+    }
+
     const auto& text = m_input->text();
-    const bool active = owner && text.find_first_not_of(" \t\r\n") != std::string::npos;
-    if ((active && query != text) || (!active && Searching())) {
-        query = active ? text : "";
+    const bool hasText = text.find_first_not_of(" \t\r\n") != std::string::npos;
+    const bool active = filtering || (owner && hasText);
+    const auto next = active && hasText ? text : "";
+    if (active != m_searching || next != query) {
+        query = next;
+        m_searching = active;
         m_tree->setVisible(!active);
         m_title->setVisible(active);
         results->setVisible(active);
         hint->setVisible(active);
         if (!active) {
+            m_notice->setVisible(false);
             results->Replace({}, true);
         }
         changed = true;
     }
-    return owner != nullptr;
+    if (changed) results->setAccessName(filtering ? "Prefab Overrides results" : owner ? provider.title : "");
+    return Enabled();
 }
 
-void OutlinerPage::Show(std::vector<OutlinerResults::Row> rows) {
-    const std::string count = rows.empty() ? "No matches" :
+void OutlinerPage::Show(std::vector<OutlinerResults::Row> rows, const std::size_t unavailable, const std::size_t pending) {
+    const bool filtering = FilteringPrefabs();
+    const std::string count = rows.empty() ? (filtering && pending ? "Checking…" : "No matches") :
         std::to_string(rows.size()) + (rows.size() == 1 ? " result" : " results");
-    m_title->setText(OutlinerSearch().title + "  ·  " + count);
-    hint->setText(rows.empty() ? "Try another name or type" : "Enter to focus   ·   Esc to clear");
+    m_title->setText((filtering ? "Prefab Overrides" : OutlinerSearch().title) + std::string("  ·  ") + count);
+    m_notice->setVisible(pending != 0U || unavailable != 0U);
+    if (m_notice->visible()) {
+        std::string status;
+        if (pending != 0U) status = std::to_string(pending) + " checking";
+        if (unavailable != 0U) {
+            if (!status.empty()) status += "  ·  ";
+            status += std::to_string(unavailable) + " unavailable";
+        }
+        m_notice->setText(std::move(status));
+        m_notice->setTooltip("Unavailable: a source is missing, unreadable, or changed, or the instance cannot be safely compared.");
+    }
+    hint->setVisible(!rows.empty() || !m_notice->visible());
+    hint->setText(rows.empty() ? (filtering ? "No matching root light overrides" : "Try another name or type")
+                               : "Enter to focus   ·   Esc to clear search");
     results->Replace(std::move(rows), changed);
 }
 

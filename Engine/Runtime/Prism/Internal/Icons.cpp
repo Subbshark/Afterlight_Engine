@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
-#include "prism/Icons.h"
+#include "BlueprintNodeIcons.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <initializer_list>
 #include <utility>
@@ -69,7 +70,7 @@ struct Pen {
   }
   void fillRRect(float x, float y, float ww, float hh, float r) { c.fillRoundRect({ox + x * s, oy + y * s, ww * s, hh * s}, r * s, col); }
   // cubic bezier wire
-  void bez(Vec2 a, Vec2 b, Vec2 cc, Vec2 d, int seg = 14) {
+  void bez(Vec2 a, Vec2 b, Vec2 cc, Vec2 d, int seg = 14, bool roundJoins = false) {
     Vec2 prev = P(a.x, a.y);
     for (int i = 1; i <= seg; i++) {
       float t = float(i) / float(seg), u = 1 - t;
@@ -77,11 +78,25 @@ struct Pen {
       float y = u * u * u * a.y + 3 * u * u * t * b.y + 3 * u * t * t * cc.y + t * t * t * d.y;
       Vec2 q = P(x, y);
       c.line(prev, q, col, w);
+      if (roundJoins && i < seg) cap(q);
       prev = q;
     }
     cap(P(a.x, a.y)); cap(prev);
   }
 };
+
+// Blueprint's mathematical ƒ: a curved ascender, descending hook and short crossbar.
+void drawFunctionMark(Pen p) {
+  const float stroke = p.w;
+  p.w *= 1.24f;
+  p.bez({12.5f, 3.25f}, {11.6f, 1.35f}, {9.25f, 1.5f}, {8.45f, 4.2f}, 16, true);
+  p.bez({8.45f, 4.2f}, {7.65f, 6.9f}, {7.45f, 10.6f}, {6.55f, 12.55f}, 18, true);
+  p.bez({6.55f, 12.55f}, {5.7f, 14.45f}, {3.6f, 14.9f}, {2.9f, 13.35f}, 16, true);
+  p.dot(12.5f, 3.25f, 1.05f);
+  p.dot(2.9f, 13.35f, 1.05f);
+  p.w = stroke;
+  p.line(4.9f, 6.6f, 11.1f, 6.6f);
+}
 
 } // namespace
 
@@ -206,7 +221,7 @@ void drawIcon(Canvas& c, Icon icon, Rect box, Color color, float stroke) {
     p.line(2.2f, 11.8f, 7.2f, 11.8f); p.line(10.8f, 11.8f, 13.8f, 11.8f); p.circle(9, 11.8f, 1.7f); break;
   // ---- per-node glyphs
   case Icon::NodeFunction:
-    p.line(6.2f, 13.6f, 8.6f, 5.4f); p.arc(11.2f, 5.4f, 2.7f, 2.6f, 180, 268); p.line(5.4f, 8.6f, 11.4f, 8.6f); break;
+    drawFunctionMark(p); break;
   case Icon::NodeMath:
     p.line(3, 8, 13, 8); p.dot(8, 3.8f, 1.3f); p.dot(8, 12.2f, 1.3f); break;
   case Icon::NodeCompare:
@@ -247,7 +262,9 @@ void drawIcon(Canvas& c, Icon icon, Rect box, Color color, float stroke) {
   case Icon::NodeSound:
     p.fillPoly({{2.4f, 6}, {5.6f, 6}, {9.4f, 3}, {9.4f, 13}, {5.6f, 10}, {2.4f, 10}}); p.arc(9.4f, 8, 3, 3.2f, -50, 50); p.arc(9.4f, 8, 5.6f, 5.8f, -50, 50); break;
   case Icon::NodeInput:
-    p.rect(2.6f, 3.6f, 10.8f, 8.8f); p.poly({{5.8f, 9.4f}, {8, 6.2f}, {10.2f, 9.4f}}); break;
+    p.rrect(2, 3.7f, 12, 8.6f, 1.7f);
+    p.dot(5, 6.5f, .8f); p.dot(8, 6.5f, .8f); p.dot(11, 6.5f, .8f);
+    p.line(5.4f, 9.4f, 10.6f, 9.4f); break;
   case Icon::NodeSpawn:
     p.rect(3, 3, 10, 10); p.line(8, 5.6f, 8, 10.4f); p.line(5.6f, 8, 10.4f, 8); break;
   case Icon::NodeOverlap:
@@ -262,7 +279,7 @@ void drawIcon(Canvas& c, Icon icon, Rect box, Color color, float stroke) {
   case Icon::NodeStop:
     p.fillRect(4, 4, 8, 8); break;
   case Icon::NodeToggle:
-    p.rect(2.4f, 5.2f, 11.2f, 5.6f); p.dot(10.6f, 8, 1.9f); break;
+    p.rrect(1.8f, 4.3f, 12.4f, 7.4f, 3.7f); p.dot(10.4f, 8, 1.85f); break;
   case Icon::NodeClip:
     p.rect(2.4f, 3.4f, 11.2f, 9.2f); p.line(5.4f, 3.4f, 5.4f, 12.6f); p.line(10.6f, 3.4f, 10.6f, 12.6f); p.fillPoly({{7, 6.2f}, {9.2f, 8}, {7, 9.8f}}); break;
   case Icon::NodeBlendSpace:
@@ -415,14 +432,10 @@ void drawIcon(Canvas& c, Icon icon, Rect box, Color color, float stroke) {
   case Icon::ProfFrame: { p.poly({{1.5f, 12}, {4, 9}, {6, 11}, {9, 4}, {11, 8}, {14.5f, 6}}); p.line(1.5f, 14.5f, 14.5f, 14.5f); } break;
   case Icon::ProfCounters: { p.line(5.5f, 2, 4.5f, 14); p.line(11.5f, 2, 10.5f, 14); p.line(2, 6, 14, 6); p.line(2, 10, 14, 10); } break;
   case Icon::ProfBreadcrumbs: { p.dot(2.8f, 8, 1.5f); p.dot(8, 8, 1.5f); p.dot(13.2f, 8, 1.5f); p.poly({{4.8f, 6.6f}, {6.2f, 8}, {4.8f, 9.4f}}); p.poly({{10, 6.6f}, {11.4f, 8}, {10, 9.4f}}); } break;
-  case Icon::BlueprintClass: {   // a bold italic f, as in f(x): a heavy tapered stem, ball ends, crossbar
-    p.poly({{12.4f, 2.9f}, {11.6f, 2.0f}, {10.4f, 1.8f}, {9.4f, 2.4f}, {8.8f, 3.8f}});
-    p.fillPoly({{7.9f, 3.6f}, {9.9f, 3.3f}, {9.5f, 6.8f}, {8.4f, 11.2f}, {7.5f, 13.3f}, {5.7f, 13.8f}, {6.2f, 11.2f}, {7.0f, 6.8f}});
-    p.poly({{7.2f, 12.8f}, {6.3f, 14.0f}, {5.0f, 14.4f}, {3.9f, 13.9f}});
-    p.dot(12.2f, 3.4f, 1.6f);
-    p.dot(3.9f, 13.3f, 1.6f);
-    p.line(5.2f, 6.5f, 11.4f, 6.5f);
-  } break;
+  case Icon::BlueprintClass:
+    drawFunctionMark(p);
+    p.fillPoly({{11.7f, 10.55f}, {13.55f, 12.4f}, {11.7f, 14.25f}, {9.85f, 12.4f}});
+    break;
   case Icon::PoseRouter: {   // one way in, three ways out: a table that picks the road
     p.dot(2.6f, 8, 1.5f); p.line(4, 8, 8.2f, 8);
     p.poly({{8.2f, 8}, {10.2f, 3.6f}, {12.4f, 3.6f}}); p.poly({{8.2f, 8}, {12.4f, 8}}); p.poly({{8.2f, 8}, {10.2f, 12.4f}, {12.4f, 12.4f}});
@@ -514,6 +527,60 @@ void drawIcon(Canvas& c, Icon icon, Rect box, Color color, float stroke) {
     p.circle(8, 8, 6); p.ellipse(8, 8, 2.8f, 6); p.line(2, 8, 14, 8); break;
   case Icon::Dot: p.dot(8, 8, 2.2f); break;
   }
+}
+
+void drawBlueprintNodeIcon(Canvas& c, Icon icon, Rect box) {
+  const float side = std::min(box.w, box.h);
+  if (icon == Icon::None || side < 1.f || !std::isfinite(side)) return;
+  constexpr Color ink(245, 244, 242);
+  constexpr int masterSize = 80; // 4x the normal graph glyph, also above maximum graph zoom (60 px).
+  if (side > masterSize) {
+    drawIcon(c, icon, box, ink, side * (1.65f / 20.f));
+    return;
+  }
+
+  struct Span { uint8_t x, y, length, coverage; };
+  struct GlyphTile {
+    std::vector<uint32_t> master;
+    std::vector<Span> spans;
+    int size = 0;
+  };
+  // One source and one current zoom mask per glyph. Pack adjacent equal-coverage pixels into spans
+  // so the GPU path uses solid batches instead of uploading a separate image for every node.
+  static thread_local std::array<GlyphTile, 256> cache;
+  auto& glyph = cache[static_cast<uint8_t>(icon)];
+  const int size = int(std::lround(side));
+  if (glyph.master.empty()) {
+    Canvas source;
+    source.resize(masterSize, masterSize);
+    source.clear(Color(0, 0, 0));
+    drawIcon(source, icon, {0, 0, masterSize, masterSize}, Color(255, 255, 255), 6.6f);
+    glyph.master.resize(masterSize * masterSize);
+    const uint32_t rgb = (uint32_t(ink.r) << 16) | (uint32_t(ink.g) << 8) | ink.b;
+    for (size_t i = 0; i < glyph.master.size(); ++i)
+      glyph.master[i] = ((source.pixels()[i] & 0xffu) << 24) | rgb;
+  }
+  if (glyph.size != size) {
+    static thread_local std::vector<uint32_t> tile;
+    Canvas::resample(glyph.master.data(), masterSize, masterSize, masterSize, size, size, tile);
+    glyph.spans.clear();
+    for (int y = 0; y < size; ++y) {
+      const uint32_t* row = tile.data() + size_t(y) * size;
+      for (int x = 0; x < size;) {
+        const auto alpha = uint8_t(row[x] >> 24);
+        int end = x + 1;
+        while (end < size && (row[end] >> 24) == alpha) ++end;
+        if (alpha) glyph.spans.push_back({uint8_t(x), uint8_t(y), uint8_t(end - x), alpha});
+        x = end;
+      }
+    }
+    glyph.size = size;
+  }
+  const float d = float(size);
+  const float ox = std::round(box.x + (box.w - d) * .5f);
+  const float oy = std::round(box.y + (box.h - d) * .5f);
+  for (const auto& span : glyph.spans)
+    c.fillRect({ox + span.x, oy + span.y, float(span.length), 1}, ink.withAlpha(span.coverage));
 }
 
 void drawLogo(Canvas& c, Rect box) {

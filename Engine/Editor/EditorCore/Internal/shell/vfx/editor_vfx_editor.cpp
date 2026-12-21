@@ -514,7 +514,7 @@ prism::Ref<prism::Widget> EditorVfxEditor::BuildToolbar() {
     m_status->setColor(prism::ThemeColor(&prism::Theme::textDim));
     row->add(m_status, prism::Slot{1.0F, prism::Margin(10.0F, 0.0F, 0.0F, 0.0F), prism::HAlign::Right, prism::VAlign::Center});
 
-    return MakeSectionHeader(std::move(row));
+    return row;
 }
 
 prism::Ref<prism::Widget> EditorVfxEditor::BuildLeftColumn() {

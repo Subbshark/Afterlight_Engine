@@ -31,9 +31,7 @@ constexpr std::string_view kJpegTemporarySuffix = ".ae_jpeg_tmp";
                                        const std::filesystem::path& destinationPath,
                                        const AssetImportSettings& settings) {
     try {
-        if (!HasCanonicalAssetExtension(destinationPath, AssetKind::Texture)) {
-            AE_ERROR("JpegImporter: destination \"{}\" must use the .asset extension",
-                      destinationPath.string());
+        if (!Detail::CanPublishNativeImport(destinationPath, AssetKind::Texture, kJpegImporterName)) {
             return false;
         }
         std::vector<std::byte> sourceBytes;

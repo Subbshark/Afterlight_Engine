@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 
 #include "data_table_importer.h"
-#include "asset_type_registry.h"
 
 #include <filesystem>
 #include <fstream>
@@ -10,7 +9,9 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <system_error>
 
+#include "asset_type_registry.h"
 #include "data_table_asset.h"
 #include "logging_macros.h"
 #include "hash.h"
@@ -43,9 +44,17 @@ enum class DataTableSourceFormat : std::uint8_t {
                                              const AssetImportSettings& baseSettings,
                                              const DataTableSourceFormat format) {
     const auto* const settings = dynamic_cast<const DataTableImportSettings*>(&baseSettings);
+    const auto extension = CanonicalAssetExtensionForKind(AssetKind::DataTable);
     if (settings == nullptr || settings->tableName.empty() || settings->columns.empty() ||
-        !HasCanonicalAssetExtension(destinationPath, AssetKind::DataTable)) {
+        !extension || NormalizeAssetPathExtension(destinationPath) != *extension) {
         AE_ERROR("DataTableImporter: missing schema settings or invalid .asset destination");
+        return false;
+    }
+    std::error_code destinationError;
+    const bool exists = std::filesystem::exists(destinationPath, destinationError);
+    if (destinationError ||
+        (exists && ExpectedAssetKindForPath(destinationPath) != AssetKind::DataTable)) {
+        AE_ERROR("DataTableImporter: refusing to replace a non-table destination at {}", destinationPath.string());
         return false;
     }
 

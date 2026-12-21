@@ -266,6 +266,7 @@ TEST(RetargetHumanoidTest, GetHumanoidReference_IsASymmetricAPoseStandingOnTheGr
     EXPECT_NEAR(up, 1.0F, 1e-4F);
 
     // Left and right mirror each other; the few millimetres left are the source's own helpers.
+    std::size_t mirroredPairs = 0U;
     for (std::size_t index = 0U; index < reference.skeleton.bones.size(); ++index) {
         const std::string& name = reference.skeleton.bones[index].name;
         if (!name.ends_with("_LE")) {
@@ -276,7 +277,9 @@ TEST(RetargetHumanoidTest, GetHumanoidReference_IsASymmetricAPoseStandingOnTheGr
         const Vector3 left = world[index].position;
         const Vector3 mirrored = world[static_cast<std::size_t>(right)].position;
         ExpectNear({-left.x, left.y, left.z}, mirrored, 0.01F, name);
+        ++mirroredPairs;
     }
+    EXPECT_EQ(mirroredPairs, 73U) << "the shipped rig's complete left/right pairs were checked";
     // IK bones rest on the bones they follow.
     for (std::size_t index = 0U; index < reference.info.size(); ++index) {
         if (const std::int32_t follows = reference.info[index].follows; follows >= 0) {

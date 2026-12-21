@@ -573,10 +573,7 @@ prism::Ref<prism::Widget> EditorMontageEditor::BuildToolbar() {
     m_status = prism::make<prism::Label>("", prism::FontRole::Small);
     m_status->setColor(prism::ThemeColor(&prism::Theme::textDim));
     row->add(m_status, prism::Slot{1.0F, prism::Margin(12.0F, 0.0F, 0.0F, 0.0F), prism::HAlign::Right, prism::VAlign::Center});
-    auto bar = prism::make<prism::Border>();
-    bar->setBackground(prism::ThemeColor(&prism::Theme::header));
-    bar->setChild(row);
-    return bar;
+    return row;
 }
 
 void EditorMontageEditor::ShowPreviewMenu() {

@@ -59,7 +59,7 @@ TEST(FolderKindTest, CurrentAfterlightExtensionsKeepTheirEditorCategories) {
     EXPECT_EQ(FolderKindForExtension(".acast"), FolderKind::Animation);
     EXPECT_EQ(FolderKindForExtension(".aorm"), FolderKind::Textures);
     for (const auto* legacy : {".ascn", ".amdl", ".atex", ".amat", ".aanm", ".askl", ".aanl", ".amnt",
-                               ".avfx", ".aaud", ".afnt", ".abp", ".awbp", ".apdb", ".aprtr", ".atrv", ".aenv", ".aint", ".atkd"}) {
+                               ".avfx", ".aescene", ".aefx", ".aaud", ".afnt", ".abp", ".awbp", ".apdb", ".aprtr", ".atrv", ".aenv", ".aint", ".atkd"}) {
         EXPECT_EQ(FolderKindForExtension(legacy), FolderKind::Plain) << legacy;
     }
 }

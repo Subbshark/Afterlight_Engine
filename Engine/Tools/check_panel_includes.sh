@@ -23,7 +23,7 @@ INC=$(find Engine -type d -name Expose | sed 's/^/-I/' | tr '\n' ' ')
 fail=0
 # The panel TUs, the PRISM windows in shell/ and its per-editor folders (anim_graph/, widget/,
 # montage/, retarget/, vfx/), and the Blueprint editor TUs in Blueprint/Editor/.
-for f in Engine/Editor/EditorCore/Internal/editor_panel_*.cpp $(find Engine/Editor/EditorCore/Internal/shell Engine/Editor/EditorCore/Blueprint/Editor -name '*.cpp' 2>/dev/null | sort); do
+for f in Engine/Editor/EditorCore/Internal/editor_panel_*.cpp $(find Engine/Editor/EditorCore/Internal/shell Engine/Editor/EditorCore/Blueprint/Editor Engine/Build/Editor -path '*/Tests' -prune -o -name '*.cpp' -print 2>/dev/null | sort); do
   # list every std:: symbol used, and confirm a matching standard header is included
   while read -r sym hdr; do
     if grep -q "std::$sym\b" "$f" && ! grep -q "#include <$hdr>" "$f"; then

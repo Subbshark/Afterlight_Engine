@@ -627,6 +627,13 @@ void EngineCore::Init() {
     // Load() call logs its outcome (missing/malformed/success) the same
     // way ConfigManager's does below.
     auto assetDatabase = std::make_unique<Asset::AssetDatabase>();
+    // A .aeproject launch supplies an absolute owner for the catalog. The default "." is
+    // only a VFS mount; leave standalone tools and legacy content-relative records unbound.
+    if (!m_config.cookedAssetPaths && m_config.projectRootDirectory.is_absolute() &&
+        !assetDatabase->BindAuthoringRoot(m_config.projectRootDirectory)) {
+        AE_WARNING("AssetDatabase: could not bind authoring project root {}",
+                   m_config.projectRootDirectory.string());
+    }
     const bool catalogLoaded = assetDatabase->Load(m_config.assetDatabaseFilePath);
     if (m_config.cookedAssetPaths && !catalogLoaded) throw std::runtime_error("Cooked asset catalog unavailable");
     if (m_config.cookedAssetPaths && !assetDatabase->RootPaths(m_config.projectRootDirectory))
@@ -695,6 +702,12 @@ void EngineCore::Init() {
     // FileSystem seventeenth: needs AssetBundle, since its bundle-backed
     // mounts read entries through IAssetBundle.
     m_fileSystem = std::make_unique<Asset::FileSystem>(*m_assetBundle);
+    if (!m_config.userDataDirectoryPath.empty()) {
+        // A packaged game can run from read-only content. Do not use the asset
+        // mounts for saves, even as a fallback when a slot is absent.
+        m_blueprintSaveFileSystem = std::make_unique<Asset::FileSystem>(*m_assetBundle);
+        m_blueprintSaveFileSystem->MountDirectory("Saved", m_config.userDataDirectoryPath / "saves" / "blueprint", 0);
+    }
 
     Window::WindowDesc windowDesc;
     windowDesc.title = Window::FormatWindowTitle(
@@ -1314,6 +1327,7 @@ void EngineCore::BeginFrame() {
 }
 
 void EngineCore::Update() {
+    m_levelInteraction.reset();
     ProfilerCapture* const capture = ResolveProfilerCapture();
     ScopedDiagnosticSpan updateSpan(capture, DiagnosticCategory::Cpu,
                                     "EngineCore::Update", 0U, m_frameStats.frameNumber);
@@ -1417,6 +1431,10 @@ void EngineCore::Update() {
     AE_TRACE("Update: {} fixed step(s), alpha={}", fixedStep.stepsToRun, fixedStep.alpha);
     m_eventSystem->DispatchQueued();
     ReconcileBlueprintInstances();
+    if (m_simulationExecutionMode == SimulationExecutionMode::Running) {
+        RouteBlueprintJump();
+        RouteBlueprintInputEvents();
+    }
 
     const float fixedDeltaTimeSeconds =
         m_config.fixedUpdateFps > 0.0 ? static_cast<float>(1.0 / m_config.fixedUpdateFps) : 0.0F;
@@ -1520,6 +1538,11 @@ void EngineCore::Update() {
                 Scene::InteractionArea3D::HasInteractor(
                     m_entityManager->GetComponent<Scene::InteractionArea3DComponent>(area), player)) {
                 m_eventSystem->QueueEvent(Gameplay::InteractRequestedEvent{player, area});
+                // The legacy raw-E fallback remains available to existing gameplay consumers.
+                // A Level Blueprint follows only the named project binding.
+                if (m_inputSystem->IsActionTriggered(Gameplay::kInteractAction)) {
+                    m_levelInteraction.emplace(player, area);
+                }
             }
         }
     }
@@ -1840,6 +1863,8 @@ void EngineCore::Shutdown() {
     m_projectSettingsSubscriptions.clear();
     m_blueprintFailedSources.clear();
     m_blueprints.clear(); // hosts point into the entity manager, so they go first
+    m_liveLevelBlueprints.clear();
+    m_levelInteraction.reset();
     m_vfxEntityInstances.clear();
     m_effectAttachments.Clear();
     m_montageNotifyEffects.Clear();
@@ -1888,6 +1913,7 @@ void EngineCore::Shutdown() {
     // (and, for the real backend, terminate GLFW) now.
     m_windowManager.reset();
 
+    m_blueprintSaveFileSystem.reset();
     m_fileSystem.reset();
     m_assetBundle.reset();
     m_assetImportQueue.reset();
@@ -2023,7 +2049,10 @@ bool EngineCore::SetTransientSimulationSessionActive(const bool active) noexcept
         ResetScriptGameState();
     }
     if (!active && m_transientSimulationSessionActive) {
-        // Play ends: nothing a script started keeps playing in the editor.
+        // Play ends: no Level timers or input edge carries over to the next session.
+        m_liveLevelBlueprints.clear();
+        m_levelInteraction.reset();
+        // Nothing a script started keeps playing in the editor.
         ClearScriptEffects();
     }
     m_transientSimulationSessionActive = active;

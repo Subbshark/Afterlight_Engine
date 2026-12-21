@@ -70,6 +70,7 @@
 #include "audio_source_component.h"
 #include "rigid_3d_component.h"
 #include "character_controller_component.h"
+#include "player_3d.h"
 #include "camera_component.h"
 #include "ui_scrollbar_component.h"
 #include <typeindex>
@@ -366,6 +367,10 @@ prism::Ref<prism::Widget> EditorEntityEditor::Build() {
         const Scene::Entity root = m_editor.GetEntityEditorRoot();
         if (root == Scene::kInvalidEntity || !em.IsAlive(root)) {
             return true;
+        }
+        if (needed == "Player") {
+            const Scene::Entity target = m_blueprintPanel.Target();
+            return em.HasComponent<Scene::PlayerComponent>(em.IsAlive(target) ? target : root);
         }
         if (needed == "CharacterController") { return em.HasComponent<Scene::CharacterControllerComponent>(root); }
         if (needed == "Rigid3D") { return em.HasComponent<Scene::Rigid3DComponent>(root); }
@@ -687,10 +692,7 @@ prism::Ref<prism::Widget> EditorEntityEditor::BuildToolbarRow() {
     statusBox->setContent(m_statusLabel);
     row->add(statusBox, prism::Slot{0.0F, {}, prism::HAlign::Right, prism::VAlign::Center});
 
-    auto border = prism::make<prism::Border>();
-    border->setBackground(prism::ThemeColor(&prism::Theme::header));
-    border->setChild(row);
-    return border;
+    return row;
 }
 
 prism::Ref<prism::Widget> EditorEntityEditor::BuildComponents() {
@@ -878,7 +880,7 @@ prism::Ref<prism::Widget> EditorEntityEditor::BuildCentre() {
             m_editor.SelectEntity(problem.entity);
         }
         // A Blueprint's problem: its graph, with the node picked.
-        if (problem.scriptPath.ends_with(".aebp")) {
+        if (problem.scriptPath.ends_with(".aebp") || problem.scriptPath.ends_with(".acpp")) {
             OpenBlueprint(problem.scriptPath, problem.entity);
             m_blueprintPanel.SelectNode(problem.blueprintNode);
         }
@@ -1494,7 +1496,7 @@ void EditorEntityEditor::ShowBlueprintMenu() {
         if (em.HasComponent<Scene::ScriptComponent>(entity)) {
             const std::string& path = em.GetComponent<Scene::ScriptComponent>(entity).scriptAssetPath;
             // A file deleted since names nothing: the object gets a new one.
-            if (path.ends_with(".aebp") && BlueprintFileExists(path)) {
+            if ((path.ends_with(".aebp") || path.ends_with(".acpp")) && BlueprintFileExists(path)) {
                 existing = path;
             }
         }
@@ -1563,7 +1565,7 @@ void EditorEntityEditor::ShowCreateBlueprint(const Scene::Entity target) {
         }
         *made = true;
         const std::filesystem::path dir = folders[static_cast<std::size_t>(std::clamp(f->selected(), 0, static_cast<int>(folders.size()) - 1))];
-        const std::filesystem::path file = Editor::MakeUniqueContentPath(dir, n->text(), ".aebp");
+        const std::filesystem::path file = Editor::MakeUniqueContentPath(dir, n->text(), ".acpp");
         const std::string path = m_blueprintPanel.CreateFor(target, file);
         if (path.empty()) {
             m_editor.m_contentStatusMessage = "Could not create the Blueprint.";
@@ -1788,7 +1790,7 @@ void EditorEntityEditor::SyncBlueprintCrumbs() {
             chevron();
             const bool isActive = entry.path == active;
             const std::string stem = std::filesystem::path(entry.path).stem().string();
-            auto crumb = prism::make<prism::Button>(stem + (isActive && m_blueprintPanel.Dirty() ? " *" : ""), prism::Icon::BlueprintClass,
+            auto crumb = prism::make<prism::Button>("Event Graph: " + stem + (isActive && m_blueprintPanel.Dirty() ? " *" : ""), prism::Icon::BlueprintClass,
                                                     prism::ButtonStyle::Toolbar);
             crumb->setCheckable(true);
             crumb->setChecked(isActive);

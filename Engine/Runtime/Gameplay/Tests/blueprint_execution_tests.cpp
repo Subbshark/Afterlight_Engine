@@ -8,6 +8,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -16,6 +17,8 @@
 #include "camera_component.h"
 #include "light_component.h"
 #include "hierarchy_component.h"
+#include "level_blueprint_component.h"
+#include "scene_root.h"
 #include "name_component.h"
 #include "ui_button_component.h"
 #include "ui_text_component.h"
@@ -29,6 +32,7 @@
 #include "audio_source_component.h"
 #include "blueprint_asset.h"
 #include "blueprint_nodes.h"
+#include "Level/blueprint_level_nodes.h"
 #include "character_controller_component.h"
 #include "character_3d.h"
 #include "quaternion.h"
@@ -54,6 +58,8 @@ using Asset::BlueprintNodeRole;
 using Asset::BlueprintNode;
 using Asset::BlueprintPinType;
 using Asset::BlueprintWire;
+
+constexpr char kLevelPaletteBinding[] = "42";
 
 class BlueprintTest : public ::testing::Test {
 protected:
@@ -92,15 +98,28 @@ protected:
     }
 
     /// Compiles `blueprint` from its graph; every problem and diagnostic fails the test, naming the node.
-    void ExpectCompiles(const BlueprintAsset& blueprint, const std::string& what) {
-        const Entity entity = MakeEverything();
+    void ExpectCompiles(const BlueprintAsset& blueprint, const std::string& what,
+                        const std::string_view objectKind = "Character3D",
+                        const std::string_view expectedHandler = {}) {
+        const bool level = objectKind == Asset::kLevelBlueprintKind;
+        const Entity entity = level ? entityManager.CreateEntity() : MakeEverything();
+        if (level) {
+            ApplySceneRootObjectDefinition(entityManager, entity, SceneRootObjectDefinition{});
+            entityManager.AddComponent<LevelBlueprintComponent>(
+                entity, LevelBlueprintComponent{Asset::SerializeBlueprintAsset(blueprint), {}});
+        }
         Core::BlueprintObjectHost host{entityManager, nullptr, entity};
-        const Asset::BlueprintCompilation compiled = Asset::CompileBlueprintGraph(blueprint, "BP_Test", "Character3D", host);
+        const Asset::BlueprintCompilation compiled = Asset::CompileBlueprintGraph(blueprint, "BP_Test", objectKind, host);
         for (const auto& [node, problem] : compiled.problems) {
             ADD_FAILURE() << what << ": node " << node << ": " << problem;
         }
         for (const Blueprint::Diagnostic& d : compiled.result.diagnostics) {
             ADD_FAILURE() << what << " node " << d.at.line << ": " << d.message;
+        }
+        ASSERT_TRUE(compiled.result.IsSuccess()) << what;
+        if (!expectedHandler.empty()) {
+            const Blueprint::BlueprintInstance instance(compiled.result.program, host);
+            EXPECT_TRUE(instance.HasEvent(expectedHandler)) << what << " must emit its connected handler";
         }
     }
 
@@ -137,7 +156,7 @@ protected:
 
 /// A small graph that uses `type` the way the editor would: an event reaching it, or its value stored in a variable.
 /// Empty for the variable nodes, which have their own test.
-[[nodiscard]] std::optional<BlueprintAsset> PaletteGraph(const Asset::BlueprintNodeType& type) {
+[[nodiscard]] std::optional<BlueprintAsset> PaletteGraph(const Asset::BlueprintNodeType& type, const bool level) {
     BlueprintAsset blueprint;
     const auto node = [](const std::uint32_t id, const std::string& key, const std::string& variable = "") {
         BlueprintNode made;
@@ -147,13 +166,18 @@ protected:
         return made;
     };
     if (type.role == BlueprintNodeRole::Event) {
-        blueprint.nodes = {node(1U, type.key)};
+        blueprint.nodes = {node(1U, type.key, type.key == Asset::kLevelInteractNode ? kLevelPaletteBinding : "")};
+        if (level) {
+            // Level Interact only emits a handler for a connected, bound event.
+            blueprint.nodes.push_back(node(2U, "print"));
+            blueprint.wires.push_back(BlueprintWire{1U, 0U, 2U, 0U});
+        }
         return blueprint;
     }
     if (type.role == BlueprintNodeRole::GetVariable || type.role == BlueprintNodeRole::SetVariable) {
         return std::nullopt;
     }
-    blueprint.nodes.push_back(node(1U, "event_tick"));
+    blueprint.nodes.push_back(node(1U, level ? "event_level_start" : "event_tick"));
     // An array input is wired from a variable of its type (Add, Remove and Clear change it in place).
     const std::uint32_t arrayPin = type.role == BlueprintNodeRole::Pure ? 0U : 1U;
     const bool takesArray = arrayPin < type.inputs.size() && Asset::IsBlueprintArrayType(type.inputs[arrayPin].type);
@@ -167,7 +191,7 @@ protected:
     if (type.role == BlueprintNodeRole::Pure) {
         // Its first output stored in a variable of that type.
         blueprint.variables.push_back({"result", type.outputs.front().type, "", false});
-        blueprint.nodes.push_back(node(2U, type.key));
+        blueprint.nodes.push_back(node(2U, type.key, type.key == Asset::kLevelReferenceNode ? kLevelPaletteBinding : ""));
         blueprint.nodes.push_back(node(3U, "set_variable", "result"));
         blueprint.wires.push_back(BlueprintWire{1U, 0U, 3U, 0U});
         blueprint.wires.push_back(BlueprintWire{2U, 0U, 3U, 1U});
@@ -186,9 +210,12 @@ protected:
 
 TEST_F(BlueprintTest, EveryNodeOfThePaletteCompilesFromItsGraph) {
     for (const Asset::BlueprintNodeType& type : Asset::GetBlueprintNodeTypes()) {
-        const std::optional<BlueprintAsset> blueprint = PaletteGraph(type);
+        const bool level = type.graphs == 0U && Asset::IsLevelBlueprintNode(type.key);
+        const std::optional<BlueprintAsset> blueprint = PaletteGraph(type, level);
         if (blueprint.has_value()) {
-            ExpectCompiles(*blueprint, type.key);
+            const std::string handler = !level || type.role != BlueprintNodeRole::Event ? std::string{} :
+                type.key == Asset::kLevelInteractNode ? Asset::LevelInteractHandler(kLevelPaletteBinding) : type.event;
+            ExpectCompiles(*blueprint, type.key, level ? Asset::kLevelBlueprintKind : std::string_view{"Character3D"}, handler);
         }
     }
 }

@@ -103,6 +103,7 @@
 #include "i_scene_serializer.h"
 #include "i_thread_pool.h"
 #include "localization.h"
+#include "primary_touch_pointer.h"
 #include "ui_runtime.h"
 #include "i_timer.h"
 #include "i_window_manager.h"
@@ -467,6 +468,14 @@ public:
     /// Who answers a script's Open Level, after the frame it was asked in: true when the level
     /// file exists and will load. Without one, Open Level answers false.
     void SetOpenLevelHandler(std::function<bool(const std::string& path)> handler) { m_openLevelHandler = std::move(handler); }
+    /// Standalone's handler only validates and queues the request; the host applies it
+    /// after TickFrame returns. This cannot run scene mutation on a Blueprint stack.
+    void SetStandaloneLevelRequestHandler(std::function<bool(const std::string& path)> handler) {
+        m_standaloneLevelRequestHandler = std::move(handler);
+    }
+    /// Call only after a standalone replacement scene has been validated, outside the frame.
+    /// Releases scene-scoped script state and effects but keeps Game Data and the game clock.
+    void ReleaseStandaloneLevelState();
     /// The level the game is playing, as Get Current Level Name answers it.
     void SetCurrentLevelName(std::string name) { m_currentLevelName = std::move(name); }
     /// What scripts share across the game: the game data (Set/Get Game Data) and the clock.
@@ -503,6 +512,9 @@ public:
     /// frame during Update()) - for a host that wants to composite authored Canvas/UIText/UIImage/
     /// UIButton content itself (the editor's view draws it over its own image, in the view's pixels).
     [[nodiscard]] const UI::UIRuntime& GetUIRuntime() const noexcept { return m_uiRuntime; }
+    /// Native hosts may submit a primary touch frame for authored UI before TickFrame().
+    /// Consumed only by the UI tick; never synthesized as a gameplay mouse click.
+    void SetUiTouchFrame(std::optional<Input::TouchPointerFrame> frame) noexcept { m_uiTouchFrame = frame; }
 
     /// The locale and string tables authored UI text is translated through. Owned here alongside
     /// the UI runtime that consumes it, and starts empty: with no table installed every text draws
@@ -647,10 +659,13 @@ private:
     /// Takes off a Stage what must not act from it: cameras, scripts, bodies, suns, environments.
     void StripWidgetStage(Scene::Entity stage);
     /// Compiles each object's text script once, drops the
+    void SyncLevelBlueprints(double gameDelta);
     void SyncBlueprints(bool simulationPaused);
     /// Reconciles script components with instances in m_blueprints so event receivers are ready
     /// before any physics or animation step evaluates.
     void ReconcileBlueprintInstances();
+    void RouteBlueprintJump();
+    void RouteBlueprintInputEvents();
     /// What a script slot runs: a Blueprint graph (.aebp, or a widget's .aewbp), compiled straight from the graph.
     /// `hash` identifies the file's bytes, so a changed or reappearing file is noticed.
     struct ScriptFile final {
@@ -1004,6 +1019,7 @@ private:
     std::unique_ptr<Asset::IAssetImportQueue> m_assetImportQueue;
     std::unique_ptr<Asset::IAssetBundle> m_assetBundle;
     std::unique_ptr<Asset::IFileSystem> m_fileSystem;
+    std::unique_ptr<Asset::IFileSystem> m_blueprintSaveFileSystem;
     std::unique_ptr<Window::IWindowManager> m_windowManager;
     std::unique_ptr<Render::IRenderDevice> m_renderDevice;
     std::unique_ptr<Render::Shader::IShaderManager> m_shaderManager;
@@ -1046,6 +1062,7 @@ private:
     /// through the same object.
     std::unique_ptr<Navigation::NavigationRuntime> m_navigationRuntime;
     UI::UIRuntime m_uiRuntime;
+    std::optional<Input::TouchPointerFrame> m_uiTouchFrame;
     Localization::LocalizationService m_localizationService;
     Physics::AreaOverlapLifecycleTracker m_areaOverlapLifecycleTracker;
     Physics::Hitbox3DStrikeLifecycleTracker m_hitboxStrikeLifecycleTracker;
@@ -1082,8 +1099,23 @@ private:
         std::unique_ptr<BlueprintObjectHost> host;
         std::unique_ptr<Blueprint::BlueprintInstance> instance;
         bool readyRaised = false;
+        bool jumpGraphValid = false;
+        struct InputEvent final {
+            std::string_view event;
+            std::string selector;
+            std::optional<Input::KeyCode> key;
+            bool released;
+        };
+        std::vector<InputEvent> inputEvents;
     };
     std::unordered_map<Scene::Entity, BlueprintSlot> m_blueprints;
+    struct LiveLevelBlueprint final {
+        std::unique_ptr<BlueprintObjectHost> host;
+        std::unique_ptr<Blueprint::BlueprintInstance> instance;
+    };
+    std::unordered_map<Scene::Entity, LiveLevelBlueprint> m_liveLevelBlueprints;
+    /// The validated gameplay edge for this frame only, never carried into a later level.
+    std::optional<std::pair<Scene::Entity, Scene::Entity>> m_levelInteraction;
     /// What every script reaches beyond its object (filled in by FillScriptServices).
     ScriptServices m_scriptServices;
     /// Script messages waiting for the end of this frame's handlers: target, name, payload.
@@ -1106,6 +1138,7 @@ private:
     double m_scriptGameDelta = 0.0;
     std::function<void()> m_quitGameHandler;
     std::function<bool(const std::string&)> m_openLevelHandler;
+    std::function<bool(const std::string&)> m_standaloneLevelRequestHandler;
     std::string m_currentLevelName;
     void FillScriptServices();
     /// Raises queued messages and timers, then removes what scripts destroyed.

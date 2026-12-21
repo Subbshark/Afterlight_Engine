@@ -4,7 +4,6 @@
 
 #include <cmath>
 #include <cstdint>
-#include "Support/test_scratch.h"
 
 #include <filesystem>
 #include <fstream>
@@ -12,6 +11,8 @@
 #include <string>
 
 #include <gtest/gtest.h>
+
+#include "Support/test_scratch.h"
 
 namespace AE::PoseDrive {
 namespace {

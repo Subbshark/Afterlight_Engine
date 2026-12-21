@@ -88,7 +88,10 @@ private:
     void ShowPicker(const PickerSpec& spec, PickerActions actions, prism::Rect anchor);
     /// The asset a picked file becomes for a slot: a model source its typed .asset Mesh, an image its typed .asset Texture.
     [[nodiscard]] Asset::AssetGuid PublishPicked(const std::filesystem::path& absolute);
-    /// A pristine Shader Material wrapper for a .ashd picked into a mesh Material slot.
+    /// A native material, or a Shader Material wrapper for an authored graph. Binary shaders
+    /// are not material assets even though both the shader and graph use .ashd.
+    [[nodiscard]] Asset::AssetGuid PublishPickedMaterial(const std::filesystem::path& absolute);
+    /// A pristine Shader Material wrapper for an authored .ashd picked into a Material slot.
     /// Reuse an earlier generated wrapper or publish a new one without replacing any asset.
     [[nodiscard]] Asset::AssetGuid MaterialForGraph(const std::filesystem::path& graphPath);
     /// Packs a material's separate Metallic / Roughness maps into the ORM map the shader reads.
@@ -100,10 +103,12 @@ private:
     void ShowTextureSettings(const std::filesystem::path& texturePath);
 
     void Rebuild(Scene::Entity entity);
+    void AddPrefabOverridesSection(Scene::Entity entity);
     // Rows some objects need beyond their properties (editor_details_objects.cpp).
     void AddCameraPreview(Scene::Entity entity);
     void AddRagdollBuilder(Scene::Entity entity);
     void AddColliderFit(Scene::Entity entity);
+    void AddCollisionInspector(Scene::Entity entity);
     void AddSkeletonSource(int category, const Entry& entry, const Property& property, const void* instance,
                               bool writable);
     void AddSkeletonBones(int category, const void* instance);

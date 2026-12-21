@@ -24,6 +24,7 @@
 #include "editor_input_map_window.h"
 #include "editor_tools_windows.h"
 #include "editor_plugins_window.h"
+#include "editor_package_game_window.h"
 #include "editor_view_toolbar.h"
 #include "editor_viewport_gizmos.h"
 #include "editor_tooling_services.h"
@@ -107,6 +108,9 @@ private:
     [[nodiscard]] prism::Ref<prism::Widget> BuildToolbarRow();
     [[nodiscard]] prism::Ref<prism::Widget> BuildOutliner();
     [[nodiscard]] prism::Ref<prism::Widget> BuildViewport();
+    [[nodiscard]] prism::Ref<prism::Widget> BuildLevelBlueprintPage();
+    void ShowLevelBlueprint();
+    void ShowLevelViewport();
     [[nodiscard]] prism::Ref<prism::Widget> BuildDetails();
     [[nodiscard]] prism::Ref<prism::Widget> BuildDock();
     void ShowDockPanel(int index);
@@ -179,6 +183,7 @@ private:
     EditorNetworkCaptureWindow m_captureWindow;
     EditorAudioMixerWindow m_audioMixerWindow;
     EditorPluginsWindow m_pluginsWindow;
+    EditorPackageGameWindow m_packageGameWindow;
     // The Motion Montage Editor's window (opened while a montage is open).
     EditorMontageEditor m_montageEditor;
     EditorMaterialGraphEditor m_materialGraphEditor;
@@ -190,6 +195,7 @@ private:
     EditorDockPanels m_dockPanels;
     EditorIcons m_icons;
     EditorViewToolbar m_viewToolbar;
+    EditorBlueprintPanel m_levelBlueprint;
     prism::Ref<EditorLoadingScreen> m_loadingScreen;
     std::string m_projectName;
     bool m_startupCovered = false;
@@ -229,12 +235,16 @@ private:
     std::shared_ptr<prism::Button> m_addButton;
     std::shared_ptr<prism::Button> m_filterButton;
     std::shared_ptr<prism::EngineView> m_viewport;
+    std::shared_ptr<prism::StackSwitcher> m_centerPages;
+    std::shared_ptr<prism::StackSwitcher> m_levelBlueprintPages;
     std::shared_ptr<EditorViewportGizmos> m_gizmos;
     std::shared_ptr<CameraScreen> m_cameraScreen;
     std::shared_ptr<prism::ComboBox> m_selectionMode;
     std::shared_ptr<prism::Button> m_playButton;
     std::shared_ptr<prism::Button> m_pauseButton;
+    std::shared_ptr<prism::Button> m_stepButton;
     std::shared_ptr<prism::Button> m_stopButton;
+    std::shared_ptr<prism::Button> m_restartButton;
     std::shared_ptr<prism::PropertyGrid> m_details;
     std::shared_ptr<prism::TextInput> m_detailsSearch;
     std::shared_ptr<prism::Label> m_detailsTitle;
@@ -249,7 +259,8 @@ private:
     std::shared_ptr<prism::TabView> m_bottomTabs;
     std::array<std::shared_ptr<prism::Widget>, 5> m_dockPanelsByIndex;
     int m_lastBottomPanel = 0;
-    std::shared_ptr<prism::Widget> m_viewportNameTab;
+    std::shared_ptr<DocumentTab> m_viewportNameTab;
+    std::shared_ptr<DocumentTab> m_levelBlueprintTab;
     std::shared_ptr<prism::Widget> m_outlinerColumn;
     std::shared_ptr<prism::Widget> m_detailsColumn;
     // The side dock areas; utility panels also have their own bottom dock area.
@@ -264,13 +275,10 @@ private:
 
     // Details panel follows the selection.
     Scene::Entity m_detailsEntity = Scene::kInvalidEntity;
-    std::uint64_t m_detailsSignature = 0;
     std::string m_detailsFilter;
 
-    // Kinds the Outliner '+' offers (filter #8). Empty set = the default trio.
     /// The kinds placed last from the object menu, newest first.
     std::vector<int> m_recentKinds;
-    bool m_addAllKinds = false;
 
     bool m_dockVisible = true;
 };

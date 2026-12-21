@@ -68,6 +68,19 @@ python3 Engine/Tools/performance/prepare_viewport_fixture.py \
 # Starts the matching editor with /tmp/viewport-mobile/viewport.aeproject.
 ```
 
+To reproduce a single large mesh, use `--scene flat-box` (one cube scaled to 100 × 0 × 100).
+Compare it with `flat-plane` (one plane, same scale) and `thin-box` (100 × 0.1 × 100).
+All three keep the top at y = 0. Use `empty` and `one-cube` as controls. Open a fresh copy
+for each run because the editor consumes the starter file when it saves the first Level.
+
+On a phone, close the Profiler and select **Preview > Render profiling > Measure 8 s**
+in the Level editor. After a two-second lead-in, the editor samples frame-start intervals
+for eight seconds. Repeat one action continuously until the result appears. Run idle,
+thumb pad movement, box selection and divider dragging separately. The result shows the
+effective profile, average FPS and p95 interval in milliseconds. Reopen Preview to read it
+again. These intervals include pacing and waits. Use device presentation timings to
+verify smoothness on screen. Repeat at a larger viewport size with the same settings.
+
 Generate fresh fixtures for `compatibility`, `mobile`, and `forward_plus`. Use a fixed
 camera/viewpoint, viewport dimensions, and display/power mode. Record the requested profile, the **effective** profile and the graphics
 backend separately. A fallback run belongs to its effective profile. It is not a pass on the
