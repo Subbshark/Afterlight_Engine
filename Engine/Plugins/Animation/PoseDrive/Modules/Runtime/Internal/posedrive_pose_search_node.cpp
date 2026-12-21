@@ -2120,6 +2120,11 @@ private:
             request.filter.allowedClips = m_allowedClips;
         }
         request.normalized = true;
+        const auto isNearby = [&](const DatabaseSample& sample) {
+            return playingClip >= 0 && static_cast<std::int32_t>(sample.clip) == playingClip &&
+                   std::fabs(static_cast<double>(sample.time) - playingRowTime) <=
+                       static_cast<double>(m_settings.neighborhood);
+        };
         auto staged=StagedSearch::Result{};
         SearchOutcome outcome;
         if (swing && !traversal.active) {
@@ -2140,6 +2145,23 @@ private:
             if (const auto winner=staged.Winner()) {
                 hits[0]={winner->row,winner->score};
                 outcome.found=1;
+                const auto canChallenge = [&](const DatabaseSample& sample) {
+                    const auto asset = entry->clipGuids[sample.clip];
+                    return !isNearby(sample) && (m_clock.clip == 0U || asset != m_clock.clip) &&
+                        (!(clipEnded || !playingAllowed) || asset != context.playingClip);
+                };
+                // The scored #1 trajectory leader is useful for inspection even when it
+                // cannot replace its own playback. Re-run only then, on legal challengers.
+                if ((clipEnded || !playingAllowed) && !canChallenge(database.Sample(winner->row))) {
+                    const auto readChallenger = [&](std::uint32_t row,std::span<float> values) {
+                        return canChallenge(database.Sample(row)) && read(row,values);
+                    };
+                    const auto challenger = StagedSearch::Search(database.SampleCount(),query,swing->slots,
+                        readChallenger,[](std::uint32_t){return 0.F;}).Winner();
+                    outcome.stats.rowsEvaluated += database.SampleCount();
+                    if (challenger) hits[0]={challenger->row,challenger->score};
+                    else outcome.found=0;
+                }
             }
             if (context.publishTrajectory) {
                 std::array<Math::Vector3,3> past{};
@@ -2172,10 +2194,7 @@ private:
             const SearchHit& hit = hits[i];
             const DatabaseSample sample = database.Sample(hit.row);
             ++considered;
-            const bool nearPlaying = playingClip >= 0 && static_cast<std::int32_t>(sample.clip) == playingClip &&
-                                     std::fabs(static_cast<double>(sample.time) - playingRowTime) <=
-                                         static_cast<double>(m_settings.neighborhood);
-            if (nearPlaying) {
+            if (isNearby(sample)) {
                 skippedNeighbor = true;
                 continue;
             }

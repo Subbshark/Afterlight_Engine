@@ -997,3 +997,36 @@ investigate score, candidate eligibility and the handoff clock separately.
 Runtime mirror playback and a support-foot penalty are not part of this swing
 integration. The current stage trace reports leaders, not necessarily the
 accepted playback row. Cross-platform gameplay and contact drift were not tested.
+
+### Swing challenger eligibility
+
+Keep the five scored trajectory stages and their recorded leader. If that
+leader cannot be played without reselecting the current asset, retain it for
+diagnostics and run the same staged ranking over legal challengers only when
+continuation is ended or refused. Use
+the existing improvement and minimum-switch thresholds for valid continuing
+playback. An ended or refused clip must not hide another eligible asset.
+Compare trace leader, legal challenger, accepted playback and clip clock
+separately. First prove the ended one-bank case in isolation; do not blame
+the measured diagonal delay on eligibility alone.
+
+The regression reproduces a near row from the ended asset winning over an
+equivalent eligible alternative in a single bank. After the change, the
+other asset is accepted without reselecting the ended asset; the same test
+also verifies no restart while the continuing clock is valid. In the 480-tick
+one-bank Linux Play replay, both the playback trace and all 2,400 recorded
+stage samples were identical to the integrated baseline with Swing enabled.
+That replay does not exercise the ended-asset fallback. The resulting
+fallback adds one staged scan on the exceptional path only; no large-bank
+performance claim is made.
+
+A separate committed-cut forecast trial led from the far sample but only
+improved one of three measured right reversals. It is not included. The
+combined replay still takes 13 fixed ticks to reach the right clip in these
+three reversals. Inspect per-stage eligibility, continuity and authored turn
+coverage before altering the Swing authoring or forcing a direction.
+
+Linux Debug verification: 34 focused regressions passed; the full suite
+passed 7,218 with 104 skips and zero failures. Both targets built and all
+five handoff checks passed. The Linux fixture does not test foot-contact
+quality on the full production bank or certify other platforms.

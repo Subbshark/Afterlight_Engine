@@ -576,6 +576,42 @@ TEST(PoseDriveAutoMovement, SwingSearchPublishesTheFiveSamplesItRanked) {
     }
 }
 
+TEST(PoseDriveAutoMovement, EndedSwingLeaderCannotHideAnEligibleClip) {
+    SKIP_WITHOUT_RUST();
+    const auto a=MakeClip("contact a",2.F), b=MakeClip("contact b",2.F);
+    auto schema=TrajectorySchema();
+    schema.channels.front().offsetsSeconds={.067F,.133F,.233F,.367F,.5F};
+    auto db=std::make_shared<PoseDatabase>();
+    ASSERT_TRUE(BuildPoseDatabase(schema,std::vector<BuildClip>{{a.get(),false,0,{}},{b.get(),false,0,{}}},
+        BuildOptions{},*db).IsOk());
+    AutoMovementFixture f;
+    ASSERT_TRUE(f.library->Add("contact bank",db,std::vector<LibraryClip>{{"contact a",11U},{"contact b",12U}}).IsOk());
+    f.input.deltaSeconds=f.sample.seconds=1.F/60.F;
+    f.sample.source=54;
+    f.sample.grounded=true;
+    f.sample.forward={0,0,-1};
+    f.sample.right={1,0,0};
+    const auto node=CreatePoseSearchNode({Text("database","contact bank"),
+        Text("movement.input","Auto (Player Controller)"),
+        NodeSetting{"trajectory.swing",SettingKind::Bool,1.F,{}},
+        Number("searchInterval",0.F),Number("neighborhood",4.F)},f.library,SearchSettings{});
+    ASSERT_TRUE(node);
+    const Math::Vector3 velocity{0.F,0.F,-2.F};
+    const auto initial=f.Step(*node,velocity,velocity);
+    ASSERT_TRUE(initial);
+    std::int32_t stageLeader=-1;
+    f.input.publishTrajectory=[&](const auto&,const auto&,std::uint32_t,const auto& rows){stageLeader=rows[0];};
+    f.input.playingTimeSeconds=initial->timeSeconds+1.F/60.F;
+    EXPECT_FALSE(f.Step(*node,velocity,velocity)) << "Keep the valid clock on an equivalent pose";
+    f.input.playingTimeSeconds=3.15;
+    const auto replacement=f.Step(*node,velocity,velocity);
+    ASSERT_GE(stageLeader,0);
+    ASSERT_TRUE(replacement) << "A near row from the ended clip must not hide the second clip";
+    EXPECT_NE(replacement->clip,initial->clip);
+    EXPECT_NE(replacement->clip,0U);
+    EXPECT_EQ(node->LastDecision().reason,PoseSearchReason::ClipEnded);
+}
+
 TEST(PoseDriveAutoMovement, CommittedDirectionWakesOneSearchWithoutReplayingContactFrames) {
     SKIP_WITHOUT_RUST();
     AutoMovementFixture f;
