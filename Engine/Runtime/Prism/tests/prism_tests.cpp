@@ -570,7 +570,7 @@ static void testGpuDamage() {
     canvas.beginFrame();
     canvas.clear(Color(20, 21, 22));
     canvas.pushClip({5, 5, 260, 120});
-    icon[0] = uint32_t(frame);
+    icon[0] = 0xFF000000U | uint32_t(frame);
     canvas.blitBlend(icon.data(), 4, 4, 4, {300, 10, 80, 80});
     CHECK(canvas.list().pixels.empty());
     canvas.blitBlend(icon.data(), 4, 4, 4, {6, 6, 12, 12});
@@ -589,7 +589,7 @@ static void testGpuDamage() {
     CHECK(retained.vertices.size() == reference.vertices.size() &&
           std::memcmp(retained.vertices.data(), reference.vertices.data(), retained.vertices.size() * sizeof(GpuVertex)) == 0);
     CHECK(retained.images.size() == 1 && retained.images[0].argb == canvas.list().pixels.data() &&
-          retained.images[0].argb[0] == uint32_t(frame));
+          retained.images[0].argb[0] == icon[0]);
     CHECK(retained.batches.size() == reference.batches.size());
     for (size_t i = 0; i < std::min(retained.batches.size(), reference.batches.size()); ++i) {
       const auto& a = retained.batches[i];

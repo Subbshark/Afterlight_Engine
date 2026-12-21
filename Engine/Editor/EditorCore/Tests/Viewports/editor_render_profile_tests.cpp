@@ -44,12 +44,15 @@ namespace {
 struct UiTransfers {
     std::size_t bytes = 0;
     std::size_t allocations = 0;
+    std::size_t blits = 0;
 };
 thread_local UiTransfers uploads;
 
 // Observe the backend's real buffer calls. Never install a hook in a production context.
 using Allocate = void (*)(unsigned, std::ptrdiff_t, const void*, unsigned);
 using Update = void (*)(unsigned, std::ptrdiff_t, std::ptrdiff_t, const void*);
+using Blit = void (*)(int, int, int, int, int, int, int, int, unsigned, unsigned);
+thread_local Blit blitFramebuffer = nullptr;
 thread_local Allocate allocateBuffer = nullptr;
 thread_local Update updateBuffer = nullptr;
 
@@ -64,8 +67,18 @@ void UpdateStorage(unsigned target, std::ptrdiff_t offset, std::ptrdiff_t bytes,
     updateBuffer(target, offset, bytes, data);
 }
 
+void BlitFramebuffer(int srcX0, int srcY0, int srcX1, int srcY1,
+                     int dstX0, int dstY0, int dstX1, int dstY1, unsigned mask, unsigned filter) {
+    ++uploads.blits;
+    blitFramebuffer(srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, mask, filter);
+}
+
 void* LoadUi(const char* name) {
     auto* proc = reinterpret_cast<void*>(glfwGetProcAddress(name));
+    if (proc && std::string_view(name) == "glBlitFramebuffer") {
+        blitFramebuffer = reinterpret_cast<Blit>(proc);
+        return reinterpret_cast<void*>(&BlitFramebuffer);
+    }
     if (proc && std::string_view(name) == "glBufferData") {
         allocateBuffer = reinterpret_cast<Allocate>(proc);
         return reinterpret_cast<void*>(&AllocateStorage);
@@ -125,9 +138,9 @@ void Sample(const char* name, Frame frame) {
     destroy(1, &query);
     std::sort(cpu.begin(), cpu.end());
     std::sort(gpu.begin(), gpu.end());
-    std::printf("AE_PROFILE %s n=31 cpu_ms=%.4f/%.4f gl_ms=%.4f/%.4f draws=%zu passes=%zu ui_bytes=%zu ui_storage=%zu\n",
+    std::printf("AE_PROFILE %s n=31 cpu_ms=%.4f/%.4f gl_ms=%.4f/%.4f draws=%zu passes=%zu ui_bytes=%zu ui_storage=%zu ui_blits=%zu\n",
                 name, cpu[15], cpu[29], gpu[15], gpu[29], total.draws, total.passes,
-                uploads.bytes, uploads.allocations);
+                uploads.bytes, uploads.allocations, uploads.blits);
     if (total.transformBytes || total.reusedBytes) {
         std::printf("AE_INSTANCES %s ssbo_upload=%zu ssbo_reuse=%zu directional_batches=%zu\n",
                     name, total.transformBytes, total.reusedBytes, total.directionalBatches);
