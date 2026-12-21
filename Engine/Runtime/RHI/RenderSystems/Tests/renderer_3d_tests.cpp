@@ -2,6 +2,7 @@
 
 
 #include "renderer_3d.h"
+#include "renderer_instancing_test_shaders.h"
 
 #include <algorithm>
 #include <array>
@@ -35,6 +36,7 @@
 #include "material_graph_editing.h"
 #include "mesh_asset.h"
 #include "shader_asset.h"
+#include "shader_cross_compiler.h"
 #include "texture_asset.h"
 #include "texture_compression.h"
 #include "event_system.h"
@@ -96,6 +98,7 @@ constexpr std::uint32_t kTestShadowPcfKernelRadius = 1;
 
 class Renderer3DTest : public ::testing::Test {
 protected:
+    void CheckMotionBindings(int poses);
     Memory::MemoryManager memoryManager;
     Events::EventSystem eventSystem;
     Scene::EntityManager entityManager{memoryManager.GetDefaultAllocator(), eventSystem};
@@ -1607,6 +1610,106 @@ TEST_F(Renderer3DTest, RenderFrame_MeshWithExplicitSurfaces_DrawsOneRangePerSurf
         EXPECT_FLOAT_EQ(shadedDraws[drawIndex].red, expectedDraws[drawIndex].red);
         EXPECT_FLOAT_EQ(shadedDraws[drawIndex].green, expectedDraws[drawIndex].green);
         EXPECT_FLOAT_EQ(shadedDraws[drawIndex].blue, expectedDraws[drawIndex].blue);
+    }
+}
+
+TEST_F(Renderer3DTest, RenderFrame_CameraMotionRebindsSharedGeometryAcrossMaterialPipelines) {
+    CheckMotionBindings(2);
+}
+
+// Two profiles,
+// 2,500 moving views each, with an immediate stationary replay of every view.
+TEST_F(Renderer3DTest, LevelMotionTenThousandFrames) {
+    CheckMotionBindings(2500);
+}
+
+void Renderer3DTest::CheckMotionBindings(const int poses) {
+    const Scene::Entity camera = MakeCameraEntity();
+    const auto colored = assetDatabase.Register("renderer3d_motion_color.aemat");
+    const auto floor = MakePrimitiveEntity({}, Scene::PrimitiveMeshComponent{Scene::PrimitiveMeshKind::Plane});
+    Scene::TransformComponent ground;
+    ground.localPosition = Math::Vector3{0.0F, -0.5F, -4.0F};
+    ground.localScale = Math::Vector3{100.0F, 1.0F, 100.0F};
+    sceneGraph.SetLocalTransform(entityManager, floor, ground);
+    // At either heading all five cubes are visible. Front-to-back ordering reverses,
+    // alternating the built-in and assigned materials over the same geometry.
+    for (int i = -2; i <= 2; ++i) {
+        Scene::PrimitiveMeshComponent cube;
+        if (i == -1 || i == 1) cube.materialGuid = colored;
+        MakePrimitiveEntity(Math::Vector3{1.5F * static_cast<float>(i), 0.0F, -12.0F}, cube);
+    }
+    WaitUntilAssetsReady(assetDatabase.Register("renderer3d_motion_unused.aemodel"), colored, false);
+
+    for (const auto profile : {Platform::RendererProfile::Mobile, Platform::RendererProfile::Compatibility}) {
+        renderer3D->SetRendererProfile(profile);
+        ASSERT_TRUE(renderer3D->ResizeTargets(1600U, 720U));
+        PrimeMaterialProgram(*renderer3D, camera);
+        std::vector<float> previousOrder;
+        for (int step = 0; step < poses; ++step) {
+            const float yaw = -0.12F + 0.24F * static_cast<float>(step) / static_cast<float>(poses - 1);
+            SCOPED_TRACE(step);
+            SCOPED_TRACE(yaw);
+            Scene::TransformComponent pose;
+            pose.localPosition = Math::Vector3{yaw, 1.0F, 0.0F};
+            ASSERT_TRUE(Math::TryMakeAxisAngle(Math::Vector3{0.0F, 1.0F, 0.0F}, yaw, pose.localRotation));
+            sceneGraph.SetLocalTransform(entityManager, camera, pose);
+            sceneGraph.Update(entityManager);
+            for (const bool stationary : {false, true}) {
+                SCOPED_TRACE(stationary);
+                renderer3D->RenderFrame(entityManager, camera);
+                const auto& diagnostics = renderer3D->GetLastFrameDiagnostics();
+                ASSERT_EQ(diagnostics.primitiveItemsExtracted, 6U);
+                ASSERT_EQ(diagnostics.primitiveDrawCallsRecorded, 6U);
+                const auto depth = renderer3D->GetLastSceneDepth();
+                ASSERT_TRUE(depth.valid);
+
+                // Model the GL command buffer's VAO switch. Null records DrawIndexed
+                // even when GL would reject it for a missing element buffer.
+                bool inScene = false;
+                PipelineHandle pipeline = kInvalidPipelineHandle;
+                BufferHandle vertex = kInvalidBufferHandle;
+                BufferHandle index = kInvalidBufferHandle;
+                std::vector<float> order;
+                std::size_t draws = 0U;
+                for (const auto& command : renderDevice.GetLastSubmittedCommands()) {
+                    if (const auto* pass = std::get_if<BeginRenderPassCommand>(&command)) {
+                        inScene = pass->desc.depthAttachment == depth.depthTexture &&
+                                  pass->desc.colorAttachment != kInvalidTextureHandle;
+                    }
+                    if (!inScene) continue;
+                    if (const auto* bind = std::get_if<BindPipelineCommand>(&command)) {
+                        if (pipeline != bind->pipeline) {
+                            pipeline = bind->pipeline;
+                            vertex = index = kInvalidBufferHandle;
+                        }
+                    } else if (const auto* vb = std::get_if<BindVertexBufferCommand>(&command)) {
+                        vertex = vb->buffer;
+                    } else if (const auto* ib = std::get_if<BindIndexBufferCommand>(&command)) {
+                        index = ib->buffer;
+                    } else if (const auto* matrix = std::get_if<SetUniformMatrix4x4Command>(&command)) {
+                        if (matrix->name == "uModel" && matrix->value.m[2][3] == -12.0F) {
+                            order.push_back(matrix->value.m[0][3]);
+                        }
+                    } else if (std::holds_alternative<DrawIndexedCommand>(command)) {
+                        EXPECT_NE(vertex, kInvalidBufferHandle) << draws;
+                        EXPECT_NE(index, kInvalidBufferHandle) << draws;
+                        ++draws;
+                    }
+                }
+                EXPECT_EQ(draws, 6U);
+                ASSERT_EQ(order.size(), 5U);
+                auto sorted = order;
+                std::sort(sorted.begin(), sorted.end());
+                EXPECT_EQ(sorted, (std::vector<float>{-3.0F, -1.5F, 0.0F, 1.5F, 3.0F}));
+                if (stationary) {
+                    EXPECT_EQ(order, previousOrder);
+                } else if (step == poses / 2) {
+                    std::reverse(previousOrder.begin(), previousOrder.end());
+                    EXPECT_EQ(order, previousOrder);
+                }
+                previousOrder = order;
+            }
+        }
     }
 }
 
@@ -3732,6 +3835,31 @@ TEST_F(Renderer3DTest, RenderFrame_DirectionalLight_PushesThreeOrderedCascadeSpl
     EXPECT_TRUE(foundMatrices[2]);
 }
 
+TEST_F(Renderer3DTest, LevelSunReusesOnlyUnchangedPrimitiveDepth) {
+    renderer3D->SetRendererProfile(Platform::RendererProfile::Mobile);
+    const Scene::Entity camera = MakeCameraEntity();
+    const auto cube = MakePrimitiveEntity(Math::Vector3{0.0F, 0.0F, -5.0F}, Scene::PrimitiveMeshComponent{});
+    MakeLightEntity(Scene::LightComponent{Math::Color{1.0F, 1.0F, 1.0F}, 2.0F});
+    PrimeMaterialProgram(*renderer3D, camera);
+    const auto reused = [this, camera](LevelShadowPreview mode) {
+        renderer3D->SetLevelShadowPreview(mode);
+        renderer3D->RenderFrame(entityManager, camera);
+        return renderer3D->GetLastFrameDiagnostics().reusedLevelShadowCascades;
+    };
+    EXPECT_EQ(reused(LevelShadowPreview::Hard), 0U);
+    EXPECT_EQ(reused(LevelShadowPreview::Sand), 2U);
+    Scene::TransformComponent moved;
+    moved.localPosition = Math::Vector3{1.0F, 0.0F, -5.0F};
+    sceneGraph.SetLocalTransform(entityManager, cube, moved);
+    sceneGraph.Update(entityManager);
+    EXPECT_LT(reused(LevelShadowPreview::Sand), 2U);
+    EXPECT_EQ(reused(LevelShadowPreview::Sand), 2U);
+    EXPECT_EQ(reused(LevelShadowPreview::LightingOnly), 0U);
+    EXPECT_EQ(reused(LevelShadowPreview::Sand), 0U);
+    EXPECT_EQ(reused(LevelShadowPreview::Inactive), 0U);
+    EXPECT_EQ(reused(LevelShadowPreview::Hard), 0U);
+}
+
 TEST_F(Renderer3DTest, RenderFrame_DirectionalCascadeMatrices_SnapToShadowTexelGrid) {
     const Asset::AssetGuid meshGuid = assetDatabase.Register("renderer3d_stabilization_mesh.aemodel");
     const Asset::AssetGuid materialGuid = assetDatabase.Register("renderer3d_stabilization_material.aemat");
@@ -4360,18 +4488,6 @@ TEST_F(Renderer3DTest, RenderFrameToTarget_UIOverlayPassTargetsTheSameDestinatio
 // instancing must not change what a legacy material does.
 // ---------------------------------------------------------------------------
 
-/// Swaps in a vertex shader that actually implements the instancing contract. The detection is a
-/// source-text check, so the marker tokens are what matter here, not a working shader body - the
-/// Null device never compiles GLSL.
-void UseInstancingAwareShader(Asset::AssetManager& assetManager) {
-    assetManager.RegisterLoader<Asset::ShaderAsset>(
-        [](const std::filesystem::path&, Asset::ShaderAsset& shader) {
-            shader.sourceCode =
-                "void main() { int slot = uInstanceBaseIndex + gl_InstanceID; }";
-            return true;
-        });
-}
-
 TEST_F(Renderer3DTest, RenderFrame_LegacyMaterial_StaysOnThePerObjectPath) {
     // The regression case, stated explicitly rather than left implicit in the other tests: a
     // material that predates the instancing contract must still get one draw call per object.
@@ -4392,8 +4508,53 @@ TEST_F(Renderer3DTest, RenderFrame_LegacyMaterial_StaysOnThePerObjectPath) {
     EXPECT_EQ(diagnostics.instancedObjectsRecorded, 0U);
 }
 
+TEST_F(Renderer3DTest, VertexInstancing_IgnoresInactiveAndCommentedCode) {
+    using Shader::VertexInstancing;
+    constexpr auto dialect = Shader::ShaderTargetDialect::OpenGL430;
+    EXPECT_EQ(Shader::DetectVertexInstancing(R"(
+// int slot = uInstanceBaseIndex + gl_InstanceID;
+/* int slot = uInstanceBaseIndex + gl_InstanceID; */
+#if 0
+int slot = uInstanceBaseIndex + gl_InstanceID;
+#endif
+#ifdef FRAGMENT_SHADER
+int slot = uInstanceBaseIndex + gl_InstanceID;
+#endif
+void main() {}
+)", dialect), VertexInstancing::None);
+    EXPECT_EQ(Shader::DetectVertexInstancing(R"(
+#if 0
+#ifdef AE_INDIRECT_INSTANCED
+layout(std430, binding = 3) readonly buffer VisibleIndexBlock { uint visibleIndices[]; };
+int slot = uInstanceBaseIndex + int(visibleIndices[gl_InstanceID]);
+#endif
+#endif
+void main() { int slot = uInstanceBaseIndex + gl_InstanceID; }
+)", dialect), VertexInstancing::Direct);
+}
+
+TEST_F(Renderer3DTest, RenderFrame_ConditionalInstanceMarkersDoNotBatchTheOrdinaryShader) {
+    assetManager.RegisterLoader<Asset::ShaderAsset>(
+        [](const std::filesystem::path&, Asset::ShaderAsset& shader) {
+            shader.sourceCode = "void main() {\n#ifdef AE_INSTANCED\n"
+                                "int slot = uInstanceBaseIndex + gl_InstanceID;\n#endif\n}";
+            return true;
+        });
+    const auto meshGuid = assetDatabase.Register("renderer3d_conditional.aemodel");
+    const auto materialGuid = assetDatabase.Register("renderer3d_conditional.aemat");
+    const auto camera = MakeCameraEntity();
+    MakeMeshEntity(Math::Vector3{0.0F, 0.0F, -5.0F}, meshGuid, materialGuid);
+    MakeMeshEntity(Math::Vector3{1.0F, 0.0F, -5.0F}, meshGuid, materialGuid);
+    WaitUntilAssetsReady(meshGuid, materialGuid, false);
+    PrimeMaterialProgram(*renderer3D, camera);
+    renderer3D->RenderFrame(entityManager, camera);
+    const auto diagnostics = renderer3D->GetLastFrameDiagnostics();
+    EXPECT_EQ(diagnostics.meshDrawCallsRecorded, 2U);
+    EXPECT_EQ(diagnostics.instancedDrawCallsRecorded, 0U);
+}
+
 TEST_F(Renderer3DTest, RenderFrame_InstancingAwareMaterial_CollapsesRepeatsIntoOneDraw) {
-    UseInstancingAwareShader(assetManager);
+    UseInstancingTestShaders(assetManager, false);
     const Asset::AssetGuid meshGuid = assetDatabase.Register("renderer3d_instancing_shared.aemodel");
     const Asset::AssetGuid materialGuid = assetDatabase.Register("renderer3d_instancing_shared.aemat");
     const Scene::Entity cameraEntity = MakeCameraEntity();
@@ -4412,13 +4573,14 @@ TEST_F(Renderer3DTest, RenderFrame_InstancingAwareMaterial_CollapsesRepeatsIntoO
     // which a draw-call count alone would not.
     EXPECT_EQ(diagnostics.meshDrawCallsRecorded, 1U);
     EXPECT_EQ(diagnostics.instancedDrawCallsRecorded, 1U);
+    EXPECT_EQ(diagnostics.indirectInstancedDrawCallsRecorded, 0U);
     EXPECT_EQ(diagnostics.instancedObjectsRecorded, 4U);
 }
 
 TEST_F(Renderer3DTest, RenderFrame_InstancedDiagnosticsResetBetweenFrames) {
     // The counters are frame-local. If they accumulated, a long-running session would report a
     // growing instanced count for a static scene - a diagnostic that lies slowly.
-    UseInstancingAwareShader(assetManager);
+    UseInstancingTestShaders(assetManager, false);
     const Asset::AssetGuid meshGuid = assetDatabase.Register("renderer3d_instancing_reset.aemodel");
     const Asset::AssetGuid materialGuid = assetDatabase.Register("renderer3d_instancing_reset.aemat");
     const Scene::Entity cameraEntity = MakeCameraEntity();
@@ -4442,7 +4604,7 @@ TEST_F(Renderer3DTest, RenderFrame_SingleInstancingAwareObject_StillDrawsExactly
     // A run of one goes through the instanced path as a one-instance draw rather than through a
     // separate leftover path. Correct either way; this pins which one, so the consumer stays a
     // single loop.
-    UseInstancingAwareShader(assetManager);
+    UseInstancingTestShaders(assetManager, false);
     const Asset::AssetGuid meshGuid = assetDatabase.Register("renderer3d_instancing_single.aemodel");
     const Asset::AssetGuid materialGuid = assetDatabase.Register("renderer3d_instancing_single.aemat");
     const Scene::Entity cameraEntity = MakeCameraEntity();
@@ -4511,6 +4673,25 @@ TEST_F(Renderer3DTest, ResizeTargets_ManyDistinctSizes_DoesNotGrowWithoutBound) 
     // Live resources are bounded by the cache limit rather than by the number of sizes seen. The
     // exact figure is not the point; that it is far below 24 sets is.
     EXPECT_LT(renderDevice.GetLiveResourceCount(), 24U * 9U);
+}
+
+TEST_F(Renderer3DTest, ResizeTargets_DragKeepsTheCompanionPaneAndRetiresOneColdSizeAtATime) {
+    ASSERT_TRUE(renderer3D->ResizeTargets(320U, 240U));
+    for (std::uint32_t size = 100U; size < 107U; ++size) {
+        ASSERT_TRUE(renderer3D->ResizeTargets(size, size));
+    }
+    const auto liveAtCapacity = renderDevice.GetLiveResourceCount();
+    for (std::uint32_t size = 107U; size < 123U; ++size) {
+        const auto before = renderDevice.GetTextureCreateAttemptCount();
+        ASSERT_TRUE(renderer3D->ResizeTargets(320U, 240U));
+        EXPECT_EQ(renderDevice.GetTextureCreateAttemptCount(), before);
+        ASSERT_TRUE(renderer3D->ResizeTargets(size, size));
+        EXPECT_EQ(renderDevice.GetLiveResourceCount(), liveAtCapacity);
+    }
+    // Returning to the most recent drag extent also hits the cache.
+    const auto before = renderDevice.GetTextureCreateAttemptCount();
+    ASSERT_TRUE(renderer3D->ResizeTargets(121U, 121U));
+    EXPECT_EQ(renderDevice.GetTextureCreateAttemptCount(), before);
 }
 
 TEST_F(Renderer3DTest, ResizeTargets_WhenFullAndAllocationFails_KeepsTheCurrentFrame) {

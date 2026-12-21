@@ -263,6 +263,7 @@ public:
     /// the caller to raise `timer(id)`. A looping timer starts again; a one-shot one is gone.
     /// A life span (`world.set_life_span`) that ran out destroys the object instead.
     [[nodiscard]] std::vector<std::string> AdvanceTimers(double dt);
+    [[nodiscard]] Blueprint::Value ObjectValue(Scene::Entity entity) const;
     [[nodiscard]] bool HasTimers() const noexcept { return !m_timers.empty(); }
 
 private:

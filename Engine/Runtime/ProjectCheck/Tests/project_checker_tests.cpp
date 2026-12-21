@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -122,8 +123,6 @@ TEST_F(ProjectCheckerTest, Run_ChecksMaterialsWrittenByTheInspectorAsWellAsImpor
         const bool wellFormedMaterial = diagnostic.path.filename() == "authored.astd" ||
                                         diagnostic.path.filename() == "imported.ASTD";
         if (wellFormedMaterial) {
-            // A material envelope of the right kind is accepted under either spelling, which is
-            // what "the check knows this extension" means.
             EXPECT_NE(diagnostic.code, "envelope.kind.mismatch") << diagnostic.path.filename();
             EXPECT_NE(diagnostic.code, "envelope.decode.failed") << diagnostic.path.filename();
         }
@@ -174,7 +173,8 @@ TEST_F(ProjectCheckerTest, Run_ValidatesAllRegisteredEnvelopeAssetKindsCaseInsen
     static_cast<void>(WriteEnvelope("locomotion.asset", Asset::AssetKind::AnimationLibrary));
     static_cast<void>(WriteEnvelope("attack.acast", Asset::AssetKind::MotionMontage));
     static_cast<void>(WriteEnvelope("combat.acast", Asset::AssetKind::MontageLibrary));
-    static_cast<void>(WriteEnvelope("hud.aentity", Asset::AssetKind::Prefab));
+    static_cast<void>(WriteEnvelope("hud.acpp", Asset::AssetKind::Prefab));
+    static_cast<void>(WriteEnvelope("prefab.aentity", Asset::AssetKind::Prefab));
     static_cast<void>(WriteEnvelope("items.asset", Asset::AssetKind::DataTable));
     static_cast<void>(WriteEnvelope("bgm.asset", Asset::AssetKind::Audio));
     static_cast<void>(WriteEnvelope("ui.asset", Asset::AssetKind::Font));
@@ -189,6 +189,10 @@ TEST_F(ProjectCheckerTest, Run_ValidatesAllRegisteredEnvelopeAssetKindsCaseInsen
             EXPECT_NE(diagnostic.code, "envelope.kind.mismatch");
             EXPECT_NE(diagnostic.code, "envelope.decode.failed");
             foundSparksUnregistered |= diagnostic.code == "registry.file.unregistered";
+        }
+        if (diagnostic.path.filename() == "hud.acpp" || diagnostic.path.filename() == "prefab.aentity") {
+            EXPECT_NE(diagnostic.code, "envelope.kind.mismatch");
+            EXPECT_NE(diagnostic.code, "envelope.decode.failed");
         }
         foundBadBpMismatch |=
             diagnostic.code == "envelope.kind.mismatch" && diagnostic.path.filename() == "bad_bp.ACPP";

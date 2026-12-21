@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "target": "macos",
+  "assetBudgetBytes": 268435456,
+  "runtimeFiles": [
+    "content/main.asset",
+    "content/surface.asset",
+    "content/surface.astd",
+    "sample.aeproject",
+    ".aeassetdb",
+    "cooked.json"
+  ],
+  "sourceBytes": 1584,
+  "cookedBytes": 1636,
+  "files": 3
+}

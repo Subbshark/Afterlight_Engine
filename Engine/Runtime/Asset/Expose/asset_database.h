@@ -24,6 +24,11 @@ public:
     AssetDatabase(const AssetDatabase&) = delete;
     AssetDatabase& operator=(const AssetDatabase&) = delete;
 
+    /// Bind a new authoring database to the project's root before loading or adding entries.
+    /// Relative entries resolve against this root, and local paths are saved relative to it;
+    /// legacy absolute external paths are not silently retargeted. Cooked catalogs still use
+    /// strict RootPaths instead of this authoring mode.
+    [[nodiscard]] bool BindAuthoringRoot(const std::filesystem::path& root);
     /// Resolve a shipped relative catalog against its package root. Rejects escapes, missing
     /// files and symlinks leaving the root; failure preserves the previous registry.
     [[nodiscard]] bool RootPaths(const std::filesystem::path& root);

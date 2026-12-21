@@ -42,6 +42,7 @@ TEST(PoseInteractionAssetTest, SaveThenLoadRoundTripsTheText) {
     std::filesystem::remove(path);
     const PoseInteractionAsset original = MakeAsset();
     ASSERT_TRUE(SavePoseInteractionAsset(original, path));
+    EXPECT_EQ(ExpectedAssetKindForPath(path), AssetKind::PoseInteraction);
     PoseInteractionAsset reloaded;
     ASSERT_TRUE(LoadPoseInteractionAsset(path, reloaded));
     EXPECT_EQ(reloaded, original);

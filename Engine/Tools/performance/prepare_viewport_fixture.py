@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 
 PROFILES = ('compatibility', 'mobile', 'forward_plus')
-SCENES = ('empty', 'one-cube', 'two-cubes', 'floor-cube')
+SCENES = ('empty', 'one-cube', 'two-cubes', 'floor-cube', 'flat-box', 'thin-box', 'flat-plane')
 VERSION = re.compile(r'(\d+)\.(\d+)\.(\d+)(?:\+build\.(\d+))?')
 
 
@@ -19,6 +19,13 @@ def cube(name, position, scale=(1.0, 1.0, 1.0)):
 def starter_objects(scene):
     if scene == 'empty':
         return []
+    if scene in ('flat-box', 'thin-box', 'flat-plane'):
+        # Hold the top surface at y=0. Only the thickness or the primitive kind changes.
+        height = 0.1 if scene == 'thin-box' else 0.0
+        floor = cube('Floor', [0.0, -height * 0.5, 0.0], [100.0, height, 100.0])
+        if scene == 'flat-plane':
+            floor['kind'] = 'plane'
+        return [floor]
     if scene == 'floor-cube':
         return [cube('Floor', [0.0, -0.1, 0.0], [20.0, 0.2, 20.0]),
                 cube('Cube', [0.0, 0.5, 0.0])]
@@ -44,7 +51,7 @@ def prepare(root, manifest, profile, scene):
         raise ValueError('engine version number out of range')
     project = {
         'format': 'aeproject', 'schemaVersion': 1, 'revision': 1,
-        'projectId': f'viewport-regression-{scene}', 'displayName': f'Viewport Regression: {scene}',
+        'projectId': f'viewport-regression-{profile}-{scene}', 'displayName': f'{scene} ({profile})',
         'engineVersion': numbers, 'contentRoot': 'content', 'settingsPath': 'project.aesettings',
         'assetDatabasePath': '.aeassetdb', 'startupScenePath': 'main.asset',
         'rendererProfile': profile,

@@ -2,6 +2,8 @@
 
 
 #include "prefab_system.h"
+#include "canvas_component.h"
+#include "asset_type_registry.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -534,6 +536,39 @@ TEST_F(PrefabSystemTest, TypedAssetCanBeSavedAndReopenedWithoutClobberingOtherKi
     EXPECT_EQ(untouched->first.assetType, Asset::AssetKind::Mesh);
     EXPECT_EQ(untouched->second, foreign);
     std::filesystem::remove_all(root);
+}
+
+TEST_F(PrefabSystemTest, AcppWidgetAcceptsOnlyCanvasAndDoesNotReplaceBlueprintClass) {
+    const auto dir = std::filesystem::path("ae_prefab_tests_widget_acpp");
+    std::filesystem::remove_all(dir);
+    ASSERT_TRUE(std::filesystem::create_directory(dir));
+    const auto canvas = entityManager.CreateEntity();
+    entityManager.AddComponent<CanvasComponent>(canvas);
+    const auto nonCanvas = entityManager.CreateEntity();
+
+    const auto widget = dir / "Widget.acpp";
+    EXPECT_EQ(prefabSystem.SavePrefab(entityManager, assetDatabase, nonCanvas, widget), Asset::kInvalidAssetGuid);
+    EXPECT_FALSE(std::filesystem::exists(widget));
+    const auto guid = prefabSystem.SavePrefab(entityManager, assetDatabase, canvas, widget);
+    ASSERT_NE(guid, Asset::kInvalidAssetGuid);
+    EXPECT_EQ(Asset::ExpectedAssetKindForPath(widget), Asset::AssetKind::Prefab);
+    EXPECT_FALSE(Asset::IsEntityAssetPath(widget));
+    EXPECT_EQ(prefabSystem.SavePrefab(entityManager, assetDatabase, canvas, widget), guid);
+
+    const auto entity = dir / "CanvasEntity.aentity";
+    ASSERT_NE(prefabSystem.SavePrefab(entityManager, assetDatabase, canvas, entity), Asset::kInvalidAssetGuid);
+    EXPECT_TRUE(Asset::IsEntityAssetPath(entity));
+
+    const auto classFile = dir / "Class.acpp";
+    const std::vector<std::byte> original{std::byte{'{'}, std::byte{'}'}};
+    ASSERT_TRUE(Asset::WriteAeFile(classFile, Asset::AssetKind::Blueprint, original));
+    EXPECT_EQ(prefabSystem.SavePrefab(entityManager, assetDatabase, canvas, classFile), Asset::kInvalidAssetGuid);
+    const auto unchanged = Asset::ReadAeFile(classFile);
+    ASSERT_TRUE(unchanged.has_value());
+    EXPECT_EQ(unchanged->second, original);
+    EXPECT_EQ(Asset::ExpectedAssetKindForPath(classFile), Asset::AssetKind::Blueprint);
+    EXPECT_FALSE(Asset::IsEntityAssetPath(classFile));
+    std::filesystem::remove_all(dir);
 }
 
 TEST_F(PrefabSystemTest, InstantiateWithRevision_StampsRevisionAndRejectsZero) {

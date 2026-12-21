@@ -71,6 +71,15 @@ std::uint64_t EntityViewport::Render(const Math::Vector2& availableSize,
     m_interaction.ExportViewForHost(overlayState, width, height, wantOverlay);
     outUsedSize = Math::Vector2{static_cast<float>(width), static_cast<float>(height)};
 
+    // Read Renderer3D depth before opening the overlay pass so a capture
+    // does not force a mid-pass store and reload on tile-based GPUs.
+    if (overlayState.hostDrawsGizmos && !lookThroughCamera.has_value()) {
+        m_interaction.ExportSceneDepthForHost(m_surface, overlayState, width, height);
+    } else {
+        overlayState.sceneDepth.reset();
+        overlayState.sceneDepthWidth = overlayState.sceneDepthHeight = 0;
+    }
+
     const auto previousFbos = m_surface.BeginPass(width, height);
     const bool neutralFallback = !m_surface.HasActiveWorldEnvironment();
     const ae::render::StudioBackdropRenderer* const studio = m_surface.StudioBackdrop();
@@ -86,12 +95,6 @@ std::uint64_t EntityViewport::Render(const Math::Vector2& availableSize,
     overlayState.hoverMask.clear();
     overlayState.hoverMaskWidth = overlayState.hoverMaskHeight = 0;
     m_interaction.ExportGridForHost(m_surface, overlayState, false);
-    if (overlayState.hostDrawsGizmos && !lookThroughCamera.has_value()) {
-        m_interaction.ExportSceneDepthForHost(m_surface, overlayState, width, height);
-    } else {
-        overlayState.sceneDepth.reset();
-        overlayState.sceneDepthWidth = overlayState.sceneDepthHeight = 0;
-    }
 
     if (!m_interaction.IsPreviewingCamera()) {
         if (studio != nullptr && m_surface.RenderPass().Settings().viewGrid) {

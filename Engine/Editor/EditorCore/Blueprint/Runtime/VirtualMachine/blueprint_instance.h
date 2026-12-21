@@ -58,6 +58,7 @@ public:
     /// script has no such handler or it stopped with an error (see GetLastError).
     /// A debugger pause is a successful dispatch; inspect IsDebugPaused to distinguish it.
     bool RaiseEvent(std::string_view event, std::span<const Value> args = {});
+    [[nodiscard]] bool HasEvent(std::string_view event) const;
 
     /// Moves time forward: every handler whose `wait` has run out continues, in the order it began
     /// waiting. `tick` handlers are not raised here - the host raises them itself.

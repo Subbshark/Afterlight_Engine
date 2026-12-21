@@ -9,6 +9,8 @@
 #include "event_system.h"
 #include "input_system.h"
 #include "memory_manager.h"
+#include "mouse_button.h"
+#include "primary_touch_pointer.h"
 #include "ui_button_component.h"
 #include "ui_image_component.h"
 #include "ui_text_component.h"
@@ -223,6 +225,37 @@ TEST_F(UIRuntimeTest, CoordinateTransform_ScalesDrawQuadsAndMapsPointerForHitTes
     EXPECT_FLOAT_EQ(runtime.GetDrawBatch().quads[0].rect.position.y, 220.0F);
     EXPECT_FLOAT_EQ(runtime.GetDrawBatch().quads[0].rect.size.x, 240.0F);
     EXPECT_FLOAT_EQ(runtime.GetDrawBatch().quads[0].rect.size.y, 64.0F);
+}
+
+TEST_F(UIRuntimeTest, TouchPointer_ClicksVisibleButtonOnceWithoutSynthesizingMouseInput) {
+    const Scene::Entity entity = entityManager.CreateEntity();
+    Scene::UIButtonComponent button{};
+    button.rect.position = Math::Vector2{100.0F, 100.0F};
+    button.rect.size = Math::Vector2{120.0F, 32.0F};
+    entityManager.AddComponent<Scene::UIButtonComponent>(entity, button);
+    runtime.SetCoordinateTransform(UICoordinateTransform{2.0F, 2.0F, 10.0F, 20.0F,
+                                                           2.0F, 2.0F, 100.0F, 200.0F});
+
+    // Both Android edges can arrive between frame ticks; UI still receives a press at
+    // the transformed position, then a release on the next tick with no repeat click.
+    Input::PrimaryTouchPointer pointer;
+    pointer.Down(7, {205.0F, 220.0F});
+    pointer.Up(7, {205.0F, 220.0F});
+    inputSystem.Update();
+    runtime.Tick(entityManager, inputSystem, {}, pointer.NextFrame());
+
+    const Scene::UIButtonComponent& updated = entityManager.GetComponent<Scene::UIButtonComponent>(entity);
+    EXPECT_TRUE(updated.wasClickedThisFrame);
+    EXPECT_FALSE(inputSystem.IsMouseButtonDown(Input::MouseButton::Left));
+    EXPECT_FALSE(inputSystem.WasMouseButtonPressedThisFrame(Input::MouseButton::Left));
+
+    runtime.Tick(entityManager, inputSystem, {}, pointer.NextFrame());
+    EXPECT_FALSE(updated.wasClickedThisFrame);
+
+    pointer.Down(8, {205.0F, 220.0F});
+    pointer.Cancel();
+    runtime.Tick(entityManager, inputSystem, {}, pointer.NextFrame());
+    EXPECT_FALSE(updated.wasClickedThisFrame);
 }
 
 TEST_F(UIRuntimeTest, InvalidCoordinateTransformFallsBackToIdentity) {

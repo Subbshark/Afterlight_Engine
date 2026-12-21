@@ -26,7 +26,12 @@ public class WindowModule : ModuleRules
         PublicSystemLibraries.AddRange(new string[] {
             "linux:X11",
             "linux:GL",
-            "linux:GLX"
+            "linux:GLX",
+            "macos:framework:Cocoa",
+            "macos:framework:CoreFoundation",
+            "macos:framework:IOKit",
+            "macos:framework:OpenGL",
+            "macos:framework:QuartzCore"
         });
     }
 }

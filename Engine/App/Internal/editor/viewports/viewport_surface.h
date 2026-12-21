@@ -134,12 +134,13 @@ void main() {
     void BlitMeshLayer(const ae::integration::EditorMeshLayerResult& meshResult,
                           const ae::camera::OrbitCamera& camera,
                           int width,
-                          int height);
+                          int height,
+                          bool mobileLevel = false);
 
     /// Resolves MSAA if needed; returns the scene texture directly when post processing is off.
     /// Restores both caller framebuffer bindings, even when they refer to different targets.
     [[nodiscard]] std::uint64_t EndPassAndResolve(int width, int height, FramebufferBindings previousFbos,
-                                                  bool skipPostAa = false);
+                                                  bool skipPostAa = false, bool mobileLevel = false);
 
 private:
     [[nodiscard]] bool WantsPostAa() const noexcept { return m_fxaaQuality > 0 || m_casSharpen > 0.001F; }
@@ -183,6 +184,7 @@ private:
         GLint meshColor = -1;
         GLint hasDepth = -1;
         GLint directSceneDepth = -1;
+        GLint perspectiveOrbitDepth = -1;
         GLint sceneDepth = -1;
         GLint sceneInvViewProj = -1;
         GLint viewProj = -1;
@@ -193,6 +195,7 @@ private:
         GLint invSize = -1;
         GLint fxaaQuality = -1;
         GLint casSharpen = -1;
+        GLint mobileLevel = -1;
     };
 
     std::optional<ae::render::ShaderProgram> m_meshBlitProgram;

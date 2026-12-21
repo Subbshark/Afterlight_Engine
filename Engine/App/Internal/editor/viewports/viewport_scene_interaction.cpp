@@ -27,7 +27,6 @@
 #include "primitive_mesh_component.h"
 #include "ae/camera/navigation_motion.h"
 #include "ae/gizmo/bone_shape.h"
-#include "ae/render/host_depth_refresh.h"
 #include "ae/render/infinite_grid_renderer.h"
 #include "ae/render/selection_outline.h"
 #include "viewport_object_gizmos.h"
@@ -609,6 +608,18 @@ void ViewportSceneInteraction::ExportSceneDepthForHost(
         return;
     }
 
+    // Keep rendering at the exact panel size. Only the asynchronous CPU
+    // occlusion aid can wait. Invalidate in-flight reads even if the drag
+    // returns to the previous size or rounds to the same downsampled extent.
+    if (m_hostDepthExtent.ObserveResize(width, height)) {
+        ++m_hostDepthTargetGeneration;
+        m_cachedHostDepth.reset();
+        if (!m_hostDepthFailed) {
+            PollHostDepthReadbacks();
+        }
+        return;
+    }
+
     Core::EngineServices& services = surface.MutableServices();
     const Render::SceneDepthExport depth = services.GetRenderer3D().GetLastSceneDepth();
     auto* const glDevice = dynamic_cast<Render::GlRenderDevice*>(&services.GetRenderDevice());
@@ -704,6 +715,10 @@ void ViewportSceneInteraction::ExportSceneDepthForHost(
 
     glBindFramebuffer(GL_FRAMEBUFFER, m_hostDepthFbo);
     glViewport(0, 0, m_hostDepthWidth, m_hostDepthHeight);
+    // Renderer3D can leave either enabled. The following viewport BeginPass
+    // also expects them disabled for its full-size clear and fullscreen draws.
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_CULL_FACE);
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_BLEND);
 #if defined(AE_GL_ES)

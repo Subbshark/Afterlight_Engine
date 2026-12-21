@@ -1152,10 +1152,7 @@ struct EditorMaterialGraphEditor::Impl final {
         row->add(add, CentreSlot());
         row->add(layout, CentreSlot());
         row->add(fit, CentreSlot());
-        auto bar = prism::make<prism::Border>();
-        bar->setBackground(prism::ThemeColor(&prism::Theme::header));
-        bar->setChild(row);
-        return bar;
+        return row;
     }
 
     // ---- every frame

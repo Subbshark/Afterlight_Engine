@@ -56,6 +56,8 @@ struct RenderDeviceCapabilities final {
     /// Largest uniform-buffer block/range the device can bind, in bytes. Zero means unknown.
     /// Used to choose bounded UBO shader variants without assuming desktop-sized limits on GLES.
     std::uint32_t maxUniformBufferSizeBytes = 0U;
+    /// Negotiated desktop OpenGL language ceiling (e.g. 410); zero on other APIs or unknown.
+    std::uint32_t desktopGlslVersion = 0U;
 };
 /// Timeline semaphore: a monotonic 64-bit counter that orders work without a binary
 /// signal/unsignal cycle. Binary (queue-to-queue) semaphores are deliberately NOT part of this

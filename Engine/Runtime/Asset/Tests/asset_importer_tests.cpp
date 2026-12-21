@@ -129,11 +129,11 @@ TEST_F(AssetImporterTest, ClassifySource_ReportsAuthorityAndRawParserBoundary) {
     EXPECT_EQ(custom.diagnostic, "custom importer is registered without built-in classification");
 }
 
-TEST_F(AssetImporterTest, CanonicalExtensionsAreOnlyTheCurrentAssetFormats) {
-    constexpr std::array<std::pair<std::string_view, std::string_view>, 11> kFormats{{
+TEST_F(AssetImporterTest, CanonicalExtensionsIncludeSupportedAliasesButNotRetiredFormats) {
+    constexpr std::array<std::pair<std::string_view, std::string_view>, 9> kFormats{{
         {"asset", "asset"}, {"arig", "arig"}, {"acast", "acast"}, {"astd", "astd"},
         {"aorm", "asset"}, {"ashd", "ashd"}, {"acpp", "acpp"},
-        {"aentity", "aentity"}, {"aeprefab", "aentity"}, {"aent", "aentity"}, {"apfb", "aentity"},
+        {"aentity", "aentity"}, {"aeprefab", "aentity"},
     }};
     for (const auto& [extension, canonical] : kFormats) {
         const auto actual = CanonicalAssetExtensionForExtension(extension);

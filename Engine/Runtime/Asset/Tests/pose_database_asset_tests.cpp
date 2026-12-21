@@ -56,6 +56,7 @@ TEST(PoseDatabaseAssetTest, SaveThenLoadRoundTripsEverything) {
     std::filesystem::remove(path);
     const PoseDatabaseAsset original = MakeAsset();
     ASSERT_TRUE(SavePoseDatabaseAsset(original, path));
+    EXPECT_EQ(ExpectedAssetKindForPath(path), AssetKind::PoseDatabase);
     PoseDatabaseAsset reloaded;
     ASSERT_TRUE(LoadPoseDatabaseAsset(path, reloaded));
     EXPECT_EQ(reloaded, original);

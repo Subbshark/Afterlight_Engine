@@ -273,12 +273,12 @@ TEST_F(FbxImporterTest, FbxImportResolvesSiblingTextureGuid) {
                                        std::string(kFloorConnections) + std::string(kTexturedConnections)));
     // The texture was imported earlier (its published .asset sits beside the model and is
     // registered); a same-stem texture elsewhere must not be confused with it.
-    const auto elsewherePath = Scratch("Other") / "steel_diffuse.asset";
+    const auto elsewherePath = Scratch("Elsewhere/steel_diffuse.asset");
     const auto siblingPath = Scratch("steel_diffuse.asset");
-    std::filesystem::create_directories(elsewherePath.parent_path());
+    ASSERT_TRUE(std::filesystem::create_directories(elsewherePath.parent_path()));
     TextureAsset texture;
     texture.width = texture.height = 1U;
-    texture.pixels.assign(4U, std::byte{0xFF});
+    texture.pixels.resize(4U, std::byte{255});
     ASSERT_TRUE(SaveTextureAsset(texture, elsewherePath));
     ASSERT_TRUE(SaveTextureAsset(texture, siblingPath));
     const AssetGuid elsewhere = database.Register(elsewherePath);
@@ -301,10 +301,9 @@ TEST_F(FbxImporterTest, FbxImportLeavesUnresolvedTextureEmptyWithDiagnostic) {
     const std::filesystem::path destination = Scratch("steel.asset");
     WriteFixture(source, MakeFbx(std::string(kFloorGeometry) + std::string(kTexturedMaterial),
                                        std::string(kFloorConnections) + std::string(kTexturedConnections)));
-    // Another canonical asset can have the right basename without being a texture.
-    const auto impostor = Scratch("steel_diffuse.asset");
-    ASSERT_TRUE(WriteAeFile(impostor, AssetKind::Blob, {}));
-    ASSERT_NE(database.Register(impostor), kInvalidAssetGuid);
+    const auto wrongKind = Scratch("steel_diffuse.asset");
+    ASSERT_TRUE(WriteAeFile(wrongKind, AssetKind::Blob, {}));
+    ASSERT_NE(database.Register(wrongKind), kInvalidAssetGuid);
     const std::size_t registeredBefore = database.GetRegisteredAssets().size();
     ASSERT_NE(importer.Import(source, destination, database), kInvalidAssetGuid)
         << "an unresolved texture is a diagnostic, not an import failure";

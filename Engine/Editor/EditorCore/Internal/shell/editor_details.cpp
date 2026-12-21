@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "asset_type_registry.h"
 #include "editor_details.h"
+#include "editor_prefab_overrides.h"
+#include "editor_collision_inspector_registration.h"
 #include "model_animations.h"
 
 #include "editor_asset_thumbnail.h"
@@ -313,6 +315,8 @@ std::uint64_t EditorDetails::StructureSignature(const Scene::Entity entity) cons
     std::uint64_t h = 1469598103934665603ULL;
     Hash(h, (static_cast<std::uint64_t>(entity.index) << 32U) | entity.generation);
     Hash(h, m_filter);
+    Hash(h, static_cast<std::uint64_t>(PrefabOverridesInspector().fields));
+    Hash(h, CollisionInspectorOwner() ? 1U : 0U);
     Hash(h, static_cast<std::uint64_t>(m_editor.m_selectedEntities.size()));
     Hash(h, static_cast<std::uint64_t>(m_editor.m_playModeState));
     Hash(h, m_editor.IsAuthoringCommandAllowed() ? 1U : 0U);
@@ -461,6 +465,9 @@ void EditorDetails::Rebuild(const Scene::Entity entity) {
     m_subtitle->setText(std::string(m_editor.GetObjectTypeName(entity)));
     const bool authoring = m_editor.IsAuthoringCommandAllowed();
     const bool simulating = m_editor.m_playModeState != EditorPlayModeState::Edit;
+
+    AddPrefabOverridesSection(entity);
+    AddCollisionInspector(entity);
 
     // The object's own row: its name (renaming owns uniqueness and its own history entry).
     if (MatchesFilter("Name")) {
@@ -1120,11 +1127,13 @@ void EditorDetails::AddProperty(const int category, const Entry& entry, const Pr
                 }
             };
             // Content-relative, as these rows have always stored it; a file outside Content keeps its full path.
-            const std::function<void(const std::filesystem::path&)> useFile = [this, e, p, scriptSlot, skySlot](const std::filesystem::path& picked) {
-                // A shader graph picked for a material slot stands for the material made for it.
+            const bool materialSlot = property.customDrawerId == "file:material";
+            const std::function<void(const std::filesystem::path&)> useFile =
+                [this, e, p, scriptSlot, skySlot, materialSlot](const std::filesystem::path& picked) {
+                // A graph picked for a material slot stands for the material made for it.
                 std::filesystem::path absolute = picked;
-                if (Lower(picked.extension().string()) == ".ashd") {
-                    absolute = PathOfGuid(MaterialForGraph(picked));
+                if (materialSlot) {
+                    absolute = PathOfGuid(PublishPickedMaterial(picked));
                     if (absolute.empty()) {
                         return;
                     }
@@ -1151,7 +1160,7 @@ void EditorDetails::AddProperty(const int category, const Entry& entry, const Pr
                 // The renderer finds a path slot's file through the asset database (Override and
                 // Overlay materials). A file the author just picked is not in it yet, so the slot
                 // would name a file nothing can resolve and the mesh would draw nothing.
-                if (!skySlot) {
+                if (!skySlot && !materialSlot) {
                     static_cast<void>(PublishPicked(absolute));
                 }
                 static_cast<void>(m_editor.SetSelectedComponentProperty(*e, *p, &value));
@@ -1402,8 +1411,8 @@ void EditorDetails::AddProperty(const int category, const Entry& entry, const Pr
                 static_cast<void>(m_editor.SetSelectedMeshSource(guid, std::nullopt));
             };
         } else {
-            useFile = [this, e, p, meshMaterial](const std::filesystem::path& absolute) {
-                const Asset::AssetGuid guid = PublishPicked(absolute);
+            useFile = [this, e, p, material, meshMaterial](const std::filesystem::path& absolute) {
+                const Asset::AssetGuid guid = material ? PublishPickedMaterial(absolute) : PublishPicked(absolute);
                 if (guid == Asset::AssetGuid{}) {
                     m_editor.m_contentStatusMessage = "Could not use " + absolute.filename().string() + ".";
                     return;

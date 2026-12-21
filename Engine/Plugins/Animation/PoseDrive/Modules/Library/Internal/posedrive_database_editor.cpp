@@ -3,6 +3,7 @@
 #include "posedrive_database_editor.h"
 #include "posedrive_preview_trajectory.h"
 #include "posedrive_turn_authoring.h"
+#include "posedrive_turn_authoring_support.h"
 
 #include "posedrive_ae_clip.h"
 #include "posedrive_editor_io.h"
@@ -1545,20 +1546,19 @@ void DatabaseEditor::ShowTurnSetup() {
             if (!apply) { *pending={};auto resultWidget=result;resultWidget.Text(""); }
         };
         if (self.IsBuilding()) return fail("Wait for the Pose Database build.");
-        const std::array<std::string,3> gaits{"Walk","Run","Sprint"};
         const int g=gait.SelectedIndex(), a=left.SelectedIndex(), b=right.SelectedIndex();
         if (g<0 || g>2 || a<=0 || b<=0 || a==b ||
             static_cast<std::size_t>(std::max(a,b))>=playback.size())
             return fail("Choose distinct left and right in-place clips.");
         double lo=0,hi=0,slow=0,fast=0,end=0,l0=0,r0=0;
-        if (!StopDistanceProfile::Read(minAngle.GetText(),lo) || !StopDistanceProfile::Read(maxAngle.GetText(),hi) ||
-            !StopDistanceProfile::Read(minSpeed.GetText(),slow) || !StopDistanceProfile::Read(maxSpeed.GetText(),fast) ||
-            !StopDistanceProfile::Read(release.GetText(),end) || !StopDistanceProfile::Read(leftStart.GetText(),l0) ||
-            !StopDistanceProfile::Read(rightStart.GetText(),r0))
+        if (!ReadAuthoredTurnNumber(minAngle.GetText(),lo) || !ReadAuthoredTurnNumber(maxAngle.GetText(),hi) ||
+            !ReadAuthoredTurnNumber(minSpeed.GetText(),slow) || !ReadAuthoredTurnNumber(maxSpeed.GetText(),fast) ||
+            !ReadAuthoredTurnNumber(release.GetText(),end) || !ReadAuthoredTurnNumber(leftStart.GetText(),l0) ||
+            !ReadAuthoredTurnNumber(rightStart.GetText(),r0))
             return fail("Enter numeric angle and speed bounds, crop starts and release time.");
         // Use one serialized release value for the row and both curves.
         const std::string endText=TurnNumber(end);
-        if (!StopDistanceProfile::Read(endText,end) || end<.05 || end>5)
+        if (!ReadAuthoredTurnNumber(endText,end) || end<.05 || end>5)
             return fail("Release must be 0.05 to 5 seconds from the start of both playback clips.");
         const auto guidOf=[](const std::string& name) -> AssetId {
             const auto at=name.rfind('@');
@@ -1575,7 +1575,7 @@ void DatabaseEditor::ShowTurnSetup() {
         if (sl<0 || sr<0 || static_cast<std::size_t>(std::max(sl,sr))>=sourceIds.size() || (!sl && !sr))
             return fail("Choose at least one original travelling take.");
         const int axis=up.SelectedIndex();
-        if (axis<0 || axis>2 || StopDistanceProfile::Trim(joint.GetText()).empty())
+        if (axis<0 || axis>2 || TrimAuthoredTurnName(joint.GetText()).empty())
             return fail("Choose the source up axis and moving joint.");
         const std::array<std::string,3> axes{"X","Y","Z"};
         const auto curve=[&](int source, double start) -> TurnTravelResult {
@@ -1590,23 +1590,20 @@ void DatabaseEditor::ShowTurnSetup() {
         if (!L.error.empty()) return fail("Left: "+L.error);
         if (!R.error.empty()) return fail("Right: "+R.error);
         Draft draft;
-        draft.preset.id=std::string(StopDistanceProfile::Trim(presetName.GetText()));
+        draft.preset.id=TrimAuthoredTurnName(presetName.GetText());
         if (draft.preset.id.empty()) return fail("Name this Turn Profile.");
         if (const auto old=std::ranges::find(self.m_document.TurnPresets(),draft.preset.id,&TurnPreset::id);
             old!=self.m_document.TurnPresets().end()) draft.preset=*old;
-        if ((!cap.GetText().empty() && !StopDistanceProfile::Read(cap.GetText(),draft.preset.rate)) ||
-            (!rearm.GetText().empty() && !StopDistanceProfile::Read(rearm.GetText(),draft.preset.rearm)))
+        if ((!cap.GetText().empty() && !ReadAuthoredTurnNumber(cap.GetText(),draft.preset.rate)) ||
+            (!rearm.GetText().empty() && !ReadAuthoredTurnNumber(rearm.GetText(),draft.preset.rearm)))
             return fail("Enter a numeric rearm angle and rate cap, or leave them blank.");
         draft.row=TurnNumber(lo)+";"+TurnNumber(hi)+";"+TurnNumber(slow)+";"+TurnNumber(fast)+";"+
             playback[a]+";"+playback[b]+";0;"+endText+";"+L.text+";"+R.text;
-        std::vector<MovementTurnProfile> profiles;
-        if (!AppendTurnProfiles(draft.row,gaits[g],profiles) || profiles.size()!=1)
-            return fail("The generated row is invalid. Check the angle/speed bounds, clip IDs and field length.");
         std::string merged;
         if (const auto why=CombineAuthoredTurnRow(draft.preset.rows[g],draft.row,overwrite.IsChecked(),merged);!why.empty())
             return fail(why);
         draft.preset.rows[g]=std::move(merged);
-        if (!DecodeTurnPreset(draft.preset,profiles))
+        if (!ValidateAuthoredTurnPreset(draft.preset))
             return fail("Check the profile name, rearm/rate limits and overlap between gaits.");
         draft.message="Left: "+std::to_string(L.keys)+" keys; right: "+std::to_string(R.keys)+" keys.";
         if (!apply) {

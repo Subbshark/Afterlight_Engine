@@ -56,6 +56,7 @@ TEST(EditorAssetChangeNoticeTest, RegistersAnExistingTypedFileOnlyInsideProjectC
 
     Core::EngineConfig config = MakeAssetNoticeTestConfig();
     config.projectContentRoot = content;
+    config.projectRootDirectory = scratch;
     config.assetDatabaseFilePath = scratch / "project.aeassetdb";
     Core::EngineCore engine(config);
     engine.Init();
@@ -84,7 +85,11 @@ TEST(EditorAssetChangeNoticeTest, RegistersAnExistingTypedFileOnlyInsideProjectC
         ASSERT_TRUE(entry->registeredAssetGuid.has_value());
         Asset::AssetDatabase persisted;
         ASSERT_TRUE(persisted.Load(config.assetDatabaseFilePath));
-        EXPECT_EQ(persisted.Resolve(*entry->registeredAssetGuid), inside.lexically_normal());
+        EXPECT_EQ(persisted.Resolve(*entry->registeredAssetGuid), inside.lexically_relative(scratch));
+        Asset::AssetDatabase reopened;
+        ASSERT_TRUE(reopened.BindAuthoringRoot(scratch));
+        ASSERT_TRUE(reopened.Load(config.assetDatabaseFilePath));
+        EXPECT_EQ(reopened.Resolve(*entry->registeredAssetGuid), inside.lexically_normal());
         const auto bytes = Asset::ReadAeFile(inside);
         ASSERT_TRUE(bytes.has_value());
         EXPECT_EQ(bytes->second, payload);
@@ -156,6 +161,7 @@ TEST(EditorAssetChangeNoticeTest, AnnouncesARecordRegisteredByRelativePath) {
         Core::EngineServices& services = engine.GetServices();
         const Asset::AssetGuid relativeGuid = services.GetAssetDatabase().Register("Notice.aematgraph");
         ASSERT_NE(relativeGuid, Asset::kInvalidAssetGuid);
+        EXPECT_EQ(services.GetAssetDatabase().Resolve(relativeGuid), std::filesystem::path("Notice.aematgraph"));
 
         std::vector<Asset::AssetGuid> announced;
         services.GetEventSystem().Subscribe<Asset::AssetReloadedEvent>(

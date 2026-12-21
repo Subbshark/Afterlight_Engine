@@ -1,6 +1,5 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 
-#include "Support/test_scratch.h"
 
 #include <filesystem>
 #include <fstream>
@@ -8,6 +7,9 @@
 #include <string>
 
 #include <gtest/gtest.h>
+
+#include "Support/test_scratch.h"
+#include "posedrive_turn_authoring_support.h"
 
 namespace {
 
@@ -51,6 +53,29 @@ TEST(PoseDriveApiBoundary, ThePluginsOwnCodeIncludesNothingOfTheEngine) {
         }
     }
     EXPECT_GT(checked, 0U);
+}
+
+TEST(PoseDriveTurnAuthoring, ExposedValidationMatchesRuntimeRules) {
+    using namespace AE::PoseDrive;
+
+    double number = 0.0;
+    ASSERT_TRUE(ReadAuthoredTurnNumber(" 0.72 ", number));
+    EXPECT_DOUBLE_EQ(number, 0.72);
+    EXPECT_FALSE(ReadAuthoredTurnNumber("0.72s", number));
+    EXPECT_FALSE(ReadAuthoredTurnNumber("-1", number));
+
+    TurnPreset preset;
+    preset.id = TrimAuthoredTurnName("  Turn Right  ");
+    EXPECT_EQ(preset.id, "Turn Right");
+    const std::string row = "30;65;1;5;left;right;0;.72;0:0,.72:1;-";
+    ASSERT_TRUE(CombineAuthoredTurnRow("", row, false, preset.rows[0]).empty());
+    EXPECT_TRUE(ValidateAuthoredTurnPreset(preset));
+
+    preset.rows[1] = row;
+    EXPECT_FALSE(ValidateAuthoredTurnPreset(preset)); // Overlap even across gaits.
+    preset.rows[1].clear();
+    preset.rearm = 30;
+    EXPECT_FALSE(ValidateAuthoredTurnPreset(preset)); // Must be below the first angle.
 }
 
 } // namespace

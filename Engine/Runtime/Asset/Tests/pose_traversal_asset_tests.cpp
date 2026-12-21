@@ -42,6 +42,7 @@ TEST(PoseTraversalAssetTest, SaveThenLoadRoundTripsTheText) {
     std::filesystem::remove(path);
     const PoseTraversalAsset original = MakeAsset();
     ASSERT_TRUE(SavePoseTraversalAsset(original, path));
+    EXPECT_EQ(ExpectedAssetKindForPath(path), AssetKind::PoseTraversal);
     PoseTraversalAsset reloaded;
     ASSERT_TRUE(LoadPoseTraversalAsset(path, reloaded));
     EXPECT_EQ(reloaded, original);

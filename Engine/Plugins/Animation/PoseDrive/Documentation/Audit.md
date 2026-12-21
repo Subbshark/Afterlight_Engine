@@ -934,3 +934,19 @@ Focused repairs are not a substitute for the rebuilt full suite and editor.
 Audio fixtures use a null device. An instancing submission test does not prove
 real driver image correctness. Native play, Windows, and Android are outside
 this baseline gate.
+
+### Fork full-suite reconciliation
+
+Keep the upstream CI test launcher, platform build layout, typed importer
+replacement guards and explicit instancing paths. Preserve the fork's saved
+graph budgets and manual/controller authoring round-trip, typed material graph
+diagnostics, semantic retarget grounding and Mesa smoke coverage. This merge
+does not include traversal tuning or change animation asset formats.
+
+**Descriptor budget compatibility:** Preserve the fork's full 128-entry authoring
+capacity. Keep the upstream parser's separate visible and hidden budgets and
+duplicate handling; derive both budgets from the existing saved setting capacity.
+Hidden descriptors do not add stored settings. The saved bag remains capped at
+128 values, with no ABI or format change. The plugin-host regression must prove
+that the first editable control still survives a full hidden budget and that the
+storage bound remains enforced. This is not a gameplay or cross-platform test.

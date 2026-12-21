@@ -252,7 +252,7 @@ prism::Ref<prism::Widget> EditorFileDialog::Build() {
     m_pathInput = prism::make<prism::TextInput>("", "Folder");
     m_pathInput->onCommit = [this](const std::string& text) {
         std::error_code error;
-        const std::filesystem::path typed{text};
+        const std::filesystem::path typed{std::u8string(text.begin(), text.end())};
         if (std::filesystem::is_directory(typed, error)) {
             GoTo(typed);
         } else if (std::filesystem::is_regular_file(typed, error)) {
@@ -422,7 +422,7 @@ prism::Ref<prism::Widget> EditorFileDialog::Build() {
     // A slot's pick shows only what the slot takes; an open-ended pick can show everything.
     std::vector<std::string> filters;
     if (openFolder) {
-        filters.emplace_back("Folders (preserves subfolders)");
+        filters.emplace_back(m_request.onPickMany ? "Folders (preserves subfolders)" : "Folders");
     } else if (!kinds.empty()) {
         filters.push_back(kinds);
     } else {
@@ -464,7 +464,8 @@ prism::Ref<prism::Widget> EditorFileDialog::Build() {
     m_status = prism::make<prism::Label>("", prism::FontRole::Small);
     m_status->setColor(prism::ThemeColor(&prism::Theme::textDim));
     buttons->add(m_status, prism::Slot{1.0F, {}, prism::HAlign::Left, prism::VAlign::Center});
-    const char* const confirmLabel = openFolder ? "Import Folder" : (import || m_request.allowMultiSelect) ? "Import" : save ? "Save" : "Load";
+    const char* const confirmLabel = openFolder ? (m_request.onPickMany ? "Import Folder" : "Select Folder")
+        : (import || m_request.allowMultiSelect) ? "Import" : save ? "Save" : "Load";
     auto confirm = prism::make<prism::Button>(confirmLabel,
                                               (openFolder || import || m_request.allowMultiSelect) ? prism::Icon::Open : prism::Icon::Check,
                                               prism::ButtonStyle::Primary);
@@ -527,7 +528,7 @@ void EditorFileDialog::RebuildList() {
         }
         std::error_code statError;
         const bool directory = it->is_directory(statError);
-        if (!directory && !MatchesKind(path)) {
+        if (!directory && (m_request.mode == FilePickerMode::OpenFolder || !MatchesKind(path))) {
             ++hidden;
             continue;
         }
@@ -610,13 +611,19 @@ void EditorFileDialog::Confirm() {
                 }
             }
         }
+        if (chosenDirs.size() > 1U && !m_request.onPickMany) {
+            m_status->setText("Select only one folder.");
+            return;
+        }
         if (chosenDirs.empty()) {
             const std::string name = m_fileName ? m_fileName->text() : std::string();
             if (!name.empty()) {
-                const std::filesystem::path typed =
-                    std::filesystem::path{name}.is_absolute() ? std::filesystem::path{name} : (m_directory / name);
+                const std::filesystem::path typed = m_directory / std::u8string(name.begin(), name.end());
                 if (std::filesystem::is_directory(typed, error)) {
                     chosenDirs.push_back(typed);
+                } else {
+                    m_status->setText("This folder does not exist. Choose an existing folder.");
+                    return;
                 }
             }
         }

@@ -681,17 +681,12 @@ TEST(ShaderCrossCompilerBuiltInTest, TranspilesComplexBuiltInShadersToVulkanGlsl
         TranspileShaderSourceForDialect(BuiltIn::kShadowDepthSource, ShaderStage::Vertex,
                                         ShaderTargetDialect::VulkanGlsl450);
     ASSERT_TRUE(shadowVert.ok) << shadowVert.errorMessage;
-    // Feature branches remain for the GLSL preprocessor, and their comments
-    // are preserved. Only shader code should have its GL built-ins rewritten.
-    std::istringstream shadowLines(shadowVert.source);
-    for (std::string line; std::getline(shadowLines, line);) {
-        const auto code = std::string_view(line).substr(0U, line.find("//"));
-        EXPECT_EQ(code.find("gl_InstanceID"), std::string_view::npos) << line;
-    }
-    EXPECT_NE(shadowVert.source.find("uniform mat4 uModel;") == std::string::npos
-                  ? shadowVert.source.find("uModel")
-                  : std::string::npos,
-              std::string::npos);
+    EXPECT_EQ(shadowVert.source.find("gl_InstanceID"), std::string::npos);
+    EXPECT_EQ(shadowVert.source.find("gl_InstanceIndex"), std::string::npos);
+    EXPECT_EQ(shadowVert.source.find("AE_INSTANCED_UBO"), std::string::npos);
+    EXPECT_EQ(shadowVert.source.find("InstanceTransformBlock"), std::string::npos);
+    EXPECT_NE(shadowVert.source.find("mat4 model = uModel;"), std::string::npos);
+    EXPECT_EQ(shadowVert.source.find("uniform mat4 uModel;"), std::string::npos);
 
     std::string shadowInstancedSrc = "#define AE_INSTANCED 1\n";
     shadowInstancedSrc += BuiltIn::kShadowDepthSource;

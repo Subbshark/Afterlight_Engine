@@ -376,8 +376,8 @@ private:
 [[nodiscard]] std::vector<AnimationExternalField> DescribeAnimationExternalNode(const AnimationGraphNode& node);
 
 /// Separate budgets let alternate-mode hidden markers coexist with every edit control.
-inline constexpr std::size_t kMaximumAnimationExternalVisibleFields = 64U;
-inline constexpr std::size_t kMaximumAnimationExternalHiddenFields = 64U;
+inline constexpr std::size_t kMaximumAnimationExternalVisibleFields = kMaximumAnimationExternalParameters;
+inline constexpr std::size_t kMaximumAnimationExternalHiddenFields = kMaximumAnimationExternalParameters;
 
 /// The settings a plugin's type describes as text (one line per setting, fields separated by a tab; see ae_graph.h):
 /// kind, name, label, tooltip, minimum, maximum, step, defaultNumber, defaultText, then the choices. A line that is

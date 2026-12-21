@@ -3,6 +3,7 @@
 #include "editor_dock_toolbar.h"
 #include "editor_outliner_page.h"
 #include "editor_outliner_search.h"
+#include "editor_prefab_overrides.h"
 #include "editor_level_panel.h"
 #include "ui_text_input_component.h"
 #include "scene_component_metadata.h"
@@ -29,6 +30,7 @@
 #include "terrain_3d.h"
 
 #include "prism/Containers.h"
+#include "prism/Canvas.h"
 #include "prism/Controls.h"
 #include "editor_viewport_resize.h"
 #include "prism/EngineView.h"
@@ -68,6 +70,78 @@ namespace AE::Editor {
 namespace {
 
 using SceneObjectKind = Scene::Objects::SceneObjectKind;
+
+// This is only the first Level command row. The denser viewport-gizmo row keeps its existing
+// icon scale. All input behavior (including keyboard, accessibility and focus) stays on Button.
+class LevelCommandButton final : public prism::Button {
+public:
+    enum class Mark { Browse, Save, Play, Pause, Step, Stop, Restart };
+
+    LevelCommandButton(Mark mark, std::string tooltip) : Button({}, prism::Icon::None, prism::ButtonStyle::Flat),
+                                                         m_mark(mark) {
+        setTooltip(std::move(tooltip));
+    }
+
+    prism::Vec2 measure(prism::Vec2) override { return m_desired = constrain({39.0F, 36.0F}); }
+
+    void paint(prism::Canvas& c) override {
+        const auto r = rect();
+        const auto& t = prism::theme();
+        const auto ink = !enabled() ? t.textDisabled : hovered() || focused() ? t.textBright : t.text;
+        const auto mid = r.center();
+        const float x = std::floor(mid.x - 14.0F);
+        const float y = std::floor(mid.y - 14.0F);
+        const auto p = [x, y](float px, float py) { return prism::Vec2{x + px, y + py}; };
+        const auto line = [&](float x0, float y0, float x1, float y1) {
+            c.line(p(x0, y0), p(x1, y1), ink, 1.65F);
+        };
+        c.pushClip(r);
+        switch (m_mark) {
+        case Mark::Browse:
+            c.polyline(std::array{p(3, 20), p(3, 7), p(13, 7), p(16, 10), p(24, 10)}, ink, 1.65F);
+            c.polyline(std::array{p(17, 20), p(3, 20), p(9, 13), p(23, 13)}, ink, 1.65F);
+            c.strokeCircle(p(22, 18), 4.3F, ink, 1.35F);
+            line(25, 21, 28, 24);
+            break;
+        case Mark::Save:
+            c.polyline(std::array{p(5, 4), p(19, 4), p(23, 8), p(23, 23), p(5, 23)}, ink, 1.65F, true);
+            c.polyline(std::array{p(9, 4), p(9, 10), p(17, 10), p(17, 4)}, ink, 1.65F);
+            c.polyline(std::array{p(9, 23), p(9, 14), p(19, 14), p(19, 23)}, ink, 1.65F);
+            line(13, 17, 16, 17);
+            break;
+        case Mark::Play:
+            c.fillPolygon(std::array{p(4, 0), p(26, 14), p(4, 28)}, ink);
+            break;
+        case Mark::Pause:
+            c.fillRect({x + 3, y, 8, 28}, ink);
+            c.fillRect({x + 17, y, 8, 28}, ink);
+            break;
+        case Mark::Step:
+            c.fillPolygon(std::array{p(0, 1), p(19, 14), p(0, 27)}, ink);
+            c.fillRect({x + 22, y + 1, 6, 26}, ink);
+            break;
+        case Mark::Stop:
+            c.fillRect({x, y, 28, 28}, ink);
+            break;
+        case Mark::Restart: {
+            // Open arrow, not a solid button plate. Use the same centre and height as Play.
+            std::array<prism::Vec2, 25> arc{};
+            for (std::size_t i = 0; i < arc.size(); ++i) {
+                const float a = (23.0F + 292.0F * static_cast<float>(i) / 24.0F) * 0.01745329252F;
+                arc[i] = p(14.0F + 10.0F * std::cos(a), 15.0F + 10.0F * std::sin(a));
+            }
+            c.polyline(arc, ink, 2.3F);
+            c.polyline(std::array{p(22, 1), p(22, 9), p(14, 9)}, ink, 2.3F);
+            break;
+        }
+        }
+        prism::drawFocusRing(c, *this, r.deflated(prism::Margin(2.0F)));
+        c.popClip();
+    }
+
+private:
+    Mark m_mark;
+};
 
 struct UtilityPanel { const char* label; prism::Icon icon; };
 constexpr std::array<UtilityPanel, 5> kUtilityPanels{{
@@ -160,8 +234,9 @@ EditorShell::EditorShell(Editor& editor)
                                   return source;
                               },
                               &editor.m_projectSettingsWindow.focusPending),
-      m_shortcutsWindow(editor, m_host), m_inputMapWindow(editor, m_host), m_captureWindow(editor, m_host), m_audioMixerWindow(editor, m_host), m_pluginsWindow(editor, m_host), m_montageEditor(editor, m_host), m_materialGraphEditor(editor, m_host), m_vfxEditor(editor, m_host), m_retargetEditor(editor, m_host), m_animationLibraryEditor(editor, m_host), m_assetTable(editor), m_details2(editor), m_dockPanels(editor),
-      m_viewToolbar(editor) {
+      m_shortcutsWindow(editor, m_host), m_inputMapWindow(editor, m_host), m_captureWindow(editor, m_host), m_audioMixerWindow(editor, m_host), m_pluginsWindow(editor, m_host),
+      m_packageGameWindow(editor, m_host), m_montageEditor(editor, m_host), m_materialGraphEditor(editor, m_host), m_vfxEditor(editor, m_host), m_retargetEditor(editor, m_host), m_animationLibraryEditor(editor, m_host), m_assetTable(editor), m_details2(editor), m_dockPanels(editor),
+      m_viewToolbar(editor), m_levelBlueprint(editor) {
     m_entityEditor.onBrowse = [this](const std::filesystem::path& path) {
         ShowDockPanel(0);
         m_assetTable.RevealFile(path);
@@ -216,6 +291,7 @@ bool EditorShell::Initialize(GLFWwindow* const window, const std::filesystem::pa
 }
 
 void EditorShell::Shutdown() {
+    m_packageGameWindow.Shutdown();
     LevelPanels().clear();
     m_editor.SetFilePickerHost({});
     if (m_host.IsReady() && m_fileDialog.WindowId() != 0) {
@@ -258,7 +334,7 @@ void EditorShell::Shutdown() {
 prism::Ref<prism::Widget> EditorShell::BuildLayout() {
     // Editor design sheet, top to bottom:
     //   [#1 logo] [#15 title bar: menus | drag strip | - [] x]
-    //   [       ] [#2 viewport / level name tab               ]
+    //   [       ] [#2 level name tab | Level Blueprint         ]
     //   sub row 1: #4 #5 #3 | #14 | transport
     //   sub row 2: gizmo / snap / view settings (full width)
     //   [#6 Outliner | #25 viewport over the dock panel | #17 Details]
@@ -469,6 +545,7 @@ std::vector<prism::MenuItem> EditorShell::CommandItems(const std::initializer_li
         prism::MenuItem item = prism::MenuItem::Item(
             command->label, [this, commandId = std::string(id)] { static_cast<void>(m_editor.RunEditorCommand(commandId)); },
             DisplayEditorShortcut(command->shortcuts[0]));
+        if (command->id == "file.packageGame") item.icon = prism::Icon::Bundle;
         item.enabled = !command->isEnabled || command->isEnabled();
         items.push_back(std::move(item));
     }
@@ -605,7 +682,12 @@ private:
 
 prism::Ref<prism::Widget> EditorShell::BuildTitleBar() {
     auto viewportTab = prism::make<DocumentTab>();
+    viewportTab->setNominalWidth(160.0F);
     viewportTab->onClick = [this] {
+        if (m_centerPages && m_centerPages->activeIndex() == 1) {
+            ShowLevelViewport();
+            return;
+        }
         const Scene::Entity viewport = m_editor.GetDocumentViewport();
         if (viewport != Scene::kInvalidEntity) {
             m_editor.SelectEntity(viewport);
@@ -613,8 +695,16 @@ prism::Ref<prism::Widget> EditorShell::BuildTitleBar() {
     };
     m_viewportNameTab = viewportTab;
 
+    m_levelBlueprintTab = prism::make<DocumentTab>();
+    m_levelBlueprintTab->setNominalWidth(146.0F);
+    m_levelBlueprintTab->setName("Level Blueprint");
+    m_levelBlueprintTab->setFallbackIcon(prism::Icon::Blueprint);
+    m_levelBlueprintTab->setActive(false);
+    m_levelBlueprintTab->onClick = [this] { ShowLevelBlueprint(); };
+
     EditorHeaderDesc desc;
     desc.documentTab = viewportTab;
+    desc.afterDocumentTab.push_back(m_levelBlueprintTab);
     desc.toolbarRow = BuildToolbarRow();
     desc.onClose = [] { prism::Application::get().quit(); };
     desc.mainWindow = true;
@@ -631,7 +721,7 @@ prism::Ref<prism::Widget> EditorShell::BuildTitleBar() {
             static_cast<void>(m_editor.PromptImportFolder(root / m_editor.m_assetTableDirectory));
         }, "", prism::Icon::FolderOpen));
         items.push_back(prism::MenuItem::Sep());
-        for (prism::MenuItem& item : CommandItems({"file.projectSettings", "file.inputMap", "file.preferences",
+        for (prism::MenuItem& item : CommandItems({"file.packageGame", nullptr, "file.projectSettings", "file.inputMap", "file.preferences",
                                                       "file.keyboardShortcuts", "file.commandPalette"})) {
             items.push_back(std::move(item));
         }
@@ -731,15 +821,15 @@ prism::Ref<prism::Widget> EditorShell::BuildTitleBar() {
 }
 
 prism::Ref<prism::Widget> EditorShell::BuildToolbarRow() {
-    // Sub row 1 (moved up cleanly into row 2 on Android): open folder, save, mode | blueprint | Play/Pause/Stop | status.
-    const bool singleSurface = m_host.App().platform().singleSurface();
-    auto row = prism::hbox(3.0F);
+    // First command row only: the gizmos and viewport settings below stay compact.
+    using Mark = LevelCommandButton::Mark;
+    auto row = prism::hbox(4.0F);
     row->setPadding(prism::Margin(5.0F, 1.0F, 5.0F, 1.0F));
 
-    auto openFolder = ToolButton(prism::Icon::FolderOpen, "Open folder (Asset Table)");
+    auto openFolder = prism::make<LevelCommandButton>(Mark::Browse, "Browse assets (Asset Table)");
     openFolder->onClick = [this] { ShowDockPanel(0); };
     row->add(openFolder, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Center});
-    auto save = ToolButton(prism::Icon::Save, "Save all (Ctrl+Shift+S)");
+    auto save = prism::make<LevelCommandButton>(Mark::Save, "Save all (Ctrl+Shift+S)");
     save->onClick = [this] { static_cast<void>(m_editor.RunEditorCommand("file.saveAll")); };
     row->add(save, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Center});
 
@@ -751,20 +841,11 @@ prism::Ref<prism::Widget> EditorShell::BuildToolbarRow() {
         m_editor.m_viewportOverlayState.gizmoMode = kModes[static_cast<std::size_t>(std::clamp(index, 0, 3))];
     };
     auto modeBox = prism::make<prism::SizeBox>();
-    (void)singleSurface;
-    modeBox->setWidthOverride(136.0F);
+    modeBox->setWidthOverride(144.0F);
+    modeBox->setHeightOverride(34.0F);
     modeBox->setContent(m_selectionMode);
     row->add(modeBox, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Center});
     row->add(HSeparator());
-
-    auto blueprint = ToolButton(prism::Icon::Blueprint, "Blueprint editor (beta)");
-    blueprint->onClick = [] {
-        if (prism::Application::exists()) {
-            prism::Application::get().notify("Blueprint editor (beta) - coming in the blueprint milestone",
-                                             prism::ToastLevel::Info);
-        }
-    };
-    row->add(blueprint, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Center});
 
     m_terrainBrushButton = prism::make<prism::Button>("Terrain", prism::Icon::Globe, prism::ButtonStyle::Toolbar);
     m_terrainBrushButton->setTooltip("Terrain Brush settings (Raise / Lower / Flatten / Smooth / Paint Splat)");
@@ -773,7 +854,7 @@ prism::Ref<prism::Widget> EditorShell::BuildToolbarRow() {
     row->add(HSeparator());
 
     row->add(prism::make<prism::Spacer>(), prism::Slot{1.0F});
-    m_playButton = ToolButton(prism::Icon::Play, "Play");
+    m_playButton = prism::make<LevelCommandButton>(Mark::Play, "Play / Resume");
     m_playButton->onClick = [this] {
         if (m_editor.GetPlayModeState() == EditorPlayModeState::Paused) {
             static_cast<void>(m_editor.ResumePlayMode());
@@ -781,13 +862,19 @@ prism::Ref<prism::Widget> EditorShell::BuildToolbarRow() {
             static_cast<void>(m_editor.EnterPlayMode());
         }
     };
-    m_pauseButton = ToolButton(prism::Icon::Pause, "Pause");
+    m_pauseButton = prism::make<LevelCommandButton>(Mark::Pause, "Pause");
     m_pauseButton->onClick = [this] { static_cast<void>(m_editor.PausePlayMode()); };
-    m_stopButton = ToolButton(prism::Icon::Stop, "Stop");
+    m_stepButton = prism::make<LevelCommandButton>(Mark::Step, "Step one simulation tick while paused (F10)");
+    m_stepButton->onClick = [this] { static_cast<void>(m_editor.StepPlayMode()); };
+    m_stopButton = prism::make<LevelCommandButton>(Mark::Stop, "Stop");
     m_stopButton->onClick = [this] { static_cast<void>(m_editor.StopPlayMode()); };
-    row->add(m_playButton, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Center});
-    row->add(m_pauseButton, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Center});
-    row->add(m_stopButton, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Center});
+    m_restartButton = prism::make<LevelCommandButton>(Mark::Restart, "Restart from the pre-Play level");
+    m_restartButton->onClick = [this] {
+        if (m_editor.StopPlayMode()) static_cast<void>(m_editor.EnterPlayMode());
+    };
+    for (const auto& button : {m_playButton, m_pauseButton, m_stepButton, m_stopButton, m_restartButton}) {
+        row->add(button, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Center});
+    }
     row->add(prism::make<prism::Spacer>(), prism::Slot{1.0F});
     m_statusLabel = prism::make<prism::Label>("", prism::FontRole::Small);
     m_statusLabel->setColor(prism::ThemeColor(&prism::Theme::textDim));
@@ -835,14 +922,7 @@ prism::Ref<prism::Widget> EditorShell::BuildToolbarRow() {
         prism::showMenu(std::move(items), m_rendererProfileButton->rect(), prism::PopupPlacement::Below);
     };
     row->add(m_rendererProfileButton, prism::Slot{0.0F, {}, prism::HAlign::Right, prism::VAlign::Center});
-    auto sized = prism::make<prism::SizeBox>();
-    sized->setHeightOverride(prism::theme().toolbarH);
-    sized->setContent(row);
-
-    auto border = prism::make<prism::Border>();
-    border->setBackground(prism::ThemeColor(&prism::Theme::header));
-    border->setChild(sized);
-    return border;
+    return row;
 }
 
 void EditorShell::ShowTerrainBrushMenu() {
@@ -982,7 +1062,16 @@ prism::Ref<prism::Widget> EditorShell::BuildOutliner() {
     createRow->AddAction(m_filterButton);
     createRow->AddAction(m_addButton);
     page->add(createRow);
-    page->add(m_outlinerSearch);
+    auto searchRow = prism::hbox(4.0F);
+    auto prefabToggle = prism::make<prism::Button>("Overrides", prism::Icon::Filter, prism::ButtonStyle::Toolbar);
+    prefabToggle->setVisible(false);
+    prefabToggle->setCheckable(true);
+    prefabToggle->setAccessName("Has Prefab Overrides");
+    prefabToggle->setTooltip("Has Prefab Overrides · Root light intensity and color only. Combines with search.");
+    prefabToggle->onToggle = [this](bool) { RefreshOutliner(); };
+    searchRow->add(m_outlinerSearch, prism::Slot{1.0F});
+    searchRow->add(prefabToggle);
+    page->add(searchRow);
 
     m_outliner = prism::make<prism::TreeView>();
     m_outliner->setShowGuides(true);
@@ -1073,7 +1162,7 @@ prism::Ref<prism::Widget> EditorShell::BuildOutliner() {
     // Content dragged from the Asset Table lands here, under the row it is dropped on.
     auto drop = prism::make<OutlinerDrop>(*this);
     drop->setChild(m_outliner);
-    page->Attach(m_outlinerSearch, drop);
+    page->Attach(m_outlinerSearch, prefabToggle, drop);
     page->results->onActivate = [this](Scene::Entity entity) {
         // Revalidate the original generation, document and match even within the refresh interval.
         m_outlinerCheckedAt = {};
@@ -1117,7 +1206,86 @@ prism::Ref<prism::Widget> EditorShell::BuildViewport() {
     m_viewportFrame = prism::make<prism::PanelFrame>();
     m_viewportFrame->setFilled(false);
     m_viewportFrame->setChild(stack);
-    return m_viewportFrame;
+    m_centerPages = prism::make<prism::StackSwitcher>();
+    m_centerPages->addPage(m_viewportFrame);
+    m_centerPages->addPage(BuildLevelBlueprintPage());
+    return m_centerPages;
+}
+
+void EditorShell::ShowLevelBlueprint() {
+    if (!m_centerPages || m_editor.GetPlayModeState() != EditorPlayModeState::Edit) return;
+    m_levelBlueprint.Refresh();
+    const bool open = m_levelBlueprint.OpenLevel(m_editor.GetDocumentSceneRoot(), false);
+    m_levelBlueprintPages->setActiveIndex(open ? 1 : 0);
+    m_centerPages->setActiveIndex(1);
+    m_viewport->setVisible(false);
+    m_viewportNameTab->setActive(false);
+    m_levelBlueprintTab->setActive(true);
+}
+
+void EditorShell::ShowLevelViewport() {
+    if (!m_centerPages) return;
+    m_centerPages->setActiveIndex(0);
+    m_viewport->setVisible(true);
+    m_viewportNameTab->setActive(true);
+    m_levelBlueprintTab->setActive(false);
+}
+
+prism::Ref<prism::Widget> EditorShell::BuildLevelBlueprintPage() {
+    m_levelBlueprintPages = prism::make<prism::StackSwitcher>();
+    auto empty = prism::vbox(8.f);
+    empty->setPadding(prism::Margin(18));
+    empty->add(prism::make<prism::Label>("Level Blueprint"));
+    empty->add(prism::make<prism::Label>("One graph for the whole level. It runs when you enter Play."));
+    auto create = prism::make<prism::Button>("Create Level Blueprint", prism::Icon::Blueprint);
+    create->onClick = [this] {
+        if (m_levelBlueprint.OpenLevel(m_editor.GetDocumentSceneRoot(), true)) m_levelBlueprintPages->setActiveIndex(1);
+    };
+    empty->add(create, prism::Slot{0.f, {}, prism::HAlign::Left, prism::VAlign::Center});
+    m_levelBlueprintPages->addPage(Panel(empty));
+
+    auto page = prism::vbox(4.f);
+    auto tools = prism::hbox(4.f);
+    tools->setPadding(prism::Margin(5.f, 2.f));
+    auto compile = prism::make<prism::Button>("Compile", prism::Icon::Compile, prism::ButtonStyle::Toolbar);
+    compile->onClick = [this] { m_levelBlueprint.Compile(); };
+    tools->add(compile);
+    auto save = prism::make<prism::Button>("Save Level", prism::Icon::Save, prism::ButtonStyle::Toolbar);
+    save->onClick = [this] { static_cast<void>(m_levelBlueprint.Save()); };
+    tools->add(save);
+    auto reference = prism::make<prism::Button>("Add Selected Reference", prism::Icon::Plus, prism::ButtonStyle::Toolbar);
+    reference->setTooltip("Select one object in the Outliner to add its level-local reference");
+    reference->onClick = [this] { m_levelBlueprint.AddLevelReferenceAtCenter(); };
+    tools->add(reference);
+    auto body = prism::make<prism::Splitter>(prism::Orientation::Horizontal);
+    body->add(m_levelBlueprint.Build(), prism::Splitter::Pane{620.f, 165.f, 1e9F, true});
+    // Splitter measures each pane at its actual width, before the scroll box lays out property editors.
+    const auto details = m_levelBlueprint.Side();
+    details->setVisible(false);
+    body->add(details, prism::Splitter::Pane{315.f, 220.f, 460.f, false});
+    auto variables = prism::make<prism::Button>("Variables", prism::Icon::Properties, prism::ButtonStyle::Toolbar);
+    variables->setCheckable(true);
+    const std::weak_ptr<prism::Widget> weakDetails = details;
+    const std::weak_ptr<prism::Button> weakVariables = variables;
+    variables->onClick = [weakDetails, weakVariables] {
+        if (const auto panel = weakDetails.lock()) {
+            const bool visible = !panel->visible();
+            panel->setVisible(visible);
+            if (const auto button = weakVariables.lock()) button->setChecked(visible);
+        }
+    };
+    tools->add(variables);
+    auto pins = prism::make<prism::Button>("Pin Style", prism::Icon::ChevronDown, prism::ButtonStyle::Toolbar);
+    pins->setTooltip("Choose Classic or Directional pins for this view. Does not change the level.");
+    const std::weak_ptr<prism::Button> weakPins = pins;
+    pins->onClick = [this, weakPins] {
+        if (const auto button = weakPins.lock()) m_levelBlueprint.ShowPinStyleMenu(button->rect());
+    };
+    tools->add(pins);
+    page->add(tools);
+    page->add(body, prism::Slot{1.f});
+    m_levelBlueprintPages->addPage(Panel(page));
+    return m_levelBlueprintPages;
 }
 
 prism::Ref<prism::Widget> EditorShell::BuildDetails() {
@@ -1167,8 +1335,13 @@ bool EditorShell::CanPlaceDroppedContent(const std::string& relativePath) const 
         return false;
     }
     const auto contentRoot = m_editor.m_services->GetProjectFileIndex().GetContentRoot();
-    const auto kind = contentRoot.empty() ? std::nullopt : Asset::ExpectedAssetKindForPath(contentRoot / relative);
-    return kind == Asset::AssetKind::Prefab || kind == Asset::AssetKind::Mesh ||
+    const auto path = contentRoot / relative;
+    // Widget Blueprints use a prefab envelope but are mounted by gameplay, not placed as entities.
+    if (!contentRoot.empty() && Asset::IsEntityAssetPath(path)) {
+        return true;
+    }
+    const auto kind = contentRoot.empty() ? std::nullopt : Asset::ExpectedAssetKindForPath(path);
+    return kind == Asset::AssetKind::Mesh ||
            (kind == Asset::AssetKind::Animation && !m_editor.FindAnimationClipSource(relative).empty()) ||
            extension == ".aemodel" || extension == ".amdl" || Editor::IsModelSourcePath(relative);
 }
@@ -1178,17 +1351,18 @@ bool EditorShell::PlaceDroppedContent(const std::string& relativePath, const Sce
     // Entity assets and models go through the same calls as the Asset Table's "Place in Scene".
     const Asset::ProjectFileSnapshot snapshot = m_editor.m_services->GetProjectFileIndex().GetSnapshot();
     const std::filesystem::path relative(relativePath);
+    const auto path = snapshot.contentRoot / relative;
     const std::string extension = LowerExtension(relative);
     m_editor.m_contentStatusMessage.clear();
     Scene::Entity placed = Scene::kInvalidEntity;
     if (relative.empty() || relative.has_root_path() ||
         std::find(relative.begin(), relative.end(), std::filesystem::path("..")) != relative.end()) {
         m_editor.m_contentStatusMessage = "Only project content can be placed here.";
-    } else if (const auto kind = Asset::ExpectedAssetKindForPath(snapshot.contentRoot / relative);
-               kind == Asset::AssetKind::Prefab) {
-        placed = m_editor.PlaceEntityAsset(snapshot.contentRoot / relative, parent);
-    } else if (kind == Asset::AssetKind::Mesh || Editor::IsModelSourcePath(relative)) {
-        if (m_editor.TryQueueHeavyMeshPlacement(snapshot.contentRoot / relative, parent)) {
+    } else if (Asset::IsEntityAssetPath(path)) {
+        placed = m_editor.PlaceEntityAsset(path, parent);
+    } else if (const auto kind = Asset::ExpectedAssetKindForPath(path);
+               kind == Asset::AssetKind::Mesh || Editor::IsModelSourcePath(relative)) {
+        if (m_editor.TryQueueHeavyMeshPlacement(path, parent)) {
             m_editor.m_nextPlacementPoint.reset();
             return true;
         }
@@ -1667,23 +1841,38 @@ void EditorShell::RefreshSearchResults() {
     std::vector<OutlinerResults::Row> rows;
     std::vector<const char*> components;
     const auto sceneRoot = m_editor.GetDocumentSceneRoot();
+    const bool filtering = m_outlinerPage->FilteringPrefabs();
+    const auto& query = m_outlinerPage->query;
+    auto lower = [](std::string value) {
+        for (auto& ch : value) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        return value;
+    };
+    const auto plainQuery = provider.owner || query.empty() ? std::string{} : lower(query);
+    std::size_t pending = 0;
+    std::size_t unavailable = 0;
     std::unordered_map<std::string, std::size_t> occurrences;
     // Use exactly the same entities as the tree, including its sealed-instance boundary.
     for (const auto entity : m_treeEntities) {
-        components.clear();
-        for (const auto type : em.GetComponentTypes(entity)) {
-            if (const auto* entry = metadata.FindTypeByIndex(type)) {
-                components.push_back(entry->displayName.c_str());
-                components.push_back(entry->cppName.c_str());
-            }
-        }
+        const auto match = filtering ? m_outlinerPage->PrefabMatch(entity) : PrefabLightMatch::Changed;
+        if (match == PrefabLightMatch::Matches || match == PrefabLightMatch::OutOfScope) continue;
         const auto label = m_editor.GetEntityDisplayLabel(entity);
         const std::string type(m_editor.GetObjectTypeName(entity));
-        const auto tag = m_editor.GetOutlinerTypeTag(entity);
-        if (!provider.matches(m_outlinerPage->query.c_str(), label.c_str(), type.c_str(), tag.c_str(),
-                              components.data(), static_cast<std::uint32_t>(components.size()))) {
+        if (!query.empty() && provider.owner && provider.matches) {
+            components.clear();
+            for (const auto component : em.GetComponentTypes(entity)) {
+                if (const auto* entry = metadata.FindTypeByIndex(component)) {
+                    components.push_back(entry->displayName.c_str());
+                    components.push_back(entry->cppName.c_str());
+                }
+            }
+            const auto tag = m_editor.GetOutlinerTypeTag(entity);
+            if (!provider.matches(query.c_str(), label.c_str(), type.c_str(), tag.c_str(), components.data(),
+                                  static_cast<std::uint32_t>(components.size()))) continue;
+        } else if (!plainQuery.empty() && lower(label).find(plainQuery) == std::string::npos) {
             continue;
         }
+        if (match == PrefabLightMatch::Pending) { ++pending; continue; }
+        if (match == PrefabLightMatch::Unavailable) { ++unavailable; continue; }
         std::string path;
         for (const auto ancestor : m_editor.GetDocumentAncestry(entity)) {
             if (ancestor != entity && ancestor != sceneRoot) {
@@ -1709,7 +1898,7 @@ void EditorShell::RefreshSearchResults() {
         }
         row.tooltip += "\n" + row.type;
     }
-    m_outlinerPage->Show(std::move(rows));
+    m_outlinerPage->Show(std::move(rows), unavailable, pending);
 }
 
 void EditorShell::RefreshOutliner() {
@@ -1718,7 +1907,8 @@ void EditorShell::RefreshOutliner() {
     }
     const bool extended = m_outlinerPage->Sync(&m_editor.GetActiveServices(), m_editor.GetActiveScenePath(),
         m_editor.GetPlayModeState() == EditorPlayModeState::Edit && !m_editor.IsGameWorkspaceActive() &&
-        !m_editor.IsEntityDocumentActive() && m_editor.GetPreviewCamera() == Scene::kInvalidEntity);
+        !m_editor.IsEntityDocumentActive() && m_editor.GetPreviewCamera() == Scene::kInvalidEntity,
+        PrefabOverridesInspector().fields);
     if (m_outlinerPage->changed) {
         m_outliner->setFilter(extended ? "" : m_outlinerSearch->text());
     }
@@ -1737,11 +1927,26 @@ void EditorShell::RefreshOutliner() {
         m_outlinerSelection = selection;
         m_outlinerCheckedAt = now;
     }
+    const auto updatePrefabMatches = [this] {
+        if (!m_outlinerPage->FilteringPrefabs()) return false;
+        auto& services = m_editor.GetActiveServices();
+        const auto& em = services.GetEntityManager();
+        std::vector<OutlinerPage::PrefabCandidate> candidates;
+        for (const auto entity : m_treeEntities) {
+            if (m_editor.IsSealedHierarchyRow(entity) && em.HasComponent<Scene::LightComponent>(entity)) {
+                candidates.push_back({entity, &em.GetComponent<Scene::PrefabInstanceComponent>(entity),
+                                      &em.GetComponent<Scene::LightComponent>(entity)});
+            }
+        }
+        return m_outlinerPage->UpdatePrefabMatches(services, candidates);
+    };
     const auto previousTypes = m_outlinerPage->typeSignature;
     const std::uint64_t signature = OutlinerSignature();
     if (signature == m_outlinerSignature) {
+        // A value-only edit, Reset, Undo, Redo or source change does not change the tree signature.
+        const bool prefabMatchesChanged = updatePrefabMatches();
         if (m_outlinerPage->Searching() &&
-            (m_outlinerPage->changed || previousTypes != m_outlinerPage->typeSignature)) {
+            (m_outlinerPage->changed || prefabMatchesChanged || previousTypes != m_outlinerPage->typeSignature)) {
             RefreshSearchResults();
         }
         m_outlinerPage->changed = false;
@@ -1790,6 +1995,7 @@ void EditorShell::RefreshOutliner() {
     m_outliner->setSelection(selected);
     m_outliner->setFilter(extended ? "" : m_outlinerSearch->text());
     m_outliner->refresh();
+    static_cast<void>(updatePrefabMatches());
     if (m_outlinerPage->Searching()) {
         RefreshSearchResults();
     }
@@ -1803,12 +2009,23 @@ void EditorShell::RefreshDetails() {
 
 void EditorShell::RefreshToolbar() {
     const EditorPlayModeState play = m_editor.GetPlayModeState();
-    if (m_playButton) {
-        m_playButton->setChecked(play == EditorPlayModeState::Playing);
+    if (m_levelBlueprintTab) m_levelBlueprintTab->setEnabled(play == EditorPlayModeState::Edit);
+    if (m_centerPages && m_centerPages->activeIndex() == 1) {
+        if (play != EditorPlayModeState::Edit) {
+            ShowLevelViewport();
+        } else if (m_levelBlueprintPages && m_levelBlueprintPages->activeIndex() == 1) {
+            m_levelBlueprint.Refresh();
+            if (!m_levelBlueprint.IsOpen()) {
+                m_levelBlueprintPages->setActiveIndex(
+                    m_levelBlueprint.OpenLevel(m_editor.GetDocumentSceneRoot(), false) ? 1 : 0);
+            }
+        }
     }
-    if (m_pauseButton) {
-        m_pauseButton->setChecked(play == EditorPlayModeState::Paused);
-    }
+    if (m_playButton) m_playButton->setEnabled(play != EditorPlayModeState::Playing);
+    if (m_pauseButton) m_pauseButton->setEnabled(play == EditorPlayModeState::Playing);
+    if (m_stepButton) m_stepButton->setEnabled(play == EditorPlayModeState::Paused);
+    if (m_stopButton) m_stopButton->setEnabled(play != EditorPlayModeState::Edit);
+    if (m_restartButton) m_restartButton->setEnabled(play != EditorPlayModeState::Edit);
     m_viewToolbar.Refresh();
     using Mode = Editor::ViewportGizmoMode;
     int mode = 0;
@@ -1823,7 +2040,7 @@ void EditorShell::RefreshToolbar() {
     }
     if (m_viewportNameTab) {
         // The same Viewport object the Outliner shows: its own name and its own icon.
-        auto* tab = static_cast<DocumentTab*>(m_viewportNameTab.get());
+        auto* tab = m_viewportNameTab.get();
         const Scene::Entity viewport = m_editor.GetDocumentViewport();
         if (viewport != Scene::kInvalidEntity) {
             tab->setName(m_editor.GetEntityDisplayLabel(viewport));
@@ -2082,6 +2299,7 @@ void EditorShell::Frame() {
     if (!LevelPanels().empty()) SyncLevelPanels();
 
     const bool occludedByFullPage = m_host.HasOpaqueFullPage();
+    bool renderedAuthoringView = false;
     std::vector<EditorHost::ViewImage> views;
     if (occludedByFullPage || (entityEditorFocused && m_lastView.texture != 0U)) {
         renderView = false;
@@ -2145,6 +2363,7 @@ void EditorShell::Frame() {
                 view.textureHeight = used.y;
                 views.push_back(view);
                 m_lastView = view;
+                renderedAuthoringView = authoring;
             } else {
                 // Failed resize/render can retire the old texture. Do not replay its GL
                 // name on the next warm-up frame or while another editor has focus.
@@ -2152,6 +2371,7 @@ void EditorShell::Frame() {
             }
         }
     }
+    m_viewToolbar.ObserveLevelFrame(frameStart, renderedAuthoringView);
     if (!occludedByFullPage) {
         AppendCameraScreen(m_editor, m_details2, m_cameraScreen.get(), views);
         m_host.Render(views);
@@ -2177,6 +2397,7 @@ void EditorShell::Frame() {
     m_captureWindow.Frame();
     m_audioMixerWindow.Frame();
     m_pluginsWindow.Frame();
+    m_packageGameWindow.Frame(m_materialGraphEditor, m_levelBlueprint);
     m_materialGraphEditor.Frame();
     if (m_editor.m_commandPalette.open) {
         m_editor.m_commandPalette.open = false;

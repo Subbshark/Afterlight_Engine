@@ -340,7 +340,7 @@ void EditorViewportGizmos::ApplyTouchControllerToState(Editor::ViewportOverlaySt
 
     const float uiScale = PixelsPerUnit(prism::Application::get().platform().dpiScale());
     const TouchControllerLayout layout = ComputeTouchLayout();
-    const std::vector<Window::AndroidTouchContact> contacts = Window::AndroidGlfwTouchContacts();
+    const auto contacts = Window::AndroidGlfwTouchView();
 
     bool leftAlive = false;
     bool rightAlive = false;

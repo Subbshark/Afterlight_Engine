@@ -32,12 +32,25 @@ namespace {
     return std::strtoull(hex.c_str(), nullptr, 16);
 }
 
-/// Stable in-process lookup identity for asset registration. AssetDatabase does not own a
-/// project-root dependency and must not resolve relative paths through the process current working
-/// directory. Identity is therefore lexical only: it collapses spelling aliases such as `a/../b`
-/// while keeping distinct relative and absolute representations explicit to the caller.
-[[nodiscard]] std::filesystem::path NormalizeAssetPathIdentity(const std::filesystem::path& path) {
+/// In authoring mode, relative paths use an explicit project root, never the current
+/// working directory. Unbound databases retain lexical-only path identity.
+[[nodiscard]] std::filesystem::path NormalizeAssetPathIdentity(
+    const std::filesystem::path& path, const std::filesystem::path& root = {}) {
+    if (!root.empty() && !path.empty() && !path.has_root_path()) {
+        return (root / path).lexically_normal();
+    }
     return path.lexically_normal();
+}
+
+[[nodiscard]] std::string StoredAuthoringPath(const std::filesystem::path& path,
+                                               const std::filesystem::path& root) {
+    if (!root.empty() && path.is_absolute()) {
+        const auto relative = path.lexically_relative(root);
+        if (!relative.empty() && relative != "." && *relative.begin() != "..") {
+            return relative.generic_string();
+        }
+    }
+    return path.string();
 }
 
 [[nodiscard]] std::string AssetPathIdentityKey(const std::filesystem::path& path) {
@@ -94,11 +107,31 @@ struct AssetDatabase::Impl {
     std::unordered_map<AssetGuid, std::filesystem::path> guidToPath;
     std::unordered_map<std::string, AssetGuid> pathToGuid;
     std::filesystem::path loadedPath;
+    std::filesystem::path authoringRoot;
 };
 
 AssetDatabase::AssetDatabase() : m_impl(std::make_unique<Impl>()) {}
 
 AssetDatabase::~AssetDatabase() = default;
+
+bool AssetDatabase::BindAuthoringRoot(const std::filesystem::path& root) {
+    const std::lock_guard<std::mutex> lock(m_impl->mutex);
+    if (root.empty() || !m_impl->loadedPath.empty() || !m_impl->guidToPath.empty() ||
+        !m_impl->authoringRoot.empty()) {
+        return false;
+    }
+    std::error_code error;
+    const auto absolute = std::filesystem::absolute(root, error);
+    if (error || !std::filesystem::is_directory(absolute, error) || error) {
+        return false;
+    }
+    auto normalized = absolute.lexically_normal();
+    if (normalized != normalized.root_path() && normalized.filename().empty()) {
+        normalized = normalized.parent_path();
+    }
+    m_impl->authoringRoot = std::move(normalized);
+    return true;
+}
 
 bool AssetDatabase::Load(const std::filesystem::path& path) {
     const std::lock_guard<std::mutex> lock(m_impl->mutex);
@@ -122,7 +155,8 @@ bool AssetDatabase::Load(const std::filesystem::path& path) {
         std::unordered_map<std::string, AssetGuid> pathToGuid;
         for (const auto& [guidHex, pathValue] : parsed.items()) {
             const AssetGuid guid{FromHexString(guidHex)};
-            const std::filesystem::path storedPath = std::filesystem::path(pathValue.get<std::string>()).lexically_normal();
+            const auto storedPath = NormalizeAssetPathIdentity(std::filesystem::path(pathValue.get<std::string>()),
+                                                               m_impl->authoringRoot);
             guidToPath.emplace(guid, storedPath);
 
             // Legacy registries can contain lexically equivalent spellings under different GUIDs.
@@ -214,6 +248,7 @@ std::size_t AssetDatabase::RelocateMovedContent(const std::filesystem::path& con
 
 bool AssetDatabase::RootPaths(const std::filesystem::path& root) {
     const std::lock_guard<std::mutex> lock(m_impl->mutex);
+    if (!m_impl->authoringRoot.empty()) return false;
     std::error_code error;
     const auto canonicalRoot = std::filesystem::canonical(root, error);
     if (error) return false;
@@ -245,7 +280,7 @@ bool AssetDatabase::Save() {
 
     nlohmann::json document = nlohmann::json::object();
     for (const auto& [guid, path] : m_impl->guidToPath) {
-        document[ToHexString(guid.value)] = path.string();
+        document[ToHexString(guid.value)] = StoredAuthoringPath(path, m_impl->authoringRoot);
     }
     return SaveDocumentToFile(document, m_impl->loadedPath);
 }
@@ -256,14 +291,15 @@ bool AssetDatabase::Save(const std::filesystem::path& path) {
 
     nlohmann::json document = nlohmann::json::object();
     for (const auto& [guid, storedPath] : m_impl->guidToPath) {
-        document[ToHexString(guid.value)] = storedPath.string();
+        document[ToHexString(guid.value)] = StoredAuthoringPath(storedPath, m_impl->authoringRoot);
     }
     return SaveDocumentToFile(document, path);
 }
 
 AssetGuid AssetDatabase::Register(const std::filesystem::path& assetPath) {
     const std::lock_guard<std::mutex> lock(m_impl->mutex);
-    const std::string pathKey = AssetPathIdentityKey(assetPath);
+    const auto normalized = NormalizeAssetPathIdentity(assetPath, m_impl->authoringRoot);
+    const std::string pathKey = AssetPathIdentityKey(normalized);
 
     const auto existingIt = m_impl->pathToGuid.find(pathKey);
     if (existingIt != m_impl->pathToGuid.end()) {
@@ -275,7 +311,7 @@ AssetGuid AssetDatabase::Register(const std::filesystem::path& assetPath) {
         guid = GenerateAssetGuid(); // vanishingly unlikely, guarded anyway
     }
 
-    m_impl->guidToPath.emplace(guid, assetPath.lexically_normal());
+    m_impl->guidToPath.emplace(guid, normalized);
     m_impl->pathToGuid.emplace(pathKey, guid);
     return guid;
 }
@@ -286,7 +322,8 @@ bool AssetDatabase::Relocate(const AssetGuid guid, const std::filesystem::path& 
     if (record == m_impl->guidToPath.end()) {
         return false;
     }
-    const std::string newKey = AssetPathIdentityKey(newPath);
+    const auto normalized = NormalizeAssetPathIdentity(newPath, m_impl->authoringRoot);
+    const std::string newKey = AssetPathIdentityKey(normalized);
     if (const auto taken = m_impl->pathToGuid.find(newKey); taken != m_impl->pathToGuid.end()) {
         return taken->second == guid;
     }
@@ -294,7 +331,7 @@ bool AssetDatabase::Relocate(const AssetGuid guid, const std::filesystem::path& 
     if (const auto old = m_impl->pathToGuid.find(oldKey); old != m_impl->pathToGuid.end() && old->second == guid) {
         m_impl->pathToGuid.erase(old);
     }
-    record->second = newPath.lexically_normal();
+    record->second = normalized;
     m_impl->pathToGuid.emplace(newKey, guid);
     return true;
 }

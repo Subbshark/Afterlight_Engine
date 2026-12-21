@@ -16,13 +16,13 @@
 #include <utility>
 #include <vector>
 
+#include "Support/headless_prism_test_host.h"
 #include "Support/test_scratch.h"
 
 #include "editor_vfx_graph.h"
 #include "particle_system_asset.h"
 #include "vfx_program.h"
 #include "vfx_templates.h"
-#include "prism/Application.h"
 #include "prism/BlueprintGraph.h"
 
 namespace AE::Editor::Tests {
@@ -37,17 +37,13 @@ constexpr std::array<ParticleTemplateKind, 4> kRealTemplates{
     ParticleTemplateKind::Fountain, ParticleTemplateKind::Sparks, ParticleTemplateKind::Fire,
     ParticleTemplateKind::Smoke};
 
-void EnsurePrismHosted() {
-    static prism::Application app;
-    static const bool ready = [] {
-        prism::HostDesc desc;
-        desc.assetDir = (::AE::Tests::RepositoryRoot() / "Engine/Runtime/Prism/assets").string();
-        desc.width = 600;
-        desc.height = 400;
-        return app.initHosted(desc, std::make_shared<prism::HeadlessPlatform>());
-    }();
-    ASSERT_TRUE(ready);
-}
+class VfxGraphAuthorityTest : public testing::Test {
+protected:
+    void SetUp() override { ASSERT_TRUE(m_uiHost.Init(600, 400)); }
+
+private:
+    ::AE::Tests::HeadlessPrismTestHost m_uiHost;
+};
 
 struct Compiled {
     bool ok = false;
@@ -106,8 +102,7 @@ void InstallRules(prism::BlueprintGraph& graph) {
     return nullptr;
 }
 
-TEST(VfxGraphAuthorityTest, TemplatesLoadAsRealNodeGraphs) {
-    EnsurePrismHosted();
+TEST_F(VfxGraphAuthorityTest, TemplatesLoadAsRealNodeGraphs) {
     for (const ParticleTemplateKind kind : kRealTemplates) {
         const ParticleSystemAsset system = VFX::CreateParticleTemplate(kind);
         const Asset::ParticleEmitterAsset& emitter = system.emitters[0];
@@ -126,8 +121,7 @@ TEST(VfxGraphAuthorityTest, TemplatesLoadAsRealNodeGraphs) {
     }
 }
 
-TEST(VfxGraphAuthorityTest, RemovingEveryChainWireRemovesEveryContribution) {
-    EnsurePrismHosted();
+TEST_F(VfxGraphAuthorityTest, RemovingEveryChainWireRemovesEveryContribution) {
     for (const ParticleTemplateKind kind : kRealTemplates) {
         const ParticleSystemAsset system = VFX::CreateParticleTemplate(kind);
         const Compiled before = Compile(system);
@@ -158,8 +152,7 @@ TEST(VfxGraphAuthorityTest, RemovingEveryChainWireRemovesEveryContribution) {
     }
 }
 
-TEST(VfxGraphAuthorityTest, CuttingOneWireDropsExactlyTheModulesUpstreamOfTheCut) {
-    EnsurePrismHosted();
+TEST_F(VfxGraphAuthorityTest, CuttingOneWireDropsExactlyTheModulesUpstreamOfTheCut) {
     const ParticleSystemAsset system = VFX::CreateParticleTemplate(ParticleTemplateKind::Fountain);
     const Asset::ParticleEmitterAsset& emitter = system.emitters[0];
     ASSERT_GE(emitter.particleSpawn.size(), 3U);
@@ -185,8 +178,7 @@ TEST(VfxGraphAuthorityTest, CuttingOneWireDropsExactlyTheModulesUpstreamOfTheCut
     EXPECT_LT(after.program.particleSpawnOps.size(), before.program.particleSpawnOps.size());
 }
 
-TEST(VfxGraphAuthorityTest, RemovingANodeRemovesItsContribution) {
-    EnsurePrismHosted();
+TEST_F(VfxGraphAuthorityTest, RemovingANodeRemovesItsContribution) {
     const ParticleSystemAsset system = VFX::CreateParticleTemplate(ParticleTemplateKind::Fountain);
     const Asset::ParticleEmitterAsset& emitter = system.emitters[0];
     const Compiled before = Compile(system);
@@ -218,8 +210,7 @@ TEST(VfxGraphAuthorityTest, RemovingANodeRemovesItsContribution) {
     }
 }
 
-TEST(VfxGraphAuthorityTest, ChangingANodeValueChangesTheCompiledProgram) {
-    EnsurePrismHosted();
+TEST_F(VfxGraphAuthorityTest, ChangingANodeValueChangesTheCompiledProgram) {
     const ParticleSystemAsset system = VFX::CreateParticleTemplate(ParticleTemplateKind::Fountain);
     const Asset::ParticleModule& rateModule = system.emitters[0].emitterUpdate.front();
     ASSERT_EQ(rateModule.type, ParticleModuleType::SpawnRate);
@@ -241,8 +232,7 @@ TEST(VfxGraphAuthorityTest, ChangingANodeValueChangesTheCompiledProgram) {
     EXPECT_FLOAT_EQ(after.program.emitterUpdateOps.front().rate.constant, 321.0F);
 }
 
-TEST(VfxGraphAuthorityTest, EveryLibraryNodeCanBeCreatedAndGetsADistinctId) {
-    EnsurePrismHosted();
+TEST_F(VfxGraphAuthorityTest, EveryLibraryNodeCanBeCreatedAndGetsADistinctId) {
     const ParticleSystemAsset system = VFX::CreateParticleTemplate(ParticleTemplateKind::Fountain);
     const std::vector<prism::BlueprintNodeSpec> library = BuildVfxGraphNodeLibrary(system, true);
     ASSERT_EQ(library.size(), Asset::GetParticleModuleCatalog().size() + 21U);
@@ -265,8 +255,7 @@ TEST(VfxGraphAuthorityTest, EveryLibraryNodeCanBeCreatedAndGetsADistinctId) {
     }
 }
 
-TEST(VfxGraphAuthorityTest, ANewlyCreatedNodeDoesNothingUntilItIsConnected) {
-    EnsurePrismHosted();
+TEST_F(VfxGraphAuthorityTest, ANewlyCreatedNodeDoesNothingUntilItIsConnected) {
     const ParticleSystemAsset system = VFX::CreateParticleTemplate(ParticleTemplateKind::Fountain);
     const std::vector<prism::BlueprintNodeSpec> library = BuildVfxGraphNodeLibrary(system, true);
     const prism::BlueprintNodeSpec* const gravity = FindSpec(library, "Gravity");
@@ -304,8 +293,7 @@ TEST(VfxGraphAuthorityTest, ANewlyCreatedNodeDoesNothingUntilItIsConnected) {
     EXPECT_EQ(after.program.particleUpdateOps.size(), before.program.particleUpdateOps.size() + 1U);
 }
 
-TEST(VfxGraphAuthorityTest, MathNodeWireDrivesAnInputAndRemovingItRestoresTheConstant) {
-    EnsurePrismHosted();
+TEST_F(VfxGraphAuthorityTest, MathNodeWireDrivesAnInputAndRemovingItRestoresTheConstant) {
     const ParticleSystemAsset system = VFX::CreateParticleTemplate(ParticleTemplateKind::Fountain);
     const std::vector<prism::BlueprintNodeSpec> library = BuildVfxGraphNodeLibrary(system, true);
     const prism::BlueprintNodeSpec* const value = FindSpec(library, "Value: Float");
@@ -345,8 +333,7 @@ TEST(VfxGraphAuthorityTest, MathNodeWireDrivesAnInputAndRemovingItRestoresTheCon
     EXPECT_EQ(compiledUnwired.program.emitterUpdateOps.front().rate.kind, Asset::ParticleValueKind::Constant);
 }
 
-TEST(VfxGraphAuthorityTest, ConnectionRulesRejectCrossStageChainsAndUnwirableInputs) {
-    EnsurePrismHosted();
+TEST_F(VfxGraphAuthorityTest, ConnectionRulesRejectCrossStageChainsAndUnwirableInputs) {
     const ParticleSystemAsset system = VFX::CreateParticleTemplate(ParticleTemplateKind::Fountain);
     const std::vector<prism::BlueprintNodeSpec> library = BuildVfxGraphNodeLibrary(system, true);
     prism::BlueprintGraph graph;
@@ -375,8 +362,7 @@ TEST(VfxGraphAuthorityTest, ConnectionRulesRejectCrossStageChainsAndUnwirableInp
     }
 }
 
-TEST(VfxGraphAuthorityTest, StageOutputNodesCannotBeDeleted) {
-    EnsurePrismHosted();
+TEST_F(VfxGraphAuthorityTest, StageOutputNodesCannotBeDeleted) {
     const ParticleSystemAsset system = VFX::CreateParticleTemplate(ParticleTemplateKind::Fountain);
     prism::BlueprintGraph graph;
     InstallRules(graph);
@@ -386,8 +372,7 @@ TEST(VfxGraphAuthorityTest, StageOutputNodesCannotBeDeleted) {
     EXPECT_NE(graph.findNode(kVfxStageNodeRender), nullptr);
 }
 
-TEST(VfxGraphAuthorityTest, DetachedModulesSurviveSaveLoadAndGraphRebuild) {
-    EnsurePrismHosted();
+TEST_F(VfxGraphAuthorityTest, DetachedModulesSurviveSaveLoadAndGraphRebuild) {
     ParticleSystemAsset system = VFX::CreateParticleTemplate(ParticleTemplateKind::Fountain);
     Asset::ParticleModule spare = Asset::MakeDefaultParticleModule(500U, ParticleModuleType::Drag, 40.0F, 900.0F);
     spare.floats["Coefficient"].kind = Asset::ParticleValueKind::Constant;
@@ -422,8 +407,7 @@ TEST(VfxGraphAuthorityTest, DetachedModulesSurviveSaveLoadAndGraphRebuild) {
     EXPECT_FALSE(Asset::IsParticleSystemAssetValid(bad));
 }
 
-TEST(VfxGraphAuthorityTest, DeletingOneWirePreservesRemainingUpstreamDetachedChain) {
-    EnsurePrismHosted();
+TEST_F(VfxGraphAuthorityTest, DeletingOneWirePreservesRemainingUpstreamDetachedChain) {
     const ParticleSystemAsset system = VFX::CreateParticleTemplate(ParticleTemplateKind::Fountain);
     const Asset::ParticleEmitterAsset& emitter = system.emitters[0];
     ASSERT_GE(emitter.particleSpawn.size(), 4U);
@@ -507,8 +491,7 @@ TEST(VfxGraphAuthorityTest, DeletingOneWirePreservesRemainingUpstreamDetachedCha
     }
 }
 
-TEST(VfxGraphAuthorityTest, StageOutputNodePositionsAndOriginPlacementSurviveRoundTrip) {
-    EnsurePrismHosted();
+TEST_F(VfxGraphAuthorityTest, StageOutputNodePositionsAndOriginPlacementSurviveRoundTrip) {
     const ParticleSystemAsset system = VFX::CreateParticleTemplate(ParticleTemplateKind::Fountain);
 
     prism::BlueprintGraph graph;

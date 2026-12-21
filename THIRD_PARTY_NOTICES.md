@@ -11,7 +11,7 @@ The core libraries below are downloaded into `ThirdParty/` by AEBT (`Engine/Tool
 | Component | Version / Tag | License | Upstream |
 | --- | --- | --- | --- |
 | ufbx | `v0.23.0` | MIT / Public Domain | <https://github.com/ufbx/ufbx> |
-| fmt | `11.0.2` | MIT | <https://github.com/fmtlib/fmt> |
+| fmt | `11.0.2`; `12.1.0` for macOS AEBT | MIT | <https://github.com/fmtlib/fmt> |
 | nlohmann/json | `v3.11.3` | MIT | <https://github.com/nlohmann/json> |
 | miniaudio | `0.11.25` | MIT-0 / Public Domain | <https://github.com/mackron/miniaudio> |
 | SPIRV-Reflect | `vulkan-sdk-1.4.321.0` | Apache-2.0 | <https://github.com/KhronosGroup/SPIRV-Reflect> |
@@ -36,6 +36,11 @@ Required attributions for the libraries above:
 | Liberation Sans (subset) | `Engine/Runtime/UI/assets/fonts/liberation-sans-subset.ttf` | SIL Open Font License 1.1 | [Engine/Runtime/UI/assets/fonts/THIRD_PARTY_NOTICES.md](Engine/Runtime/UI/assets/fonts/THIRD_PARTY_NOTICES.md) |
 | Inter (Regular, Medium, SemiBold) | `Engine/Runtime/Prism/assets/fonts/Inter-*.otf` | SIL Open Font License 1.1 | [Engine/Runtime/Prism/assets/fonts/LICENSE-Inter.txt](Engine/Runtime/Prism/assets/fonts/LICENSE-Inter.txt) |
 | DejaVu Sans Mono | `Engine/Runtime/Prism/assets/fonts/DejaVuSansMono.ttf` | Bitstream Vera / DejaVu License | [Engine/Runtime/Prism/assets/fonts/LICENSE-DejaVu.txt](Engine/Runtime/Prism/assets/fonts/LICENSE-DejaVu.txt) |
+
+## Platform illustrations in the editor's Package Game window
+
+- The Android robot is reproduced or modified from work created and shared by Google and used according to terms described in the [Creative Commons 3.0 Attribution License](https://creativecommons.org/licenses/by/3.0/). [Source](https://developer.android.com/distribute/marketing-tools/brand-guidelines). The PRISM illustration uses a simplified monochrome head.
+- The Linux penguin illustration is a simplified PRISM drawing inspired by Tux, created by Larry Ewing (lewing@isc.tamu.edu) using The GIMP. [Original Tux and terms](https://isc.tamu.edu/~lewing/linux/).
 
 ## System and toolchain runtime libraries
 

@@ -1,5 +1,8 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include <cstdlib>
+#include <limits>
+#include "../Internal/BlueprintNodeIcons.h"
+#include "../Internal/GpuDamage.h"
 #include <prism/Application.h>
 #include <prism/Commands.h>
 #include <prism/Containers.h>
@@ -477,6 +480,105 @@ static void testDrawList(Application& app) {
   (void)buildGpuFrame(dl, tiny, gf2);
   CHECK(gf2.indices.size() % 3 == 0);
   app.setRenderBackend(nullptr);
+}
+
+static void testGpuDamage() {
+  SECTION("retained_gpu_damage");
+  GlyphAtlas atlas;
+  RecordingCanvas canvas;
+  canvas.resize(400, 200);
+  const auto makeFrame = [&](float x, bool box, float scale) {
+    canvas.beginFrame();
+    canvas.clear(Color(20, 21, 22));
+    canvas.fillRect({0, 0, 400, 200}, Color(30, 40, 50));
+    canvas.text(*theme().ui, {5, 5}, "Panel", Color(255, 255, 255));
+    canvas.fillRaw({40, 20, 300, 150}, 0);
+    canvas.pushClip({40, 20, 300, 150});
+    canvas.fillCircle({x, 64}, 8, Color(90, 130, 255, 180));
+    if (box) canvas.fillRect({270, 116, 90, 72}, Color(255, 255, 255, 64));
+    canvas.popClip();
+    GpuFrame f;
+    CHECK(buildGpuFrame(canvas.list(), atlas, f, scale));
+    return f;
+  };
+  auto before = makeFrame(80, true, 1.5f);
+  CHECK(before.batches.size() == 4);
+  if (before.batches.size() != 4 || before.vertices.empty()) return;
+  CHECK(before.batches[1].texture == GpuBatch::Texture::Atlas); // solid and glyphs share a draw
+  CHECK(before.batches[2].replace && !before.batches[3].replace);
+  CHECK(detail::frameDamage(before, before).count == 0);
+  auto after = makeFrame(88, false, 1.5f);
+  const auto moved = detail::frameDamage(before, after);
+  CHECK(!moved.full && moved.count == 2);
+  const auto covers = [](const detail::GpuDamage& d, int x, int y) {
+    for (size_t i = 0; i < d.count; ++i) {
+      const auto& r = d.rects[i];
+      if (x >= r.x0 && y >= r.y0 && x < r.x1 && y < r.y1) return true;
+    }
+    return false;
+  };
+  CHECK(covers(moved, 109, 96) && covers(moved, 143, 96)); // both pad footprints
+  CHECK(covers(moved, 509, 254) && !covers(moved, 510, 254)); // removed box, clipped
+  CHECK(!covers(moved, 300, 160));
+  CHECK(detail::frameDamage(before, makeFrame(80, true, 1.0f)).full);
+  after = before;
+  after.vertices.back().color ^= 1U;
+  CHECK(covers(detail::frameDamage(before, after), 506, 179)); // whole triangle, not just the changed corner
+  after.vertices.back().x = std::numeric_limits<float>::infinity();
+  CHECK(detail::frameDamage(before, after).full);
+  after = before;
+  after.batches.back().texture = GpuBatch::Texture::Image;
+  after.batches.back().image = 1;
+  const std::array<uint8_t, 2> otherImage{1, 0}, usedImage{0, 1};
+  CHECK(detail::frameDamage(after, after, otherImage).count == 0);
+  const auto refreshed = detail::frameDamage(after, after, usedImage);
+  CHECK(!refreshed.full && covers(refreshed, 506, 179) && !covers(refreshed, 24, 17));
+  after = before;
+  after.batches.back().sw -= 30;
+  CHECK(covers(detail::frameDamage(before, after), 509, 230));
+  after = before;
+  after.batches.front().clearColor = Color(1, 2, 3);
+  CHECK(detail::frameDamage(before, after).full);
+  after.batches.erase(after.batches.begin());
+  CHECK(detail::frameDamage(after, after).full);
+  detail::GpuDamage scattered;
+  for (int x = 0; x < 4; ++x) CHECK(scattered.add({10*x, 0, 10*x + 2, 2}));
+  CHECK(!scattered.add({80, 0, 82, 2}));
+  CHECK(scattered.add({1, 0, 31, 2}) && scattered.count == 1);
+
+  std::vector<GpuVertex> original(203);
+  auto edits = original;
+  CHECK(detail::changedVertices(original, edits).count == 0);
+  edits[76].x += 1.0f;
+  edits[133].color ^= 1U;
+  const auto range = detail::changedVertices(original, edits);
+  CHECK(range.first > 0 && range.first <= 76 && range.first + range.count > 133);
+  CHECK(range.first + range.count < edits.size());
+  edits = original;
+  edits.resize(207);
+  const auto added = detail::changedVertices(original, edits);
+  CHECK(added.first == 203 && added.count == 4);
+  CHECK(detail::changedVertices(edits, original).count == 0);
+
+  const auto cutout = [&](Rect view, uint32_t value) {
+    canvas.beginFrame();
+    canvas.clear(Color(20, 21, 22));
+    canvas.fillRaw(view, value);
+    canvas.pushClip(view);
+    canvas.fillCircle({220, 64}, 8, Color(90, 130, 255, 180));
+    canvas.popClip();
+    GpuFrame f;
+    CHECK(buildGpuFrame(canvas.list(), atlas, f));
+    return f;
+  };
+  const auto hole = cutout({40, 10, 300, 150}, 0);
+  const auto divider = detail::frameDamage(hole, cutout({52, 10, 288, 150}, 0));
+  CHECK(!divider.full && divider.count == 1);
+  CHECK(covers(divider, 40, 64) && covers(divider, 51, 64) && !covers(divider, 52, 64));
+  CHECK(!covers(divider, 220, 64)); // Unchanged overlay inside both clips.
+  const auto footer = detail::frameDamage(hole, cutout({40, 10, 300, 165}, 0));
+  CHECK(covers(footer, 150, 160) && !covers(footer, 150, 159));
+  CHECK(covers(detail::frameDamage(hole, cutout({40, 10, 300, 150}, 0xff000000U)), 150, 80));
 }
 
 static void testFrameArena() {
@@ -2031,10 +2133,17 @@ static void testBlueprintEditing() {
   g.undo();
   // data loops are rejected, exec loops are allowed
   g.setPreset(BlueprintGraphPreset::GameplayScript);
-  // serialisation round trip
+  // serialisation round trip: opaque host bindings survive without editable pins.
+  constexpr int boundNode = 10000;
+  BlueprintNode reference;
+  reference.id = boundNode;
+  reference.title = "Level Object";
+  reference.hostBinding = "level-ref-42";
+  g.addNode(std::move(reference));
   std::string a = g.serialize();
   BlueprintGraph h;
   CHECK(h.deserialize(a));
+  CHECK(h.findNode(boundNode) && h.findNode(boundNode)->hostBinding == "level-ref-42");
   CHECK(h.nodeCount() == g.nodeCount() && h.wireCount() == g.wireCount() && h.commentCount() == g.commentCount());
   CHECK(!h.deserialize("garbage") && h.nodeCount() == g.nodeCount());     // malformed input leaves the graph intact
   CHECK(!h.deserialize("PRISMBP\t1\nW\t1\t0\t99\t0\n"));               // dangling wire
@@ -2044,6 +2153,9 @@ static void testBlueprintEditing() {
   g.copySelected();
   g.paste({500, 500});
   CHECK(g.nodeCount() == n0 * 2 && g.wireCount() == 12);
+  CHECK(std::count_if(g.nodes().begin(), g.nodes().end(), [](const BlueprintNode& node) {
+    return node.hostBinding == "level-ref-42";
+  }) == 2);
   g.removeSelected();
   CHECK(g.nodeCount() == n0);
   // compile + execution order
@@ -2140,6 +2252,68 @@ static void testBlueprintInteraction(Application& app) {
 
 // A touch host cancels a press by lifting the button far off-screen (Android: -100000) when a second
 // finger or a long press takes over: a node drag in progress goes back, a marquee keeps the selection.
+static void testBlueprintTouchTargets(Application& app) {
+  SECTION("blueprint_touch_targets");
+  app.closeAllPopups();
+  app.hostResize(1000, 700);
+  app.setPointerKind(PointerKind::Touch);
+  auto g = make<BlueprintGraph>();
+  app.setRoot(g);
+  g->clear();
+  g->setView({0, 0}, 0.55f);
+  BlueprintNode source;
+  source.title = "Source";
+  source.pos = {110, 110};
+  source.outputs = {{"Output value", BlueprintPinType::Float, BlueprintPinKind::Output}};
+  BlueprintNode target;
+  target.title = "Target";
+  target.pos = {560, 240};
+  target.inputs = {{"Input value", BlueprintPinType::Float, BlueprintPinKind::Input}};
+  const int a = source.id = 1;
+  g->addNode(source);
+  const int b = target.id = 2;
+  g->addNode(target);
+  g->commit("Setup");
+  app.tick(); app.render();
+
+  const Vec2 out = g->pinScreenPos(a, 0, false);
+  const Vec2 in = g->pinScreenPos(b, 0, true);
+  // A tap in the lower header is still a node tap, even near the first pin.
+  const Vec2 header{out.x, g->worldToScreen({110, 110}).y + (bp::kHeaderShort - 2.f) * .55f};
+  app.hostMouseButton(header, MouseButton::Left, true);
+  app.hostMouseButton(header, MouseButton::Left, false);
+  CHECK(g->findNode(a)->selected);
+
+  // Start on the label and land past the old mouse hit radius. No final MOVE event.
+  const Vec2 label = out - Vec2{22.f, 0.f};
+  const Vec2 loose = in - Vec2{15.f, 0.f};
+  app.hostMouseButton(label, MouseButton::Left, true);
+  app.hostMouseMove((out + in) * .5f);
+  app.hostMouseButton(loose, MouseButton::Left, false);
+  CHECK(g->wireCount() == 1 && g->isPinConnected(b, 0, true));
+
+  // A tap with ordinary finger jitter must not pick up a connected data wire.
+  app.hostMouseButton(in, MouseButton::Left, true);
+  app.hostMouseMove(in + Vec2{5.f, 2.f});
+  app.hostMouseButton(in + Vec2{5.f, 2.f}, MouseButton::Left, false);
+  CHECK(g->wireCount() == 1 && g->isPinConnected(b, 0, true));
+
+  const Vec2 empty{830.f, 590.f};
+  app.hostMouseButton(in, MouseButton::Left, true);
+  app.hostMouseMove(empty);
+  app.hostMouseButton(empty, MouseButton::Left, false);
+  CHECK(g->wireCount() == 1 && g->isPinConnected(b, 0, true));
+
+  const Vec2 cancelled{-100000.f, -100000.f};
+  app.hostMouseButton(in, MouseButton::Left, true);
+  app.hostMouseMove(empty);
+  app.hostMouseMove(cancelled);
+  app.hostMouseButton(cancelled, MouseButton::Left, false);
+  CHECK(g->wireCount() == 1 && g->isPinConnected(b, 0, true));
+  app.setPointerKind(PointerKind::Mouse);
+  app.closeAllPopups();
+}
+
 static void testClippedBlueprintNodeSettings(Application& app) {
   SECTION("clipped_blueprint_node_settings");
   app.closeAllPopups();
@@ -2336,9 +2510,19 @@ static void testBlueprintEmbedded(Application& app) {
   CHECK(!g->onKeyDown(KeyEvent{Key::Z, ModCtrl, false}));
 
   // the palette lists the graph's own library and spawns through the host
-  g->openPalette({700, 400});
+  g->openPalette({100, 100});
   app.tick(); app.render();
-  app.hostKey(Key::Enter, 0);
+  app.hostKey(Key::Enter, 0);   // collapsed Animation header: open, do not spawn
+  CHECK(spawned == 0);
+  app.hostKey(Key::Enter, 0);   // the same header closes without losing keyboard selection
+  CHECK(spawned == 0);
+  const Vec2 category{145, 177};
+  app.hostMouseButton(category, MouseButton::Left, true);
+  app.hostMouseButton(category, MouseButton::Left, false);
+  CHECK(spawned == 0);
+  const Vec2 clipRow{145, 203};
+  app.hostMouseButton(clipRow, MouseButton::Left, true);
+  app.hostMouseButton(clipRow, MouseButton::Left, false);
   app.tick();
   CHECK(spawned == 1 && g->findNode(500) != nullptr);
   app.closeAllPopups();
@@ -2355,6 +2539,16 @@ static void testBlueprintEmbedded(Application& app) {
   fromClip.fromKind = BlueprintPinKind::Output;
   g->openPalette({700, 300}, fromClip, 10, 0);
   app.tick(); app.render();
+  app.hostText("clip");         // it matches by name, but is incompatible with the dragged output
+  app.hostKey(Key::Enter, 0);
+  CHECK(spawned == 1);
+  app.hostKey(Key::A, ModCtrl);
+  app.hostText("blend");        // search sees the compatible node while Animation is collapsed
+  app.hostKey(Key::A, ModCtrl);
+  app.hostKey(Key::Backspace, 0);
+  app.hostKey(Key::Enter, 0);   // clearing search restores the collapsed header, not the result
+  CHECK(spawned == 1);
+  app.hostKey(Key::Down, 0);
   app.hostKey(Key::Enter, 0);
   app.tick();
   CHECK(spawned == 2 && g->findNode(501) != nullptr);
@@ -2377,6 +2571,7 @@ static void testBlueprintEmbedded(Application& app) {
   app.hostMouseMove(drop);
   app.hostMouseButton(drop, MouseButton::Left, false);
   app.tick(); app.render();
+  app.hostText("blend");
   app.hostKey(Key::Enter, 0);
   app.tick();
   CHECK(spawned == 3 && g->findNode(502) != nullptr);
@@ -2996,6 +3191,254 @@ static void testDeviceBackend(Application& app) {
   CHECK(dev->tex.empty() && dev->destroys == dev->creates);    // the backend releases everything it created
 }
 
+static void testDirectionalBlueprintPins() {
+  SECTION("blueprint_directional_pins");
+  BlueprintGraph graph;
+  graph.clear();
+  BlueprintNode from, to;
+  from.title = "Source"; from.pos = {80, 110};
+  to.title = "Destination"; to.pos = {380, 110};
+  for (const auto type : {BlueprintPinType::Exec, BlueprintPinType::Bool}) {
+    from.outputs.push_back({blueprintPinTypeName(type), type, BlueprintPinKind::Output});
+    to.inputs.push_back({blueprintPinTypeName(type), type, BlueprintPinKind::Input});
+  }
+  from.outputs.push_back({"Unlinked", BlueprintPinType::Bool, BlueprintPinKind::Output});
+  graph.addNode(from); graph.addNode(to);
+  const int source = graph.nodes()[0].id, target = graph.nodes()[1].id;
+  graph.connectPins(source, 0, target, 0, BlueprintPinType::Exec);
+  graph.connectPins(source, 1, target, 1, BlueprintPinType::Bool);
+  CHECK(graph.pinStyle() == BlueprintPinStyle::Classic);
+  graph.arrange({0, 0, 1000, 550});
+  for (float scale : {0.65f, 1.f, 1.35f}) {
+    graph.setView({10, 10}, scale);
+    const std::string before = graph.serialize();
+    const Vec2 output = graph.pinScreenPos(source, 1, false);
+    const Vec2 input = graph.pinScreenPos(target, 0, true);
+    const Vec2 unlinked = graph.pinScreenPos(source, 2, false);
+    auto draw = [&](BlueprintPinStyle style, Canvas& canvas) {
+      graph.setPinStyle(style);
+      canvas.resize(1000, 550);
+      graph.paint(canvas);
+    };
+    auto regionDiffers = [&](Canvas& a, Canvas& b, Vec2 at) {
+      const int x = int(at.x), y = int(at.y);
+      for (int j = y - 6; j <= y + 6; ++j)
+        for (int i = x - 6; i <= x + 6; ++i)
+          if (a.pixels()[j * a.width() + i] != b.pixels()[j * b.width() + i]) return true;
+      return false;
+    };
+    Canvas old, modern, restored;
+    draw(BlueprintPinStyle::Classic, old);
+    draw(BlueprintPinStyle::Directional, modern);
+    CHECK(regionDiffers(old, modern, output) && regionDiffers(old, modern, input));
+    CHECK(graph.pinScreenPos(source, 1, false).x == output.x && graph.pinScreenPos(source, 1, false).y == output.y);
+    CHECK(graph.pinScreenPos(target, 0, true).x == input.x && graph.pinScreenPos(target, 0, true).y == input.y);
+    CHECK(graph.wireCount() == 2 && graph.serialize() == before);
+    const auto color = blueprintPinColor(BlueprintPinType::Bool);
+    const auto filled = modern.pixels()[int(output.y) * modern.width() + int(output.x)];
+    CHECK(((filled >> 16) & 255u) == color.r && ((filled >> 8) & 255u) == color.g && (filled & 255u) == color.b);
+    const auto empty = modern.pixels()[int(unlinked.y) * modern.width() + int(unlinked.x)];
+    CHECK(((empty >> 16) & 255u) + 60u < color.r);
+    // The card used to hide this part of a linked wire between socket and outer edge.
+    const auto contact = [&](const Canvas& canvas, Vec2 at) {
+      return (canvas.pixels()[int(at.y) * canvas.width() + int(at.x + 12.8f * scale)] >> 16) & 255u;
+    };
+    CHECK(contact(modern, output) >= contact(old, output) + 35u);
+    CHECK(contact(modern, unlinked) <= contact(old, unlinked) + 10u);
+    draw(BlueprintPinStyle::Classic, restored);
+    CHECK(std::equal(old.pixels(), old.pixels() + old.width() * old.height(), restored.pixels()));
+  }
+}
+
+static void testDirectionalBlueprintPinDrag(Application& app) {
+  SECTION("blueprint_directional_pin_drag");
+  app.closeAllPopups();
+  app.hostResize(1000, 650);
+  const BlueprintNodeSpec *source = nullptr, *add = nullptr, *reroute = nullptr;
+  for (const auto& spec : blueprintNodeLibrary()) {
+    if (spec.name == "Random Float") source = &spec;
+    if (spec.name == "Add (+)") add = &spec;
+    if (spec.name == "Reroute Node") reroute = &spec;
+  }
+  CHECK(source && add && reroute);
+  if (!source || !add || !reroute) return;
+  for (auto style : {BlueprintPinStyle::Classic, BlueprintPinStyle::Directional}) {
+    for (float zoom : {0.65f, 1.f}) {
+      auto g = make<BlueprintGraph>();
+      app.setRoot(g);
+      g->clear();
+      g->setPinStyle(style);
+      g->setView({15, 30}, zoom);
+      const int src = g->spawnNode(*source, {60, 100});
+      const int knot = g->spawnNode(*reroute, {270, 105});
+      const int dst = g->spawnNode(*add, {510, 120});
+      CHECK(g->connect(src, 0, knot, 0));
+      CHECK(g->resolvedType(knot, 0, false) == BlueprintPinType::Float);
+      app.tick(); app.render();
+      const Vec2 from = g->pinScreenPos(knot, 0, false);
+      const Vec2 to = g->pinScreenPos(dst, 1, true);
+      app.hostMouseMove(from);
+      app.hostMouseButton(from, MouseButton::Left, true);
+      app.hostMouseMove((from + to) * 0.5f);
+      app.hostMouseMove(to);
+      app.hostMouseButton(to, MouseButton::Left, false);
+      CHECK(g->wireCount() == 2 && g->isPinConnected(dst, 1, true) && !g->isPinConnected(dst, 0, true));
+      CHECK(std::ranges::any_of(g->wires(), [&](const auto& wire) {
+        return wire.fromNodeId == knot && wire.toNodeId == dst && wire.toPinIndex == 1;
+      }));
+    }
+  }
+}
+
+static void testBlueprintPinLabelHover(Application& app) {
+  SECTION("blueprint_pin_label_hover");
+  app.closeAllPopups();
+  app.hostResize(960, 600);
+  auto graph = make<BlueprintGraph>();
+  graph->clear();
+  BlueprintNode n;
+  n.title = "Timer";
+  n.pos = {110, 110};
+  n.inputs = {{"Timer name", BlueprintPinType::Name, BlueprintPinKind::Input, "Open"},
+              {"Seconds", BlueprintPinType::Float, BlueprintPinKind::Input, "0.9"}};
+  n.outputs = {{"Started", BlueprintPinType::Bool, BlueprintPinKind::Output}};
+  graph->addNode(n);
+  app.setRoot(graph);
+  app.tick();
+  graph->setView({15, 10}, 1.f);
+  app.render();
+  const int id = graph->nodes().front().id;
+  const auto saved = graph->serialize();
+  const Vec2 timer = graph->pinScreenPos(id, 0, true);
+  const Vec2 seconds = graph->pinScreenPos(id, 1, true);
+  const Vec2 started = graph->pinScreenPos(id, 0, false);
+
+  auto tintedInk = [&](Vec2 anchor, bool input, auto match) {
+    Canvas canvas; canvas.resize(960, 600); graph->paint(canvas);
+    int count = 0;
+    for (int dy = -4; dy <= 4; ++dy)
+      for (int dx = 15; dx <= 50; ++dx) {
+        const auto px = canvas.pixels()[(int(anchor.y) + dy) * canvas.width() + int(anchor.x) + (input ? dx : -dx)];
+        count += match(int((px >> 16) & 255u), int((px >> 8) & 255u), int(px & 255u));
+      }
+    return count;
+  };
+  const auto violet = [](int r, int g, int b) { return r > g + 22 && b > g + 30; };
+  const auto green = [](int r, int g, int b) { return g > r + 23 && g > b + 25; };
+  const auto red = [](int r, int g, int b) { return r > g + 28 && r > b + 28; };
+  const Vec2 timerLabel = timer + Vec2{30, 0};
+  app.hostMouseMove(timerLabel);
+  CHECK(tintedInk(timer, true, violet) > 7);
+  CHECK(tintedInk(seconds, true, green) == 0);
+  CHECK(graph->tooltipAt(timerLabel).find("Name (input)") != std::string::npos);
+  app.hostMouseMove(seconds + Vec2{29, 0});
+  CHECK(tintedInk(seconds, true, green) > 7);
+  CHECK(tintedInk(timer, true, violet) == 0);
+  app.hostMouseMove(started + Vec2{-30, 0});
+  CHECK(tintedInk(started, false, red) > 7);
+  app.hostMouseMove(timer);
+  CHECK(tintedInk(timer, true, violet) > 7);
+  app.hostMouseMove({860, 520});
+  CHECK(tintedInk(timer, true, violet) == 0 && tintedInk(started, false, red) == 0);
+  CHECK(graph->serialize() == saved);
+}
+
+static void testBlueprintCanvasGrid() {
+  SECTION("blueprint_canvas_grid");
+  BlueprintGraph graph;
+  BlueprintGraph::Features features;
+  features.toolbar = features.crumbs = features.minimap = features.watermark = false;
+  graph.setFeatures(features);
+  graph.clear();
+  graph.arrange({0, 0, 360, 260});
+  const auto sample = [](const Canvas& canvas, Vec2 p) {
+    return canvas.pixels()[int(p.y) * canvas.width() + int(p.x)] & 0xffu;
+  };
+  Canvas canvas;
+  canvas.resize(360, 260);
+  for (Vec2 pan : {Vec2{47.25f, 60.75f}, Vec2{-39.25f, -34.75f}}) {
+    graph.setView(pan, 1.f);
+    graph.paint(canvas);
+    const Vec2 dot = graph.worldToScreen({96, 96});
+    const Vec2 guide = graph.worldToScreen({128, 102});
+    const auto neutral = sample(canvas, dot + Vec2{3, 3});
+    CHECK(sample(canvas, dot) > neutral + 20u);
+    CHECK(sample(canvas, guide) > neutral + 5u);
+  }
+  graph.setView({47.25f, 60.75f}, .3f);
+  graph.paint(canvas);
+  const Vec2 minor = graph.worldToScreen({32, 32});
+  CHECK(sample(canvas, minor) == sample(canvas, minor + Vec2{3, 3}));
+  CHECK(sample(canvas, graph.worldToScreen({0, 20})) > sample(canvas, minor) + 15u);
+}
+
+static void testBlueprintMatteHeaders() {
+  SECTION("blueprint_matte_headers");
+  BlueprintGraph graph;
+  graph.clear();
+  const BlueprintNodeCategory categories[] = {BlueprintNodeCategory::Event, BlueprintNodeCategory::PureMath};
+  for (int i = 0; i < 2; ++i) {
+    BlueprintNode node;
+    node.title = i == 0 ? "On Interact" : "Is Valid";
+    node.category = categories[i];
+    node.subtitle = "Category";
+    node.pos = {float(60 + i * 290), 100.f};
+    if (i == 1) node.inputs.push_back(BlueprintPin{"Value", BlueprintPinType::Bool, BlueprintPinKind::Input});
+    node.outputs.push_back(BlueprintPin{"Result", BlueprintPinType::Bool, BlueprintPinKind::Output});
+    graph.addNode(node);
+  }
+  BlueprintNode getter;
+  getter.title = "Armed";
+  getter.category = BlueprintNodeCategory::Variable;
+  getter.style = BlueprintNodeStyle::Compact;
+  getter.pos = {60.f, 245.f};
+  BlueprintPin armed{"Armed", BlueprintPinType::Bool, BlueprintPinKind::Output};
+  armed.hideLabel = true;
+  getter.outputs.push_back(armed);
+  graph.addNode(getter);
+  const int armedId = graph.nodes().back().id;
+  graph.connectPins(armedId, 0, graph.nodes()[1].id, 0, BlueprintPinType::Bool);
+  CHECK(graph.wireCount() == 1);
+  graph.arrange({0, 0, 1000, 640});
+  for (float zoom : {0.65f, 1.f, 1.35f}) {
+    graph.setView({25, 50}, zoom);
+    Canvas canvas;
+    canvas.resize(1000, 640);
+    graph.paint(canvas);
+    auto sample = [&](Vec2 base, float x, float y) {
+      return canvas.pixels()[int(base.y + y * zoom) * canvas.width() + int(base.x + x * zoom)];
+    };
+    for (int i = 0; i < 2; ++i) {
+      const auto& node = graph.nodes()[size_t(i)];
+      const Vec2 base = graph.worldToScreen(node.pos);
+      const uint32_t center = sample(base, node.size.x * .5f, 5.f);
+      const uint32_t left = sample(base, 7.f, 5.f);
+      const uint32_t right = sample(base, node.size.x - 7.f, 5.f);
+      const auto red = [](uint32_t color) { return int((color >> 16) & 255); };
+      const auto green = [](uint32_t color) { return int((color >> 8) & 255); };
+      const auto blue = [](uint32_t color) { return int(color & 255); };
+      CHECK(std::abs(red(left) - red(right)) <= 4);
+      CHECK(std::abs(red(left) - green(left)) <= 5);
+      CHECK(i == 0 ? red(center) - green(center) >= 18 : green(center) - red(center) >= 8);
+      const uint32_t body = sample(base, node.size.x * .5f, 49.f);
+      CHECK(std::abs(red(body) - blue(body)) <= 4);
+    }
+    const auto& compact = graph.nodes().back();
+    const Vec2 pos = graph.worldToScreen(compact.pos);
+    const auto middle = sample(pos, compact.size.x * .5f, 4.f);
+    const auto left = sample(pos, 12.f, 7.f);
+    const auto corner = sample(pos, 1.f, 1.f);
+    const auto ch = [](uint32_t color, int shift) { return int((color >> shift) & 255); };
+    CHECK(ch(middle, 0) - ch(middle, 8) >= 10);
+    CHECK(std::abs(ch(left, 0) - ch(left, 8)) <= 4);
+    CHECK(ch(corner, 0) + 9 <= ch(left, 0));
+    const Vec2 pin = graph.pinScreenPos(armedId, 0, false);
+    const auto pinColor = canvas.pixels()[int(pin.y) * canvas.width() + int(pin.x)];
+    const Color expected = blueprintPinColor(BlueprintPinType::Bool);
+    CHECK(ch(pinColor, 16) == expected.r && ch(pinColor, 8) == expected.g && ch(pinColor, 0) == expected.b);
+  }
+}
+
 static void testGoldenImages(Application& app, const std::string& assets) {
   SECTION("golden_images");
   const std::string dir = assets + "/../tests/golden";
@@ -3461,6 +3904,59 @@ static void testTextLayout(Application& app) {
   CHECK(std::abs(dw - fs.width("abc def")) < 0.01f);
   drawTextLine(cv, fs, {2, 20}, "ab \xD7\x90\xD7\x91 (cd)", Color(255, 255, 255));
   (void)app;
+}
+
+static void testBlueprintNodeIcons() {
+  SECTION("blueprint_node_icons");
+  constexpr uint32_t bg = 0xff000000u;
+  const auto glyphHash = [&](Icon icon, float size) {
+    Canvas cv; cv.resize(64, 64); cv.clear(Color(0, 0, 0));
+    drawBlueprintNodeIcon(cv, icon, {4.25f, 4.75f, size, size});
+    int edge = 0, core = 0;
+    const uint32_t coreThreshold = size < 16.f ? 150u : 200u;
+    uint64_t hash = 1469598103934665603ull;
+    for (int i = 0; i < 64 * 64; ++i) {
+      const uint32_t pixel = cv.pixels()[i];
+      const auto luma = pixel & 0xffu;
+      edge += luma > 0u && luma < coreThreshold;
+      core += luma >= coreThreshold;
+      hash = (hash ^ pixel) * 1099511628211ull;
+    }
+    CHECK(edge > 0 && core > 0);
+    CHECK(cv.pixels()[0] == bg);
+    return hash;
+  };
+  const Icon glyphs[] = {Icon::NodeFunction, Icon::NodeToggle, Icon::NodeInput, Icon::EventGraph,
+                        Icon::NodeTimer, Icon::Cube, Icon::NodeGate, Icon::NodeSlider, Icon::Trash};
+  for (float size : {12.25f, 20.f, 37.5f}) {
+    std::vector<uint64_t> hashes;
+    for (Icon icon : glyphs) hashes.push_back(glyphHash(icon, size));
+    std::sort(hashes.begin(), hashes.end());
+    CHECK(std::adjacent_find(hashes.begin(), hashes.end()) == hashes.end());
+  }
+  const auto normal = glyphHash(Icon::NodeFunction, 20);
+  CHECK(glyphHash(Icon::NodeFunction, 37.5f) != normal);
+  CHECK(glyphHash(Icon::NodeFunction, 20) == normal);
+  Canvas cv; cv.resize(24, 24); cv.clear(Color(0, 0, 0));
+  cv.pushClip({12, 0, 12, 24});
+  drawBlueprintNodeIcon(cv, Icon::NodeToggle, {2, 2, 20, 20});
+  cv.popClip();
+  int inside = 0, outside = 0;
+  for (int y = 0; y < 24; ++y)
+    for (int x = 0; x < 24; ++x)
+      if (cv.pixels()[y * 24 + x] != bg) (x < 12 ? outside : inside)++;
+  CHECK(outside == 0 && inside > 0);
+
+  // Recording keeps the coverage spans even after another zoom replaces the cached mask.
+  RecordingCanvas rec;
+  rec.resize(24, 24); rec.beginFrame(); rec.clear(Color(0, 0, 0));
+  rec.pushClip({12, 0, 12, 24});
+  drawBlueprintNodeIcon(rec, Icon::NodeToggle, {2, 2, 20, 20});
+  rec.popClip();
+  glyphHash(Icon::NodeToggle, 37.5f);
+  Canvas replay; replay.resize(24, 24);
+  rec.list().replay(replay);
+  CHECK(std::equal(cv.pixels(), cv.pixels() + 24 * 24, replay.pixels()));
 }
 
 static void testIconAtlas(Application& app) {
@@ -3996,6 +4492,16 @@ static void testHostGizmos() {
   CHECK(nav.hit(Vec2{15, 50}) == 1);
   CHECK(nav.contains(Vec2{50, 50}) && !nav.contains(Vec2{0, 0}));
   CHECK(NavGizmo::facingDirection(5).z == -1.f);
+  GizmoCamera navCamera = persp;
+  navCamera.eye.x += 10.f;
+  nav.setCamera(navCamera);
+  CHECK(nav.hit(Vec2{85, 50}) == 0);
+  navCamera.right = {-1, 0, 0};
+  navCamera.fwd = {0, 0, 1};
+  nav.setCamera(navCamera);
+  CHECK(nav.hit(Vec2{85, 50}) == 1);
+  nav.setArea(Rect{20, 0, 100, 100});
+  CHECK(nav.hit(Vec2{105, 50}) == 1);
 
   // World lines clip at the near plane rather than wrapping behind the camera.
   Canvas c;
@@ -4326,7 +4832,8 @@ static void testBlueprintPinValues(Application& app) {
   n.title = "Set Text";
   BlueprintPin widget{"Widget", BlueprintPinType::String, BlueprintPinKind::Input, "", false, false, true};
   BlueprintPin amount{"Amount", BlueprintPinType::Float, BlueprintPinKind::Input, "0.5"};
-  n.inputs = {widget, amount};
+  BlueprintPin enabled{"Enabled", BlueprintPinType::Bool, BlueprintPinKind::Input, "false", true, false, true};
+  n.inputs = {widget, amount, enabled};
   g->clear();   // a new graph shows its preset's demo nodes
   g->addNode(n);
   app.setRoot(g);
@@ -4345,6 +4852,17 @@ static void testBlueprintPinValues(Application& app) {
   int asked = 0;
   g->pinChoices = [&asked](const BlueprintNode&, int pin) { ++asked; return pin == 0 ? std::vector<std::string>{"Title", "Score"} : std::vector<std::string>{}; };
   CHECK(g->pinChoices(*g->findNode(id), 0).size() == 2 && asked == 1);
+
+  // The restyled checkbox still toggles at its original value well and remains undoable.
+  app.tick(); app.render();
+  const Vec2 toggle = g->pinScreenPos(id, 2, true) + Vec2{28.5f * g->zoom(), 0.f};
+  CHECK(g->findNode(id)->inputs[2].defaultValue == "false");
+  app.hostMouseMove(toggle);
+  app.hostMouseButton(toggle, MouseButton::Left, true);
+  app.hostMouseButton(toggle, MouseButton::Left, false);
+  CHECK(g->findNode(id)->inputs[2].defaultValue == "true");
+  CHECK(g->undo());
+  CHECK(g->findNode(id)->inputs[2].defaultValue == "false");
 }
 
 static void testGradientEditor(Application& app) {
@@ -4960,6 +5478,7 @@ int main(int argc, char** argv) {
   testDocking(app);
   testToastsAndTimers(app, *plat);
   testDrawList(app);
+  testGpuDamage();
   testFrameArena();
   testThreadingContract(app);
   testBrushesAndGradients();
@@ -4994,6 +5513,7 @@ int main(int argc, char** argv) {
   testBlueprintInteraction(app);
   testClippedBlueprintNodeSettings(app);
   testBlueprintGestureCancel(app);
+  testBlueprintTouchTargets(app);
   testColorPickerWindow(app);
   testBlueprintGraphTypes(app);
   testBlueprintAdvanced(app);
@@ -5005,6 +5525,7 @@ int main(int argc, char** argv) {
   testHostGizmos();
   testTextLayout(app);
   testIconAtlas(app);
+  testBlueprintNodeIcons();
   testAccessibility(app);
   testAccessibilityBridge(app);
   testTableView(app);
@@ -5015,6 +5536,11 @@ int main(int argc, char** argv) {
   testComplexText(app);
   testMultiWindow(app);
   testDeviceBackend(app);
+  testBlueprintCanvasGrid();
+  testBlueprintPinLabelHover(app);
+  testBlueprintMatteHeaders();
+  testDirectionalBlueprintPins();
+  testDirectionalBlueprintPinDrag(app);
   testGoldenImages(app, assets);
   testFuzzLoaders(app, assets);
   testSubmenuReverseCloseAndSequencerToolbarClamp(app);

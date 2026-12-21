@@ -171,6 +171,7 @@ TEST(ConformedPlaybackTest, HipsHeightAcceptsLegacyAndCanonicalRestNames) {
         {"Foot_R", 1, {0.0F, -0.7F, 0.0F}, {}},
         {"Toe_L", 2, {0.0F, -0.26F, 0.0F}, {}},
         {"Toe_R", 3, {0.0F, -0.28F, 0.0F}, {}},
+        {"AEI_IKFoot_LE", 0, {0.0F, -10.0F, 0.0F}, {}},
     };
     constexpr float kHipsToLowestToe = 1.06F;
     EXPECT_NEAR(Retarget::ConformedHipsHeight(rest), kHipsToLowestToe, 1e-5F);

@@ -217,6 +217,9 @@ private:
         const std::string stem = MakeMaterialFileStem(
             modelStem, authoredName, static_cast<std::size_t>(materialIndex), "material", m_usedMaterialStems);
         const std::filesystem::path materialPath = m_destinationPath.parent_path() / (stem + ".astd");
+        if (!CanPublishNativeImport(materialPath, AssetKind::Material, kGltfImporterName)) {
+            return false;
+        }
         if (!PublishAssetAtomically(
                 materialPath, kGltfImporterName, kGltfTemporarySuffix,
                 [&material](const std::filesystem::path& temporaryPath) {

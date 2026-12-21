@@ -1,0 +1,84 @@
+# Copyright (c) 2026 Westward Studio. All Rights Reserved.
+name: macOS native window prerequisite
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/macos-window-probe.yml'
+      - 'Engine/Build/ci/macos_gl41_host_probe.m'
+      - 'Engine/Runtime/Window/**'
+      - 'Engine/Runtime/RHI/ShaderDialect/**'
+      - 'Engine/Runtime/RHI/Shader/Internal/shader_manager.cpp'
+      - 'Engine/Runtime/RHI/Shader/built_in/**'
+      - 'Engine/Source/Targets/AEWindowProbe.Target.cs'
+      - 'Engine/Tools/AEBT/**'
+      - 'Engine/Tools/WindowProbe/**'
+      - 'Engine/Tools/test_aebt.py'
+      - 'aebt'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  window-probe:
+    name: Apple silicon window probe build and graphics capability
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build an arm64 window probe with the installed SDK
+        env:
+          AEBT_WERROR: '1'
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          xcrun --sdk macosx --show-sdk-version
+          python3 -m unittest discover -s Engine/Tools -p 'test_aebt.py'
+          ./aebt build AEWindowProbe MacOS Debug -j 2
+          probe=.aebt/bin/MacOS/arm64/Debug/ae_window_probe
+          test "$(lipo -archs "$probe")" = arm64
+          otool -L "$probe"
+      - name: Check the runner's native OpenGL 4.1 pixel format
+        id: host-gl41
+        env:
+          REQUIRE_NATIVE_GRAPHICS: ${{ github.event_name == 'workflow_dispatch' }}
+        run: |
+          set -euo pipefail
+          host_probe="$RUNNER_TEMP/afterlight-macos-gl41-host"
+          xcrun --sdk macosx clang -Wall -Wextra -Werror -fobjc-arc \
+            -framework AppKit Engine/Build/ci/macos_gl41_host_probe.m -o "$host_probe"
+          rc=0
+          "$host_probe" > "$RUNNER_TEMP/afterlight-macos-gl41-host.log" || rc=$?
+          cat "$RUNNER_TEMP/afterlight-macos-gl41-host.log"
+          case "$rc" in
+            0)
+              grep -Fx 'AE_MAC_HOST_GL41_PIXEL_FORMAT_AVAILABLE' "$RUNNER_TEMP/afterlight-macos-gl41-host.log"
+              echo 'available=true' >> "$GITHUB_OUTPUT"
+              ;;
+            77)
+              grep -Fx 'AE_MAC_HOST_GL41_PIXEL_FORMAT_UNAVAILABLE' "$RUNNER_TEMP/afterlight-macos-gl41-host.log"
+              echo 'available=false' >> "$GITHUB_OUTPUT"
+              echo '### Native Mac graphics not tested: no accelerated OpenGL 4.1 pixel format' >> "$GITHUB_STEP_SUMMARY"
+              if [[ "$REQUIRE_NATIVE_GRAPHICS" == true ]]; then
+                echo "::error::Native graphics was required, but the host cannot provide OpenGL 4.1."
+                exit 1
+              fi
+              echo "::warning::Native Mac graphics not tested on this runner. Use a graphical Apple Silicon Mac for release evidence."
+              ;;
+            *) exit "$rc" ;;
+          esac
+      - name: Verify a rendered pixel in a native OpenGL window
+        if: steps.host-gl41.outputs.available == 'true'
+        run: |
+          set -euo pipefail
+          .aebt/bin/MacOS/arm64/Debug/ae_window_probe | tee macos-window-probe.log
+          grep -Fx 'AE_WINDOW_FRAMEBUFFER_OK' macos-window-probe.log
+      - name: Link the baseline game shader programs as GLSL 4.10
+        if: steps.host-gl41.outputs.available == 'true'
+        run: |
+          set -euo pipefail
+          .aebt/bin/MacOS/arm64/Debug/ae_window_probe \
+            --check-runtime-shaders Engine/Runtime/RHI/Shader/built_in | tee macos-gl410-shaders.log
+          test "$(grep -c '^AE_GL410_PROGRAM_LINKED ' macos-gl410-shaders.log)" = 11
+          grep -Fx 'AE_GL410_COMPATIBILITY_SHADER_PROGRAMS_OK' macos-gl410-shaders.log
