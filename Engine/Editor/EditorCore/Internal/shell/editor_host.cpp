@@ -220,6 +220,7 @@ struct EditorHost::Window final {
     int pageResizeEdges = 0; // bit 0=L, 1=R, 2=T, 3=B while resizing a floating page
     prism::Vec2 pageResizeStart{};
     prism::Rect pageResizeStartBounds{};
+    std::vector<ViewImage> frameViews;
     std::uint64_t paintedGen = ~0ULL;
     std::chrono::steady_clock::time_point paintedAt{};
     int dragOverWindow = -1;  ///< the other window a PRISM drag from this one is over (-1: none)
@@ -1804,7 +1805,8 @@ void EditorHost::RenderWindowImpl(const int id, std::span<const ViewImage> views
         EndInputFrame(w);
         return;
     }
-    std::vector<ViewImage> collected;
+    auto& collected = w.frameViews;
+    collected.clear();
     if (collect != nullptr && *collect) {
         (*collect)(collected);
         views = collected;

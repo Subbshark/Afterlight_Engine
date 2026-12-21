@@ -672,6 +672,14 @@ void ViewportSceneInteraction::ExportSceneDepthForHost(
         return;
     }
 
+    // Until a fence signals, an empty CPU cache is not a cache miss. Keep
+    // the second PBO available for a different camera pose or resize.
+    for (const auto& pending : m_hostDepthReadbacks) {
+        if (pending.fence != nullptr && pending.targetGeneration == m_hostDepthTargetGeneration &&
+            pending.key == depthKey && pending.frame > m_cachedHostDepthFrame) {
+            return;
+        }
+    }
     const GLuint depthTexture = static_cast<GLuint>(glDevice->GetNativeTextureId(depth.depthTexture));
     const GLuint fullscreenVao = surface.FullscreenVao();
     if (depthTexture == 0U || fullscreenVao == 0U) {
