@@ -1,4 +1,5 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
+#include "animation_trajectory_link.h"
 #include "editor_anim_graph_panel.h"
 #include "editor_fit_width.h"
 #include "editor_layout_store.h"
@@ -400,17 +401,20 @@ prism::BlueprintNode EditorAnimGraphPanel::MakeNode(const Node& node) const {
         }
     }
     // A State Machine's inputs are its states: they are opened, not wired, so it shows none.
-    for (std::size_t slot = 0U; slot < node.inputs.size() && node.kind != Kind::StateMachine; ++slot) {
+    const bool wantsTrajectory=Scene::IsAnimationTrajectoryConsumer(node);
+    const bool isTrajectory=Scene::IsAnimationTrajectorySource(node);
+    const auto pins=wantsTrajectory ? 1U : node.inputs.size();
+    for (std::size_t slot = 0U; slot < pins && node.kind != Kind::StateMachine; ++slot) {
         prism::BlueprintPin pin;
-        pin.name = AnimationGraphSlotLabel(node.kind, slot);
-        pin.type = prism::BlueprintPinType::Pose;
+        pin.name = wantsTrajectory ? "Trajectory" : AnimationGraphSlotLabel(node.kind, slot);
+        pin.type = wantsTrajectory ? prism::BlueprintPinType::Vector : prism::BlueprintPinType::Pose;
         pin.kind = prism::BlueprintPinKind::Input;
         n.inputs.push_back(std::move(pin));
     }
     if (node.kind != Kind::Output) {
         prism::BlueprintPin out;
-        out.name = "Pose";
-        out.type = prism::BlueprintPinType::Pose;
+        out.name = isTrajectory ? "Trajectory" : "Pose";
+        out.type = isTrajectory ? prism::BlueprintPinType::Vector : prism::BlueprintPinType::Pose;
         out.kind = prism::BlueprintPinKind::Output;
         n.outputs.push_back(std::move(out));
     }
@@ -458,6 +462,7 @@ std::vector<prism::BlueprintNodeSpec> EditorAnimGraphPanel::NodeLibrary() const 
             Node node;
             node.id = 1U;
             node.kind = Kind::External;
+            static_cast<void>(Scene::InitializeAnimationExternalNode(node,type));
             node.name = ExternalNodeLabel(type);
             node.externalType = type;
             return MakeNode(node);
@@ -596,7 +601,8 @@ void EditorAnimGraphPanel::RebuildGraph(const Graph& graph) {
         for (std::size_t slot = 0U; slot < node.inputs.size(); ++slot) {
             if (node.inputs[slot] != 0U && inScope(node.inputs[slot])) {
                 m_graph->connectPins(static_cast<int>(node.inputs[slot]), 0, static_cast<int>(node.id), static_cast<int>(slot),
-                                     prism::BlueprintPinType::Pose);
+                                     Scene::IsAnimationTrajectoryConsumer(node) ? prism::BlueprintPinType::Vector :
+                                         prism::BlueprintPinType::Pose);
             }
         }
     }
@@ -656,6 +662,7 @@ void EditorAnimGraphPanel::ApplyGraphEdit() {
             node.owner = scope.machine;
             node.ownerState = scope.state;
             if (node.kind != Kind::StateMachine) {
+                if (Scene::IsAnimationTrajectoryConsumer(node) && node.inputs.empty()) node.inputs.resize(1U);
                 std::fill(node.inputs.begin(), node.inputs.end(), 0U);
             }
         }

@@ -118,6 +118,24 @@ public:
                 return true;
             };
         }
+        if (ae::Plugin::Graph()->header.version >= AE_GRAPH_TRAJECTORY_TRACE_VERSION &&
+            step.structSize >= offsetof(AeGraphStep,publishTrajectory)+sizeof(step.publishTrajectory) &&
+            step.publishTrajectory) {
+            input.publishTrajectory=[&](const auto& samples,const auto& past,std::uint32_t count,const auto& stages) {
+                AeGraphTrajectoryTrace trace{};
+                for (std::size_t i=0;i<samples.size();++i) {
+                    std::copy(samples[i].begin(),samples[i].end(),trace.query[i]);
+                    trace.stageRows[i]=stages[i];
+                }
+                trace.pastCount=count;
+                for (std::size_t i=0;i<count;++i) {
+                    trace.past[i][0]=past[i].x;
+                    trace.past[i][1]=past[i].y;
+                    trace.past[i][2]=past[i].z;
+                }
+                step.publishTrajectory(step.trajectoryContext,&trace);
+            };
+        }
         const auto owner = ae::GraphLiveOwner(step);
         const PoseSearchReason reason = m_node->LastDecision().reason;
         // The editor first populates the SDK project index after plugins load. Recover on entering Play
@@ -391,6 +409,59 @@ public:
 
 };
 
+// A connected Motion Matching node reads this source's settings through the
+// graph host. The source owns no playback instance and emits no animation pose.
+class TrajectoryNodeType final : public ae::GraphNodeType {
+public:
+    [[nodiscard]] std::string Name() const override { return "posedrive.trajectory"; }
+
+    [[nodiscard]] std::vector<ae::GraphField> Fields(const ae::GraphNode& node) const override {
+        auto source = ChoiceField("trajectory", "Source", "Choose where the predicted movement comes from.",
+                                  {"Player Controller", "Graph Velocity"});
+        source.defaultText = "Player Controller";
+        std::vector<ae::GraphField> fields;
+        fields.push_back(std::move(source));
+
+        std::string mode;
+        if (node.Text("trajectory", mode) && mode == "Graph Velocity") {
+            fields.push_back(TextField("predict.velocity", "Velocity Parameter",
+                                       "Local-space Vector3 velocity in metres per second.", {}));
+        } else {
+            ae::GraphField hidden;
+            hidden.kind = ae::GraphField::Kind::Hidden;
+            hidden.name = "predict.velocity";
+            fields.push_back(std::move(hidden));
+        }
+        fields.push_back(NumberField("predict.halflife", "Trajectory Response (s)",
+                                     "Time for the velocity error to halve.", .01, 5., .30));
+        fields.push_back(ae::GraphField{ae::GraphField::Kind::Bool,"trajectory.swing","Swing trajectory search",
+            "Use five controller forecasts for motion matching on a compatible pose schema.",0,1,1,0,{},{}});
+        fields.push_back(ae::GraphField{ae::GraphField::Kind::Bool,"trajectory.show","Show floor trajectory",
+            "Draw or hide the five points in the viewport.",0,1,1,1,{},{}});
+        return fields;
+    }
+
+    [[nodiscard]] std::string Validate(const ae::GraphNode& node) const override {
+        std::string mode;
+        static_cast<void>(node.Text("trajectory", mode));
+        if (mode == "Graph Velocity") {
+            std::string parameter;
+            if (!node.Text("predict.velocity", parameter) || parameter.empty())
+                return "Choose a Vector3 Velocity Parameter for Graph Velocity";
+        } else if (!mode.empty() && mode != "Player Controller") {
+            return "Choose Player Controller or Graph Velocity for Source";
+        }
+        // Settings are persisted as floats, including the lower bound.
+        const auto response = static_cast<float>(node.NumberOr("predict.halflife", .30));
+        if (!(response >= .01F && response <= 5.F)) return "Trajectory Response must be between 0.01 and 5 seconds";
+        return {};
+    }
+
+    [[nodiscard]] std::unique_ptr<ae::GraphNodeInstance> Create(const ae::GraphNode&) const override {
+        return nullptr; // Data source: its consumer reads it, never evaluates it as a pose.
+    }
+};
+
 // The focused locomotion authoring entry point, backed by the same solver as
 // the advanced Pose Search node. Existing graphs keep their saved type/settings.
 class MotionMatchingNodeType final : public ae::GraphNodeType {
@@ -453,6 +524,8 @@ private:
                 return "Player Controller trajectory needs the controller motion host; choose Graph Velocity instead";
             out.push_back(NodeSetting{"movement.input",SettingKind::Text,0.F,"Auto (Player Controller)"});
             out.push_back(NodeSetting{"history.controller",SettingKind::Bool,1.F,{}});
+            out.push_back(NodeSetting{"trajectory.swing",SettingKind::Bool,
+                static_cast<float>(node.NumberOr("trajectory.swing",0.0)),{}});
             out.push_back(NodeSetting{"motion.context",SettingKind::Bool,1.F,{}});
         } else if (mode=="Graph Velocity") {
             if (!node.Text("predict.velocity", parameter) || parameter.empty())
@@ -752,6 +825,7 @@ std::shared_ptr<TakedownLibrary> LoadedLegacyInteractions() {
 bool RegisterPoseSearchGraphNode() {
     return ae::RegisterGraphNodeType(std::make_shared<NodeType>()) &&
            ae::RegisterGraphNodeType(std::make_shared<MotionMatchingNodeType>()) &&
+           ae::RegisterGraphNodeType(std::make_shared<TrajectoryNodeType>()) &&
            ae::RegisterGraphNodeType(std::make_shared<RoleNodeType>()) &&
            ae::RegisterGraphNodeType(std::make_shared<LegacyInteractionRoleNodeType>());
 }

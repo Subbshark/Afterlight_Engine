@@ -2246,6 +2246,8 @@ void EngineCore::SyncCharacterControllers(const float fixedDeltaTimeSeconds, Con
                     sample.sequence = motionSequence;
                     sample.seconds = fixedDeltaTimeSeconds;
                     sample.position = t.worldPosition;
+                    sample.floorY = t.worldPosition.y - Scene::GetColliderLocalHalfExtents(
+                        m_entityManager->GetComponent<Scene::ColliderComponent>(entity)).y;
                     sample.forward = forward;
                     sample.right = {-forward.z,0.F,forward.x};
                     sample.travel = report.motion.appliedMotion;

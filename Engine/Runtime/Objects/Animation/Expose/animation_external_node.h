@@ -94,6 +94,8 @@ struct AnimationExternalContext final {
     AnimationFootWeights contacts{};
     std::optional<AnimationLookTarget> lookTarget{};
     const CharacterAnimationMotion* controllerMotion = nullptr;
+    std::function<void(const std::array<std::array<float,4>,5>&,const std::array<Math::Vector3,3>&,
+        std::uint32_t,const std::array<std::int32_t,5>&)> publishTrajectory;
 };
 
 /// What a type asks the node to play. Returned only when it wants a change; no answer means "keep going".

@@ -2,6 +2,7 @@
 
 #include "Core/Strings/Expose/decimal_from_chars.h"
 #include "animation_external_node.h"
+#include "animation_trajectory_link.h"
 
 #include <algorithm>
 #include <charconv>
@@ -60,7 +61,10 @@ std::string ValidateAnimationExternalNode(const AnimationGraphNode& node) {
         return {};
     }
     const std::shared_ptr<const IAnimationExternalNodeType> type = AnimationExternalNodes().Find(node.externalType);
-    if (type && node.inputs.size() != ((type->IsPoseModifier() || type->IsRootWarp()) ? 1U : 0U)) return "Wrong number of plugin pose inputs.";
+    const bool optionalTrajectory=IsAnimationTrajectoryConsumer(node) && node.inputs.size()==1U &&
+        node.inputs.front()==0U;
+    if (type && !optionalTrajectory && node.inputs.size() != ((type->IsPoseModifier() || type->IsRootWarp()) ? 1U : 0U))
+        return "Wrong number of plugin pose inputs.";
     return type == nullptr ? std::string{} : type->Validate(node);
 }
 

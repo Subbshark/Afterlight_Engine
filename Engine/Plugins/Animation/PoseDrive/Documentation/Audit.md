@@ -950,3 +950,50 @@ Hidden descriptors do not add stored settings. The saved bag remains capped at
 128 values, with no ABI or format change. The plugin-host regression must prove
 that the first editable control still survives a full hidden budget and that the
 storage bound remains enforced. This is not a gameplay or cross-platform test.
+
+### PoseDrive continuity and search coverage roadmap
+
+**Audit baseline:** integration/animation-fixes at `cffc91f99d0323d72af29e4d742a1f645085e0cb`. This is a design and validation plan, not a declaration that the work below has landed. Recheck each gap against the synced integration tree and the separately verified trajectory changes before implementation. Keep one canonical locomotion database and the existing optional database router; never split the bank just to make coverage or testing appear better.
+
+| Priority | Design | Release gate |
+| --- | --- | --- |
+| P0: Baseline and safety | Preserve the existing query, normalized continuation test, search cache, exact index backends, trace capture and authoring tools. Run the suite with an explicit all-tests filter and fail the gate if no PoseDrive suites run. Close remaining Handoff lifetime/ownership bugs, starting with scaling data captured by asynchronous cooks. Pin a reproducible bank, graph, input script, seed and source commit for each take. | Verify cancel/rebuild/destruction with shared scaling, import old assets, deterministic same-input replay, positive test count and separate known-failure disposition. Keep legacy clips/config/settings readable. |
+| P1: Continuity and eligibility | Extend the current continuation decision rather than replacing it. Add independent entry eligibility and cook exclusion semantics; a playing clip can cross an entry veto but no new search can enter it. Add signed continuing/base cost data and explicit interruption reasons, bounded per-instance reselect history and a loop-aware same-asset seek guard. Keep querying long enough to find a truly eligible row rather than exhausting a fixed shortlist; prove exact ranking with the full cost model before using an accelerated path. | Edge and loop-seam tests; blocked-entry versus continuing playback; exclude/reimport/recook; signed bias versus exact scan; history expiry/reset; no winning wrong-side poses or unintended same-clip restarts in the stress bank. |
+| P1: Query and live playback | Reuse the current controller/root history and approved contextual trajectory prediction. Port the existing authored swing/fade and linked live-query work without redesign; expose the scored samples, not a cosmetic overlay. Feed tracked joints from a bounded per-character, per-node record of the final played pose using configured rig semantics. Keep explicit source selection and safe stale/teleport fallback. Restore verified mirrored playback only where the asset supplies valid pairs, including contact and marker semantics. | Identical results across runs; two-character isolation; stale input, teleport, double evaluation in one frame, mirroring, signed yaw, diagonal inputs, and controller-versus-predictor error measured on the same clock. Compare path, chosen row and rendered pose. |
+| P1: Blend and contacts | Preserve current visual-transition behavior as default. Reuse a proven velocity-aware handoff where available; expand per-bone profiles and optional bounded multi-player blending only where interruption measurements justify it. Keep planted-contact stabilization separate from authored slides and airborne motion. Add an opt-in, data-bound crossing term only after measuring false positives and intentional crossover clips. No bone, clip or mapping names in scoring code. | Compare transform and velocity jumps over interrupted handoffs; check foot-world drift only during authored plants, hand/leg reach limits, both authored slides, light/heavy landings, and uneven support. Keep root motion and collision under their current owners. |
+| P2: Authoring and diagnostics | Extend existing asset editors and trace/replay, rather than making a parallel tool. Surface active source, winner/continuing/closest rejected rows, reasons, notify ownership, contact, index stats and exact versus approximate ranking. Add timed origin-space joint channels, optional query source per channel and typed data-driven sampling attributes when a real use case cannot use existing bindings. Version serialized data/services only when necessary. | Save/reload old and new assets, validate rig bindings and range boundaries, verify live table against runtime data and export deliberate invalid inputs. Confirm disabled controls do not change runtime behavior. |
+| P3: Optimization only when profiled | Preserve the exact linear/KD/VP oracle and existing quantization. Evaluate row deduplication without erasing clip/time/tag/mirror identity; benchmark dimensionality reduction or candidate refinement only if the existing exact paths miss an agreed latency or memory budget. Treat permutation indexing and multi-role stitching as separate, opt-in experiments, not blockers for one-bank locomotion. | Report recall, cost regret, index build time, memory and p50/p95/p99 query times against the same exact bank, with fallback on insufficient candidates and unchanged winner where exactness is promised. |
+
+**Gameplay validation before declaring a feature complete:** Use an uncut real Play capture at normal speed, out-of-sample clips, one bank, a rear view and the exact search trajectory. Run start/stop and directional changes in eight directions, sprint/walk braking, rapid forward and backward zigzags with held input, yaw seam and 180-degree pivots, jump/landing severity, both authored slides, and slopes/steps. Include Foot Plant off/on deliberately and preserve intentional motion. Log foot contact/drift, yaw and pose velocity discontinuities, wrong-side winners, same-clip seeks, selection dwell, trajectory prediction error, and performance. Repeat across controlled tick rates and at least two characters/rig mappings. An asset preview, directed playlist, or green compile is not a gameplay stress result.
+
+**Limits:** The baseline has runnable coverage but not a completed quality claim. Existing local patches and later tested trees are separate evidence until integrated and retested. Start with safety, continuity and observability, not feature-count parity.
+
+### Live trajectory integration design
+
+Preserve the authored swing, far-to-near search and fade behavior. Keep the
+single-database graph and legacy controller or previously saved settings as
+the fallback. The standalone source supplies a typed, per-instance trajectory
+query; its debug drawing reads the actual scored query. Preserve upstream editor
+and engine changes. Exclude unrelated traversal and controller changes.
+
+The public baseline remains Graph v11. Reserve Graph v18 for the integrated
+trajectory layout, separate from the experimental v12 through v17 layouts.
+Leave the two experimental trace slots zero. Require both the supported
+version and complete structure before reading the tail. Retain the v11
+prefix; archived experimental binaries are not supported. No saved graph schema migration is planned.
+
+Verification: Linux Debug AETests and AEditor built. The full suite passed
+7,217 with zero failures and 104 skips. All five Handoff checks passed.
+Native Play exercised the same one-bank, 22-clip zigzag and yaw route with the
+link on and off, 480 consecutive ticks each. With the link on, the host
+published five scored samples each tick. The selected clip or clip time differed
+on 453 ticks while the recorded controller path was identical. This is a
+runtime trace, not a rendered capture or a seamlessness claim.
+
+Limits: At 12 ticks after each of three forward-left to forward-right changes,
+the enabled replay still showed the left 20-degree clip; disabled replay had
+already selected the right 20-degree clip. Keep the current swing response and
+investigate score, candidate eligibility and the handoff clock separately.
+Runtime mirror playback and a support-foot penalty are not part of this swing
+integration. The current stage trace reports leaders, not necessarily the
+accepted playback row. Cross-platform gameplay and contact drift were not tested.

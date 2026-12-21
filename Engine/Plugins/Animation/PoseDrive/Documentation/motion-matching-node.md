@@ -4,7 +4,7 @@ Add **Motion Matching** in the graph, choose a built **Pose Database**, then con
 
 **Trajectory: Player Controller** uses real controller motion from the public graph host. It predicts future ground travel/facing from current and desired movement, and records recent world movement for negative schema offsets. A changed controller, a non-consecutive physics sample, or a planar teleport resets that path. **Graph Velocity** allows a local-space Vector3 parameter instead; it predicts future motion but does not claim to have measured controller history.
 
-Include trajectory channels in your Pose Schema; add joint features if you want continuity to score matching bone poses. This version does not expose a standalone Trajectory or Pose History node and does not collect the final posed bones as a separate buffer. The public graph host reads graph values and plays/modifies poses; an explicit trajectory connection needs a typed trajectory value and evaluation order contract. Do not mimic a connected node with an unscoped global cache.
+Include trajectory channels in your Pose Schema; add joint features if you want continuity to score matching bone poses. The optional Trajectory node supplies query settings to a connected Motion Matching node. Pose History is not a standalone node, and this release does not collect the final posed bones as a separate buffer.
 
 ## Movement transitions from the same database
 
@@ -22,14 +22,18 @@ Validate in Player Controller Play mode. Measure requested path, selected frame,
 
 The phase values for data are `4` (start), `5` (stop) and `6` (moving pivot). Pivot also requires `motion.angle=min..max`. When the index has a moving entry with a zero-offset Root Velocity channel, the matcher rejects takes whose starting travel does not match the approach (including sideways takes for a forward reversal). A 180° angle alone cannot distinguish a forward-to-back take from a back-to-forward take. For directional cuts, optional per-clip requirements `motion.fromYaw=min..max` and `motion.toYaw=min..max` restrict the entry and exit travel relative to the player’s facing (0° forward, positive right). A band can cross ±180°, for example `155..205` for backward travel. Enter these under the clip’s **Needs…** menu in Pose Database. They are not graph parameters or individual animation slots. Save + Build after authoring the database or replacing its retargeted animation assets. No clip or curve fields are inserted on the compact node. Advanced Pose Search keeps the original named clips and its explicit distance/plant timing for old projects.
 
-This slice does not add separate Pose History/Trajectory nodes, Chooser-style routing across multiple databases, or auto-convert legacy distance and foot-plant curves. It does not depend on the abandoned tag prototype.
+This slice does not add a separate Pose History node, compact multi-bank routing across multiple databases, or auto-convert legacy distance and foot-plant curves. It does not depend on the abandoned tag prototype.
 
 ### Separate graph nodes: intended boundary
 
-Keep the pose output wire separate from query inputs. A future **Pose History** modifier would pass its pose through unchanged and publish final-pose samples for the *next* search tick, scoped to its connected source and character. A separate **Trajectory** producer would supply timestamped path samples, not an animation pose. Prefer a typed, versioned graph-host payload, with no plugin-global cache. Test two independent characters/graphs, same-frame reevaluation, preview vs. runtime, teleport, and missing or stale inputs. Until that transport exists, use the working built-in controller trajectory.
+Keep the pose output wire separate from query inputs. A future **Pose History** modifier would pass its pose through unchanged and publish final-pose samples for the *next* search tick, scoped to its connected source and character. The **Trajectory** data wire does not emit a pose. Without a connection the compact node still uses its saved controller or graph velocity settings.
 
 The advanced Pose Search node already accepts a **Pose Router** asset instead of a direct database. The compact node takes a single database.
 
 For root-motion loops whose heading closes at the seam, rebuild pose databases after this update. The index carries the authored translation across each wrap instead of treating the next cycle as a sudden move back to the start. The actual clip clock and events still wrap normally. This does not add motion to an in-place clip or extrapolate yaw-discontinuous loops.
 
 New Pose Databases include zero-offset **Time to Marker** channels for `FootPlant_L`, `FootRelease_L`, `FootPlant_R`, and `FootRelease_R`. In a custom or existing schema, add those channels and rebuild to opt in. Keep a low nonzero channel weight if they should have little effect on normal trajectory matching. On entry to a controller-driven Stop, the search prefers frames that preserve the outgoing clip's authored support foot. The best known support match wins before pose cost, without excluding unmatched clips. An outgoing foot about to lift need not stay planted. A Stop may also use `motion.fromYaw` to match the input approach, so a leftward brake cannot borrow a rightward take. This does not add a new foot lock or require a marker. Older indexes and clips with unknown contact phase still use the existing pose score.
+
+### Live Swing search
+
+Connect Trajectory to Motion Matching and enable Swing trajectory search. Use a weighted Trajectory Position channel with five distinct positive offsets. The far-to-near stages score the actual curved query; the floor display shows the scored path and is independently optional. Unsupported schemas and non-controller sources retain the ordinary search. This version does not change traversal execution, capsule motion or authored contacts.
