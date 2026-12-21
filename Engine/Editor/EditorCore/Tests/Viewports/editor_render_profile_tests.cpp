@@ -80,6 +80,9 @@ void* LoadUi(const char* name) {
 struct Work {
     std::size_t draws;
     std::size_t passes;
+    std::size_t transformBytes = 0;
+    std::size_t reusedBytes = 0;
+    std::size_t directionalBatches = 0;
 };
 
 // Serialise between samples ONLY in the benchmark. The CPU interval excludes
@@ -115,6 +118,9 @@ void Sample(const char* name, Frame frame) {
         gpu[i] = static_cast<double>(ns) / 1.0e6;
         total.draws += work.draws;
         total.passes += work.passes;
+        total.transformBytes += work.transformBytes;
+        total.reusedBytes += work.reusedBytes;
+        total.directionalBatches += work.directionalBatches;
     }
     destroy(1, &query);
     std::sort(cpu.begin(), cpu.end());
@@ -122,6 +128,10 @@ void Sample(const char* name, Frame frame) {
     std::printf("AE_PROFILE %s n=31 cpu_ms=%.4f/%.4f gl_ms=%.4f/%.4f draws=%zu passes=%zu ui_bytes=%zu ui_storage=%zu\n",
                 name, cpu[15], cpu[29], gpu[15], gpu[29], total.draws, total.passes,
                 uploads.bytes, uploads.allocations);
+    if (total.transformBytes || total.reusedBytes) {
+        std::printf("AE_INSTANCES %s ssbo_upload=%zu ssbo_reuse=%zu directional_batches=%zu\n",
+                    name, total.transformBytes, total.reusedBytes, total.directionalBatches);
+    }
 }
 
 Window::WindowDesc ProfileWindow() {
@@ -206,7 +216,8 @@ TEST(EditorRenderProfile, ViewportSubmission) {
             device.Present();
             const auto& d = renderer.GetLastFrameDiagnostics();
             return Work{d.glDrawCallsIssued, static_cast<std::size_t>(d.mainPassRecorded) +
-                                             static_cast<std::size_t>(d.toneMappingPassRecorded)};
+                                             static_cast<std::size_t>(d.toneMappingPassRecorded),
+                        d.instanceTransformBytesUploaded, d.instanceTransformBytesReused, d.directionalPrimitiveBatches};
         };
         for (int j = 0; j < 3; ++j) {
             render(0);
@@ -224,8 +235,10 @@ TEST(EditorRenderProfile, ViewportSubmission) {
     const auto sun = entities.CreateEntity();
     graph.AttachTransform(entities, sun, Scene::TransformComponent{});
     entities.AddComponent<Scene::LightComponent>(sun, Scene::LightComponent{Math::Color{1.0F, 1.0F, 1.0F}, 2.0F});
+    Scene::Entity lastCube{};
     auto addCube = [&](float x, float y) {
         const auto cube = entities.CreateEntity();
+        lastCube = cube;
         Scene::TransformComponent pose;
         pose.localPosition = Math::Vector3{x, y, -8.0F};
         graph.AttachTransform(entities, cube, pose);
@@ -245,6 +258,27 @@ TEST(EditorRenderProfile, ViewportSubmission) {
     }
     run("many", 0, false, 0);
     run("many-moving", 0, true, 0);
+
+    renderer.SetLevelShadowPreview(LevelShadowPreview::Sand);
+    run("level-sand", 0, false, 0);
+    if (device.GetCapabilities().storageBuffers != RenderFeatureSupport::Unsupported) {
+        const auto& steady = renderer.GetLastFrameDiagnostics();
+        EXPECT_GT(steady.instanceTransformBytesReused, 0U);
+        EXPECT_GT(steady.directionalPrimitiveBatches, 0U);
+        Scene::TransformComponent moved;
+        moved.localPosition = Math::Vector3{0.4F, 0.4F, -8.0F};
+        graph.SetLocalTransform(entities, lastCube, moved);
+        graph.Update(entities);
+        renderer.RenderFrame(entities, camera);
+        device.Present();
+        EXPECT_GT(renderer.GetLastFrameDiagnostics().instanceTransformBytesUploaded, 0U);
+        moved.localPosition = Math::Vector3{3.6F, 2.4F, -8.0F};
+        graph.SetLocalTransform(entities, lastCube, moved);
+    }
+    renderer.SetLevelShadowPreview(LevelShadowPreview::Inactive);
+    renderer.SetRendererProfile(Platform::RendererProfile::Compatibility);
+    ASSERT_TRUE(renderer.ResizeTargets(640U, 360U));
+    run("compatibility", 0, true, 0);
 }
 } // namespace
 } // namespace AE::Render::Tests
