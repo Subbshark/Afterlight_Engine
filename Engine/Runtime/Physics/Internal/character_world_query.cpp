@@ -456,6 +456,7 @@ Character3DStepResult StepCharacter3D(Scene::IEntityManager& entityManager,
                                                                 report.motion.onCeiling},
                                report.jumped, deltaTimeSeconds);
         entityManager.GetComponent<Scene::CharacterControllerComponent>(entity) = controller;
+        report.colliderBottomY = report.motion.finalCenter.y - world.GetHalfExtents().y;
         report.code = report.motion.blocked ? Character3DStepCode::Blocked : Character3DStepCode::Stepped;
         return report;
     }

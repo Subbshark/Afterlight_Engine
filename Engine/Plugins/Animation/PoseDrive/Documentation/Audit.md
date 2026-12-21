@@ -1030,3 +1030,26 @@ Linux Debug verification: 34 focused regressions passed; the full suite
 passed 7,218 with 104 skips and zero failures. Both targets built and all
 five handoff checks passed. The Linux fixture does not test foot-contact
 quality on the full production bank or certify other platforms.
+
+### Manual Player3D Play: child-collider trajectory floor
+
+The native editor's Player3D prefab supports a separate Collider3D child.
+A manually authored capsule child reproduces a first-frame assertion in
+the controller's animation sample, despite the physics mover accepting
+the child shape. The sample reads a collider on the player root instead.
+Carry the solved shape's world bottom from the movement result that
+already resolved the collider. The overlay should use the real shape,
+including its authored offset and scale; the pose query keeps the player's
+motion root. Do not publish a floor trajectory for a shapeless fall.
+Do not alter movement, playback, or Swing scoring. Reproduce on the
+normal fixed-step path, verify the floor for a child collider and retest
+the unchanged manually authored editor scene.
+
+Reproduced on the manually built Linux Editor scene and by the new
+EngineCore test before the fix. On the rebuilt Editor, the same scene
+entered Play and accepted live movement input without the assertion;
+the controller-driven five-point trajectory updated with that input.
+Linux Debug: 48 focused tests passed, full suite 7,220 passed with
+103 skipped and no failures, AEditor built, and all five handoff
+checks passed. The floor fix does not rebind relocated animation
+assets, change which pose wins, or verify other platforms.

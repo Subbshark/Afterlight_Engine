@@ -2229,7 +2229,7 @@ void EngineCore::SyncCharacterControllers(const float fixedDeltaTimeSeconds, Con
             auto& moved = m_entityManager->GetComponent<Scene::CharacterControllerComponent>(entity);
             moved.scriptJump = false;
             if (warpStep) moved.velocity.x = moved.velocity.z = 0;
-            if (!warpStep && report.motion.IsAccepted() && moved.builtInMovement &&
+            if (!warpStep && report.colliderBottomY && report.motion.IsAccepted() && moved.builtInMovement &&
                 moved.motionMode == Scene::CharacterMotionMode::Grounded && moved.upDirection.y >= .99999F &&
                 !report.motion.carriedByPlatform && !report.motion.depenetrated && !report.motion.stepUpUsed &&
                 (!moved.grounded || (report.motion.floorNormal.y >= .99999F &&
@@ -2246,8 +2246,7 @@ void EngineCore::SyncCharacterControllers(const float fixedDeltaTimeSeconds, Con
                     sample.sequence = motionSequence;
                     sample.seconds = fixedDeltaTimeSeconds;
                     sample.position = t.worldPosition;
-                    sample.floorY = t.worldPosition.y - Scene::GetColliderLocalHalfExtents(
-                        m_entityManager->GetComponent<Scene::ColliderComponent>(entity)).y;
+                    sample.floorY = *report.colliderBottomY;
                     sample.forward = forward;
                     sample.right = {-forward.z,0.F,forward.x};
                     sample.travel = report.motion.appliedMotion;

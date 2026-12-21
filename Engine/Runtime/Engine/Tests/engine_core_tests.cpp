@@ -5,6 +5,7 @@
 #include "motion_montage_editing.h"
 #include "montage_sequencer_component.h"
 #include "engine_core.h"
+#include "player_3d.h"
 
 #include <algorithm>
 #include <array>
@@ -2207,6 +2208,51 @@ TEST(EngineCoreTest, FallingRigid3D_TickFrameDrivenPhysicsStep_MovesEntityDownwa
         entityManager.GetComponent<Scene::WorldTransformComponent>(entity);
     EXPECT_LT(world.worldPosition.y, 10.0F);
 
+    engine.Shutdown();
+}
+
+TEST(EngineCoreTest, PlayerControllerStepsWithAnAuthoredChildCollider) {
+    using namespace Scene;
+    EngineConfig config = MakeTestConfig();
+    config.fixedUpdateFps = 120.0;
+    EngineCore engine(config);
+    engine.Init();
+    ASSERT_TRUE(engine.Load());
+    auto& entities = engine.GetServices().GetEntityManager();
+    auto& graph = engine.GetServices().GetSceneGraph();
+
+    const auto floor = entities.CreateEntity();
+    TransformComponent floorTransform;
+    floorTransform.localPosition.y = -0.5F;
+    graph.AttachTransform(entities, floor, floorTransform);
+    entities.AddComponent<ColliderComponent>(floor, ColliderComponent{Math::Vector3{10, .5F, 10}});
+
+    const auto player = entities.CreateEntity();
+    TransformComponent playerTransform;
+    playerTransform.localPosition.y = 0.10F;
+    graph.AttachTransform(entities, player, playerTransform);
+    entities.AddComponent<CharacterControllerComponent>(player);
+    entities.AddComponent<PlayerComponent>(player);
+
+    const auto shape = entities.CreateEntity();
+    TransformComponent shapeTransform;
+    shapeTransform.localPosition.y = 0.9F;
+    graph.AttachTransform(entities, shape, shapeTransform);
+    ColliderComponent capsule;
+    capsule.shapeType = ColliderShapeType::Capsule;
+    capsule.radius = .32F;
+    capsule.height = 1.8F;
+    entities.AddComponent<ColliderComponent>(shape, capsule);
+    graph.SetParent(entities, shape, player);
+    graph.Update(entities);
+    ASSERT_FALSE(entities.HasComponent<ColliderComponent>(player));
+
+    for (int step = 0; step < 60 && !entities.GetComponent<CharacterControllerComponent>(player).grounded; ++step) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        engine.TickFrame();
+    }
+    EXPECT_TRUE(entities.GetComponent<CharacterControllerComponent>(player).grounded);
+    EXPECT_NEAR(entities.GetComponent<WorldTransformComponent>(shape).worldPosition.y, .9F, .02F);
     engine.Shutdown();
 }
 
