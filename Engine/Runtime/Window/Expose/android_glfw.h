@@ -63,8 +63,18 @@ void SetAndroidGlfwHeldMods(int glfwMods);
 void SetAndroidGlfwStickyMods(int glfwMods);
 [[nodiscard]] int AndroidGlfwStickyMods();
 
-/// True while a hardware mouse or external keyboard is connected or actively used on Android.
-void SetAndroidGlfwHardwareInput(bool active);
+/// The toolbar uses compact desktop controls only when both peripherals are available.
+void SetAndroidGlfwPointerTouch(bool touch);
+[[nodiscard]] bool AndroidGlfwPointerIsTouch();
+
+/// The touch region for the currently playable editor viewport. Callbacks are UI-thread-only.
+void SetAndroidGlfwPlayTouchHooks(std::function<bool()> active, std::function<bool(float, float)> hit);
+[[nodiscard]] bool AndroidGlfwPlayTouchActive();
+[[nodiscard]] bool AndroidGlfwPlayTouchAt(float x, float y);
+
+/// True while both a physical keyboard and a mouse are connected.
+void SetAndroidGlfwHardwareInput(int mask);
+[[nodiscard]] bool AndroidGlfwHasHardwareKeyboard();
 [[nodiscard]] bool AndroidGlfwHasHardwareInput();
 
 /// Multi-touch contact stream for the on-screen Android viewport touch controller.

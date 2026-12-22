@@ -9,6 +9,7 @@
 #include "asset_cooker.h"
 #include "desktop_game_packager.h"
 #include "engine_core.h"
+#include "export_templates.h"
 #include "macos_game_packager.h"
 #include "project_packager.h"
 
@@ -26,7 +27,8 @@ void PrintUsage() {
                  "       ae_pack --android-game|--android-aab --project <path-to.aeproject> --template <arm64-directory> "
                  "--output <new-game-folder> [--startup-level <relative-scene>] [--application-id <id>]\n"
                  "       ae_pack --macos-app --project <path-to.aeproject> --template <matching-Mac-template> "
-                 "--output <new-game.app> [--startup-level <relative-scene>] (native development preview)\n";
+                 "--output <new-game.app> [--startup-level <relative-scene>] (native development preview)\n"
+                 "       ae_pack --install-export-templates <afterlight.aetemplates>\n";
 }
 
 } // namespace
@@ -34,6 +36,17 @@ void PrintUsage() {
 int main(int argc, char** argv) {
     if (argc == 2 && std::string_view(argv[1]) == "--version") {
         std::cout << AE::Core::EngineCore::GetEngineVersion().ToString() << '\n';
+        return kSuccessExitCode;
+    }
+    if (argc == 3 && std::string_view(argv[1]) == "--install-export-templates") {
+        const auto version = AE::Core::EngineCore::GetEngineVersion().ToString();
+        const auto problem = AE::Pack::InstallExportTemplates(
+            std::filesystem::path{reinterpret_cast<const char8_t*>(argv[2])}, AE::Pack::ExportTemplateStore(version), version);
+        if (!problem.empty()) {
+            std::cerr << problem << '\n';
+            return kOperationalFailureExitCode;
+        }
+        std::cout << AE::Pack::InstalledExportTemplates(version).string() << '\n';
         return kSuccessExitCode;
     }
     AE::Pack::ProjectPackOptions options{};

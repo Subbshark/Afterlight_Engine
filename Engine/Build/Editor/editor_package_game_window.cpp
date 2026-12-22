@@ -6,11 +6,16 @@
 #include "editor.h"
 #include "editor_blueprint_panel.h"
 #include "editor_chrome.h"
+#include "editor_project_package.h"
+#include "i_project_file_index.h"
 #include "editor_host.h"
 #include "editor_material_graph_editor.h"
 #include "editor_package_game_plan.h"
 #include "editor_package_game_targets.h"
 #include "engine_services.h"
+#include "engine_core.h"
+#include "export_templates.h"
+#include "application_runtime.h"
 #include "input_map_document.h"
 #include "process_launcher.h"
 #include "settings_document.h"
@@ -24,6 +29,7 @@
 #include "prism/Theme.h"
 #include "prism/Widget.h"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <exception>
@@ -38,6 +44,7 @@
 #include <thread>
 #include <utility>
 #include <variant>
+#include <vector>
 
 namespace AE::Editor {
 namespace {
@@ -47,6 +54,17 @@ namespace fs = std::filesystem;
 [[nodiscard]] std::string Utf8(const fs::path& path) {
     const auto bytes = path.u8string();
     return {bytes.begin(), bytes.end()};
+}
+
+[[nodiscard]] std::vector<fs::path> SavedMapPaths(Editor& editor) {
+    std::vector<fs::path> paths;
+    const auto snapshot = editor.GetActiveServices().GetProjectFileIndex().GetSnapshot();
+    for (const auto& entry : snapshot.entries) {
+        if (entry.sceneLevel) paths.push_back(entry.relativePath);
+    }
+    std::sort(paths.begin(), paths.end());
+    paths.erase(std::unique(paths.begin(), paths.end()), paths.end());
+    return paths;
 }
 
 [[nodiscard]] prism::Ref<prism::Label> Heading(const std::string& text) {
@@ -62,7 +80,12 @@ struct PackageResult final {
     std::string androidApplicationIdentifier;
 };
 
-using PackageOptions = std::variant<Pack::DesktopGamePackageOptions, Pack::AndroidGamePackageOptions>;
+struct TemplateInstall final {
+    fs::path zip;
+    fs::path store;
+    std::string version;
+};
+using PackageOptions = std::variant<Pack::DesktopGamePackageOptions, Pack::AndroidGamePackageOptions, TemplateInstall>;
 
 // Only plain values cross the worker boundary. Neither a project document nor any PRISM
 // objects are retained by the job. Destruction requests a stop and joins before releasing data.
@@ -86,6 +109,12 @@ struct PackageJob final {
                     auto result = Pack::PackageAndroidGame(*android, progress, stop);
                     finished = {result.code, std::move(result.message), std::move(result.artifactPath),
                                 std::move(result.applicationIdentifier)};
+                } else if (const auto* install = std::get_if<TemplateInstall>(&options)) {
+                    progress("Installing export templates");
+                    finished.message = Pack::InstallExportTemplates(install->zip, install->store, install->version, stop);
+                    finished.code = finished.message.empty() ? Pack::DesktopGamePackageCode::Success
+                        : stop.stop_requested() ? Pack::DesktopGamePackageCode::Cancelled
+                                               : Pack::DesktopGamePackageCode::Failed;
                 } else {
                     auto result = Pack::PackageDesktopGame(
                         std::get<Pack::DesktopGamePackageOptions>(options), progress, stop);
@@ -103,6 +132,70 @@ struct PackageJob final {
 
 } // namespace
 
+std::shared_ptr<prism::Widget> BuildProjectMainLevelSettings(Editor& editor) {
+    auto panel = prism::make<prism::Border>();
+    auto group = prism::vbox(5.0F);
+    panel->setChild(group).setPadding(prism::Margin(10.0F, 6.0F))
+        .setBackground(&prism::Theme::panel).setBorder(&prism::Theme::borderSoft);
+    group->add(Heading("Main Level"));
+    auto hint = prism::make<prism::TextBlock>("First map in the exported game. Changing it does not switch your viewport.");
+    hint->setColor(&prism::Theme::textDim);
+    group->add(hint);
+    const auto projectPath = editor.GetProjectFilePath();
+    const auto loaded = Platform::EditorProjectPackageCodec::Load(projectPath);
+    if (!loaded.IsAccepted()) {
+        hint->setText("Open a saved project to set its Main Level.");
+        return panel;
+    }
+    auto paths = std::make_shared<std::vector<fs::path>>(SavedMapPaths(editor));
+    if (paths->empty()) {
+        hint->setText("No saved levels found. Create one in Asset Table and reopen Project Settings.");
+        return panel;
+    }
+
+    auto row = prism::hbox(8.0F);
+    auto picker = prism::make<prism::ComboBox>();
+    picker->setAccessName("Main Level");
+    picker->setMinSize(0.0F, 32.0F);
+    std::vector<std::string> labels;
+    labels.reserve(paths->size());
+    for (const auto& path : *paths) labels.push_back(Utf8(path));
+    picker->setItems(std::move(labels));
+    const auto current = std::find(paths->begin(), paths->end(), loaded.package->startupScenePath);
+    if (current != paths->end()) picker->setSelected(static_cast<int>(current - paths->begin()));
+    else hint->setText("No valid Main Level is set. Pick a saved level and press Set Main Level.");
+    auto save = prism::make<prism::Button>("Set Main Level", prism::Icon::Save);
+    save->setMinSize(0.0F, 32.0F);
+    const std::weak_ptr<prism::ComboBox> weakPicker = picker;
+    const std::weak_ptr<prism::TextBlock> weakHint = hint;
+    save->onClick = [&editor, paths, weakPicker, weakHint, projectPath, revision = loaded.package->revision]() mutable {
+        const auto choice = weakPicker.lock();
+        const auto message = weakHint.lock();
+        if (!choice || !message || editor.GetProjectFilePath() != projectPath) return;
+        if (editor.GetPlayModeState() != EditorPlayModeState::Edit) {
+            message->setText("Stop Play before changing the Main Level.");
+            return;
+        }
+        const int idx = choice->selected();
+        if (idx < 0 || static_cast<std::size_t>(idx) >= paths->size()) return;
+        const auto& path = (*paths)[static_cast<std::size_t>(idx)];
+        const auto failure = SaveProjectMainLevel(projectPath, path, revision);
+        if (!failure.empty()) {
+            message->setText(failure);
+            message->setColor(&prism::Theme::warning);
+            return;
+        }
+        const auto updated = Platform::EditorProjectPackageCodec::Load(projectPath);
+        if (updated.IsAccepted()) revision = updated.package->revision;
+        message->setText("Main Level saved: " + Utf8(path));
+        message->setColor(&prism::Theme::success);
+    };
+    row->add(picker, prism::Slot{1.0F});
+    row->add(save);
+    group->add(row);
+    return panel;
+}
+
 struct EditorPackageGameWindow::Session final : std::enable_shared_from_this<Session> {
     explicit Session(Editor& owner) : editor(owner) {}
 
@@ -115,7 +208,8 @@ struct EditorPackageGameWindow::Session final : std::enable_shared_from_this<Ses
     fs::path launcher;
     PackageGamePlan plan;
     std::unique_ptr<PackageJob> job;
-    bool useCurrent = false;
+    bool installing = false;
+    bool settingsWereOpen = false;
     bool refresh = true;
     bool start = false;
     bool closing = false;
@@ -128,7 +222,10 @@ struct EditorPackageGameWindow::Session final : std::enable_shared_from_this<Ses
     std::array<prism::Ref<PackageGame::TargetTile>, PackageGame::kTargets.size()> tiles;
     prism::Ref<prism::TextBlock> targetNote = prism::make<prism::TextBlock>();
     prism::Ref<prism::ComboBox> androidFormat = prism::make<prism::ComboBox>();
-    prism::Ref<prism::ComboBox> startup = prism::make<prism::ComboBox>();
+    prism::Ref<prism::TextBlock> mainLevel = prism::make<prism::TextBlock>();
+    prism::Ref<prism::TextBlock> mapPreview = prism::make<prism::TextBlock>();
+    prism::Ref<prism::Expander> maps = prism::make<prism::Expander>("Saved maps found", false);
+    prism::Ref<prism::Button> projectSettings = prism::make<prism::Button>("Project Settings", prism::Icon::Settings);
     prism::Ref<prism::Label> output = prism::make<prism::Label>();
     prism::Ref<prism::StatusDot> indicator = prism::make<prism::StatusDot>();
     prism::Ref<prism::Label> status = Heading("");
@@ -137,6 +234,8 @@ struct EditorPackageGameWindow::Session final : std::enable_shared_from_this<Ses
     prism::Ref<prism::Button> logButton = prism::make<prism::Button>(
         "Build Log", prism::Icon::OutputLog, prism::ButtonStyle::Flat);
     prism::Ref<prism::Button> refreshButton = prism::make<prism::Button>("Refresh", prism::Icon::Refresh);
+    prism::Ref<prism::Button> installTemplates = prism::make<prism::Button>("Install Export Templates…", prism::Icon::Bundle);
+    prism::Ref<prism::TextBlock> templateStatus = prism::make<prism::TextBlock>();
     prism::Ref<prism::Button> browse = prism::make<prism::Button>("Browse...", prism::Icon::Folder);
     prism::Ref<prism::Button> package = prism::make<prism::Button>(
         "Package Game", prism::Icon::Bundle, prism::ButtonStyle::Primary);
@@ -163,7 +262,14 @@ struct EditorPackageGameWindow::Session final : std::enable_shared_from_this<Ses
         body->add(heading);
 
         auto platforms = prism::vbox(7.F);
-        platforms->add(Heading("Target platform"));
+        auto targetHeader = prism::hbox(8.F);
+        targetHeader->add(Heading("Target platform"), stretch);
+        installTemplates->onClick = [this] { ChooseTemplates(); };
+        installTemplates->setTooltip("Install a matching .aetemplates bundle for all available targets.");
+        targetHeader->add(installTemplates);
+        platforms->add(targetHeader);
+        templateStatus->setVisible(false);
+        platforms->add(templateStatus);
         for (std::size_t index = 0; index < tiles.size(); ++index) {
             const auto target = PackageGame::kTargets[index];
             auto tile = tiles[index] = prism::make<PackageGame::TargetTile>(target);
@@ -189,19 +295,25 @@ struct EditorPackageGameWindow::Session final : std::enable_shared_from_this<Ses
         targetNote->setVisible(false);
         platforms->add(targetNote);
         body->add(platforms);
-        auto level = prism::vbox(6.F);
-        level->add(Heading("Startup level"));
-        startup->setAccessName("Startup level");
-        startup->onChange = [this](int index) {
-            useCurrent = index == 1;
-            refresh = true;
-        };
-        startup->setMinSize(0.F, 30.F);
-        level->add(startup);
-        auto note = prism::make<prism::TextBlock>("Only this build uses the selected level. Your project stays unchanged.");
+        auto scope = prism::make<prism::Border>();
+        auto level = prism::vbox(5.F);
+        auto levelHeader = prism::hbox(8.F);
+        levelHeader->add(Heading("Project contents"), stretch);
+        projectSettings->onClick = [this] { editor.OpenProjectSettings(); };
+        projectSettings->setTooltip("Set the first map once for the entire project.");
+        levelHeader->add(projectSettings);
+        level->add(levelHeader);
+        level->add(mainLevel);
+        auto note = prism::make<prism::TextBlock>(
+            "Exports the saved project and supported game assets. The open viewport does not change the build.");
         note->setColor(&prism::Theme::textDim);
         level->add(note);
-        body->add(level);
+        mapPreview->setColor(&prism::Theme::textDim);
+        maps->setContent(mapPreview);
+        level->add(maps);
+        scope->setChild(level).setPadding(prism::Margin(10.F)).setBackground(&prism::Theme::panel)
+            .setBorder(&prism::Theme::borderSoft).setRadius(prism::theme().radiusCard);
+        body->add(scope);
         auto folder = prism::vbox(6.F);
         folder->add(Heading("Output folder"));
         auto location = prism::hbox(10.F);
@@ -246,6 +358,29 @@ struct EditorPackageGameWindow::Session final : std::enable_shared_from_this<Ses
         }
         window->add(WindowFooter(footer));
         return window;
+    }
+
+    void ChooseTemplates() {
+        FilePickerRequest request;
+        request.title = "Install Export Templates";
+        request.extensions = {".aetemplates"};
+        const auto downloads = Platform::ResolveUserDownloadsDirectory();
+        if (downloads.success) request.startDirectory = downloads.directory;
+        request.onPick = [weak = weak_from_this()](const fs::path& chosen) {
+            if (const auto self = weak.lock(); self && !self->job && !self->closing && self->launcher.empty()) {
+                try {
+                    const auto version = Core::EngineCore::GetEngineVersion().ToString();
+                    self->job = std::make_unique<PackageJob>(TemplateInstall{
+                        chosen, Pack::ExportTemplateStore(version), version});
+                    self->installing = true;
+                    self->templateStatus->setVisible(false);
+                } catch (const std::exception& error) {
+                    self->templateStatus->setText(error.what());
+                    self->templateStatus->setVisible(true);
+                }
+            }
+        };
+        editor.OpenFilePicker(std::move(request));
     }
 
     void Browse() {
@@ -334,9 +469,7 @@ struct EditorPackageGameWindow::Session final : std::enable_shared_from_this<Ses
             androidProblem = "Android export needs a matching desktop editor and Android template.";
         }
         const auto runtime = android ? androidTemplate : ResolveDesktopGameRuntime(executable);
-        plan = InspectPackageGame(editor.GetProjectFilePath(),
-                                  editor.HasSavedLevel() ? editor.GetActiveScenePath() : fs::path{},
-                                  runtime, destination, useCurrent, android, androidBundle);
+        plan = InspectPackageGame(editor.GetProjectFilePath(), runtime, destination, android, androidBundle);
         androidFormat->setVisible(android);
         targetNote->setVisible(android);
         if (android) {
@@ -352,12 +485,20 @@ struct EditorPackageGameWindow::Session final : std::enable_shared_from_this<Ses
                       (plan.version.empty() ? "" : "   /   " + plan.version));
         source->setText(Utf8(plan.project));
         source->setTooltip(source->text());
-        startup->setItems({"Project default   /   " + (plan.projectLevelAvailable ? Utf8(plan.projectLevel) : "Unavailable"),
-                           "Current level   /   " + (plan.currentLevel.empty() ? "Not saved" : Utf8(plan.currentLevel))});
-        startup->setDisabledItems({});
-        startup->setSelected(plan.useCurrent ? 1 : 0);
-        startup->setDisabledItems({!plan.projectLevelAvailable, plan.currentLevel.empty()});
-        startup->setTooltip(startup->text());
+        mainLevel->setText(plan.projectLevelAvailable ? "First map on launch: " + Utf8(plan.StartupLevel())
+                                                       : "Main Level not set. Open Project Settings to choose one.");
+        mainLevel->setColor(plan.projectLevelAvailable ? &prism::Theme::textBright : &prism::Theme::warning);
+        const auto savedMaps = plan.project.empty() ? std::vector<fs::path>{} : SavedMapPaths(editor);
+        maps->setTitle("Saved maps found (" + std::to_string(savedMaps.size()) + ")");
+        std::string mapNames;
+        constexpr std::size_t limit = 8;
+        for (std::size_t i = 0; i < std::min(limit, savedMaps.size()); ++i) {
+            if (!mapNames.empty()) mapNames += "\n";
+            mapNames += Utf8(savedMaps[i]);
+        }
+        if (savedMaps.size() > limit) mapNames += "\n+" + std::to_string(savedMaps.size() - limit) + " more";
+        mapPreview->setText(mapNames.empty() ? "No saved maps in the project index." : mapNames);
+
         output->setText(plan.output.empty() ? "Choose another parent folder" : Utf8(plan.output));
         output->setTooltip(output->text());
     }
@@ -379,10 +520,19 @@ struct EditorPackageGameWindow::Session final : std::enable_shared_from_this<Ses
         history->setText(std::move(log));
         if (!finished) {
             cancel->setEnabled(!stopping);
-            Display(stopping ? "Cancelling build" : "Packaging game", phase, &prism::Theme::warning);
+            Display(stopping ? (installing ? "Cancelling install" : "Cancelling build")
+                             : (installing ? "Installing templates" : "Packaging game"), phase, &prism::Theme::warning);
             return;
         }
         job.reset();
+        if (std::exchange(installing, false)) {
+            const bool success = finished->code == Pack::DesktopGamePackageCode::Success;
+            templateStatus->setColor(success ? &prism::Theme::success : &prism::Theme::warning);
+            templateStatus->setText(success ? "Export templates installed for this engine version." : finished->message);
+            templateStatus->setVisible(true);
+            refresh = true;
+            return;
+        }
         if (finished->code == Pack::DesktopGamePackageCode::Success) {
             launcher = std::move(finished->artifact);
             if (plan.androidBundle) {
@@ -409,6 +559,8 @@ struct EditorPackageGameWindow::Session final : std::enable_shared_from_this<Ses
         const int count = width >= 620.F ? 5 : width >= 382.F ? 3 : width >= 250.F ? 2 : 1;
         if (width > 0.F && count != columns) targets->setColumns(columns = count);
 
+        const bool settingsOpen = editor.IsProjectSettingsOpen();
+        if (std::exchange(settingsWereOpen, settingsOpen) && !settingsOpen && !job && launcher.empty()) refresh = true;
         const bool requested = std::exchange(start, false);
         if (!job && (std::exchange(refresh, false) || requested)) {
             const auto shown = plan;
@@ -418,14 +570,13 @@ struct EditorPackageGameWindow::Session final : std::enable_shared_from_this<Ses
                 Display("Review changes", reportedProblem, &prism::Theme::warning);
             } else if (requested && Blocker(materials, level).empty()) {
                 try {
-                    const auto override = plan.useCurrent ? plan.currentLevel : fs::path{};
                     if (plan.android) {
                         job = std::make_unique<PackageJob>(Pack::AndroidGamePackageOptions{
-                            plan.project, plan.runtimeSource, plan.output, override, plan.applicationIdentifier,
+                            plan.project, plan.runtimeSource, plan.output, {}, plan.applicationIdentifier,
                             plan.androidBundle ? Pack::AndroidGameFormat::AppBundle : Pack::AndroidGameFormat::TestApk});
                     } else {
                         job = std::make_unique<PackageJob>(Pack::DesktopGamePackageOptions{
-                            plan.project, plan.runtimeSource, plan.output, override});
+                            plan.project, plan.runtimeSource, plan.output, {}});
                     }
                 } catch (const std::exception& error) {
                     reportedProblem = error.what();
@@ -458,8 +609,11 @@ struct EditorPackageGameWindow::Session final : std::enable_shared_from_this<Ses
         refreshButton->setEnabled(!job);
         refreshButton->setText(ready ? "New Build" : "Refresh");
         browse->setEnabled(!job && !ready);
+        installTemplates->setEnabled(!job && !ready);
+        cancel->setText(installing ? "Cancel Install" : "Cancel Build");
         androidFormat->setEnabled(!job && !ready);
-        startup->setEnabled(!job && !ready && (plan.projectLevelAvailable || !plan.currentLevel.empty()));
+        projectSettings->setEnabled(!job && !ready);
+        package->setText(plan.android ? (plan.androidBundle ? "Export AAB" : "Export Test APK") : "Package Game");
         cancel->setVisible(job != nullptr);
         package->setVisible(!job && !ready);
         package->setEnabled(problem.empty() && !ready && !job);

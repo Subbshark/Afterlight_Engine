@@ -38,8 +38,10 @@ struct AndroidStoragePaths final {
 /// changes, not every frame: it attaches the thread to Java for the read.
 [[nodiscard]] AndroidSafeArea ReadAndroidSafeArea(ANativeActivity* activity);
 
-/// True while an external hardware mouse, touchpad, or non-virtual alphabetic keyboard is attached.
-[[nodiscard]] bool HasAndroidHardwareInput(ANativeActivity* activity);
+/// Flags identifying connected mouse/touchpad and non-virtual alphabetic keyboard devices.
+inline constexpr int kAndroidHardwareKeyboard = 1;
+inline constexpr int kAndroidHardwareMouse = 2;
+[[nodiscard]] int AndroidHardwareInputMask(ANativeActivity* activity);
 
 /// Resolves the exported game's Java loading window after the first presented frame or a fatal error.
 void ReportAndroidGameStartup(ANativeActivity* activity, bool presented);

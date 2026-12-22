@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "editor_montage_editor.h"
+#include "prism/Frames.h"
 #include "editor_layout_store.h"
 #include "editor_fit_width.h"
 
@@ -365,7 +366,13 @@ prism::Ref<prism::Widget> EditorMontageEditor::Build() {
     timelinePane->add(diagnostics);
     timelinePane->add(timelineScroll, prism::Slot{1.0F});
     auto centre = prism::make<prism::Splitter>(prism::Orientation::Vertical);
-    centre->add(m_viewport, prism::Splitter::Pane{480.0F, 160.0F, 1e9F, true});
+    auto viewTools = prism::hbox(4.0F);
+    viewTools->setPadding(prism::Margin(6.0F, 1.0F));
+    m_previewButton = ToolButton(prism::Icon::PreviewCharacter, "The character the motion montage is previewed on", "Preview");
+    m_previewButton->onClick = [this] { ShowPreviewMenu(); };
+    viewTools->add(m_previewButton, Centre());
+    centre->add(FrameEditorViewport(m_viewport, WrapViewportToolbar(viewTools)),
+                prism::Splitter::Pane{480.0F, 160.0F, 1e9F, true});
     centre->add(Panel(timelinePane), prism::Splitter::Pane{230.0F, 140.0F, 1e9F, false});
     EditorLayoutStore::Instance().BindSplitter("montage.centre", *centre);
 
@@ -515,10 +522,6 @@ prism::Ref<prism::Widget> EditorMontageEditor::BuildToolbar() {
         if (m_clipSearch) prism::Application::get().setFocus(m_clipSearch.get());
     };
     row->add(addClip, Centre());
-    row->add(HSeparator(), Centre());
-    m_previewButton = ToolButton(prism::Icon::PreviewCharacter, "The character the motion montage is previewed on", "Preview");
-    m_previewButton->onClick = [this] { ShowPreviewMenu(); };
-    row->add(m_previewButton, Centre());
     row->add(HSeparator(), Centre());
     m_playButton = ToolButton(prism::Icon::Play, "Play from the playhead's section (Space)");
     m_playButton->onClick = [this] { m_editor.PlayMontagePreview(); };

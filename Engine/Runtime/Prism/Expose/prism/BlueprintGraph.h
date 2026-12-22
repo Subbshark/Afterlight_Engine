@@ -50,6 +50,8 @@ struct BlueprintPin {
   bool hideLabel = false;
   bool required = false;      // unconnected required inputs are reported by compile()
   bool editable = false;      // keeps its value box even while empty (text a user may clear)
+  std::string valuePlaceholder{}; // presentation only, never serialized as the pin value
+  const std::string& displayedValue() const { return defaultValue.empty() ? valuePlaceholder : defaultValue; }
 };
 
 enum class BlueprintNodeCategory {

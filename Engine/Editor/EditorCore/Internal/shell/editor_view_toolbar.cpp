@@ -4,7 +4,6 @@
 #include "application_window_settings.h"
 #include "editor.h"
 #include "editor_chrome.h"
-#include "editor_touch_controls.h"
 
 #include "prism/Application.h"
 #include "prism/Containers.h"
@@ -76,9 +75,6 @@ prism::Ref<prism::Widget> EditorViewToolbar::Build(const bool gizmoOnly, prism::
     settings->add(m_snapLevelButton, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Center});
     settings->add(m_gridButton, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Center});
     settings->add(m_collisionButton, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Center});
-    if (prism::Ref<prism::Widget> controls = MakeTouchControlsButton()) {   // touch screens only
-        settings->add(controls, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Center});
-    }
     if (gizmoOnly) {
         // The Entity Editor's view: the gizmo and its snapping only; the camera, shading and preview
         // lighting are the studio's own.

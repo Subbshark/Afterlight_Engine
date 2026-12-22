@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "editor_entity_class_window.h"
+#include "prism/EditorSurface.h"
 #include "editor_layout_store.h"
 
 #include "editor.h"
@@ -74,7 +75,7 @@ public:
     bool focusable() const override { return true; }
     void paint(prism::Canvas& c) override {
         const prism::Theme& t = prism::theme();
-        c.fillRect(m_rect, t.panel);
+        prism::editor_surface::panel(c, m_rect, t);
         const std::vector<std::string>& shown = m_window.Shown();
         const int picked = m_window.PickedIndex();
         for (std::size_t i = 0U; i < shown.size(); ++i) {
@@ -207,7 +208,7 @@ public:
     }
     void paint(prism::Canvas& c) override {
         const prism::Theme& t = prism::theme();
-        c.fillRect(m_rect, t.panel);
+        prism::editor_surface::panel(c, m_rect, t);
         const int picked = m_window.PickedIndex();
         const std::vector<std::string>& shown = m_window.Shown();
         if (picked < 0 || picked >= static_cast<int>(shown.size())) {

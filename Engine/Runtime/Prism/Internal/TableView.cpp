@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "prism/TableView.h"
+#include "prism/EditorSurface.h"
 #include "prism/Application.h"
 #include <algorithm>
 #include <cctype>
@@ -218,7 +219,7 @@ void TableView::paint(Canvas& c) {
   const Font& f = *t.ui;
   const Font& fb = *t.semibold;
   rebuild();
-  c.fillRect(m_rect, t.panel);
+  editor_surface::panel(c, m_rect, t);
   bool vbar = vBarNeeded();
   float viewW = m_rect.w - (vbar ? VScrollbar::W : 0.f);
   Rect bd = body();
@@ -232,7 +233,8 @@ void TableView::paint(Canvas& c) {
       bool sel = m_sel.count(dr) > 0;
       Color bg = sel ? t.rowSelected : (v % 2 ? Color(255, 255, 255, 6) : Color(0, 0, 0, 0));
       if (!sel && v == m_hoverRow && m_hovered) bg = Color(255, 255, 255, 14);
-      if (bg.a) c.fillRect(row, bg);
+      if (sel && editor_surface::enabled()) editor_surface::raised(c, row.deflated(Margin(2.f, 1.f)), t, bg);
+      else if (bg.a) c.fillRect(row, bg);
       for (int d = 0; d < int(m_order.size()); d++) {
         int col = m_order[size_t(d)];
         Rect cell{m_rect.x + colX(d) - m_scrollX, row.y, m_cols[size_t(col)].width, row.h};
@@ -246,7 +248,7 @@ void TableView::paint(Canvas& c) {
   c.popClip();
   // header
   c.pushClip({m_rect.x, m_rect.y, viewW, m_headerH});
-  c.fillRect({m_rect.x, m_rect.y, m_rect.w, m_headerH}, t.header);
+  editor_surface::band(c, {m_rect.x, m_rect.y, m_rect.w, m_headerH}, t, t.header);
   for (int d = 0; d < int(m_order.size()); d++) {
     int col = m_order[size_t(d)];
     const TableColumn& tc = m_cols[size_t(col)];

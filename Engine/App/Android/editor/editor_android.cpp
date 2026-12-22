@@ -11,8 +11,14 @@
 #include <cstdint>
 #include <exception>
 #include <filesystem>
+#include <optional>
 
 #include "android_host.h"
+#include "android_glfw.h"
+#include "android_motion_event.h"
+#include "android_touch_router.h"
+#include "engine_core.h"
+#include "primary_touch_pointer.h"
 #include "editor.h"
 #include "editor_main.h"
 #include "prism/Application.h"
@@ -80,8 +86,34 @@ extern "C" __attribute__((visibility("default"))) int AeEditorRun(android_app* c
         return {static_cast<float>(area.left) * invScale, static_cast<float>(area.top) * invScale,
                 static_cast<float>(area.right) * invScale, static_cast<float>(area.imeBottom) * invScale};
     };
-    platform.beforeFrame = [&activity](AE::Core::EngineCore& core) {
-        return AE::AndroidHost::BeforeFrame(activity, core, kEditorRenderedMarker);
+    struct PlayInput {
+        AE::Input::AndroidTouchRouter router;
+        AE::Input::PrimaryTouchPointer pointer;
+    };
+    std::optional<PlayInput> playInput;
+    const AE::Input::IMobileInputSystem* playSink = nullptr;
+    platform.beforeFrame = [&activity, &playInput, &playSink](AE::Core::EngineCore& core) {
+        auto& services = core.GetServices();
+        auto& sink = services.GetMobileInputSystem();
+        auto& gestures = services.GetMobileGestureSystem();
+        if (!playInput || playSink != &sink) {
+            playInput.emplace(PlayInput{AE::Input::AndroidTouchRouter(sink), {}});
+            playSink = &sink;
+        }
+        PlayInput& input = *playInput;
+        // This callback only lives during event pumping, while the current engine is alive.
+        activity.playTouchEvent = [&input, &gestures](const AInputEvent* event) {
+            if (event) AE::Input::RouteAndroidMotionEvent(input.router, event, &gestures, &input.pointer);
+            else {
+                AE::Input::CancelAndroidInput(input.router, gestures);
+                input.pointer.Cancel();
+            }
+        };
+        if (!AE::Window::AndroidGlfwPlayTouchActive() && activity.playTouchOwned) activity.playTouchEvent(nullptr);
+        const bool running = AE::AndroidHost::BeforeFrame(activity, core, kEditorRenderedMarker);
+        activity.playTouchEvent = {};
+        core.SetUiTouchFrame(AE::Window::AndroidGlfwPlayTouchActive() ? input.pointer.NextFrame() : std::nullopt);
+        return running;
     };
     __android_log_print(ANDROID_LOG_INFO, AE::AndroidHost::kLogTag, "AE_EDITOR_STARTED");
     // Import opens Android's own file manager directly (multi-select files and whole folders).

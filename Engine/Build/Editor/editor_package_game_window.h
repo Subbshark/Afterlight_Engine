@@ -3,12 +3,16 @@
 
 #include <memory>
 
+namespace prism { class Widget; }
+
 namespace AE::Editor {
 
 class Editor;
 class EditorHost;
 class EditorMaterialGraphEditor;
 class EditorBlueprintPanel;
+
+[[nodiscard]] std::shared_ptr<prism::Widget> BuildProjectMainLevelSettings(Editor& editor);
 
 /// File > Package Game. A single session tied to the current editor, never a project browser.
 class EditorPackageGameWindow final {

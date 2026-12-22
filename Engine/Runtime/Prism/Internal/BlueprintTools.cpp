@@ -290,7 +290,7 @@ void BlueprintGraph::showClassDefaults() {
   list->rows.push_back({"Hide Unrelated", m_hideUnrelated ? "On" : "Off"});
   FloatingWindowOptions o;
   o.title = std::string("Class Defaults - ") + blueprintPresetName(m_preset);
-  o.icon = Icon::Properties;
+  o.icon = Icon::BlueprintClass;
   o.size = {400, 360};
   o.minSize = {300, 180};
   showFloatingWindow(list, o);
