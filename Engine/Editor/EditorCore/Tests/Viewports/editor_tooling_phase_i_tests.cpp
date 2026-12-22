@@ -2,10 +2,16 @@
 
 #include <gtest/gtest.h>
 
-#include <filesystem>
+#include <algorithm>
+#include <cstddef>
 #include <fstream>
+#include <filesystem>
+#include <string>
+#include <vector>
 
 #include "editor_tooling_services.h"
+#include "ae_file_envelope.h"
+#include "Support/test_scratch.h"
 #include "entity_manager.h"
 #include "event_system.h"
 #include "memory_manager.h"
@@ -16,27 +22,17 @@ namespace AE::Editor {
 namespace {
 
 TEST(EditorToolingPhaseITest, DependencyIndexSearchAndValidatorWorkEndToEnd) {
-    const std::filesystem::path root =
-        std::filesystem::temp_directory_path() / "ae_test_phase_i_project";
-    std::filesystem::remove_all(root);
+    const auto root = ::AE::Tests::MakeTestCaseDirectory("dependency_index");
     std::filesystem::create_directories(root / "Materials");
     std::filesystem::create_directories(root / "Textures");
-    {
-        std::ofstream f(root / "Main.asset");
-        f << R"({"material":"Materials/Stone.astd"})";
-    }
-    {
-        std::ofstream f(root / "Materials/Stone.astd");
-        f << R"({"albedo":"Textures/Stone.asset"})";
-    }
-    {
-        std::ofstream f(root / "Textures/Stone.asset");
-        f << "TEX_USED";
-    }
-    {
-        std::ofstream f(root / "Textures/Orphan.asset");
-        f << "TEX_UNUSED";
-    }
+    const auto write = [&](const char* path, Asset::AssetKind kind, const std::string& content) {
+        const auto* bytes = reinterpret_cast<const std::byte*>(content.data());
+        return Asset::WriteAeFile(root / path, kind, std::vector<std::byte>(bytes, bytes + content.size()));
+    };
+    ASSERT_TRUE(write("Main.asset", Asset::AssetKind::Scene, R"({"material":"Materials/Stone.astd"})"));
+    ASSERT_TRUE(write("Materials/Stone.astd", Asset::AssetKind::Material, R"({"albedo":"Textures/Stone.asset"})"));
+    ASSERT_TRUE(write("Textures/Stone.asset", Asset::AssetKind::Texture, "TEX_USED"));
+    ASSERT_TRUE(write("Textures/Orphan.asset", Asset::AssetKind::Texture, "TEX_UNUSED"));
 
     EditorAssetDependencyIndex depIndex;
     depIndex.RebuildFromProject(root);
@@ -57,7 +53,18 @@ TEST(EditorToolingPhaseITest, DependencyIndexSearchAndValidatorWorkEndToEnd) {
 
     const auto issues = RunEditorSceneValidation(
         em, &depIndex, {"Main.asset", "Materials/Stone.astd", "Textures/Stone.asset", "Textures/Orphan.asset"});
-    EXPECT_GE(issues.size(), 3U); // broken mesh + missing collider + unused Orphan.asset
+    EXPECT_TRUE(std::ranges::any_of(issues, [&](const auto& issue) {
+        return issue.severity == EditorValidationSeverity::Error && issue.entity == badMesh;
+    }));
+    EXPECT_TRUE(std::ranges::any_of(issues, [&](const auto& issue) {
+        return issue.category == "Physics" && issue.entity == bareRigid;
+    }));
+    EXPECT_TRUE(std::ranges::any_of(issues, [](const auto& issue) {
+        return issue.category == "Assets" && issue.assetPath == "Textures/Orphan.asset";
+    }));
+    EXPECT_FALSE(std::ranges::any_of(issues, [](const auto& issue) {
+        return issue.category == "Assets" && issue.assetPath == "Textures/Stone.asset";
+    }));
 
     std::filesystem::remove_all(root);
 }

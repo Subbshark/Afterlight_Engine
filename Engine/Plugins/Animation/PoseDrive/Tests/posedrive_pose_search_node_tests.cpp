@@ -9,14 +9,13 @@
 #include "posedrive_fake_world.h"
 #include "posedrive_mirror_table.h"
 #include "posedrive_pose_search_fields.h"
-#include "../Modules/Runtime/Internal/posedrive_stop_distance.h"
-#include "../Modules/Runtime/Internal/posedrive_start_distance.h"
+#include "posedrive_stop_distance.h"
+#include "posedrive_start_distance.h"
 #include "../Modules/Runtime/Internal/posedrive_movement_pivot.h"
-#include "../Modules/Runtime/Internal/posedrive_movement_turn.h"
+#include "posedrive_movement_turn.h"
 #include "../Modules/Runtime/Internal/posedrive_explicit_turn.h"
 #include "posedrive_test_clip.h"
 #include "../Modules/Library/Internal/posedrive_live_trace.h"
-#include "../Modules/Runtime/Internal/posedrive_start_distance.h"
 
 #include <algorithm>
 #include <map>
@@ -501,6 +500,117 @@ struct AutoMovementFixture final {
         return change;
     }
 };
+
+TEST(PoseDriveAutoMovement, StockControllerAndCookedClipsAgreeOnLateralDirection) {
+    SKIP_WITHOUT_RUST();
+    auto left = MakeClip("authored left", 0.F), right = MakeClip("authored right", 0.F);
+    // With authored forward +Z, the physical left clip travels +X.
+    left->bones.front().samples.back().pose.position.x = 6.F;
+    right->bones.front().samples.back().pose.position.x = -6.F;
+    for (const auto& schema : {MoveSchema(), TrajectorySchema()}) {
+        auto database = std::make_shared<PoseDatabase>();
+        ASSERT_TRUE(BuildPoseDatabase(schema, std::vector<BuildClip>{{left.get(),true,0,{}},
+            {right.get(),true,0,{}}}, BuildOptions{}, *database).IsOk());
+        for (const Math::Vector3 heading : {Math::Vector3{0,0,-1},Math::Vector3{1,0,0},Math::Vector3{-1,0,0}}) {
+            for (const float side : {-1.F,1.F}) {
+                AutoMovementFixture fixture;
+                ASSERT_TRUE(fixture.library->Add("moves", database,
+                    std::vector<LibraryClip>{{"authored left",11U},{"authored right",12U}}).IsOk());
+                fixture.input.deltaSeconds = fixture.sample.seconds = 1.F / 60.F;
+                fixture.sample.source = 42;
+                fixture.sample.grounded = true;
+                fixture.sample.forward = heading;
+                fixture.sample.right = {-heading.z,0.F,heading.x};
+                const auto node = CreatePoseSearchNode({Text("database","moves"),
+                    Text("movement.input","Auto (Player Controller)")}, fixture.library, SearchSettings{});
+                ASSERT_TRUE(node);
+                const Math::Vector3 move{fixture.sample.right.x * side * 2.F,0.F,fixture.sample.right.z * side * 2.F};
+                const auto picked = fixture.Step(*node,move,move);
+                ASSERT_TRUE(picked);
+                EXPECT_EQ(picked->clip, side < 0.F ? 11U : 12U);
+            }
+        }
+    }
+}
+
+TEST(PoseDriveAutoMovement, SwingSearchPublishesTheFiveSamplesItRanked) {
+    SKIP_WITHOUT_RUST();
+    auto left=MakeClip("swing left",2.F), right=MakeClip("swing right",2.F);
+    left->bones.front().samples.back().pose.position.x=6.F;
+    right->bones.front().samples.back().pose.position.x=-6.F;
+    auto schema=TrajectorySchema();
+    schema.channels.front().offsetsSeconds={.067F,.133F,.233F,.367F,.5F};
+    auto db=std::make_shared<PoseDatabase>();
+    ASSERT_TRUE(BuildPoseDatabase(schema,std::vector<BuildClip>{{left.get(),true,0,{}},{right.get(),true,0,{}}},
+        BuildOptions{},*db).IsOk());
+    for (float side:{-1.F,1.F}) {
+        AutoMovementFixture f;
+        ASSERT_TRUE(f.library->Add("swing",db,std::vector<LibraryClip>{{"swing left",11U},{"swing right",12U}}).IsOk());
+        f.input.deltaSeconds=f.sample.seconds=1.F/60.F;
+        f.sample.source=54;
+        f.sample.grounded=true;
+        f.sample.forward={0,0,-1};
+        f.sample.right={1,0,0};
+        bool published=false;
+        std::int32_t selected=-1;
+        f.input.publishTrajectory=[&](const auto& points,const auto&,std::uint32_t,const auto& rows){
+            published=true; selected=rows[0];
+            for (std::size_t i=0;i<points.size();++i) {
+                EXPECT_NEAR(points[i][0],schema.channels.front().offsetsSeconds[i],1.e-6F);
+                EXPECT_GT(points[i][1]*-side,0.F);
+                EXPECT_GT(points[i][2],0.F);
+                EXPECT_FLOAT_EQ(points[i][3],0.F);
+                EXPECT_GE(rows[i],0);
+            }
+        };
+        const auto node=CreatePoseSearchNode({Text("database","swing"),Text("movement.input","Auto (Player Controller)"),
+            NodeSetting{"trajectory.swing",SettingKind::Bool,1.F,{}}},f.library,SearchSettings{});
+        ASSERT_TRUE(node);
+        const Math::Vector3 v{side*2.F,0.F,-2.F};
+        const auto picked=f.Step(*node,v,v);
+        ASSERT_TRUE(picked);
+        EXPECT_TRUE(published);
+        ASSERT_GE(selected,0);
+        EXPECT_EQ(node->LastDecision().row,selected);
+        EXPECT_EQ(picked->clip,side<0.F?11U:12U);
+    }
+}
+
+TEST(PoseDriveAutoMovement, EndedSwingLeaderCannotHideAnEligibleClip) {
+    SKIP_WITHOUT_RUST();
+    const auto a=MakeClip("contact a",2.F), b=MakeClip("contact b",2.F);
+    auto schema=TrajectorySchema();
+    schema.channels.front().offsetsSeconds={.067F,.133F,.233F,.367F,.5F};
+    auto db=std::make_shared<PoseDatabase>();
+    ASSERT_TRUE(BuildPoseDatabase(schema,std::vector<BuildClip>{{a.get(),false,0,{}},{b.get(),false,0,{}}},
+        BuildOptions{},*db).IsOk());
+    AutoMovementFixture f;
+    ASSERT_TRUE(f.library->Add("contact bank",db,std::vector<LibraryClip>{{"contact a",11U},{"contact b",12U}}).IsOk());
+    f.input.deltaSeconds=f.sample.seconds=1.F/60.F;
+    f.sample.source=54;
+    f.sample.grounded=true;
+    f.sample.forward={0,0,-1};
+    f.sample.right={1,0,0};
+    const auto node=CreatePoseSearchNode({Text("database","contact bank"),
+        Text("movement.input","Auto (Player Controller)"),
+        NodeSetting{"trajectory.swing",SettingKind::Bool,1.F,{}},
+        Number("searchInterval",0.F),Number("neighborhood",4.F)},f.library,SearchSettings{});
+    ASSERT_TRUE(node);
+    const Math::Vector3 velocity{0.F,0.F,-2.F};
+    const auto initial=f.Step(*node,velocity,velocity);
+    ASSERT_TRUE(initial);
+    std::int32_t stageLeader=-1;
+    f.input.publishTrajectory=[&](const auto&,const auto&,std::uint32_t,const auto& rows){stageLeader=rows[0];};
+    f.input.playingTimeSeconds=initial->timeSeconds+1.F/60.F;
+    EXPECT_FALSE(f.Step(*node,velocity,velocity)) << "Keep the valid clock on an equivalent pose";
+    f.input.playingTimeSeconds=3.15;
+    const auto replacement=f.Step(*node,velocity,velocity);
+    ASSERT_GE(stageLeader,0);
+    ASSERT_TRUE(replacement) << "A near row from the ended clip must not hide the second clip";
+    EXPECT_NE(replacement->clip,initial->clip);
+    EXPECT_NE(replacement->clip,0U);
+    EXPECT_EQ(node->LastDecision().reason,PoseSearchReason::ClipEnded);
+}
 
 TEST(PoseDriveAutoMovement, CommittedDirectionWakesOneSearchWithoutReplayingContactFrames) {
     SKIP_WITHOUT_RUST();

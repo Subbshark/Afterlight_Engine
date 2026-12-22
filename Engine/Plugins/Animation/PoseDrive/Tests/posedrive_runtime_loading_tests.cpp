@@ -449,6 +449,28 @@ TEST(PoseDriveRuntimeLoading, TheLibraryLoadsTheProjectsBuiltDatabaseForPoseSear
     EXPECT_EQ(searchType->Validate(fresh), "") << "every other setting at its default is fine";
     EXPECT_NE(searchType->Create(fresh), nullptr);
 
+    ASSERT_NE(movementInput, searchFields.end());
+
+    // A saved Manual graph retains its old parameter values when the controller-driven
+    // controls are exposed and authored. Switching back must restore their visibility.
+    ASSERT_TRUE(Scene::SetAnimationExternalSetting(fresh, *movementInput, 0.0F, "Auto (Player Controller)"));
+    const auto controllerFields = searchType->Fields(fresh);
+    for (const auto& field : controllerFields) {
+        if (field.kind != FieldKind::Hidden) {
+            // Apply with the same setter as Inspector edits. Use the existing value for fields shared by both modes.
+            EXPECT_TRUE(Scene::SetAnimationExternalSetting(fresh, field, Scene::AnimationExternalNumber(fresh, field),
+                                                            Scene::AnimationExternalText(fresh, field))) << field.name;
+        }
+    }
+    ASSERT_TRUE(Scene::SetAnimationExternalSetting(fresh, *movementInput, 0.0F, "Manual"));
+    const auto manualFields = searchType->Fields(fresh);
+    EXPECT_NE(std::ranges::find(manualFields, "traversal.request", &Scene::AnimationExternalField::name), manualFields.end());
+    EXPECT_NE(std::ranges::find(fresh.externalParameters, "traversal.request",
+                                &Scene::AnimationExternalParameter::name), fresh.externalParameters.end());
+    EXPECT_NE(std::ranges::find(fresh.externalParameters, "turn.rate",
+                                &Scene::AnimationExternalParameter::name), fresh.externalParameters.end());
+    EXPECT_GT(fresh.externalParameters.size(), 64U) << "both modes can retain the whole configuration";
+
     Scene::AnimationGraphNode automatic = searchNode;
     std::erase_if(automatic.externalParameters, [](const auto& value) { return value.name == "movement.input"; });
     automatic.externalParameters.push_back(text("movement.input", "Auto (Player Controller)"));

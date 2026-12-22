@@ -118,21 +118,28 @@ ProjectCheckReport ProjectChecker::Run(const ProjectCheckOptions& options) const
         if (statusError || std::filesystem::is_symlink(status) || !std::filesystem::is_regular_file(status)) continue;
         const std::filesystem::path path = entry.path().lexically_normal();
         try {
-            const auto extension = Asset::NormalizeAssetPathExtension(path);
-            if (!Asset::IsCookableNativeEnvelopeExtension(extension)) continue;
-            const auto decoded = Asset::ReadAeFile(path);
-            if (!decoded.has_value()) {
-                // .ashd also stores editable material graphs, not just native Shader envelopes.
+            // Classify by a supported suffix first. Requiring a valid, matching header at this
+            // stage would silently drop the malformed and wrong-kind files we are here to find.
+            if (!Asset::IsCookableNativeEnvelopeExtension(path.extension().string())) continue;
+            if (Asset::HasCanonicalAssetExtension(path, Asset::AssetKind::Shader) &&
+                Asset::HasMaterialGraphFileSignature(path)) {
                 Asset::MaterialGraphAsset graph;
-                if (extension != "ashd" || !Asset::LoadMaterialGraphAsset(path, graph)) {
-                    Add(report, ProjectCheckSeverity::Error, "envelope.decode.failed", path,
-                           "Universal asset envelope is malformed or unsupported.",
-                           "Restore or re-export this asset from a trusted source.");
+                if (!Asset::LoadMaterialGraphAsset(path, graph)) {
+                    Add(report, ProjectCheckSeverity::Error, "material_graph.decode.failed", path,
+                        "Material graph is malformed or unsupported.",
+                        "Restore a valid material graph or repair it in the editor.");
                 }
-            } else if (Asset::ExpectedAssetKindForPath(path) != decoded->first.assetType) {
-                Add(report, ProjectCheckSeverity::Error, "envelope.kind.mismatch", path,
-                       "Envelope asset kind does not match the file extension.",
-                       "Use the correct extension or re-export with the correct asset kind.");
+            } else {
+                const auto decoded = Asset::ReadAeFile(path);
+                if (!decoded.has_value()) {
+                    Add(report, ProjectCheckSeverity::Error, "envelope.decode.failed", path,
+                        "Universal asset envelope is malformed or unsupported.",
+                        "Restore or re-export this asset from a trusted source.");
+                } else if (!Asset::ExpectedAssetKindForPath(path)) {
+                    Add(report, ProjectCheckSeverity::Error, "envelope.kind.mismatch", path,
+                        "Envelope asset kind does not match the file extension.",
+                        "Use the correct extension or re-export with the correct asset kind.");
+                }
             }
             if (std::find(registeredPaths.begin(), registeredPaths.end(), path) == registeredPaths.end()) {
                 Add(report, ProjectCheckSeverity::Warning, "registry.file.unregistered", path,

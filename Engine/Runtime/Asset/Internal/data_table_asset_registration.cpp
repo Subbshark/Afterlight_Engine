@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 
 #include "data_table_asset_registration.h"
-
 #include "asset_type_registry.h"
 #include "data_table_asset.h"
 #include "i_asset_database.h"

@@ -26,11 +26,15 @@ PoseTraversalAsset MakeAsset() {
 
 } // namespace
 
-TEST(PoseTraversalAssetTest, SharedExtensionUsesTypedEnvelopeIdentity) {
-    EXPECT_EQ(CanonicalAssetExtensionForKind(AssetKind::PoseTraversal), "asset");
+TEST(PoseTraversalAssetTest, GenericAssetExtensionUsesTheEnvelopeKind) {
+    const auto path = TestPath("pose_traversal_asset_tests_kind.asset");
+    ASSERT_TRUE(SavePoseTraversalAsset(MakeAsset(), path));
+    EXPECT_EQ(ExpectedAssetKindForPath(path), AssetKind::PoseTraversal);
     EXPECT_FALSE(ExpectedAssetKindForExtension("asset").has_value());
     EXPECT_TRUE(IsCookableNativeEnvelopeExtension(".ASSET"));
-    EXPECT_EQ(ClassifyImportSourceKindForExtension("asset"), AssetImportSourceKind::GenericAssetEnvelope);
+    EXPECT_FALSE(ExpectedAssetKindForExtension("aetraversal").has_value());
+    EXPECT_FALSE(IsCookableNativeEnvelopeExtension(".AETRAVERSAL"));
+    std::filesystem::remove(path);
 }
 
 TEST(PoseTraversalAssetTest, SaveThenLoadRoundTripsTheText) {

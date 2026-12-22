@@ -476,13 +476,13 @@ ViewportSurface::FramebufferBindings ViewportSurface::BeginPass(const int width,
     return previousFbos;
 }
 
-void ViewportSurface::BlitMeshLayer(const ae::integration::EditorMeshLayerResult& meshResult,
+bool ViewportSurface::BlitMeshLayer(const ae::integration::EditorMeshLayerResult& meshResult,
                                           const ae::camera::OrbitCamera& camera,
                                           const int width,
                                           const int height,
                                           const bool mobileLevel) {
     if (meshResult.colorTextureId == 0U || !EnsureMeshBlitResources()) {
-        return;
+        return false;
     }
     // GL_ALWAYS rather than disabling GL_DEPTH_TEST: OpenGL skips depth writes while depth testing
     // is disabled regardless of glDepthMask.
@@ -551,6 +551,7 @@ void ViewportSurface::BlitMeshLayer(const ae::integration::EditorMeshLayerResult
     glActiveTexture(GL_TEXTURE0);
     glDisable(GL_BLEND);
     glDepthFunc(GL_LESS);
+    return depthTexture != 0U;
 }
 
 std::uint64_t ViewportSurface::EndPassAndResolve(const int width, const int height,

@@ -1467,6 +1467,7 @@ TEST_F(Character3DStepTest, AControllerWithNoShapeFallsInsteadOfStandingInTheAir
         const Character3DStepResult report = Step(shapeless);
         ASSERT_TRUE(report.stepped) << "step " << step << ": a shapeless body still moves";
         ASSERT_EQ(report.code, Character3DStepCode::NoShape) << "step " << step;
+        EXPECT_FALSE(report.colliderBottomY.has_value());
     }
     EXPECT_LT(Position(shapeless).y, start.y) << "gravity reaches a body with no shape";
     EXPECT_LT(Position(shapeless).y, 0.0F) << "no shape means no floor: it falls through it";
@@ -1519,6 +1520,10 @@ TEST_F(Character3DStepTest, AMeshAndAShapeAuthoredAtTheSameHeightStandOnTheFloor
     for (int step = 0; step < 240 && !Controller(body).grounded; ++step) {
         const Character3DStepResult report = Step(body);
         ASSERT_TRUE(report.stepped) << "step " << step;
+        ASSERT_TRUE(report.colliderBottomY.has_value()) << "the collider is a child, not the body";
+        EXPECT_NEAR(*report.colliderBottomY,
+                    entityManager.GetComponent<Scene::WorldTransformComponent>(shape).worldPosition.y - 1.0F,
+                    1e-5F);
     }
     ASSERT_TRUE(Controller(body).grounded) << "the body never reached the floor";
 

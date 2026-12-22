@@ -2,6 +2,7 @@
 
 
 #include "png_importer.h"
+#include "asset_type_registry.h"
 
 #include <cstddef>
 #include <cstdint>

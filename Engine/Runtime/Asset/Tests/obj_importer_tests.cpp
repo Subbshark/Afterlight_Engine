@@ -204,7 +204,7 @@ TEST(ObjImporterTest, Import_InvalidObjPreservesExistingDestinationAndDoesNotReg
 
 TEST(ObjImporterTest, Import_WrongDestinationExtensionFailsBeforePublish) {
     const std::filesystem::path sourcePath = "ae_obj_importer_tests_wrong_destination.obj";
-    const std::filesystem::path destinationPath = "ae_obj_importer_tests_wrong_destination.aemodel.tmp";
+    const std::filesystem::path destinationPath = "ae_obj_importer_tests_wrong_destination.asset.tmp";
     std::filesystem::remove(sourcePath);
     std::filesystem::remove(destinationPath);
     WriteObjFixture(sourcePath, "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");

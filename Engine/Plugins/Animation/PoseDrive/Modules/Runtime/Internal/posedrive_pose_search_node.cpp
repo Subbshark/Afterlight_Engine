@@ -2,6 +2,9 @@
 
 #include "posedrive_pose_search_node.h"
 
+#include "staged_trajectory_search.h"
+#include "swing_trajectory.h"
+
 #include "posedrive_router.h"
 #include "posedrive_stop_distance.h"
 #include "posedrive_start_distance.h"
@@ -14,13 +17,14 @@
 #include "posedrive_traversal_search.h"
 #include "posedrive_movement.h"
 #include "posedrive_trajectory.h"
-#include "posedrive_start_distance.h"
 
 #include <algorithm>
 #include <cstdlib>
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <bit>
+#include <cstring>
 #include <deque>
 #include <optional>
 #include <unordered_set>
@@ -81,6 +85,7 @@ struct Settings final {
     std::string predictCurrent;
     std::string predictFacing;
     float predictHalflife = 0.3F;
+    bool swingTrajectory = false;
     /// Movement categories (data): with any, each search is limited to the poses tagged for the category the wanted
     /// velocity falls in. `movementVelocity` names the Vector3 parameter (it falls back to `predictVelocity`).
     MovementSelector movement;
@@ -337,6 +342,9 @@ struct Settings final {
             problem = needText();
             (name == "predict.velocity" ? settings.predictVelocity : name == "predict.current" ? settings.predictCurrent : settings.predictFacing) =
                 parameter.text;
+        } else if (name == "trajectory.swing") {
+            problem = isBool ? std::string{} : "trajectory.swing is a switch";
+            settings.swingTrajectory = parameter.value >= .5F;
         } else if (name == "predict.halflife") {
             problem = needFloat(0.0F, 5.0F);
             settings.predictHalflife = parameter.value;
@@ -938,6 +946,14 @@ private:
         bool enteringStart = false, enteringStop = false;
     };
     AutoState m_auto{};
+    SwingTrajectory::State m_swingState{};
+    using SwingSlots=std::array<std::vector<std::uint32_t>,5>;
+    struct SwingQuery final {
+        std::array<float,5> seconds{};
+        SwingSlots slots;
+        std::array<std::array<float,4>,5> trace{};
+        SwingTrajectory::Samples samples{};
+    };
     struct DirectionIntent final {
         Math::Vector3 reference{};
         Math::Vector3 candidate{};
@@ -1018,7 +1034,7 @@ private:
     bool PivotApproachMatches(const LibraryEntry& entry, std::size_t clip,
                               std::span<float> scratch, const Math::Vector3& worldApproach) const {
         const auto& db = *entry.database;
-        const auto approach = Local(m_auto.previous, worldApproach);
+        const auto approach = DatabaseLocal(m_auto.previous, worldApproach);
         const auto approachSpeed = Speed(approach);
         if (approachSpeed < m_settings.autoMinSpeed ||
             !db.ReadRow(entry.clipFirstRow[clip], scratch)) return true;
@@ -1390,6 +1406,12 @@ private:
             (m_settings.stopEntry && m_settings.stopEntry->clip == id) || m_namedTransitionClips.contains(id) ||
             std::ranges::any_of(m_settings.turnProfiles,[&](const auto& p) { return p.HasClip(id); }));
     }
+    static Math::Vector3 DatabaseLocal(const ControllerMotion& motion, const Math::Vector3& vector) noexcept {
+        // Match the baked feature frame. Controller right is a different convention
+        // and still owns controller-space yaw, movement categories and named pivots.
+        const Math::Vector3 lateral{motion.forward.z,0.F,-motion.forward.x};
+        return {static_cast<float>(DotXZ(vector,lateral)),0.F,static_cast<float>(DotXZ(vector,motion.forward))};
+    }
     [[nodiscard]] std::optional<Playback> StepAutomatic(const StepInput& context) {
         if (!std::isfinite(context.deltaSeconds) || context.deltaSeconds <= 0.F) return std::nullopt;
         const auto& sample = context.controllerMotion;
@@ -1415,6 +1437,7 @@ private:
             return cmd;
         };
         if (!valid) {
+            m_swingState={};
             m_direction={};
             ClearGroundContext();
             m_contextPivotArmed=true;
@@ -1440,6 +1463,9 @@ private:
         const bool continuous = m_auto.valid && m.source == m_auto.previous.source &&
             m.sequence == m_auto.previous.sequence + 1U && Speed(residual) < .01;
         if (!continuous && m_settings.controllerHistory && m_history) m_history->Clear();
+        if (m_settings.swingTrajectory && (!continuous || !m.grounded)) {
+            m_swingState={};
+        }
         const bool safe = m.grounded && !m.blocked;
         const bool beforeSafe = continuous && m_auto.previous.grounded && !m_auto.previous.blocked;
         const bool enteringStart = safe && intent && beforeSafe && !m_auto.hasIntent &&
@@ -1947,6 +1973,7 @@ private:
                 }
             }
         }
+        auto swing = PrepareSwing(*entry);
         const bool urgentDirection = m_direction.ready && context.playing && playingRow>=0;
         const bool mustSearch = !context.playing || playingRow < 0 || clipEnded || urgentDirection;
         if (urgentDirection) ConsumeDirection();
@@ -1966,6 +1993,7 @@ private:
         }
         std::string notes;
         FillBound(*entry, context, query, notes, {}, urgentDirection);
+        if (swing) FillSwing(database,*swing,query);
         Native::SearchFilter filter = m_filter;
         // The numbers conditions read: what the rays found, then the graph's own.
         std::function<bool(const std::string&, double&)> numbers = context.numberParameter;
@@ -2011,6 +2039,10 @@ private:
             }
         }
 
+        if (traversal.active && swing) {
+            FillBound(*entry,context,query,notes,{},urgentDirection);
+            swing.reset();
+        }
         if (m_settings.traversalOnly && !traversal.active) {
             // A traversal node has nothing to do until a rule fits and the graph (if it asks) wants one.
             Decide(PoseSearchReason::NoCandidate,
@@ -2088,7 +2120,67 @@ private:
             request.filter.allowedClips = m_allowedClips;
         }
         request.normalized = true;
-        const SearchOutcome outcome = m_cache.Search(database, request, hits, m_frame);
+        const auto isNearby = [&](const DatabaseSample& sample) {
+            return playingClip >= 0 && static_cast<std::int32_t>(sample.clip) == playingClip &&
+                   std::fabs(static_cast<double>(sample.time) - playingRowTime) <=
+                       static_cast<double>(m_settings.neighborhood);
+        };
+        auto staged=StagedSearch::Result{};
+        SearchOutcome outcome;
+        if (swing && !traversal.active) {
+            const auto read = [&](std::uint32_t row,std::span<float> values) {
+                const auto sample=database.Sample(row);
+                if ((sample.tags & request.filter.requireAll)!=request.filter.requireAll ||
+                    (request.filter.requireAny && !(sample.tags & request.filter.requireAny)) ||
+                    (sample.tags & request.filter.forbid) || !feasible(sample.clip) ||
+                    database.Clips()[sample.clip].mirrored || !entry->clipGuids[sample.clip]) return false;
+                if (!request.filter.allowedClips.empty() &&
+                    (sample.clip>=request.filter.allowedClips.size() || !request.filter.allowedClips[sample.clip]))
+                    return false;
+                return database.ReadRow(row,values);
+            };
+            staged=StagedSearch::Search(database.SampleCount(),query,swing->slots,read,[](std::uint32_t){return 0.F;});
+            outcome.code=SearchCode::Ok;
+            outcome.stats.rowsEvaluated=database.SampleCount();
+            if (const auto winner=staged.Winner()) {
+                hits[0]={winner->row,winner->score};
+                outcome.found=1;
+                const auto canChallenge = [&](const DatabaseSample& sample) {
+                    const auto asset = entry->clipGuids[sample.clip];
+                    return !isNearby(sample) && (m_clock.clip == 0U || asset != m_clock.clip) &&
+                        (!(clipEnded || !playingAllowed) || asset != context.playingClip);
+                };
+                // The scored #1 trajectory leader is useful for inspection even when it
+                // cannot replace its own playback. Re-run only then, on legal challengers.
+                if ((clipEnded || !playingAllowed) && !canChallenge(database.Sample(winner->row))) {
+                    const auto readChallenger = [&](std::uint32_t row,std::span<float> values) {
+                        return canChallenge(database.Sample(row)) && read(row,values);
+                    };
+                    const auto challenger = StagedSearch::Search(database.SampleCount(),query,swing->slots,
+                        readChallenger,[](std::uint32_t){return 0.F;}).Winner();
+                    outcome.stats.rowsEvaluated += database.SampleCount();
+                    if (challenger) hits[0]={challenger->row,challenger->score};
+                    else outcome.found=0;
+                }
+            }
+            if (context.publishTrajectory) {
+                std::array<Math::Vector3,3> past{};
+                std::uint32_t count=0;
+                for (std::size_t i=0;i<past.size() && m_settings.controllerHistory && m_history;++i) {
+                    HistoryPoint q;
+                    if (!m_history->Sample(.2F*static_cast<float>(i+1),q)) break;
+                    const auto& m=m_auto.previous;
+                    past[i]={m.position.x+m.forward.z*q.position.x+m.forward.x*q.position.z,m.position.y,
+                             m.position.z-m.forward.x*q.position.x+m.forward.z*q.position.z};
+                    ++count;
+                }
+                std::array<std::int32_t,5> stages{-1,-1,-1,-1,-1};
+                for (std::size_t i=0;i<staged.stages.size();++i)
+                    if (staged.stages[i]) stages[4-i]=static_cast<std::int32_t>(staged.stages[i]->row);
+                context.publishTrajectory(swing->trace,past,count,stages);
+            }
+            notes+=(notes.empty() ? "" : "; ")+std::string{"Swing 5-to-1 trajectory scored"};
+        } else outcome = m_cache.Search(database,request,hits,m_frame);
         if (!outcome.IsOk()) {
             Decide(PoseSearchReason::InvalidSettings, outcome.message, playingRow, true);
             return std::nullopt;
@@ -2102,10 +2194,7 @@ private:
             const SearchHit& hit = hits[i];
             const DatabaseSample sample = database.Sample(hit.row);
             ++considered;
-            const bool nearPlaying = playingClip >= 0 && static_cast<std::int32_t>(sample.clip) == playingClip &&
-                                     std::fabs(static_cast<double>(sample.time) - playingRowTime) <=
-                                         static_cast<double>(m_settings.neighborhood);
-            if (nearPlaying) {
+            if (isNearby(sample)) {
                 skippedNeighbor = true;
                 continue;
             }
@@ -2655,7 +2744,7 @@ private:
         const PoseDatabase& database = *entry.database;
         FillPredicted(entry, context, query, notes, requestedExit, urgentDirection);
         if (m_settings.automatic && m_auto.valid) {
-            const auto velocity = Local(m_auto.previous,requestedExit.value_or(m_auto.previous.actual));
+            const auto velocity = DatabaseLocal(m_auto.previous,requestedExit.value_or(m_auto.previous.actual));
             const std::array<float,3> raw{velocity.x,0.F,velocity.z};
             const auto& channels = database.Schema().channels;
             for (const auto& span : entry.spans) {
@@ -2933,6 +3022,60 @@ private:
         }
     }
 
+    std::optional<SwingQuery> PrepareSwing(const LibraryEntry& entry) {
+        if (!m_settings.swingTrajectory || !m_auto.valid || !m_auto.previous.grounded ||
+            !m_settings.predictVelocity.empty() || !m_settings.pathTarget.empty() || !entry.database) return {};
+        const auto& channels=entry.database->Schema().channels;
+        const auto position=std::ranges::find(channels,ChannelKind::TrajectoryPosition,&FeatureChannel::kind);
+        if (position==channels.end() || position->weight<=0.F ||
+            std::ranges::any_of(m_settings.bindings,[&](const auto& b){return b.first==position->id;})) return {};
+        SwingQuery result;
+        std::size_t count=0;
+        for (const auto& span:entry.spans) {
+            if (span.channelId!=position->id || span.kind!=ChannelKind::TrajectoryPosition) continue;
+            const float time=position->offsetsSeconds[span.offsetIndex];
+            if (time<=0.F) continue;
+            if (count==5 || span.dimensions!=2U || (count && time<=result.seconds[count-1])) return {};
+            result.seconds[count]=time;
+            result.slots[count++]={span.firstDimension,span.firstDimension+1};
+        }
+        if (count!=5) return {};
+        // A facing channel is in the same authored frame, but optional. Preserve manual bindings.
+        for (const auto& span:entry.spans) {
+            if (span.kind!=ChannelKind::TrajectoryFacing || span.dimensions!=2U ||
+                std::ranges::any_of(m_settings.bindings,[&](const auto& b){return b.first==span.channelId;})) continue;
+            const auto channel=std::ranges::find(channels,span.channelId,&FeatureChannel::id);
+            if (channel==channels.end() || channel->weight<=0.F) continue;
+            const auto slot=std::ranges::find(result.seconds,channel->offsetsSeconds[span.offsetIndex]);
+            if (slot!=result.seconds.end()) {
+                auto& dims=result.slots[static_cast<std::size_t>(slot-result.seconds.begin())];
+                dims.push_back(span.firstDimension);
+                dims.push_back(span.firstDimension+1);
+            }
+        }
+        const auto& motion=m_auto.previous;
+        const auto desired=motion.blocked ? motion.actual : motion.desired;
+        const float yaw=std::atan2(-motion.forward.x,-motion.forward.z);
+        result.samples=SwingTrajectory::Predict(m_swingState,
+            {{motion.actual.x,motion.actual.z},yaw},{{desired.x,desired.z},yaw},
+            result.seconds,m_settings.predictHalflife,motion.seconds);
+        return result;
+    }
+
+    static void FillSwing(const PoseDatabase& database,SwingQuery& swing,std::vector<float>& query) {
+        for (std::size_t i=0;i<swing.samples.size();++i) {
+            const auto& p=swing.samples[i];
+            // v3 uses +X physical-right and -Z forward. Baked feature rows use left and +forward.
+            const std::array<float,4> raw{-p.position.x,-p.position.z,-std::sin(p.facingYaw),std::cos(p.facingYaw)};
+            for (std::size_t j=0;j<swing.slots[i].size();++j) {
+                const auto dim=swing.slots[i][j];
+                const auto d=database.Dimension(dim);
+                query[dim]=((raw[j<2 ? j : 2+(j-2)%2]-d.mean)/d.std)*d.weight;
+            }
+            swing.trace[i]={p.seconds,raw[0],raw[1],p.facingYaw*180.F/std::numbers::pi_v<float>};
+        }
+    }
+
     /// The trajectory channels nobody bound, from what the player asks for.
     void FillPredicted(const LibraryEntry& entry, const StepInput& context, std::vector<float>& query, std::string& notes,
                        const std::optional<Math::Vector3>& requestedExit = {}, bool urgentDirection = false) const {
@@ -2953,15 +3096,20 @@ private:
         // root velocity and historical pose features are still untouched.
         input.halflifeSeconds = urgentDirection ? std::min(m_settings.predictHalflife,.06F) : m_settings.predictHalflife;
         if (requestedExit) {
-            const auto local=Local(m_auto.previous,*requestedExit);
+            const auto local=DatabaseLocal(m_auto.previous,*requestedExit);
             input.desiredVelocity={local.x,local.z};
+        } else if (m_settings.automatic && m_auto.valid &&
+                   m_settings.predictVelocity.empty() && m_settings.pathTarget.empty()) {
+            const auto& motion = m_auto.previous;
+            const auto velocity = DatabaseLocal(motion,motion.blocked ? motion.actual : motion.desired);
+            input.desiredVelocity = {velocity.x,velocity.z};
         } else if (!WantedVelocity(context, input.desiredVelocity, notes)) {
             return;
         }
         // Without a current velocity the character is taken to be moving as asked already.
         if (!read(m_settings.predictCurrent, input.currentVelocity)) {
             if (m_settings.automatic && m_auto.valid) {
-                const auto v = Local(m_auto.previous,m_auto.previous.actual);
+                const auto v = DatabaseLocal(m_auto.previous,m_auto.previous.actual);
                 input.currentVelocity = {v.x,v.z};
             } else input.currentVelocity = input.desiredVelocity;
         }

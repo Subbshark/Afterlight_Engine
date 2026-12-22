@@ -26,11 +26,15 @@ PoseEnvironmentAsset MakeAsset() {
 
 } // namespace
 
-TEST(PoseEnvironmentAssetTest, SharedExtensionUsesTypedEnvelopeIdentity) {
-    EXPECT_EQ(CanonicalAssetExtensionForKind(AssetKind::PoseEnvironment), "asset");
+TEST(PoseEnvironmentAssetTest, GenericAssetExtensionUsesTheEnvelopeKind) {
+    const auto path = TestPath("pose_environment_asset_tests_kind.asset");
+    ASSERT_TRUE(SavePoseEnvironmentAsset(MakeAsset(), path));
+    EXPECT_EQ(ExpectedAssetKindForPath(path), AssetKind::PoseEnvironment);
     EXPECT_FALSE(ExpectedAssetKindForExtension("asset").has_value());
     EXPECT_TRUE(IsCookableNativeEnvelopeExtension(".ASSET"));
-    EXPECT_EQ(ClassifyImportSourceKindForExtension("asset"), AssetImportSourceKind::GenericAssetEnvelope);
+    EXPECT_FALSE(ExpectedAssetKindForExtension("aeenvironment").has_value());
+    EXPECT_FALSE(IsCookableNativeEnvelopeExtension(".AEENVIRONMENT"));
+    std::filesystem::remove(path);
 }
 
 TEST(PoseEnvironmentAssetTest, SaveThenLoadRoundTripsTheText) {

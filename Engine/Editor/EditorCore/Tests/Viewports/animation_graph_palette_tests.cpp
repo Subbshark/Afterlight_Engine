@@ -15,6 +15,7 @@
 #include "animation_external_node.h"
 #include "editor.h"
 #include "engine_core.h"
+#include "prism/Application.h"
 
 namespace AE::Editor {
 namespace {
