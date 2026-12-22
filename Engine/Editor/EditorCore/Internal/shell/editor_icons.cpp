@@ -12,6 +12,7 @@
 #include <string>
 #include <cstddef>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace AE::Editor {
