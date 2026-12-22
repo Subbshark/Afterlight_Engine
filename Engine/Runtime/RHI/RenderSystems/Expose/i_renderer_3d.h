@@ -297,6 +297,11 @@ struct Renderer3DFrameDiagnostics final {
     /// that is mostly this wants its draw distances reviewed rather than its visibility flags.
     std::size_t distanceCulledEntities = 0U;
     std::size_t primitiveDrawCallsRecorded = 0U;
+    /// Successful paired model/normal SSBO updates and matching resident bytes.
+    /// Shadow-only transforms and the UBO fallback are separate streams.
+    std::size_t instanceTransformBytesUploaded = 0U;
+    std::size_t instanceTransformBytesReused = 0U;
+    std::size_t directionalPrimitiveBatches = 0U;
     std::size_t particleItemsExtracted = 0U;
     std::size_t particleDrawCommandsRecorded = 0U;
     std::size_t particleDrawCommandsSubmitted = 0U;

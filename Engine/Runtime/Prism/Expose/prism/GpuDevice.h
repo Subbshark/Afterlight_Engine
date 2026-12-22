@@ -59,8 +59,10 @@ private:
   std::shared_ptr<GpuDevice> m_dev;
   GlyphAtlas m_atlas;
   GpuFrame m_frame;
+  GpuBuildCache m_geometry;
+  int m_atlasSize = 0;
   uint64_t m_atlasTex = 0, m_atlasVersion = 0;
-  struct PooledImage { uint64_t tex = 0; int w = 0, h = 0; };
+  struct PooledImage { uint64_t tex = 0; int w = 0, h = 0; std::vector<uint32_t> pixels; };
   std::vector<PooledImage> m_images;
   Stats m_stats;
   size_t m_totalAtlasUploads = 0;
