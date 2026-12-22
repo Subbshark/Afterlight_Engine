@@ -1,7 +1,11 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 
+#include "ae_level_camera.h"
+
+
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <string>
 
 #include <gtest/gtest.h>
@@ -38,6 +42,22 @@ TEST(PluginSdkPurity, TheVendoredHeadersIncludeOnlyCStandardHeaders) {
         }
     }
     EXPECT_GT(checked, 0U);
+}
+
+TEST(PluginSdkPurity, LevelCameraPoseRejectsNonFiniteCoordinatesAndAngles) {
+    AeLevelPose pose{};
+    pose.structSize = sizeof(pose);
+    pose.distance = 1.0F;
+    pose.fovY = 1.0F;
+    pose.x = -1e8F;
+    pose.pitch = -3.142F;
+    EXPECT_TRUE(AeValidLevelPose(pose));
+
+    pose.x = std::numeric_limits<float>::quiet_NaN();
+    EXPECT_FALSE(AeValidLevelPose(pose));
+    pose.x = 0.0F;
+    pose.yaw = -std::numeric_limits<float>::infinity();
+    EXPECT_FALSE(AeValidLevelPose(pose));
 }
 
 } // namespace

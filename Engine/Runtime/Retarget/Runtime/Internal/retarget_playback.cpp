@@ -3,6 +3,7 @@
 #include "retarget_playback.h"
 
 #include <algorithm>
+#include <array>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -55,34 +56,54 @@ struct World final {
     return true;
 }
 
-struct BoneNames final {
+struct HumanoidLabel final {
     std::string_view canonical;
-    std::string_view legacy;
+    std::string legacy;
 };
 
-[[nodiscard]] std::size_t IndexOf(std::span<const RestBoneView> skeleton, const BoneNames names) {
-    const auto canonical = std::ranges::find(skeleton, names.canonical, &RestBoneView::name);
-    if (canonical != skeleton.end()) return static_cast<std::size_t>(canonical - skeleton.begin());
-    const auto legacy = std::ranges::find(skeleton, names.legacy, &RestBoneView::name);
-    return legacy == skeleton.end() ? skeleton.size() : static_cast<std::size_t>(legacy - skeleton.begin());
+[[nodiscard]] const std::array<HumanoidLabel, 5>& GroundingLabels() {
+    static const auto labels = [] {
+        const HumanoidReference& reference = GetHumanoidReference();
+        constexpr std::array<std::string_view, 5> keys{"C|hips", "L|foot", "R|foot", "L|toe", "R|toe"};
+        std::array<HumanoidLabel, keys.size()> result{};
+        for (std::size_t role = 0U; role < keys.size(); ++role) {
+            const auto bone = std::ranges::find(reference.info, keys[role], &HumanoidBoneInfo::key);
+            if (bone != reference.info.end()) {
+                const auto index = static_cast<std::size_t>(bone - reference.info.begin());
+                result[role].canonical = reference.skeleton.bones[index].name;
+            }
+            result[role].legacy = MakeHumanoidBoneName(keys[role]);
+        }
+        return result;
+    }();
+    return labels;
+}
+
+[[nodiscard]] std::size_t IndexOf(const std::span<const RestBoneView> skeleton, const HumanoidLabel& label) {
+    const auto canonical = label.canonical.empty() ? skeleton.end() :
+        std::ranges::find(skeleton, label.canonical, &RestBoneView::name);
+    auto found = canonical;
+    if (found == skeleton.end()) {
+        found = std::ranges::find(skeleton, label.legacy, &RestBoneView::name);
+    }
+    return found == skeleton.end() ? skeleton.size() : static_cast<std::size_t>(found - skeleton.begin());
 }
 
 } // namespace
 
 float ConformedHipsHeight(const std::span<const RestBoneView> skeleton) {
     Math::Vector3 hips{};
-    const std::size_t hipsIndex = IndexOf(skeleton, {"AE_Hips_CE", "Hips"});
+    // Current conformed assets use AE labels; existing saved clips can still carry legacy labels.
+    // Prefer the canonical label and avoid allocating normalized names on the playback path.
+    const auto& labels = GroundingLabels();
+    const std::size_t hipsIndex = IndexOf(skeleton, labels.front());
     if (hipsIndex >= skeleton.size() || !WorldOf(skeleton, hipsIndex, hips)) {
         return 0.0F;
     }
     bool found = false;
     float ground = 0.0F;
-    constexpr BoneNames kGroundBones[]{
-        {"AE_Foot_LE", "Foot_L"}, {"AE_Foot_RE", "Foot_R"},
-        {"AE_Toe_LE", "Toe_L"}, {"AE_Toe_RE", "Toe_R"},
-    };
-    for (const BoneNames names : kGroundBones) {
-        const std::size_t index = IndexOf(skeleton, names);
+    for (std::size_t role = 1U; role < labels.size(); ++role) {
+        const std::size_t index = IndexOf(skeleton, labels[role]);
         Math::Vector3 position{};
         if (index < skeleton.size() && WorldOf(skeleton, index, position)) {
             ground = found ? std::min(ground, position.y) : position.y;

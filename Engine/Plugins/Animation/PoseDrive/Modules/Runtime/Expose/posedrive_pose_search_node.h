@@ -253,6 +253,8 @@ struct StepInput final {
     bool supportsRateOnly = false;
     bool supportsPoseSettle = false;
     std::optional<ControllerMotion> controllerMotion{};
+    std::function<void(const std::array<std::array<float,4>,5>&,const std::array<Math::Vector3,3>&,
+        std::uint32_t,const std::array<std::int32_t,5>&)> publishTrajectory;
 };
 
 /// What the node asks the graph to play.

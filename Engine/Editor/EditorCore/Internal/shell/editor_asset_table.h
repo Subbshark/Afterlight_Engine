@@ -84,6 +84,7 @@ private:
 
     std::filesystem::path m_contentRoot;
     std::uint64_t m_iconGenerationShown = 0U;
+    std::uint64_t m_textureRevisionShown = 0U;
     std::chrono::steady_clock::time_point m_iconGenerationAt{};
     void RebuildFolders();
     void RebuildFavorites();

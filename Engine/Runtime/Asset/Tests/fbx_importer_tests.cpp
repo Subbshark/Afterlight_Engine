@@ -6,8 +6,6 @@
 // resolve ONLY to textures somebody actually imported, and GUIDs that survive a re-import.
 
 #include "asset_importer.h"
-#include "asset_type_registry.h"
-#include "texture_asset.h"
 
 #include <cstddef>
 #include <filesystem>
@@ -18,8 +16,11 @@
 
 #include <gtest/gtest.h>
 
+#include "ae_file_envelope.h"
 #include "asset_database.h"
 #include "material_asset.h"
+#include "asset_type_registry.h"
+#include "texture_asset.h"
 #include "mesh_asset.h"
 #include "skeleton_asset.h"
 

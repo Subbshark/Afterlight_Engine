@@ -2789,45 +2789,49 @@ void EditorShell::Frame() {
             renderer.SetMeshUploadBudget(2U);
             m_uploadBudgetSet = true;
         }
-        const Render::Renderer3DFrameDiagnostics frame = renderer.GetLastFrameDiagnostics();
-        const std::size_t loading = frame.pendingAssetLoads + frame.primitiveMaterialPending + frame.meshUploadsDeferred;
-        if (warm < 0.05) {
-            m_renderLoadPeak = 0U;
-            m_renderLoadDone = false;
-            m_renderLoadNames.clear();
-        }
-        // Names of the meshes just drawn for the first time (an imported part reads as its part name).
-        for (const Asset::AssetGuid guid : frame.uploadedMeshes) {
-            if (guid == Asset::AssetGuid{}) {
-                continue;
+        // Resolve asset names and format progress only during warm-up.
+        // The final call still hides the overlay when loading completes.
+        if (!m_renderLoadDone || warm < 0.05) {
+            const Render::Renderer3DFrameDiagnostics frame = renderer.GetLastFrameDiagnostics();
+            const std::size_t loading = frame.pendingAssetLoads + frame.primitiveMaterialPending + frame.meshUploadsDeferred;
+            if (warm < 0.05) {
+                m_renderLoadPeak = 0U;
+                m_renderLoadDone = false;
+                m_renderLoadNames.clear();
             }
-            std::string name = m_editor.m_services->GetAssetDatabase().Resolve(guid).stem().string();
-            if (const std::size_t part = name.find(".part-"); part != std::string::npos) {
-                name = name.substr(part + 6U);
-            }
-            if (!name.empty() && (m_renderLoadNames.empty() || m_renderLoadNames.front() != name)) {
-                m_renderLoadNames.insert(m_renderLoadNames.begin(), name);
-                if (m_renderLoadNames.size() > 2U) {
-                    m_renderLoadNames.resize(2U);
+            // Names of the meshes just drawn for the first time (an imported part reads as its part name).
+            for (const Asset::AssetGuid guid : frame.uploadedMeshes) {
+                if (guid == Asset::AssetGuid{}) {
+                    continue;
+                }
+                std::string name = m_editor.m_services->GetAssetDatabase().Resolve(guid).stem().string();
+                if (const std::size_t part = name.find(".part-"); part != std::string::npos) {
+                    name = name.substr(part + 6U);
+                }
+                if (!name.empty() && (m_renderLoadNames.empty() || m_renderLoadNames.front() != name)) {
+                    m_renderLoadNames.insert(m_renderLoadNames.begin(), name);
+                    if (m_renderLoadNames.size() > 2U) {
+                        m_renderLoadNames.resize(2U);
+                    }
                 }
             }
-        }
-        m_renderLoadPeak = std::max(m_renderLoadPeak, loading);
-        if (!m_renderLoadDone && warm >= 3.0 && loading == 0U) {
-            m_renderLoadDone = true;
-        }
-        if (m_loadingScreen && m_viewport) {
-            const float warmPart = static_cast<float>(std::min(warm / 3.0, 1.0));
-            const float assetPart = m_renderLoadPeak > 0U
-                                        ? static_cast<float>(m_renderLoadPeak - std::min(loading, m_renderLoadPeak)) / static_cast<float>(m_renderLoadPeak)
-                                        : 1.0F;
-            const std::string text = loading > 0U ? "Loading render (" + std::to_string(loading) + " left)" : "Loading render";
-            std::string detail;
-            for (const std::string& name : m_renderLoadNames) {
-                detail += (detail.empty() ? "Rendering " : ", ") + name;
+            m_renderLoadPeak = std::max(m_renderLoadPeak, loading);
+            if (!m_renderLoadDone && warm >= 3.0 && loading == 0U) {
+                m_renderLoadDone = true;
             }
-            m_loadingScreen->SyncRender(!m_renderLoadDone && m_viewport->visible(), m_viewport->rect(), text, detail,
-                                           std::min(warmPart, assetPart));
+            if (m_loadingScreen && m_viewport) {
+                const float warmPart = static_cast<float>(std::min(warm / 3.0, 1.0));
+                const float assetPart = m_renderLoadPeak > 0U
+                                            ? static_cast<float>(m_renderLoadPeak - std::min(loading, m_renderLoadPeak)) / static_cast<float>(m_renderLoadPeak)
+                                            : 1.0F;
+                const std::string text = loading > 0U ? "Loading render (" + std::to_string(loading) + " left)" : "Loading render";
+                std::string detail;
+                for (const std::string& name : m_renderLoadNames) {
+                    detail += (detail.empty() ? "Rendering " : ", ") + name;
+                }
+                m_loadingScreen->SyncRender(!m_renderLoadDone && m_viewport->visible(), m_viewport->rect(), text, detail,
+                                               std::min(warmPart, assetPart));
+            }
         }
     }
     if (m_loadingScreen && !m_startupCovered) {
@@ -2838,7 +2842,8 @@ void EditorShell::Frame() {
 
     const bool occludedByFullPage = m_host.HasOpaqueFullPage();
     bool renderedAuthoringView = false;
-    std::vector<EditorHost::ViewImage> views;
+    auto& views = m_frameViews;
+    views.clear();
     if (occludedByFullPage || (entityEditorFocused && m_lastView.texture != 0U)) {
         renderView = false;
     }

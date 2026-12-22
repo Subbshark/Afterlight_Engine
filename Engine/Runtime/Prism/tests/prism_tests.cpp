@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include <cstdlib>
+#include <cstring>
 #include <limits>
 #include "../Internal/BlueprintNodeIcons.h"
 #include "../Internal/GpuDamage.h"
@@ -553,13 +554,52 @@ static void testGpuDamage() {
   edits[76].x += 1.0f;
   edits[133].color ^= 1U;
   const auto range = detail::changedVertices(original, edits);
-  CHECK(range.first > 0 && range.first <= 76 && range.first + range.count > 133);
-  CHECK(range.first + range.count < edits.size());
+  CHECK(range.first == 76 && range.count == 58);
   edits = original;
   edits.resize(207);
   const auto added = detail::changedVertices(original, edits);
   CHECK(added.first == 203 && added.count == 4);
   CHECK(detail::changedVertices(edits, original).count == 0);
+
+  GpuFrame retained, reference;
+  GpuBuildCache cache;
+  std::array<uint32_t, 16> icon{};
+  for (int frame = 0; frame < 12; ++frame) {
+    const float scale = frame < 6 ? 1.0f : 1.25f;
+    if (frame == 8) atlas.reset();
+    if (frame == 9) retained.clear();
+    canvas.beginFrame();
+    canvas.clear(Color(20, 21, 22));
+    canvas.pushClip({5, 5, 260, 120});
+    icon[0] = 0xFF000000U | uint32_t(frame);
+    canvas.blitBlend(icon.data(), 4, 4, 4, {300, 10, 80, 80});
+    CHECK(canvas.list().pixels.empty());
+    canvas.blitBlend(icon.data(), 4, 4, 4, {6, 6, 12, 12});
+    for (int i = 0; i < 100; ++i) {
+      const float x = float(i + (i == 72 ? frame : 0));
+      canvas.fillRoundRect({x, 22, 8, 8}, 2, Color(45, 55, 65));
+    }
+    canvas.text(*theme().ui, {20, 35}, frame == 5 ? "Changed" : "Panel", Color(255, 255, 255));
+    canvas.popClip();
+    if (frame % 2) canvas.fillCircle({300, 150}, 10, Color(45, 55, 65));
+    CHECK(buildGpuFrame(canvas.list(), atlas, retained, scale, &cache));
+    if (frame == 8 || frame == 9 || frame == 6 || frame == 5) CHECK(cache.reusedCommands == 0);
+    if (frame == 3) CHECK(cache.reusedCommands == 64);
+    CHECK(buildGpuFrame(canvas.list(), atlas, reference, scale));
+    CHECK(retained.indices == reference.indices);
+    CHECK(retained.vertices.size() == reference.vertices.size() &&
+          std::memcmp(retained.vertices.data(), reference.vertices.data(), retained.vertices.size() * sizeof(GpuVertex)) == 0);
+    CHECK(retained.images.size() == 1 && retained.images[0].argb == canvas.list().pixels.data() &&
+          retained.images[0].argb[0] == icon[0]);
+    CHECK(retained.batches.size() == reference.batches.size());
+    for (size_t i = 0; i < std::min(retained.batches.size(), reference.batches.size()); ++i) {
+      const auto& a = retained.batches[i];
+      const auto& b = reference.batches[i];
+      CHECK(a.firstIndex == b.firstIndex && a.indexCount == b.indexCount && a.texture == b.texture &&
+            a.kind == b.kind && a.image == b.image && a.replace == b.replace &&
+            a.sx == b.sx && a.sy == b.sy && a.sw == b.sw && a.sh == b.sh);
+    }
+  }
 
   const auto cutout = [&](Rect view, uint32_t value) {
     canvas.beginFrame();
@@ -3382,8 +3422,12 @@ static void testDeviceBackend(Application& app) {
     CHECK(s1.draws > 0 && s1.vertices > 0 && s1.indices > 0 && s1.atlasUploads == 1 && s1.imageUploads == 1);
     CHECK(dev->draws == s1.draws && dev->idx == s1.indices);
     size_t texAfter1 = dev->tex.size();
-    be.submit(rc.list());                                       // same frame again: nothing re-uploaded but the image
+    be.submit(rc.list());                                       // same frame again: no texture updates
     CHECK(dev->frames == 2 && dev->badCalls == 0 && be.lastFrame().atlasUploads == 0 && be.totalAtlasUploads() == 1);
+    CHECK(be.lastFrame().imageUploads == 0);
+    rc.list().pixels.back() ^= 1U;
+    be.submit(rc.list());
+    CHECK(be.lastFrame().imageUploads == 1);
     CHECK(dev->tex.size() == texAfter1);                        // textures are pooled, not leaked per frame
     CHECK(!be.readback());                                      // a device without readback reports none
   }
@@ -4700,6 +4744,16 @@ static void testHostGizmos() {
   CHECK(nav.hit(Vec2{15, 50}) == 1);
   CHECK(nav.contains(Vec2{50, 50}) && !nav.contains(Vec2{0, 0}));
   CHECK(NavGizmo::facingDirection(5).z == -1.f);
+  GizmoCamera navCamera = persp;
+  navCamera.eye.x += 10.f;
+  nav.setCamera(navCamera);
+  CHECK(nav.hit(Vec2{85, 50}) == 0);
+  navCamera.right = {-1, 0, 0};
+  navCamera.fwd = {0, 0, 1};
+  nav.setCamera(navCamera);
+  CHECK(nav.hit(Vec2{85, 50}) == 1);
+  nav.setArea(Rect{20, 0, 100, 100});
+  CHECK(nav.hit(Vec2{105, 50}) == 1);
 
   // World lines clip at the near plane rather than wrapping behind the camera.
   Canvas c;
@@ -4718,6 +4772,14 @@ static void testHostGizmos() {
   GizmoDepth depth;
   depth.data = depthTexels.data(); depth.width = 4; depth.height = 4; depth.area = Rect{0, 0, 200, 200};
   CHECK(depth.visible(Vec2{60, 60}, 9.f) && !depth.visible(Vec2{60, 60}, 12.f));
+  CHECK(depth.visible(Vec2{101, 60}, 12.f));                    // the anchor misses a nearby silhouette
+  depth.occlusionMarginPixels = 3.f;
+  CHECK(!depth.visible(Vec2{101, 60}, 12.f));
+  CHECK(depth.visible(Vec2{101, 60}, 9.f));
+  depthTexels[1 * 4 + 2] = 10.3f;
+  CHECK(depth.visible(Vec2{101, 60}, 10.3f));                  // continuous floor is not widened into an edge
+  depthTexels[1 * 4 + 2] = 1e30f;
+  depth.occlusionMarginPixels = 0.f;
   CHECK(depth.visible(Vec2{160, 160}, 500.f));                  // nothing drawn there
   depth.zOffset = 5.f;
   CHECK(depth.visible(Vec2{60, 60}, 14.f));                      // the drawing eye sits 5 behind the host's

@@ -26,11 +26,15 @@ PoseInteractionAsset MakeAsset() {
 
 } // namespace
 
-TEST(PoseInteractionAssetTest, SharedExtensionUsesTypedEnvelopeIdentity) {
-    EXPECT_EQ(CanonicalAssetExtensionForKind(AssetKind::PoseInteraction), "asset");
+TEST(PoseInteractionAssetTest, GenericAssetExtensionUsesTheEnvelopeKind) {
+    const auto path = TestPath("pose_interaction_asset_tests_kind.asset");
+    ASSERT_TRUE(SavePoseInteractionAsset(MakeAsset(), path));
+    EXPECT_EQ(ExpectedAssetKindForPath(path), AssetKind::PoseInteraction);
     EXPECT_FALSE(ExpectedAssetKindForExtension("asset").has_value());
     EXPECT_TRUE(IsCookableNativeEnvelopeExtension(".ASSET"));
-    EXPECT_EQ(ClassifyImportSourceKindForExtension("asset"), AssetImportSourceKind::GenericAssetEnvelope);
+    EXPECT_FALSE(ExpectedAssetKindForExtension("aeinteraction").has_value());
+    EXPECT_FALSE(IsCookableNativeEnvelopeExtension(".AEINTERACTION"));
+    std::filesystem::remove(path);
 }
 
 TEST(PoseInteractionAssetTest, SaveThenLoadRoundTripsTheText) {

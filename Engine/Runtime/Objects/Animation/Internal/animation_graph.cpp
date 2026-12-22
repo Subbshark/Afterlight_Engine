@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 
 #include "animation_graph.h"
+#include "animation_trajectory_link.h"
 #include "animation_external_node.h"
 
 #include "conformed_playback.h"
@@ -266,8 +267,12 @@ public:
 
     /// External: the node's type picks the clip and the place in it; this plays it, and fades from the one it
     /// leaves when the type switches.
-    [[nodiscard]] Result EvaluateExternal(const AnimationGraphNode& node, AnimationGraphNodeState& state,
+    [[nodiscard]] Result EvaluateExternal(const AnimationGraphNode& authored, AnimationGraphNodeState& state,
                                           const float deltaSeconds, const float weight, const std::optional<float> phase) {
+        if (IsAnimationTrajectorySource(authored)) return {};
+        const auto linked=ResolveAnimationTrajectoryWire(authored,m_tree.nodes);
+        if (HasAnimationTrajectoryWire(authored) && !linked) return {};
+        const auto& node=linked ? *linked : authored;
         auto& registry = AnimationExternalNodes();
         const std::uint64_t revision = registry.Revision();
         const bool edited = !state.externalConfigured || state.externalConfiguredType != node.externalType ||
@@ -294,7 +299,8 @@ public:
                 state.externalConfiguredSceneTarget = node.externalSceneTarget;
                 state.externalConfigured = true;
                 state.externalCanCreate = type &&
-                    node.inputs.size() == ((type->IsPoseModifier() || type->IsRootWarp()) ? 1U : 0U);
+                    (node.inputs.size() == ((type->IsPoseModifier() || type->IsRootWarp()) ? 1U : 0U) ||
+                     (IsAnimationTrajectoryConsumer(node) && node.inputs.size()==1U && node.inputs.front()==0U));
                 state.rootWarpAligned = false;
             }
             state.externalRegistryRevision = revision;
@@ -400,6 +406,24 @@ public:
             return input;
         }
         if (m_liveOwner != kInvalidEntity) context.controllerMotion = m_controllerMotion;
+        if (linked && m_controllerMotion && m_controllerMotion->grounded && m_liveOwner != kInvalidEntity) {
+            context.publishTrajectory = [&](const auto& samples,const auto& past,std::uint32_t count,const auto& stages) {
+                const auto& motion=*m_controllerMotion;
+                auto& floor=m_tree.swingFloor;
+                floor.valid=true;
+                floor.root={motion.position.x,motion.floorY,motion.position.z};
+                floor.rootYaw=std::atan2(-motion.forward.x,-motion.forward.z);
+                floor.query=samples;
+                floor.stageRows=stages;
+                const Math::Vector3 left{motion.forward.z,0.F,-motion.forward.x};
+                for (std::size_t i=0;i<samples.size();++i) {
+                    floor.points[i]=floor.root+left*samples[i][1]+motion.forward*samples[i][2];
+                    floor.kinds[i]=SwingFloorKind::Ground;
+                }
+                floor.pastCount=static_cast<std::uint8_t>(std::min(count,std::uint32_t{3}));
+                for (std::size_t i=0;i<floor.pastCount;++i) floor.past[i]={past[i].x,motion.floorY,past[i].z};
+            };
+        }
         const auto sample = [&](Asset::AssetGuid clip, float speed, bool loop, double at) {
             bool started = true;
             return PlayClip(clip, speed, loop, at, started, 0.0F, 0.0F, std::nullopt);
@@ -2072,6 +2096,8 @@ private:
                                                     const Math::Quaternion* rigRotation = nullptr) {
     tree.rootMotionDelta = Math::Vector3{};
     tree.rootWarp = {};
+    if (!motion || !motion->grounded || liveOwner==kInvalidEntity) tree.swingFloor={};
+    else if (std::ranges::none_of(tree.nodes,HasAnimationTrajectoryWire)) tree.swingFloor={};
     tree.firedEvents.clear();
     tree.slotUsed = false;
     if (!mixer.active || !std::isfinite(deltaSeconds) || deltaSeconds < 0.0F) {

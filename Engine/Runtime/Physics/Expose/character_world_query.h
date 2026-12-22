@@ -134,6 +134,9 @@ struct Character3DStepResult final {
     /// The mover's report: contacts, per-source motion breakdown, floor/wall/ceiling state,
     /// platform bookkeeping.
     Scene::CharacterMotionResult motion{};
+    /// World-space bottom of the resolved collider after an accepted move.
+    /// No value for a shapeless or refused step.
+    std::optional<float> colliderBottomY;
 };
 
 /// One fixed step of one Character3D, start to finish.

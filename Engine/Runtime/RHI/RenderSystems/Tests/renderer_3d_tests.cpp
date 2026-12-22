@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -97,6 +98,7 @@ constexpr std::uint32_t kTestShadowPcfKernelRadius = 1;
 
 class Renderer3DTest : public ::testing::Test {
 protected:
+    void CheckMotionBindings(int poses);
     Memory::MemoryManager memoryManager;
     Events::EventSystem eventSystem;
     Scene::EntityManager entityManager{memoryManager.GetDefaultAllocator(), eventSystem};
@@ -290,12 +292,13 @@ protected:
             assetManager.Load<Asset::ShaderAsset>(vertexShaderGuid, assetDatabase);
         Asset::AssetHandle<Asset::ShaderAsset> fragmentHandle =
             assetManager.Load<Asset::ShaderAsset>(fragmentShaderGuid, assetDatabase);
-        for (int iteration = 0; iteration < kMaxPollIterations; ++iteration) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (std::chrono::steady_clock::now() < deadline) {
             if (meshHandle.IsReady() && materialHandle.IsReady() && vertexHandle.IsReady() &&
                 fragmentHandle.IsReady()) {
                 break;
             }
-            std::this_thread::yield();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         ASSERT_TRUE(meshHandle.IsReady());
         ASSERT_TRUE(materialHandle.IsReady());
@@ -311,12 +314,13 @@ protected:
     /// without obscuring the first-frame asynchronous skip from tests that exercise it directly.
     void PrimeMaterialProgram(Renderer3D& renderer, Scene::Entity cameraEntity) {
         renderer.RenderFrame(entityManager, cameraEntity);
-        for (int iteration = 0; iteration < kMaxPollIterations; ++iteration) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (std::chrono::steady_clock::now() < deadline) {
             shaderManager.Update(0.0);
             if (shaderManager.GetPendingJobCount() == 0U) {
                 return;
             }
-            std::this_thread::yield();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         ADD_FAILURE() << "Timed out waiting for managed material program compilation";
     }
@@ -324,11 +328,12 @@ protected:
     void WaitUntilTextureReady(Asset::AssetGuid textureGuid) {
         Asset::AssetHandle<Asset::TextureAsset> textureHandle =
             assetManager.Load<Asset::TextureAsset>(textureGuid, assetDatabase);
-        for (int iteration = 0; iteration < kMaxPollIterations; ++iteration) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (std::chrono::steady_clock::now() < deadline) {
             if (textureHandle.IsReady()) {
                 break;
             }
-            std::this_thread::yield();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         ASSERT_TRUE(textureHandle.IsReady());
     }
@@ -1605,6 +1610,106 @@ TEST_F(Renderer3DTest, RenderFrame_MeshWithExplicitSurfaces_DrawsOneRangePerSurf
         EXPECT_FLOAT_EQ(shadedDraws[drawIndex].red, expectedDraws[drawIndex].red);
         EXPECT_FLOAT_EQ(shadedDraws[drawIndex].green, expectedDraws[drawIndex].green);
         EXPECT_FLOAT_EQ(shadedDraws[drawIndex].blue, expectedDraws[drawIndex].blue);
+    }
+}
+
+TEST_F(Renderer3DTest, RenderFrame_CameraMotionRebindsSharedGeometryAcrossMaterialPipelines) {
+    CheckMotionBindings(2);
+}
+
+// Two profiles,
+// 2,500 moving views each, with an immediate stationary replay of every view.
+TEST_F(Renderer3DTest, LevelMotionTenThousandFrames) {
+    CheckMotionBindings(2500);
+}
+
+void Renderer3DTest::CheckMotionBindings(const int poses) {
+    const Scene::Entity camera = MakeCameraEntity();
+    const auto colored = assetDatabase.Register("renderer3d_motion_color.aemat");
+    const auto floor = MakePrimitiveEntity({}, Scene::PrimitiveMeshComponent{Scene::PrimitiveMeshKind::Plane});
+    Scene::TransformComponent ground;
+    ground.localPosition = Math::Vector3{0.0F, -0.5F, -4.0F};
+    ground.localScale = Math::Vector3{100.0F, 1.0F, 100.0F};
+    sceneGraph.SetLocalTransform(entityManager, floor, ground);
+    // At either heading all five cubes are visible. Front-to-back ordering reverses,
+    // alternating the built-in and assigned materials over the same geometry.
+    for (int i = -2; i <= 2; ++i) {
+        Scene::PrimitiveMeshComponent cube;
+        if (i == -1 || i == 1) cube.materialGuid = colored;
+        MakePrimitiveEntity(Math::Vector3{1.5F * static_cast<float>(i), 0.0F, -12.0F}, cube);
+    }
+    WaitUntilAssetsReady(assetDatabase.Register("renderer3d_motion_unused.aemodel"), colored, false);
+
+    for (const auto profile : {Platform::RendererProfile::Mobile, Platform::RendererProfile::Compatibility}) {
+        renderer3D->SetRendererProfile(profile);
+        ASSERT_TRUE(renderer3D->ResizeTargets(1600U, 720U));
+        PrimeMaterialProgram(*renderer3D, camera);
+        std::vector<float> previousOrder;
+        for (int step = 0; step < poses; ++step) {
+            const float yaw = -0.12F + 0.24F * static_cast<float>(step) / static_cast<float>(poses - 1);
+            SCOPED_TRACE(step);
+            SCOPED_TRACE(yaw);
+            Scene::TransformComponent pose;
+            pose.localPosition = Math::Vector3{yaw, 1.0F, 0.0F};
+            ASSERT_TRUE(Math::TryMakeAxisAngle(Math::Vector3{0.0F, 1.0F, 0.0F}, yaw, pose.localRotation));
+            sceneGraph.SetLocalTransform(entityManager, camera, pose);
+            sceneGraph.Update(entityManager);
+            for (const bool stationary : {false, true}) {
+                SCOPED_TRACE(stationary);
+                renderer3D->RenderFrame(entityManager, camera);
+                const auto& diagnostics = renderer3D->GetLastFrameDiagnostics();
+                ASSERT_EQ(diagnostics.primitiveItemsExtracted, 6U);
+                ASSERT_EQ(diagnostics.primitiveDrawCallsRecorded, 6U);
+                const auto depth = renderer3D->GetLastSceneDepth();
+                ASSERT_TRUE(depth.valid);
+
+                // Model the GL command buffer's VAO switch. Null records DrawIndexed
+                // even when GL would reject it for a missing element buffer.
+                bool inScene = false;
+                PipelineHandle pipeline = kInvalidPipelineHandle;
+                BufferHandle vertex = kInvalidBufferHandle;
+                BufferHandle index = kInvalidBufferHandle;
+                std::vector<float> order;
+                std::size_t draws = 0U;
+                for (const auto& command : renderDevice.GetLastSubmittedCommands()) {
+                    if (const auto* pass = std::get_if<BeginRenderPassCommand>(&command)) {
+                        inScene = pass->desc.depthAttachment == depth.depthTexture &&
+                                  pass->desc.colorAttachment != kInvalidTextureHandle;
+                    }
+                    if (!inScene) continue;
+                    if (const auto* bind = std::get_if<BindPipelineCommand>(&command)) {
+                        if (pipeline != bind->pipeline) {
+                            pipeline = bind->pipeline;
+                            vertex = index = kInvalidBufferHandle;
+                        }
+                    } else if (const auto* vb = std::get_if<BindVertexBufferCommand>(&command)) {
+                        vertex = vb->buffer;
+                    } else if (const auto* ib = std::get_if<BindIndexBufferCommand>(&command)) {
+                        index = ib->buffer;
+                    } else if (const auto* matrix = std::get_if<SetUniformMatrix4x4Command>(&command)) {
+                        if (matrix->name == "uModel" && matrix->value.m[2][3] == -12.0F) {
+                            order.push_back(matrix->value.m[0][3]);
+                        }
+                    } else if (std::holds_alternative<DrawIndexedCommand>(command)) {
+                        EXPECT_NE(vertex, kInvalidBufferHandle) << draws;
+                        EXPECT_NE(index, kInvalidBufferHandle) << draws;
+                        ++draws;
+                    }
+                }
+                EXPECT_EQ(draws, 6U);
+                ASSERT_EQ(order.size(), 5U);
+                auto sorted = order;
+                std::sort(sorted.begin(), sorted.end());
+                EXPECT_EQ(sorted, (std::vector<float>{-3.0F, -1.5F, 0.0F, 1.5F, 3.0F}));
+                if (stationary) {
+                    EXPECT_EQ(order, previousOrder);
+                } else if (step == poses / 2) {
+                    std::reverse(previousOrder.begin(), previousOrder.end());
+                    EXPECT_EQ(order, previousOrder);
+                }
+                previousOrder = order;
+            }
+        }
     }
 }
 
@@ -3728,6 +3833,31 @@ TEST_F(Renderer3DTest, RenderFrame_DirectionalLight_PushesThreeOrderedCascadeSpl
     EXPECT_TRUE(foundMatrices[0]);
     EXPECT_TRUE(foundMatrices[1]);
     EXPECT_TRUE(foundMatrices[2]);
+}
+
+TEST_F(Renderer3DTest, LevelSunReusesOnlyUnchangedPrimitiveDepth) {
+    renderer3D->SetRendererProfile(Platform::RendererProfile::Mobile);
+    const Scene::Entity camera = MakeCameraEntity();
+    const auto cube = MakePrimitiveEntity(Math::Vector3{0.0F, 0.0F, -5.0F}, Scene::PrimitiveMeshComponent{});
+    MakeLightEntity(Scene::LightComponent{Math::Color{1.0F, 1.0F, 1.0F}, 2.0F});
+    PrimeMaterialProgram(*renderer3D, camera);
+    const auto reused = [this, camera](LevelShadowPreview mode) {
+        renderer3D->SetLevelShadowPreview(mode);
+        renderer3D->RenderFrame(entityManager, camera);
+        return renderer3D->GetLastFrameDiagnostics().reusedLevelShadowCascades;
+    };
+    EXPECT_EQ(reused(LevelShadowPreview::Hard), 0U);
+    EXPECT_EQ(reused(LevelShadowPreview::Sand), 2U);
+    Scene::TransformComponent moved;
+    moved.localPosition = Math::Vector3{1.0F, 0.0F, -5.0F};
+    sceneGraph.SetLocalTransform(entityManager, cube, moved);
+    sceneGraph.Update(entityManager);
+    EXPECT_LT(reused(LevelShadowPreview::Sand), 2U);
+    EXPECT_EQ(reused(LevelShadowPreview::Sand), 2U);
+    EXPECT_EQ(reused(LevelShadowPreview::LightingOnly), 0U);
+    EXPECT_EQ(reused(LevelShadowPreview::Sand), 0U);
+    EXPECT_EQ(reused(LevelShadowPreview::Inactive), 0U);
+    EXPECT_EQ(reused(LevelShadowPreview::Hard), 0U);
 }
 
 TEST_F(Renderer3DTest, RenderFrame_DirectionalCascadeMatrices_SnapToShadowTexelGrid) {

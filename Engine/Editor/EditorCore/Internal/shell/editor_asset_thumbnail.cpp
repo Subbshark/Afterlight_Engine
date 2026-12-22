@@ -196,15 +196,22 @@ void AssetThumbnail::refresh() {
             // Other meshes becoming ready must not invalidate this slot's pixels.
             generation = m_editor.GetMeshThumbnailRevision(m_relative);
             break;
-        case Kind::Texture:
-            texture = m_editor.GetTextureThumbnail(m_relative);
-            generation = m_editor.m_textureThumbnailGeneration;
-            break;
+        case Kind::Texture: {
+            const auto image = m_editor.GetTextureThumbnail(m_relative);
+            if (image.pixels && (m_pixels.empty() || m_generation != m_editor.m_textureThumbnailGeneration)) {
+                m_pixels = *image.pixels;
+                m_width = image.width;
+                m_height = image.height;
+                m_generation = m_editor.m_textureThumbnailGeneration;
+                invalidate();
+            }
+            return;
+        }
     }
     if (texture.id == 0U || (texture.id == m_texture && generation == m_generation && !m_pixels.empty())) {
         return;
     }
-    // A material preview is a render target (bottom-up); a texture is an uploaded image, and the
+    // A material preview is a render target (bottom-up); the
     // mesh preview is drawn upright already (its projection is flipped for top-down images).
     if (ReadTexturePixels(texture.id, texture.width, texture.height, m_kind == Kind::Material, m_pixels)) {
         m_texture = texture.id;

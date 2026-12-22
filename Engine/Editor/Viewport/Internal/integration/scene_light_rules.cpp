@@ -19,7 +19,7 @@
 
 namespace ae::integration {
 
-bool HasContributingSceneLight(AE::Scene::IEntityManager& entityManager) {
+bool HasContributingSceneLight(AE::Scene::IEntityManager& entityManager, bool directionalOnly) {
     // The light system's own extraction, not a second opinion about what a light is: whatever it
     // drops here is exactly what the renderer will drop, so the panel cannot go dark on account of
     // a light that lights nothing.
@@ -27,7 +27,8 @@ bool HasContributingSceneLight(AE::Scene::IEntityManager& entityManager) {
     const AE::Render::LightList lights = lightSystem.ExtractActiveLights(entityManager);
     for (std::size_t index = 0U; index < lights.Size(); ++index) {
         const AE::Render::LightData& light = lights[index];
-        if (light.isEditorInternal) {
+        if (light.isEditorInternal || light.cullMask == 0U ||
+            (directionalOnly && light.type != AE::Scene::LightType::Directional)) {
             continue;
         }
         // Intensity alone is not enough: a light whose colour is black adds nothing however loud

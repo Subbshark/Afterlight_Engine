@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "asset_type_registry.h"
 #include "editor_asset_table.h"
+#include "editor_folder_kind.h"
 #include "editor_dock_toolbar.h"
 #include "editor_asset_type_extension.h"
 #include "editor_layout_store.h"
@@ -365,6 +366,7 @@ public:
           m_row(row) {}
 
     prism::Vec2 measure(prism::Vec2) override { return m_desired = constrain(m_size); }
+    void setTexturePath(const std::filesystem::path& path) { m_texturePath = path; }
     void setSelected(const bool selected) {
         if (selected != m_selected) {
             m_selected = selected;
@@ -415,6 +417,20 @@ public:
         record.thumbnailW = m_previewW;
         record.thumbnailH = m_previewH;
         record.thumbnailScale = m_previewScale;
+        if (!m_texturePath.empty()) {
+            const auto clip = c.clip();
+            if (r.x + r.w < clip.x - 1 || r.y + r.h < clip.y - 1 ||
+                r.x > clip.x + clip.w + 1 || r.y > clip.y + clip.h + 1) return;
+            // The editor cache owns the pixels for the duration of painting.
+            // PRISM copies them to the DrawList before this call returns.
+            const auto image = m_owner.m_editor.GetTextureThumbnail(m_texturePath);
+            if (image.pixels) {
+                record.thumbnail = image.pixels->data();
+                record.thumbnailW = image.width;
+                record.thumbnailH = image.height;
+                record.thumbnailScale = 1.0F;
+            }
+        }
         prism::paintAssetTile(c, r, record, m_selected, m_hot);
         if (m_type == ItemType::Blueprint || m_type == ItemType::WidgetBlueprint) {
             // A Blueprint's well is the word, not a glyph.
@@ -476,6 +492,7 @@ private:
     bool m_hot = false;
     bool m_pressed = false;
     prism::Vec2 m_pressPos{0.0F, 0.0F};
+    std::filesystem::path m_texturePath;
     const std::uint32_t* m_preview = nullptr;
     int m_previewW = 0;
     int m_previewH = 0;
@@ -1011,6 +1028,12 @@ void EditorAssetTable::RebuildItems() {
     if (!m_itemsHost) {
         return;
     }
+    // Completed decodes only affect paint. Rebuilding tiles would also reset
+    // scroll offsets and interrupt an active drag.
+    if (m_textureRevisionShown != m_editor.m_textureThumbnailRevision) {
+        m_textureRevisionShown = m_editor.m_textureThumbnailRevision;
+        m_itemsHost->invalidate();
+    }
     Asset::IProjectFileIndex& index = m_editor.m_services->GetProjectFileIndex();
     // The project listing is copied only when the tiles (or the pick) have to change: an unchanged
     // folder costs a few hashes a frame, not a copy of every file the project has.
@@ -1269,6 +1292,13 @@ void EditorAssetTable::BuildTiles(const Asset::ProjectFileSnapshot& snapshot) {
                                                             : prism::Vec2(84.0F, 124.0F);   // square wells (see assetTileWellHeight)
     auto tiles = prism::make<TileGrid>(size, rows);
     m_tileWidgets.clear();
+    // Keep folder classifications in tooltips without replacing the shared folder artwork.
+    std::unordered_map<std::string, std::vector<std::string>> folderContents;
+    for (const Asset::ProjectFileEntry& other : snapshot.entries) {
+        if (other.kind != Asset::ProjectFileEntryKind::Directory) {
+            folderContents[other.relativePath.parent_path().generic_string()].push_back(other.relativePath.extension().generic_string());
+        }
+    }
     m_editor.BeginAnimationIconBatch();   // this folder's clips are drawn first, top-down
     for (std::size_t n = 0; n < m_shown.size(); ++n) {
         const std::size_t i = m_shown[n];
@@ -1297,7 +1327,21 @@ void EditorAssetTable::BuildTiles(const Asset::ProjectFileSnapshot& snapshot) {
             }
         }
         auto tile = prism::make<Tile>(*this, i, DisplayName(entry), type, selected, pixels, pw, ph, scale, size, rows);
-        tile->setTooltip(entry.relativePath.filename().string() + "\nType: " + m_facts[n].type);
+        if (!rows && type == ItemType::Texture) {
+            tile->setTexturePath(entry.relativePath);
+        }
+        std::string tooltip = entry.relativePath.filename().string() + "\nType: " + m_facts[n].type;
+        if (type == ItemType::Folder) {
+            const auto held = folderContents.find(key);
+            const std::span<const std::string> extensions =
+                held != folderContents.end() ? std::span<const std::string>(held->second) : std::span<const std::string>{};
+            const FolderKind folderKind = ResolveFolderKind(entry.relativePath.filename().string(), extensions);
+            if (folderKind != FolderKind::Plain) {
+                tooltip += "\nContents: ";
+                tooltip += FolderKindLabel(folderKind);
+            }
+        }
+        tile->setTooltip(tooltip);
         m_tileWidgets.emplace_back(key, tile);
         tiles->add(tile);
     }
@@ -1589,9 +1633,10 @@ void EditorAssetTable::BuildColumns(const Asset::ProjectFileSnapshot& snapshot) 
                                         [&](const Asset::ProjectFileEntry& e) { return e.relativePath == entry.relativePath; });
         const std::size_t index = found == snapshot.entries.end() ? 0U
                                                                   : static_cast<std::size_t>(found - snapshot.entries.begin());
-        preview->add(prism::make<Tile>(*this, index, DisplayName(entry), type, true, pixels, pw, ph, scale,
-                                          prism::Vec2(160.0F, 198.0F), false),
-                     prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Top});
+        auto tile = prism::make<Tile>(*this, index, DisplayName(entry), type, true, pixels, pw, ph, scale,
+                                      prism::Vec2(160.0F, 198.0F), false);
+        if (type == ItemType::Texture) tile->setTexturePath(entry.relativePath);
+        preview->add(tile, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Top});
         const ContentFileFacts disk = m_editor.GetContentFileFacts(snapshot.contentRoot, entry, snapshot.refreshGeneration);
         for (const std::string& line : {std::string("Type: ") + Editor::GetAssetTableItemTypeLabel(type),
                                         std::string("Size: ") + FormatSize(disk.size),
@@ -2766,7 +2811,7 @@ const EditorAssetTable::Preview* EditorAssetTable::PreviewFor(
     std::uint64_t generation = m_editor.m_meshThumbnailGeneration;
     bool renderTarget = false;
     switch (type) {
-        case ItemType::Texture: texture = m_editor.GetTextureThumbnail(entry.relativePath); break;
+        case ItemType::Texture: return nullptr; // Loaded by visible tiles, with the type icon as fallback.
         case ItemType::Material:
             texture = m_editor.GetMaterialThumbnail(entry.relativePath);
             generation = m_editor.GetMaterialThumbnailRevision(entry.relativePath);

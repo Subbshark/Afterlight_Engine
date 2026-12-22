@@ -27,6 +27,8 @@
 #include <algorithm>
 #include <cstdint>
 #include <cmath>
+#include <string>
+#include "animation_trajectory_link.h"
 #include <cstdio>
 #include <functional>
 #include <array>
@@ -168,6 +170,128 @@ void DrawRouteOverlay(prism::Canvas& c, const prism::Rect& view, const prism::Gi
         c.textIn(*theme.small,{left,panel.y+22,std::min(right-left,labelWidth+2.F),18},label.text,
                  ink(label.tone),prism::HAlign::Left,false);
         left+=labelWidth+itemGap;
+    }
+}
+
+// Thin floor lines. Green is clear, orange is an obstacle or no floor.
+void DrawSwingFloor(prism::Canvas& canvas,const prism::Rect& view,const prism::GizmoCamera& camera,
+                    const Scene::AnimationGraphComponent& graph,const prism::GizmoDepth* depth,bool worldOnGpu) {
+    const auto& path=graph.swingFloor;
+    if (!path.valid) return;
+    bool show=false;
+    for (const auto& node:graph.nodes) {
+        if (!Scene::IsAnimationTrajectorySource(node)) continue;
+        bool visible=true;
+        for (const auto& [name,kind,number,text]:node.externalParameters)
+            if (name=="trajectory.show") visible=number>=.5F;
+        show=show || visible;
+    }
+    if (!show) return;
+    using Kind=Scene::SwingFloorKind;
+    const auto& skin=prism::theme();
+    const auto line=[&](prism::Vec3 a,prism::Vec3 b,prism::Color color,float width) {
+        if (depth && !worldOnGpu) prism::drawWorldLine(canvas,camera,a,b,color,width,depth,0.F);
+    };
+    const auto projectVisible=[&](prism::Vec3 point,prism::Vec2& screen) {
+        float z{};
+        return depth && !worldOnGpu && camera.project(point,screen,&z) && depth->visible(screen,z);
+    };
+    auto older=path.root;
+    for (std::size_t i=0;i<path.pastCount && i<path.past.size();++i) {
+        const Math::Vector3 lift{0,.02F,0};
+        const auto from=older+lift, to=path.past[i]+lift;
+        for (int n=0;n<6;n+=2) { // dashed past
+            const auto a=from+(to-from)*(n/6.F), b=from+(to-from)*((n+1)/6.F);
+            line({a.x,a.y,a.z},{b.x,b.y,b.z},skin.popup,3.F);
+        }
+        prism::Vec2 at{};
+        if (projectVisible({to.x,to.y,to.z},at)) canvas.fillCircle(at,3.F,skin.popup);
+        older=path.past[i];
+    }
+    const prism::Rect panel{view.x+12.F,view.y+70.F,230.F,152.F};
+    canvas.fillRoundRect(panel,6.F,skin.popup);
+    const float c=std::cos(path.rootYaw), sn=std::sin(path.rootYaw);
+    for (std::size_t i=0;i<path.pastCount && i<path.past.size();++i) {
+        const auto d=path.past[i]-path.root;
+        char row[96];
+        std::snprintf(row,sizeof(row),"P%zu  %+.1fs  x %.2f  z %.2f",i+1U,-.2F*static_cast<float>(i+1U),
+            d.x*c-d.z*sn,d.x*sn+d.z*c);
+        canvas.textIn(*skin.small,{panel.x+8.F,panel.y+4.F+18.F*static_cast<float>(2U-i),panel.w-16.F,16.F},
+            row,skin.text,prism::HAlign::Left,false);
+    }
+    for (std::size_t i=0;i<path.points.size();++i) { // facing arrow per query
+        if (path.kinds[i]==Kind::NoFloor) continue;
+        const float yaw=path.rootYaw+path.query[i][3]*3.14159265F/180.F;
+        const Math::Vector3 f{-std::sin(yaw),0,-std::cos(yaw)}, side{-f.z,0,f.x};
+        const auto base=path.points[i]+Math::Vector3{0,.02F,0};
+        const auto tip=base+f*.28F;
+        const auto arrow=[&](Math::Vector3 a,Math::Vector3 b) {
+            line({a.x,a.y,a.z},{b.x,b.y,b.z},skin.success,1.4F);
+        };
+        arrow(base,tip);
+        arrow(tip,tip-f*.08F+side*.05F);
+        arrow(tip,tip-f*.08F-side*.05F);
+    }
+    for (std::size_t i=0;i<path.query.size();++i) {
+        const auto& q=path.query[i];
+        char row[96];
+        std::snprintf(row,sizeof(row),"Q%zu  %+.1fs  x %.2f  z %.2f  yaw %.0f",i+1U,q[0],q[1],q[2],q[3]);
+        canvas.textIn(*skin.small,{panel.x+8.F,panel.y+4.F+18.F*static_cast<float>(i+3U),panel.w-16.F,16.F},
+            row,skin.text,prism::HAlign::Left,false);
+    }
+    if (worldOnGpu) return;
+    const auto& theme=prism::theme();
+    const auto vector=[](const auto p){return prism::Vec3{p.x,p.y+.02F,p.z};};
+    std::array<Math::Vector3,6> p{path.root};
+    for (std::size_t i=0;i<path.points.size();++i) p[i+1]=path.points[i];
+    const auto colorOf=[&](std::size_t i) {
+        return path.kinds[i]==Kind::Ground || path.kinds[i]==Kind::Traverse ? theme.success : theme.warning;
+    };
+    for (std::size_t i=0;i<path.points.size();++i) {
+        if (path.kinds[i]==Kind::NoFloor) continue; // a gap means no floor
+        const auto a=p[i==0 ? 0 : i-1], b=p[i], c=p[i+1], d=p[std::min<std::size_t>(i+2,5)];
+        const bool straight=path.kinds[i]==Kind::Blocked;
+        auto last=b;
+        constexpr int steps=12;
+        for (int n=1;n<=steps;++n) {
+            const float t=static_cast<float>(n)/steps;
+            auto next=straight ? b+(c-b)*t :
+                (b*2.F+(c-a)*t+(a*2.F-b*5.F+c*4.F-d)*(t*t)+(b*3.F-a-c*3.F+d)*(t*t*t))*.5F;
+            const auto bounded=[](float value,float start,float end) {
+                return std::clamp(value,std::min(start,end),std::max(start,end));
+            };
+            next={bounded(next.x,b.x,c.x),bounded(next.y,b.y,c.y),bounded(next.z,b.z,c.z)};
+            line(vector(last),vector(next),theme.popup,4.F);
+            line(vector(last),vector(next),colorOf(i),1.6F);
+            const float dx=next.x-last.x, dz=next.z-last.z, length=std::hypot(dx,dz);
+            if (n%4==0 && length>.0001F) { // short cross ticks
+                const Math::Vector3 side{-dz/length*.07F,0,dx/length*.07F};
+                line(vector(next-side),vector(next+side),theme.popup,1.4F);
+            }
+            last=next;
+        }
+    }
+    for (std::size_t i=0;i<path.points.size();++i) {
+        if (path.kinds[i]==Kind::NoFloor) continue;
+        const auto point=path.points[i];
+        const auto color=colorOf(i);
+        if (path.kinds[i]==Kind::Blocked) for (const float side:{-1.F,1.F})
+            line(vector(point+Math::Vector3{-.12F,0,-.12F*side}),
+                vector(point+Math::Vector3{.12F,0,.12F*side}),color,1.6F);
+        prism::Vec2 screen{};
+        if (projectVisible(vector(point),screen)) {
+            canvas.fillCircle(screen,3.5F,color);
+            const auto text=std::to_string(i+1U);
+            const float width=theme.small->width(text);
+            float z{};
+            if (camera.project(vector(point),screen,&z) &&
+                depth->visible({screen.x+6.F+width*.5F,screen.y},z) &&
+                depth->visible({screen.x+6.F+width,screen.y-6.F},z) &&
+                depth->visible({screen.x+6.F+width,screen.y+6.F},z)) {
+                canvas.textIn(*theme.small,{screen.x+6.F,screen.y-8.F,18.F,16.F},text,
+                    color,prism::HAlign::Left,false);
+            }
+        }
     }
 }
 
@@ -349,7 +473,7 @@ void EditorViewportGizmos::ApplyTouchControllerToState(Editor::ViewportOverlaySt
     }
 
     const TouchControllerLayout layout = ComputeTouchLayout();
-    const std::vector<Window::AndroidTouchContact> contacts = Window::AndroidGlfwTouchContacts();
+    const auto contacts = Window::AndroidGlfwTouchView();
 
     bool leftAlive = false;
     bool rightAlive = false;
@@ -1412,6 +1536,20 @@ void EditorViewportGizmos::paint(prism::Canvas& c) {
             if (source)
                 if (const auto camera=TraversalCamera(em,m_camera,r,m_gameWorkspace))
                     DrawRouteOverlay(c,r,*camera,source->RouteOverlay(*trace));
+        }
+        if (const auto camera=TraversalCamera(em,m_camera,r,m_gameWorkspace)) {
+            auto trajectoryDepth=m_depth;
+            trajectoryDepth.occlusionMarginPixels=4.F;
+            if (m_gameWorkspace && Scene::FindCurrentCameraEntity(em)) {
+                // Play's depth is measured from the actual camera, not the authoring eye.
+                trajectoryDepth.zOffset=0.F;
+                trajectoryDepth.bias=camera->ortho ? 0.F : .004F;
+                trajectoryDepth.minTolerance=camera->ortho ? .03F : .02F;
+            }
+            em.ForEach<Scene::AnimationGraphComponent>(
+                [&](Scene::Entity,const Scene::AnimationGraphComponent& graph) {
+                    DrawSwingFloor(c,r,*camera,graph,depth ? &trajectoryDepth : nullptr,m_gameWorkspace);
+                });
         }
     }
     DrawLookAtMarkers(c);

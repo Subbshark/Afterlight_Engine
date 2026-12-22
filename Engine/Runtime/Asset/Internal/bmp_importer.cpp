@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 
 #include "bmp_importer.h"
+#include "asset_type_registry.h"
 
 #include <cstddef>
 #include <cstdint>

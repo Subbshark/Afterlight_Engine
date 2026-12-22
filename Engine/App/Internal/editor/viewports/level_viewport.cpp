@@ -9,10 +9,19 @@
 #include <string>
 #include <utility>
 
+#include "animation_graph_component.h"
+#include "animation_trajectory_link.h"
 #include "camera_3d.h"
+#include "character_controller_component.h"
 #include "engine_core.h"
 #include "engine_services.h"
+#include "hierarchy_component.h"
+#include "i_raycast_system.h"
+#include "matrix4x4.h"
+#include "collider_component.h"
+#include <vector>
 #include "i_entity_manager.h"
+#include "i_renderer_3d.h"
 #include "player_3d.h"
 #include "profiler_diagnostics.h"
 #include "vector3.h"
@@ -61,7 +70,17 @@ std::uint64_t LevelViewport::Render(const Math::Vector2& availableSize,
     SyncPlayCameraPose();
 
     const bool gameWorkspaceActive = overlayState.gameWorkspaceActive;
+#if defined(__ANDROID__)
+    const auto profile = m_surface.Services()->GetRenderer3D().GetRendererProfileResolution().effective;
+    const bool mobileLevel = !gameWorkspaceActive && m_editor.GetPlayModeState() == Editor::EditorPlayModeState::Edit &&
+                             (profile == Platform::RendererProfile::Mobile ||
+                              profile == Platform::RendererProfile::Compatibility);
+#else
+    constexpr bool mobileLevel = false;
+#endif
     m_interaction.ApplyOverlayState(m_surface, overlayState, gameWorkspaceActive);
+    m_surface.RenderPass().Grid().Settings().axisWidthPixels =
+        mobileLevel ? 1.2F : ae::render::GridSettings{}.axisWidthPixels;
 
     std::optional<Scene::Entity> lookThroughCamera;
     if (gameWorkspaceActive) {
@@ -84,7 +103,8 @@ std::uint64_t LevelViewport::Render(const Math::Vector2& availableSize,
     }
     m_interaction.AdvanceCameraAndPublishFocus(overlayState.input);
 
-    m_surface.ApplyPreviewLighting(overlayState, !gameWorkspaceActive);
+    m_surface.ApplyPreviewLighting(overlayState, !gameWorkspaceActive,
+                                   mobileLevel && overlayState.preferSceneSun);
 
     auto* const capture = m_engine.GetProfilerCapture();
     const auto frame = m_engine.GetFrameStats().frameNumber;
@@ -92,6 +112,21 @@ std::uint64_t LevelViewport::Render(const Math::Vector2& availableSize,
         const Core::ScopedDiagnosticSpan scene(capture, Core::DiagnosticCategory::Render,
                                               "Level viewport: scene submission", 0U, frame);
         const auto preview = !gameWorkspaceActive ? overlayState.materialColorPreview.lock() : nullptr;
+#if defined(__ANDROID__)
+        struct ShadowScope {
+            Render::IRenderer3D* renderer;
+            ~ShadowScope() {
+                if (renderer) renderer->SetLevelShadowPreview(Render::LevelShadowPreview::Inactive);
+            }
+        };
+        const ShadowScope scope{mobileLevel && profile == Platform::RendererProfile::Mobile
+                                    ? &m_surface.MutableServices().GetRenderer3D() : nullptr};
+        if (scope.renderer) {
+            using Mode = Render::LevelShadowPreview;
+            scope.renderer->SetLevelShadowPreview(overlayState.skipPreviewSunShadows ? Mode::LightingOnly
+                                                   : overlayState.sandPreviewShadows ? Mode::Sand : Mode::Hard);
+        }
+#endif
         return m_surface.RenderSceneMeshLayer(m_interaction.Camera(), width, height, lookThroughCamera,
                                               gameWorkspaceActive ? std::make_optional(uiExtent) : std::nullopt,
                                               preview.get());
@@ -102,15 +137,17 @@ std::uint64_t LevelViewport::Render(const Math::Vector2& availableSize,
     m_interaction.ExportViewForHost(overlayState, width, height, wantOverlay);
     outUsedSize = Math::Vector2{static_cast<float>(width), static_cast<float>(height)};
 
+    const bool playRibbon=gameWorkspaceActive && m_editor.GetPlayModeState()!=Editor::EditorPlayModeState::Edit;
+    UpdatePlayTrajectoryMesh(playRibbon);
     const auto previousFbos = [&] {
         const Core::ScopedDiagnosticSpan overlays(capture, Core::DiagnosticCategory::Render,
                                                  "Level viewport: composite and overlays", 0U, frame);
         // Read Renderer3D depth before opening the overlay pass so a capture
         // does not force a mid-pass store and reload on tile-based GPUs.
-        if (overlayState.hostDrawsGizmos && !lookThroughCamera.has_value()) {
+        if (overlayState.hostDrawsGizmos && !lookThroughCamera && !playRibbon) {
             const Core::ScopedDiagnosticSpan hostDepth(capture, Core::DiagnosticCategory::Render,
                 "Level viewport: editor depth export (CPU submission)", 0U, frame);
-            m_interaction.ExportSceneDepthForHost(m_surface, overlayState, width, height);
+            m_interaction.ExportSceneDepthForHost(m_surface, overlayState, width, height, lookThroughCamera);
         } else {
             overlayState.sceneDepth.reset();
             overlayState.sceneDepthWidth = overlayState.sceneDepthHeight = 0;
@@ -119,10 +156,11 @@ std::uint64_t LevelViewport::Render(const Math::Vector2& availableSize,
         const auto previousFbos = m_surface.BeginPass(width, height);
         const bool neutralMainFallback = !m_surface.HasActiveWorldEnvironment();
         m_surface.RenderPass().RenderBackground(neutralMainFallback);
+        bool copiedSceneDepth=false;
         {
             const Core::ScopedDiagnosticSpan meshComposite(capture, Core::DiagnosticCategory::Render,
                 "Level viewport: mesh color and depth composite (CPU submission)", 0U, frame);
-            m_surface.BlitMeshLayer(meshResult, m_interaction.Camera(), width, height);
+            copiedSceneDepth=m_surface.BlitMeshLayer(meshResult,m_interaction.Camera(),width,height,mobileLevel);
         }
 
         overlayState.selectionMask.clear();
@@ -137,6 +175,18 @@ std::uint64_t LevelViewport::Render(const Math::Vector2& availableSize,
         if (wantOverlay) {
             m_interaction.RenderSelectionOutlineOrMask(m_surface, overlayState, width, height);
         }
+        if (playRibbon && copiedSceneDepth && !m_floorRibbon.Empty()) {
+            auto projection=m_interaction.Camera().ViewProjection(static_cast<float>(width)/static_cast<float>(height));
+            bool valid=true;
+            if (lookThroughCamera) {
+                const auto sceneDepth=m_surface.Services()->GetRenderer3D().GetLastSceneDepth();
+                Math::Matrix4x4 viewProjection{};
+                valid=Math::TryInverse(sceneDepth.inverseViewProjection,viewProjection);
+                if (valid) for(int row=0;row<4;++row) for(int col=0;col<4;++col)
+                    projection.Set(row,col,viewProjection.m[row][col]);
+            }
+            if (valid) m_surface.RenderPass().RenderFloorRibbon(m_floorRibbon,projection,width,height);
+        }
         m_surface.RenderPass().RenderOverlay(m_interaction.Camera(), width, height);
 
         return previousFbos;
@@ -145,11 +195,72 @@ std::uint64_t LevelViewport::Render(const Math::Vector2& availableSize,
         const Core::ScopedDiagnosticSpan resolve(capture, Core::DiagnosticCategory::Render,
                                                 "Level viewport: resolve and post-AA", 0U, frame);
         return m_surface.EndPassAndResolve(width, height, previousFbos,
-                                           !gameWorkspaceActive && overlayState.skipPreviewPostAa);
+                                           !gameWorkspaceActive && overlayState.skipPreviewPostAa, mobileLevel);
     }();
     // Renderer3D already includes the runtime HUD in the scene layer. Drawing it again here
     // duplicates glyphs (at a different scale on Mobile/Compatibility) and covers image widgets.
     return resolvedTexture;
+}
+
+void LevelViewport::UpdatePlayTrajectoryMesh(bool active) {
+    if (!active) { m_floorRibbon.Clear(); m_floorRibbonRefresh={}; return; }
+    const auto now=std::chrono::steady_clock::now();
+    if (now<m_floorRibbonRefresh) return;
+    m_floorRibbonRefresh=now+std::chrono::milliseconds(50);
+    m_floorRibbon.Clear();
+    m_floorTriangles.clear();
+    auto& entities=m_surface.EntityManager();
+    std::unique_ptr<Physics::IRaycastQuerySession> rays;
+    entities.ForEach<Scene::AnimationGraphComponent>(
+        [&](Scene::Entity owner,const Scene::AnimationGraphComponent& graph) {
+            if (!graph.swingFloor.valid) return;
+            bool visible=false;
+            for (const auto& node:graph.nodes) {
+                if (!Scene::IsAnimationTrajectorySource(node)) continue;
+                const auto setting=std::ranges::find_if(node.externalParameters,[](const auto& item) {
+                    return item.name=="trajectory.show";
+                });
+                visible=visible || setting==node.externalParameters.end() || setting->value>=.5F;
+            }
+            if (!visible) return;
+            const auto isWithin=[&](Scene::Entity child,Scene::Entity ancestor) {
+                for (int n=0;n<64 && child!=Scene::kInvalidEntity && entities.IsAlive(child);++n) {
+                    if (child==ancestor) return true;
+                    if (!entities.HasComponent<Scene::HierarchyComponent>(child)) break;
+                    child=entities.GetComponent<Scene::HierarchyComponent>(child).parent;
+                }
+                return false;
+            };
+            auto actor=owner;
+            auto ancestor=owner;
+            for (int n=0;n<64 && entities.IsAlive(ancestor);++n) {
+                if (entities.HasComponent<Scene::CharacterControllerComponent>(ancestor)) { actor=ancestor; break; }
+                if (!entities.HasComponent<Scene::HierarchyComponent>(ancestor)) break;
+                ancestor=entities.GetComponent<Scene::HierarchyComponent>(ancestor).parent;
+            }
+            const auto exclude=[&](Scene::Entity collider) { return isWithin(collider,actor) || isWithin(owner,collider); };
+            std::vector<Scene::Entity> ignored;
+            entities.ForEach<Scene::ColliderComponent>([&](Scene::Entity collider,const Scene::ColliderComponent&) {
+                if (exclude(collider)) ignored.push_back(collider);
+            });
+            if (!rays) rays=m_surface.Services()->GetRaycastSystem().CreateQuerySession(entities);
+            Editor::AppendTrajectoryRibbon(graph.swingFloor,[&](Math::Vector3 p)
+                ->std::optional<Editor::TrajectoryFloorHit> {
+                Physics::RaycastQuery q;
+                q.ray.origin={p.x,p.y+.60F,p.z};
+                q.ray.direction={0,-1,0};
+                q.maxDistance=1.45F;
+                q.ignoreEntity=owner;
+                q.excludedEntities=ignored;
+                const auto hit=rays->Raycast(q);
+                if (!hit) return std::nullopt;
+                return Editor::TrajectoryFloorHit{{hit->point.x,hit->point.y,hit->point.z},
+                    {hit->normal.x,hit->normal.y,hit->normal.z}};
+            },m_floorTriangles);
+        });
+    const auto vec=[](Math::Vector3 p) { return ae::math::Vec3{p.x,p.y,p.z}; };
+    m_floorRibbon.triangles.reserve(m_floorTriangles.size());
+    for(const auto& t:m_floorTriangles) m_floorRibbon.triangles.push_back({vec(t.a),vec(t.b),vec(t.c),vec(t.color),1.F,0.F});
 }
 
 void LevelViewport::SyncPlayInEditorHooks(const Math::Vector2& uiExtent, const Math::Vector2& uiOrigin) {

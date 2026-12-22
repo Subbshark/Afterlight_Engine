@@ -25,6 +25,9 @@
 
 namespace AE::Render {
 
+/// Session-only Level viewport override. Inactive for runtime and other viewports.
+enum class LevelShadowPreview { Inactive, Hard, Sand, LightingOnly };
+
 /// Runtime resolution of a project's requested RendererProfile against real GPU capabilities.
 struct RendererProfileResolution final {
     Platform::RendererProfile requested = Platform::DefaultRendererProfileForHost();
@@ -259,6 +262,7 @@ struct Renderer3DFrameDiagnostics final {
     /// handed - BuildShadowBatches merges only adjacent same-mesh runs - so a change to the
     /// queue's sort silently multiplies draw calls while every image stays identical.
     std::size_t shadowBatchesRecorded = 0U;
+    std::size_t reusedLevelShadowCascades = 0U;
     std::size_t shadowBatchedItems = 0U;
 
     /// Spatial clusters the visibility set built this frame, and how many of them the MAIN view's
@@ -293,6 +297,11 @@ struct Renderer3DFrameDiagnostics final {
     /// that is mostly this wants its draw distances reviewed rather than its visibility flags.
     std::size_t distanceCulledEntities = 0U;
     std::size_t primitiveDrawCallsRecorded = 0U;
+    /// Successful paired model/normal SSBO updates and matching resident bytes.
+    /// Shadow-only transforms and the UBO fallback are separate streams.
+    std::size_t instanceTransformBytesUploaded = 0U;
+    std::size_t instanceTransformBytesReused = 0U;
+    std::size_t directionalPrimitiveBatches = 0U;
     std::size_t particleItemsExtracted = 0U;
     std::size_t particleDrawCommandsRecorded = 0U;
     std::size_t particleDrawCommandsSubmitted = 0U;
@@ -431,6 +440,7 @@ public:
     virtual ~IRenderer3D() = default;
 
     virtual void SetMaterialColorPreview(const MaterialColorPreview* preview) { (void)preview; }
+    virtual void SetLevelShadowPreview(LevelShadowPreview mode) { (void)mode; }
 
     /// Renders the scene as seen by `cameraEntity`: extract -> sort -> record -> submit ->
     /// tone-map to the current backend presentation surface. `cameraEntity` must have both

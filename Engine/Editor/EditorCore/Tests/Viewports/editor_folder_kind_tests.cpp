@@ -39,27 +39,29 @@ TEST(FolderKindTest, AnyOtherNameIsPlainEvenWhenItContainsAKeyword) {
     EXPECT_EQ(FolderKindForName("   "), FolderKind::Plain);
 }
 
-TEST(FolderKindTest, AnExtensionBelongsToAKind) {
+TEST(FolderKindTest, KnownExtensionsMapToCategoriesWithoutReadingFiles) {
     EXPECT_EQ(FolderKindForExtension(".acpp"), FolderKind::Blueprints);
     EXPECT_EQ(FolderKindForExtension(".ACPP"), FolderKind::Blueprints);
+    EXPECT_EQ(FolderKindForExtension(".asset"), FolderKind::Assets) << "an envelope kind is not available from the suffix";
+    EXPECT_EQ(FolderKindForExtension(".plugin"), FolderKind::Plugins);
     EXPECT_EQ(FolderKindForExtension(".cpp"), FolderKind::Code);
     EXPECT_EQ(FolderKindForExtension(".png"), FolderKind::Textures);
     EXPECT_EQ(FolderKindForExtension(".wav"), FolderKind::Audio);
+    EXPECT_EQ(FolderKindForExtension(".fbx"), FolderKind::Models);
     EXPECT_EQ(FolderKindForExtension(".txt"), FolderKind::Plain);
     EXPECT_EQ(FolderKindForExtension(""), FolderKind::Plain);
 }
 
-TEST(FolderKindTest, CanonicalExtensionsHaveEditorCategories) {
-    EXPECT_EQ(FolderKindForExtension(".asset"), FolderKind::Assets);
+TEST(FolderKindTest, CurrentAfterlightExtensionsKeepTheirEditorCategories) {
+    EXPECT_EQ(FolderKindForExtension(".ashd"), FolderKind::Shaders);
+    EXPECT_EQ(FolderKindForExtension(".astd"), FolderKind::Materials);
     EXPECT_EQ(FolderKindForExtension(".arig"), FolderKind::Animation);
     EXPECT_EQ(FolderKindForExtension(".acast"), FolderKind::Animation);
-    EXPECT_EQ(FolderKindForExtension(".astd"), FolderKind::Materials);
     EXPECT_EQ(FolderKindForExtension(".aorm"), FolderKind::Textures);
-    EXPECT_EQ(FolderKindForExtension(".ashd"), FolderKind::Shaders);
-    EXPECT_EQ(FolderKindForExtension(".acpp"), FolderKind::Blueprints);
-    EXPECT_EQ(FolderKindForExtension(".plugin"), FolderKind::Plugins);
-    EXPECT_EQ(FolderKindForExtension(".aescene"), FolderKind::Plain);
-    EXPECT_EQ(FolderKindForExtension(".aefx"), FolderKind::Plain);
+    for (const auto* legacy : {".ascn", ".amdl", ".atex", ".amat", ".aanm", ".askl", ".aanl", ".amnt",
+                               ".avfx", ".aescene", ".aefx", ".aaud", ".afnt", ".abp", ".awbp", ".apdb", ".aprtr", ".atrv", ".aenv", ".aint", ".atkd"}) {
+        EXPECT_EQ(FolderKindForExtension(legacy), FolderKind::Plain) << legacy;
+    }
 }
 
 TEST(FolderKindTest, AFolderHoldingMostlyOneKindTakesThatKind) {

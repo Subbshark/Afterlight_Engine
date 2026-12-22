@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "ae/camera/navigation_motion.h"
+#include "ae/camera/orbit_camera.h"
 
 #include <limits>
 
@@ -10,6 +11,31 @@ namespace {
 using ae::camera::AdvanceNavigation;
 using ae::camera::PrecisionStick;
 using ae::math::Vec3;
+
+TEST(ViewportNavigation, RepeatedProjectionTracksPoseSettingsAndViewport) {
+    using ae::math::Mat4;
+    ae::camera::OrbitCamera camera;
+    const auto verify = [&](float aspect) {
+        const auto vp = Mat4::Multiply(camera.ProjectionMatrix(aspect), camera.ViewMatrix());
+        const auto inverse = Mat4::Inverse(vp).value_or(Mat4::Identity());
+        EXPECT_EQ(camera.InverseViewProjection(aspect).m, inverse.m);
+        EXPECT_EQ(camera.ViewProjection(aspect).m, vp.m);
+        EXPECT_EQ(camera.InverseViewProjection(aspect).m, inverse.m);
+    };
+    verify(1.5F);
+    camera.Orbit(0.01F, 0.02F);
+    verify(1.5F);
+    camera.Translate({1.F, 0.F, -0.5F});
+    verify(1.5F);
+    camera.Settings().allowFullOrbit = true;
+    camera.Settings().fovYRadians *= 0.8F;
+    verify(1.5F);
+    camera.Dolly(1.F);
+    verify(1.5F);
+    camera.SetOrthographic(true);
+    verify(1.5F);
+    verify(0.6F);
+}
 
 TEST(ViewportNavigation, FineTapEasesInAndReleaseEasesOut) {
     Vec3 velocity{};

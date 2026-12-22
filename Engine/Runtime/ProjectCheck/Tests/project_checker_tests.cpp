@@ -11,8 +11,8 @@
 #include "Support/test_scratch.h"
 
 #include "ae_file_envelope.h"
-#include "material_graph_asset.h"
 #include "project_checker.h"
+#include "material_graph_asset.h"
 
 namespace AE::ProjectCheck::Tests {
 namespace {
@@ -74,7 +74,7 @@ TEST_F(ProjectCheckerTest, Run_ResolvesRelativeAssetDatabasePathFromProjectRoot)
 
 TEST_F(ProjectCheckerTest, Run_IsolatesCorruptFilesAndAggregatesIndependentDiagnostics) {
     static_cast<void>(WriteEnvelope("good.asset", Asset::AssetKind::Scene));
-    static_cast<void>(WriteEnvelope("wrong.astd", Asset::AssetKind::Blob));
+    static_cast<void>(WriteEnvelope("wrong.arig", Asset::AssetKind::Blob));
     {
         std::ofstream corrupt(m_root / "broken.asset", std::ios::binary);
         corrupt << "not-a-ae-envelope";
@@ -88,8 +88,8 @@ TEST_F(ProjectCheckerTest, Run_IsolatesCorruptFilesAndAggregatesIndependentDiagn
     bool foundGoodUnregistered = false;
     for (const ProjectCheckDiagnostic& diagnostic : report.diagnostics) {
         foundDecodeFailure |= diagnostic.code == "envelope.decode.failed" && diagnostic.path.filename() == "broken.asset";
-        foundKindMismatch |= diagnostic.code == "envelope.kind.mismatch" && diagnostic.path.filename() == "wrong.astd";
-        foundWrongUnregistered |= diagnostic.code == "registry.file.unregistered" && diagnostic.path.filename() == "wrong.astd";
+        foundKindMismatch |= diagnostic.code == "envelope.kind.mismatch" && diagnostic.path.filename() == "wrong.arig";
+        foundWrongUnregistered |= diagnostic.code == "registry.file.unregistered" && diagnostic.path.filename() == "wrong.arig";
         foundGoodUnregistered |= diagnostic.code == "registry.file.unregistered" && diagnostic.path.filename() == "good.asset";
     }
     EXPECT_TRUE(foundDecodeFailure);
@@ -103,10 +103,10 @@ TEST_F(ProjectCheckerTest, Run_IsolatesCorruptFilesAndAggregatesIndependentDiagn
     }));
 }
 
-// The Inspector and importers both publish typed .astd material envelopes.
+// Both authored and imported materials use the standard material envelope.
 TEST_F(ProjectCheckerTest, Run_ChecksMaterialsWrittenByTheInspectorAsWellAsImportedOnes) {
     static_cast<void>(WriteEnvelope("authored.astd", Asset::AssetKind::Material));
-    static_cast<void>(WriteEnvelope("imported.astd", Asset::AssetKind::Material));
+    static_cast<void>(WriteEnvelope("imported.ASTD", Asset::AssetKind::Material));
     static_cast<void>(WriteEnvelope("wrongkind.astd", Asset::AssetKind::Blob));
     {
         std::ofstream corrupt(m_root / "corrupt.astd", std::ios::binary);
@@ -121,7 +121,7 @@ TEST_F(ProjectCheckerTest, Run_ChecksMaterialsWrittenByTheInspectorAsWellAsImpor
     bool foundDecodeFailure = false;
     for (const ProjectCheckDiagnostic& diagnostic : report.diagnostics) {
         const bool wellFormedMaterial = diagnostic.path.filename() == "authored.astd" ||
-                                        diagnostic.path.filename() == "imported.astd";
+                                        diagnostic.path.filename() == "imported.ASTD";
         if (wellFormedMaterial) {
             EXPECT_NE(diagnostic.code, "envelope.kind.mismatch") << diagnostic.path.filename();
             EXPECT_NE(diagnostic.code, "envelope.decode.failed") << diagnostic.path.filename();
@@ -129,7 +129,7 @@ TEST_F(ProjectCheckerTest, Run_ChecksMaterialsWrittenByTheInspectorAsWellAsImpor
         foundAuthoredUnregistered |=
             diagnostic.code == "registry.file.unregistered" && diagnostic.path.filename() == "authored.astd";
         foundImportedUnregistered |=
-            diagnostic.code == "registry.file.unregistered" && diagnostic.path.filename() == "imported.astd";
+            diagnostic.code == "registry.file.unregistered" && diagnostic.path.filename() == "imported.ASTD";
         foundKindMismatch |=
             diagnostic.code == "envelope.kind.mismatch" && diagnostic.path.filename() == "wrongkind.astd";
         foundDecodeFailure |=
@@ -141,16 +141,29 @@ TEST_F(ProjectCheckerTest, Run_ChecksMaterialsWrittenByTheInspectorAsWellAsImpor
     EXPECT_TRUE(foundDecodeFailure);
 }
 
-TEST_F(ProjectCheckerTest, Run_AcceptsAuthoredMaterialGraphsAlongsideNativeShaders) {
-    const auto graphPath = m_root / "authored.ashd";
-    const auto graph = Asset::CreateDefaultPbrMaterialGraph();
-    ASSERT_TRUE(Asset::SaveMaterialGraphAsset(graph, graphPath));
-    static_cast<void>(WriteEnvelope("compiled.ashd", Asset::AssetKind::Shader));
-    const auto report = ProjectChecker{}.Run(ProjectCheckOptions{m_root, {}});
-    EXPECT_FALSE(report.HasErrors());
-    EXPECT_TRUE(std::any_of(report.diagnostics.begin(), report.diagnostics.end(), [&](const auto& d) {
-        return d.path == graphPath && d.code == "registry.file.unregistered";
-    }));
+TEST_F(ProjectCheckerTest, Run_ChecksTextGraphsAndShaderEnvelopesUnderTheSameExtension) {
+    const auto graph = m_root / "valid.ASHD";
+    ASSERT_TRUE(Asset::SaveMaterialGraphAsset(Asset::CreateDefaultPbrMaterialGraph(), graph));
+    const auto shader = WriteEnvelope("shader.ashd", Asset::AssetKind::Shader);
+    const auto broken = m_root / "broken.ashd";
+    std::ofstream(broken, std::ios::binary) << "AEMATGRAPH 2\r\nINVALID 1\r\n";
+
+    const ProjectCheckReport report = ProjectChecker{}.Run(ProjectCheckOptions{m_root, {}});
+    int brokenGraphErrors = 0;
+    int validAssetWarnings = 0;
+    for (const auto& diagnostic : report.diagnostics) {
+        if (diagnostic.severity == ProjectCheckSeverity::Error) {
+            EXPECT_EQ(diagnostic.path, broken);
+            EXPECT_EQ(diagnostic.code, "material_graph.decode.failed");
+            ++brokenGraphErrors;
+        }
+        if (diagnostic.path == graph || diagnostic.path == shader) {
+            EXPECT_EQ(diagnostic.code, "registry.file.unregistered");
+            ++validAssetWarnings;
+        }
+    }
+    EXPECT_EQ(brokenGraphErrors, 1);
+    EXPECT_EQ(validAssetWarnings, 2);
 }
 
 TEST_F(ProjectCheckerTest, Run_ValidatesAllRegisteredEnvelopeAssetKindsCaseInsensitively) {
@@ -161,6 +174,7 @@ TEST_F(ProjectCheckerTest, Run_ValidatesAllRegisteredEnvelopeAssetKindsCaseInsen
     static_cast<void>(WriteEnvelope("attack.acast", Asset::AssetKind::MotionMontage));
     static_cast<void>(WriteEnvelope("combat.acast", Asset::AssetKind::MontageLibrary));
     static_cast<void>(WriteEnvelope("hud.acpp", Asset::AssetKind::Prefab));
+    static_cast<void>(WriteEnvelope("prefab.aentity", Asset::AssetKind::Prefab));
     static_cast<void>(WriteEnvelope("items.asset", Asset::AssetKind::DataTable));
     static_cast<void>(WriteEnvelope("bgm.asset", Asset::AssetKind::Audio));
     static_cast<void>(WriteEnvelope("ui.asset", Asset::AssetKind::Font));
@@ -175,6 +189,10 @@ TEST_F(ProjectCheckerTest, Run_ValidatesAllRegisteredEnvelopeAssetKindsCaseInsen
             EXPECT_NE(diagnostic.code, "envelope.kind.mismatch");
             EXPECT_NE(diagnostic.code, "envelope.decode.failed");
             foundSparksUnregistered |= diagnostic.code == "registry.file.unregistered";
+        }
+        if (diagnostic.path.filename() == "hud.acpp" || diagnostic.path.filename() == "prefab.aentity") {
+            EXPECT_NE(diagnostic.code, "envelope.kind.mismatch");
+            EXPECT_NE(diagnostic.code, "envelope.decode.failed");
         }
         foundBadBpMismatch |=
             diagnostic.code == "envelope.kind.mismatch" && diagnostic.path.filename() == "bad_bp.ACPP";

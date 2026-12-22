@@ -31,6 +31,7 @@ uniform sampler2D uMeshColor;
 uniform highp sampler2D uSceneDepth;
 uniform int uHasDepth;
 uniform int uDirectSceneDepth;
+uniform bool uPerspectiveOrbitDepth;
 uniform mat4 uSceneInvViewProj;
 uniform mat4 uViewProj;
 uniform vec2 uOutSize;
@@ -44,6 +45,14 @@ void main() {
     FragColor = vec4(meshColor.rgb, coverageAlpha);
     if (uHasDepth == 0) {
         gl_FragDepth = 0.0;
+        return;
+    }
+    if (uPerspectiveOrbitDepth) {
+        // With matching perspective planes, Renderer3D's [0,1] NDC z is
+        // exactly the orbit camera's window depth. Undo the GLES viewport
+        // transform without a round trip through world space.
+        float d = texelFetch(uSceneDepth, ivec2(gl_FragCoord.xy), 0).r;
+        gl_FragDepth = d >= 0.999999 ? 1.0 : clamp(2.0 * d - 1.0, 0.0, 1.0);
         return;
     }
     ivec2 depthSize = textureSize(uSceneDepth, 0);
@@ -74,6 +83,7 @@ uniform sampler2D uSceneColor;
 uniform vec2 uInvSize;
 uniform int uFxaaQuality;
 uniform float uCasSharpen;
+uniform bool uMobileLevel;
 out vec4 FragColor;
 
 float Luma(vec3 rgb) {
@@ -82,13 +92,31 @@ float Luma(vec3 rgb) {
 
 void main() {
     vec2 uv = gl_FragCoord.xy * uInvSize;
-    vec4 centerSample = texture(uSceneColor, uv);
+    vec4 centerSample;
+    vec3 cN, cS, cE, cW;
+    if (uMobileLevel) {
+        // Same-sized RGBA8 input and output. Fetch pixel centers directly.
+        // Fractional edge searches below still use the linear sampler.
+        ivec2 p = ivec2(gl_FragCoord.xy);
+        ivec2 last = textureSize(uSceneColor, 0) - 1;
+        centerSample = texelFetch(uSceneColor, p, 0);
+        cN = texelFetch(uSceneColor, min(p + ivec2(0, 1), last), 0).rgb;
+        cS = texelFetch(uSceneColor, max(p - ivec2(0, 1), ivec2(0)), 0).rgb;
+        cE = texelFetch(uSceneColor, min(p + ivec2(1, 0), last), 0).rgb;
+        cW = texelFetch(uSceneColor, max(p - ivec2(1, 0), ivec2(0)), 0).rgb;
+        // Zero contrast cannot trigger FXAA and CAS preserves a constant.
+        if (cN == centerSample.rgb && cS == cN && cE == cN && cW == cN) {
+            FragColor = centerSample;
+            return;
+        }
+    } else {
+        centerSample = texture(uSceneColor, uv);
+        cN = texture(uSceneColor, uv + vec2(0.0, uInvSize.y)).rgb;
+        cS = texture(uSceneColor, uv - vec2(0.0, uInvSize.y)).rgb;
+        cE = texture(uSceneColor, uv + vec2(uInvSize.x, 0.0)).rgb;
+        cW = texture(uSceneColor, uv - vec2(uInvSize.x, 0.0)).rgb;
+    }
     vec3 color = centerSample.rgb;
-
-    vec3 cN = texture(uSceneColor, uv + vec2(0.0, uInvSize.y)).rgb;
-    vec3 cS = texture(uSceneColor, uv - vec2(0.0, uInvSize.y)).rgb;
-    vec3 cE = texture(uSceneColor, uv + vec2(uInvSize.x, 0.0)).rgb;
-    vec3 cW = texture(uSceneColor, uv - vec2(uInvSize.x, 0.0)).rgb;
 
     if (uFxaaQuality > 0) {
         float lumaM = Luma(color);
@@ -335,8 +363,12 @@ void ViewportSurface::SetShadingMode(const std::int32_t mode) {
 }
 
 void ViewportSurface::ApplyPreviewLighting(const Editor::Editor::ViewportOverlayState& overlayState,
-                                                 const bool previewAllowed) {
-    const bool hasAuthoredSun = HasAuthoredDirectionalLight();
+                                                 const bool previewAllowed, const bool preferSceneSun) {
+    // Basic3D stores its Sun as a generic LightComponent. Let that light own
+    // the preview too, without changing the authored asset or its shadow flag.
+    const bool hasAuthoredSun = HasAuthoredDirectionalLight() ||
+        (preferSceneSun && previewAllowed && overlayState.previewSun &&
+         ae::integration::HasContributingSceneLight(m_entityManager, true));
     const bool hasAuthoredEnv = HasActiveWorldEnvironment();
 
     Scene::PreviewLightingSettings previewSettings{};
@@ -448,12 +480,13 @@ ViewportSurface::FramebufferBindings ViewportSurface::BeginPass(const int width,
     return previousFbos;
 }
 
-void ViewportSurface::BlitMeshLayer(const ae::integration::EditorMeshLayerResult& meshResult,
+bool ViewportSurface::BlitMeshLayer(const ae::integration::EditorMeshLayerResult& meshResult,
                                           const ae::camera::OrbitCamera& camera,
                                           const int width,
-                                          const int height) {
+                                          const int height,
+                                          const bool mobileLevel) {
     if (meshResult.colorTextureId == 0U || !EnsureMeshBlitResources()) {
-        return;
+        return false;
     }
     // GL_ALWAYS rather than disabling GL_DEPTH_TEST: OpenGL skips depth writes while depth testing
     // is disabled regardless of glDepthMask.
@@ -482,13 +515,22 @@ void ViewportSurface::BlitMeshLayer(const ae::integration::EditorMeshLayerResult
     if (m_meshBlitUniforms.directSceneDepth >= 0) {
         glUniform1i(m_meshBlitUniforms.directSceneDepth, m_lastRenderUsedLookThroughCamera ? 1 : 0);
     }
+    // SyncCameraFromOrbit shares the perspective eye and near/far planes.
+    // Orthographic views use a pulled-back proxy and need full reprojection.
+    const bool perspectiveOrbit = mobileLevel && !m_lastRenderUsedLookThroughCamera && !camera.IsOrthographic() &&
+                                  depthTexture != 0U && !glDevice->UsesZeroToOneDepthBuffer() &&
+                                  depth.width == static_cast<std::uint32_t>(width) &&
+                                  depth.height == static_cast<std::uint32_t>(height);
+    if (m_meshBlitUniforms.perspectiveOrbitDepth >= 0) {
+        glUniform1i(m_meshBlitUniforms.perspectiveOrbitDepth, perspectiveOrbit ? 1 : 0);
+    }
     if (depthTexture != 0U) {
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, depthTexture);
         if (m_meshBlitUniforms.sceneDepth >= 0) {
             glUniform1i(m_meshBlitUniforms.sceneDepth, 1);
         }
-        if (m_meshBlitUniforms.sceneInvViewProj >= 0) {
+        if (!perspectiveOrbit && m_meshBlitUniforms.sceneInvViewProj >= 0) {
             std::array<float, 16> invColMajor{};
             for (std::size_t r = 0U; r < 4U; ++r) {
                 for (std::size_t c = 0U; c < 4U; ++c) {
@@ -498,10 +540,10 @@ void ViewportSurface::BlitMeshLayer(const ae::integration::EditorMeshLayerResult
             glUniformMatrix4fv(m_meshBlitUniforms.sceneInvViewProj, 1, GL_FALSE, invColMajor.data());
         }
         const float aspect = static_cast<float>(width) / static_cast<float>(std::max(height, 1));
-        if (m_meshBlitUniforms.viewProj >= 0) {
+        if (!perspectiveOrbit && m_meshBlitUniforms.viewProj >= 0) {
             glUniformMatrix4fv(m_meshBlitUniforms.viewProj, 1, GL_FALSE, camera.ViewProjection(aspect).Data());
         }
-        if (m_meshBlitUniforms.outSize >= 0) {
+        if (!perspectiveOrbit && m_meshBlitUniforms.outSize >= 0) {
             glUniform2f(m_meshBlitUniforms.outSize, static_cast<float>(width), static_cast<float>(height));
         }
         glActiveTexture(GL_TEXTURE0);
@@ -513,10 +555,11 @@ void ViewportSurface::BlitMeshLayer(const ae::integration::EditorMeshLayerResult
     glActiveTexture(GL_TEXTURE0);
     glDisable(GL_BLEND);
     glDepthFunc(GL_LESS);
+    return depthTexture != 0U;
 }
 
 std::uint64_t ViewportSurface::EndPassAndResolve(const int width, const int height,
-                                                const FramebufferBindings previousFbos, const bool skipPostAa) {
+                                                const FramebufferBindings previousFbos, const bool skipPostAa, const bool mobileLevel) {
     const bool postAa = !skipPostAa && WantsPostAa();
     const auto restoreFramebuffers = [&] {
         if (previousFbos.draw == previousFbos.read) {
@@ -562,6 +605,9 @@ std::uint64_t ViewportSurface::EndPassAndResolve(const int width, const int heig
         glDisable(GL_SCISSOR_TEST);
 
         m_postAaProgram->Use();
+        // Keep the original path on small targets where extra branching costs more.
+        const bool largePreview = static_cast<std::int64_t>(width) * height > 640 * 360;
+        glUniform1i(m_postAaUniforms.mobileLevel, mobileLevel && largePreview ? 1 : 0);
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, m_sceneColorTexture);
         if (m_postAaUniforms.sceneColor >= 0) {
@@ -895,6 +941,7 @@ bool ViewportSurface::EnsureMeshBlitResources() {
     m_meshBlitUniforms.meshColor = m_meshBlitProgram->UniformLocation("uMeshColor");
     m_meshBlitUniforms.hasDepth = m_meshBlitProgram->UniformLocation("uHasDepth");
     m_meshBlitUniforms.directSceneDepth = m_meshBlitProgram->UniformLocation("uDirectSceneDepth");
+    m_meshBlitUniforms.perspectiveOrbitDepth = m_meshBlitProgram->UniformLocation("uPerspectiveOrbitDepth");
     m_meshBlitUniforms.sceneDepth = m_meshBlitProgram->UniformLocation("uSceneDepth");
     m_meshBlitUniforms.sceneInvViewProj = m_meshBlitProgram->UniformLocation("uSceneInvViewProj");
     m_meshBlitUniforms.viewProj = m_meshBlitProgram->UniformLocation("uViewProj");
@@ -918,6 +965,7 @@ bool ViewportSurface::EnsurePostAaResources() {
             m_postAaFailed = true;
             return false;
         }
+        m_postAaUniforms.mobileLevel = m_postAaProgram->UniformLocation("uMobileLevel");
         m_postAaUniforms.sceneColor = m_postAaProgram->UniformLocation("uSceneColor");
         m_postAaUniforms.invSize = m_postAaProgram->UniformLocation("uInvSize");
         m_postAaUniforms.fxaaQuality = m_postAaProgram->UniformLocation("uFxaaQuality");

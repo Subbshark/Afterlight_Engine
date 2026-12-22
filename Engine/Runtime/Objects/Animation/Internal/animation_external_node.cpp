@@ -2,6 +2,7 @@
 
 #include "Core/Strings/Expose/decimal_from_chars.h"
 #include "animation_external_node.h"
+#include "animation_trajectory_link.h"
 
 #include <algorithm>
 #include <charconv>
@@ -60,7 +61,10 @@ std::string ValidateAnimationExternalNode(const AnimationGraphNode& node) {
         return {};
     }
     const std::shared_ptr<const IAnimationExternalNodeType> type = AnimationExternalNodes().Find(node.externalType);
-    if (type && node.inputs.size() != ((type->IsPoseModifier() || type->IsRootWarp()) ? 1U : 0U)) return "Wrong number of plugin pose inputs.";
+    const bool optionalTrajectory=IsAnimationTrajectoryConsumer(node) && node.inputs.size()==1U &&
+        node.inputs.front()==0U;
+    if (type && !optionalTrajectory && node.inputs.size() != ((type->IsPoseModifier() || type->IsRootWarp()) ? 1U : 0U))
+        return "Wrong number of plugin pose inputs.";
     return type == nullptr ? std::string{} : type->Validate(node);
 }
 
@@ -92,15 +96,11 @@ float Decimal(const std::string_view text, const float fallback) {
 std::vector<AnimationExternalField> ParseAnimationExternalFields(const std::string_view text) {
     constexpr std::size_t kFixedColumns = 9U;
     constexpr std::size_t kMaximumChoices = 256U;
-    // Hidden fields prevent the editor from rendering saved settings as
-    // unknown controls. They never become new settings, so they have a
-    // separate bounded budget and cannot displace visible fields.
-    constexpr std::size_t kMaximumHiddenFields = kMaximumAnimationExternalParameters;
-    std::size_t hiddenCount = 0U;
-    std::size_t visibleCount = 0U;
     std::vector<AnimationExternalField> fields;
+    std::size_t visible = 0U;
+    std::size_t hidden = 0U;
     for (const std::string_view line : Split(text, '\n')) {
-        if (hiddenCount == kMaximumHiddenFields && visibleCount == kMaximumAnimationExternalParameters) {
+        if (visible == kMaximumAnimationExternalVisibleFields && hidden == kMaximumAnimationExternalHiddenFields) {
             break;
         }
         const std::vector<std::string_view> column = Split(line, '\t');
@@ -123,16 +123,15 @@ std::vector<AnimationExternalField> ParseAnimationExternalFields(const std::stri
         } else {
             continue;
         }
-        const bool hidden = field.kind == AnimationExternalField::Kind::Hidden;
-        if ((hidden && hiddenCount == kMaximumHiddenFields) ||
-            (!hidden && visibleCount == kMaximumAnimationExternalParameters)) {
+        const bool isHidden = field.kind == AnimationExternalField::Kind::Hidden;
+        auto& count = isHidden ? hidden : visible;
+        const std::size_t limit = isHidden ? kMaximumAnimationExternalHiddenFields : kMaximumAnimationExternalVisibleFields;
+        if (count == limit || std::ranges::any_of(fields, [&column](const AnimationExternalField& other) {
+                return other.name == column[1];
+            })) {
             continue;
         }
         field.name = std::string{column[1]};
-        if (std::ranges::any_of(fields, [&field](const AnimationExternalField& other) { return other.name == field.name; })) {
-            continue;
-        }
-        ++(hidden ? hiddenCount : visibleCount);
         field.label = std::string{column[2]};
         field.tooltip = std::string{column[3]};
         field.minimum = Decimal(column[4], field.minimum);
@@ -152,6 +151,7 @@ std::vector<AnimationExternalField> ParseAnimationExternalFields(const std::stri
             }
         }
         fields.push_back(std::move(field));
+        ++count;
     }
     return fields;
 }

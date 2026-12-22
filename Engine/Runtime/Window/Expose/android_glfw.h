@@ -10,6 +10,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <span>
 #include <vector>
 
 #include "android_activity.h"
@@ -83,6 +84,8 @@ using AndroidContactObserver = void (*)(const std::vector<AndroidTouchContact>& 
                                         const std::vector<AndroidTouchContact>& after, bool cancelled);
 void SetAndroidGlfwContactObserver(AndroidContactObserver observer);
 [[nodiscard]] std::vector<AndroidTouchContact> AndroidGlfwTouchContacts();
+/// UI thread only. Consume before dispatching another event or replacing the contacts.
+[[nodiscard]] std::span<const AndroidTouchContact> AndroidGlfwTouchView() noexcept;
 /// Registers a hit-test callback (in physical surface pixels) that returns true when a finger
 /// landing at (x, y) belongs to the on-screen viewport touch controller.
 void SetAndroidGlfwTouchClaimHook(std::function<bool(float x, float y)> hook);

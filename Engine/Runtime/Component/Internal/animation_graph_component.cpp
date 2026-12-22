@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 
 #include "animation_graph_component.h"
+#include "animation_trajectory_link.h"
 
 #include <algorithm>
 #include <cmath>
@@ -162,6 +163,9 @@ std::string DescribeAnimationGraphProblem(const AnimationGraphComponent& compone
              (rule.atLeast ? node.inputs.size() < rule.count : node.inputs.size() != rule.count))) {
             return label + ": wrong number of inputs";
         }
+        if (IsAnimationTrajectorySource(node) && !node.inputs.empty()) {
+            return label + ": Trajectory is a data source and takes no pose input";
+        }
         for (const std::uint32_t input : node.inputs) {
             if (input == 0U) {
                 continue; // an empty slot: a graph being built, which evaluates to no pose there
@@ -172,6 +176,9 @@ std::string DescribeAnimationGraphProblem(const AnimationGraphComponent& compone
             }
             if (nodes[found->second].kind == Kind::Output) {
                 return label + ": the Output node cannot feed another node";
+            }
+            if (IsAnimationTrajectorySource(nodes[found->second]) != IsAnimationTrajectoryConsumer(node)) {
+                return label + ": connect Trajectory only to the Motion Matching trajectory input";
             }
             if (!used.insert(input).second) {
                 return label + ": a node feeds more than one input";

@@ -163,22 +163,27 @@ TEST(ConformedPlaybackTest, HipsHeightIsMeasuredAboveTheLowestFoot) {
     EXPECT_FALSE(Retarget::ConformedPlayback::DrivesTranslation("Prop_R"));
 }
 
-TEST(ConformedPlaybackTest, HipsHeightSupportsLegacyAndCanonicalNamesAndIgnoresIKTargets) {
-    // The root is elevated from the world origin. The lower toe, not the origin or a nearby
-    // IK target, determines hips height for either naming convention.
-    std::vector<Retarget::RestBoneView> rig{
+TEST(ConformedPlaybackTest, HipsHeightAcceptsLegacyAndCanonicalRestNames) {
+    std::vector<Retarget::RestBoneView> rest{
         {"Root", -1, {0.0F, 5.0F, 0.0F}, {}},
-        {"Hips", 0, {0.0F, 2.0F, 0.0F}, {}},
-        {"Foot_L", 1, {0.0F, -1.0F, 0.0F}, {}},
-        {"Toe_R", 1, {0.0F, -1.4F, 0.0F}, {}},
+        {"Hips", 0, {0.0F, 1.2F, 0.0F}, {}},
+        {"Foot_L", 1, {0.0F, -0.8F, 0.0F}, {}},
+        {"Foot_R", 1, {0.0F, -0.7F, 0.0F}, {}},
+        {"Toe_L", 2, {0.0F, -0.26F, 0.0F}, {}},
+        {"Toe_R", 3, {0.0F, -0.28F, 0.0F}, {}},
         {"AEI_IKFoot_LE", 0, {0.0F, -10.0F, 0.0F}, {}},
     };
-    EXPECT_NEAR(Retarget::ConformedHipsHeight(rig), 1.4F, 1e-5F);
-    rig[1].name = "AE_Hips_CE";
-    rig[3].name = "AE_Toe_RE";
-    EXPECT_NEAR(Retarget::ConformedHipsHeight(rig), 1.4F, 1e-5F);
-    rig[2].name = "AE_Foot_LE";
-    EXPECT_NEAR(Retarget::ConformedHipsHeight(rig), 1.4F, 1e-5F);
+    constexpr float kHipsToLowestToe = 1.06F;
+    EXPECT_NEAR(Retarget::ConformedHipsHeight(rest), kHipsToLowestToe, 1e-5F);
+
+    // Canonical hips and the lowest toe can coexist with legs using the old names.
+    rest[1].name = "AE_Hips_CE";
+    rest[4].name = "AE_Toe_LE";
+    EXPECT_NEAR(Retarget::ConformedHipsHeight(rest), kHipsToLowestToe, 1e-5F);
+
+    // Without either toe, the lowest foot still determines the height above ground.
+    rest.resize(4U);
+    EXPECT_NEAR(Retarget::ConformedHipsHeight(rest), 0.8F, 1e-5F);
 }
 
 } // namespace

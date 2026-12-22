@@ -221,6 +221,7 @@ private:
     std::chrono::steady_clock::time_point m_outlinerCheckedAt{};
     bool m_uploadBudgetSet = false;
     std::vector<std::string> m_renderLoadNames;
+    std::vector<EditorHost::ViewImage> m_frameViews;
     EditorHost::ViewImage m_lastView{};
 
     // Widgets the frame updates.

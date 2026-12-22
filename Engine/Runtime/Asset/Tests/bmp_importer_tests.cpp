@@ -109,7 +109,7 @@ TEST(BmpImporterTest, Import_InvalidBmpPreservesExistingDestination) {
 
 TEST(BmpImporterTest, Import_WrongDestinationExtensionFailsBeforePublish) {
     const std::filesystem::path sourcePath = "ae_bmp_importer_wrong_destination.bmp";
-    const std::filesystem::path destinationPath = "ae_bmp_importer_wrong_destination.aemodel";
+    const std::filesystem::path destinationPath = "ae_bmp_importer_wrong_destination.astd";
     std::filesystem::remove(sourcePath);
     std::filesystem::remove(destinationPath);
     WriteBytes(sourcePath, MakeBmp24OneByOne());
