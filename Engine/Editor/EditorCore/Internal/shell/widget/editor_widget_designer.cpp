@@ -427,7 +427,10 @@ void WidgetDesignerView::paint(prism::Canvas& c) {
             case Kind::Button: {
                 // The state being previewed decides the look; at rest, the pointer over it still lights it.
                 prism::Color base = item.color;
-                if (m_previewState == PreviewState::Hovered) {
+                if (m_simulating) {
+                    if (item.entity == m_hover)
+                        base = item.entity == m_simulationPress ? item.pressedColor : item.hoverColor;
+                } else if (m_previewState == PreviewState::Hovered) {
                     base = item.hoverColor;
                 } else if (m_previewState == PreviewState::Pressed) {
                     base = item.pressedColor;
@@ -692,12 +695,20 @@ int WidgetDesignerView::HandleAt(const prism::Vec2 p) const {
     const prism::Rect frame{std::floor(v.x) - 1.0F, std::floor(v.y) - 1.0F, std::ceil(v.w) + 2.0F, std::ceil(v.h) + 2.0F};
     const prism::Vec2 corners[] = {frame.pos(), prism::Vec2{frame.right(), frame.y}, prism::Vec2{frame.x, frame.bottom()},
                                    prism::Vec2{frame.right(), frame.bottom()}};
+    const bool finger = prism::Application::exists() &&
+        prism::Application::get().pointerKind() == prism::PointerKind::Touch;
+    const float radius = finger ? 12.0F : 6.0F;
+    float best = radius * radius * 2.0F + 1e-4F;
+    int corner = -1;
     for (int i = 0; i < 4; ++i) {
-        if (std::fabs(p.x - corners[i].x) <= 6.0F && std::fabs(p.y - corners[i].y) <= 6.0F) {
-            return i;
+        const prism::Vec2 delta = p - corners[i];
+        const float distance = delta.x * delta.x + delta.y * delta.y;
+        if (std::fabs(delta.x) <= radius && std::fabs(delta.y) <= radius && distance < best) {
+            best = distance;
+            corner = i;
         }
     }
-    return -1;
+    return corner;
 }
 
 prism::Cursor WidgetDesignerView::cursor() const {
@@ -710,6 +721,14 @@ prism::Cursor WidgetDesignerView::cursor() const {
     return m_dragging ? prism::Cursor::SizeAll : (m_hover != Scene::kInvalidEntity ? prism::Cursor::Hand : prism::Cursor::Arrow);
 }
 
+Scene::Entity WidgetDesignerView::SimulatedButtonAt(const prism::Vec2 position) const {
+    if (!Viewport().contains(position) || !CanvasRect().contains(position)) return Scene::kInvalidEntity;
+    const auto hit = Hit(position);
+    for (const Item& item : m_items)
+        if (item.entity == hit && item.visible && item.kind == Kind::Button) return hit;
+    return Scene::kInvalidEntity;
+}
+
 bool WidgetDesignerView::onMouseDown(const prism::MouseEvent& e) {
     if (prism::Application::exists()) {
         prism::Application::get().setFocus(this);
@@ -717,6 +736,12 @@ bool WidgetDesignerView::onMouseDown(const prism::MouseEvent& e) {
     if (e.button == prism::MouseButton::Middle) {
         m_panning = true;
         m_panLast = e.pos;
+        return true;
+    }
+    if (m_simulating) {
+        if (e.button != prism::MouseButton::Left) return true;
+        m_simulationPress = m_hover = SimulatedButtonAt(e.pos);
+        invalidate();
         return true;
     }
     if (e.button == prism::MouseButton::Right) {
@@ -817,6 +842,11 @@ bool WidgetDesignerView::onMouseDown(const prism::MouseEvent& e) {
 }
 
 bool WidgetDesignerView::onMouseMove(const prism::MouseEvent& e) {
+    if (m_simulating && !m_panning) {
+        const auto hovered = SimulatedButtonAt(e.pos);
+        if (hovered != m_hover) { m_hover = hovered; invalidate(); }
+        return true;
+    }
     if (m_panning) {
         m_view.PanBy(Viewport(), m_designW, m_designH, e.pos - m_panLast);
         m_panLast = e.pos;
@@ -937,9 +967,24 @@ bool WidgetDesignerView::onMouseMove(const prism::MouseEvent& e) {
     return true;
 }
 
+void WidgetDesignerView::onMouseLeave() {
+    if (m_simulating && m_hover != Scene::kInvalidEntity) {
+        m_hover = Scene::kInvalidEntity;
+        invalidate();
+    }
+}
+
 bool WidgetDesignerView::onMouseUp(const prism::MouseEvent& e) {
     if (e.button == prism::MouseButton::Middle && m_panning) {
         m_panning = false;
+        return true;
+    }
+    if (m_simulating && e.button == prism::MouseButton::Left) {
+        const auto button = std::exchange(m_simulationPress, Scene::kInvalidEntity);
+        m_hover = SimulatedButtonAt(e.pos);
+        invalidate();
+        if (button != Scene::kInvalidEntity && button == m_hover && onSimulationButton)
+            onSimulationButton(button);
         return true;
     }
     if (e.button == prism::MouseButton::Left && m_marquee) {
@@ -1028,10 +1073,12 @@ bool WidgetDesignerView::IsDroppableImage(const std::string_view contentPath) {
 }
 
 bool WidgetDesignerView::onDragEnter(const prism::DragDropEvent& e) {
+    if (m_simulating) return false;
     return onDragOver(e);
 }
 
 bool WidgetDesignerView::onDragOver(const prism::DragDropEvent& e) {
+    if (m_simulating) return false;
     const std::string* path = e.operation && e.operation->tag() == "ae.content" ? e.operation->getPayload<std::string>() : nullptr;
     const std::string* widget = e.operation && e.operation->tag() == "ae.widget" ? e.operation->getPayload<std::string>() : nullptr;
     const bool accepts = (path != nullptr && IsDroppableImage(*path)) || (widget != nullptr && !widget->empty());
@@ -1055,6 +1102,7 @@ void WidgetDesignerView::onDragLeave() {
 }
 
 bool WidgetDesignerView::onDrop(const prism::DragDropEvent& e) {
+    if (m_simulating) return false;
     const bool accepted = onDragOver(e);
     m_dropHot = false;
     invalidate();
@@ -1089,13 +1137,14 @@ bool WidgetDesignerView::onMouseWheel(const prism::MouseEvent& e) {
         m_view.PanBy(viewport, m_designW, m_designH,
                      (e.mods & prism::ModShift) != 0U ? prism::Vec2{step, 0.0F} : prism::Vec2{0.0F, step});
     } else {
-        m_view.ZoomAround(viewport, m_designW, m_designH, e.pos, e.wheel.y > 0.0F ? 1.15F : 1.0F / 1.15F);
+        m_view.ZoomAround(viewport, m_designW, m_designH, e.pos, std::pow(1.15F, std::clamp(e.wheel.y, -8.0F, 8.0F)));
     }
     invalidate();
     return true;
 }
 
 bool WidgetDesignerView::onKeyDown(const prism::KeyEvent& e) {
+    if (m_simulating) return false;
     if ((e.mods & (prism::ModCtrl | prism::ModAlt)) != 0U) {
         return false;
     }

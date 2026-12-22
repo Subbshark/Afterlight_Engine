@@ -1034,9 +1034,12 @@ void EngineCore::SyncLevelBlueprints(const double gameDelta) {
             auto [entry, firstFrame] = m_liveLevelBlueprints.try_emplace(root);
             auto& slot = entry->second;
             if (firstFrame) {
-                const auto graph = Asset::ParseBlueprintAsset(level.graph);
-                if (!graph || graph->parentKind != Asset::kLevelBlueprintKind ||
-                    !Scene::IsLevelBlueprintComponentValid(level)) {
+                if (!Scene::IsLevelBlueprintComponentValid(level)) {
+                    AE_WARNING("Level Blueprint: invalid level graph settings");
+                    return;
+                }
+                const auto graph = Asset::ParseBlueprintAsset(level.Graph(level.activeGraph));
+                if (!graph || graph->parentKind != Asset::kLevelBlueprintKind) {
                     AE_WARNING("Level Blueprint: invalid level graph");
                     return;
                 }

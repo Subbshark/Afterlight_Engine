@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "editor_retarget_editor.h"
+#include "prism/Frames.h"
 #include "editor_layout_store.h"
 
 #include "editor.h"
@@ -296,7 +297,7 @@ prism::Ref<prism::Widget> EditorRetargetWindow::Build() {
 
     auto columns = prism::make<prism::Splitter>(prism::Orientation::Horizontal);
     columns->add(left, prism::Splitter::Pane{330.0F, 220.0F, 700.0F, false});
-    columns->add(m_viewport, prism::Splitter::Pane{640.0F, 300.0F, 1e9F, true});
+    columns->add(FrameEditorViewport(m_viewport), prism::Splitter::Pane{640.0F, 300.0F, 1e9F, true});
     columns->add(Panel(right), prism::Splitter::Pane{420.0F, 260.0F, 900.0F, false});
     EditorLayoutStore::Instance().BindSplitter("retarget.columns", *columns);
     window->add(columns, prism::Slot{1.0F});

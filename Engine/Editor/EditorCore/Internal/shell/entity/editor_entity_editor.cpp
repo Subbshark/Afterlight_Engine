@@ -1,11 +1,11 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "editor_entity_editor.h"
+#include "prism/Frames.h"
 #include "editor_layout_store.h"
 #include "editor_object_menu.h"
 
 #include "editor.h"
 #include "editor_chrome.h"
-#include "editor_touch_controls.h"
 #include "editor_ui_scale.h"
 #include "editor_viewport_resize.h"
 #include "editor_host.h"
@@ -293,8 +293,8 @@ void EditorEntityEditor::RequestClose() {
 
 prism::Ref<prism::Widget> EditorEntityEditor::Build() {
     auto window = prism::vbox();
-    window->add(BuildTitleBar());
-    // Beside the gizmo settings: Blueprint - pick one of the entity's objects, open or make its class.
+    // Persistent document actions belong in the command row, not over the viewport.
+    // Blueprint picks an object's class; Simulate always remains reachable.
     m_blueprintButton = prism::make<prism::Button>("Blueprint", prism::Icon::BlueprintClass, prism::ButtonStyle::Toolbar);
     m_blueprintButton->setTooltip("Blueprint Class: open or create the Blueprint of one of this entity's objects");
     m_blueprintButton->onClick = [this] { ShowBlueprintMenu(); };
@@ -308,31 +308,12 @@ prism::Ref<prism::Widget> EditorEntityEditor::Build() {
         } else {
             static_cast<void>(m_editor.StopEntitySimulation());
         }
+        if (m_designer) m_designer->SetSimulating(m_editor.GetEntitySimulationState() == Editor::EntitySimulationState::Running);
     };
-    auto subRowExtra = prism::hbox(4.0F);
-    if (!m_widgetMode) {
-        subRowExtra->add(m_blueprintButton, Centre());
-        subRowExtra->add(HSeparator());
-    }
-    subRowExtra->add(m_playButton, Centre());
-    subRowExtra->add(HSeparator());
-    // Viewport | <folder> > BP_Player > BP_Camera ...: where the centre is, and the Blueprints opened.
-    m_crumbRow = prism::hbox(0.0F);
+    m_crumbRow = prism::hbox(3.0F);
     m_crumbSignature.clear();
     m_openBlueprints.clear();
-    subRowExtra->add(m_crumbRow, Centre());
-    if (m_widgetMode) {
-        // A widget has no 3D gizmos: the sub row is Simulate and Designer | Graph.
-        auto subRow = prism::hbox(4.0F);
-        subRow->setPadding(prism::Margin(6.0F, 3.0F, 6.0F, 3.0F));
-        subRow->add(subRowExtra, Centre());
-        auto bar = prism::make<prism::Border>();
-        bar->setBackground(prism::ThemeColor(&prism::Theme::header));
-        bar->setChild(subRow);
-        window->add(bar);
-    } else {
-        window->add(m_viewToolbar.Build(true, subRowExtra));
-    }
+    window->add(BuildTitleBar());
     // Compile reads the Blueprint being edited, saved or not.
     m_editor.m_openBlueprintProvider = [this](const std::string& path) { return m_blueprintPanel.UnsavedFor(path); };
     m_editor.m_openBlueprintDirty = [this] { return m_blueprintPanel.IsOpen() && m_blueprintPanel.Dirty(); };
@@ -527,10 +508,14 @@ prism::Ref<prism::Widget> EditorEntityEditor::BuildTitleBar() {
         }
     };
     m_tab = prism::make<DocumentTab>();
-    m_tab->setFallbackIcon(prism::Icon::EntityAsset);
+    m_tab->setFallbackIcon(m_widgetMode ? prism::Icon::WidgetGraph : prism::Icon::LayoutViewport);
+    m_tab->setActive(!m_widgetMode);
+    m_tab->setTooltip(m_widgetMode ? "Back to Designer" : "Back to Viewport");
     m_tab->setName(m_editor.GetEntityEditorAssetPath().stem().string());
     m_tab->onClick = [this] {
         ShowWorkspace(-1);
+        if (m_widgetMode) SetWidgetPage(0);
+        else SetBlueprintMode(false);
         const Scene::Entity root = m_editor.GetEntityEditorRoot();
         if (root != Scene::kInvalidEntity) {
             m_editor.SelectEntity(root);
@@ -545,6 +530,7 @@ prism::Ref<prism::Widget> EditorEntityEditor::BuildTitleBar() {
         }
     }
     desc.afterDocumentTab.push_back(m_tabStrip);
+    desc.afterDocumentTab.push_back(WrapDocumentTools(m_crumbRow));
     desc.toolbarRow = BuildToolbarRow();
     desc.onClose = [this] { RequestClose(); };
     desc.menus.push_back({"File", [this] {
@@ -639,6 +625,8 @@ prism::Ref<prism::Widget> EditorEntityEditor::BuildToolbarRow() {
     save->setTooltip("Save the entity (Ctrl+S)");
     save->onClick = [this] { SaveAll(); };
     row->add(save, Centre());
+    row->add(m_playButton, Centre());
+    if (!m_widgetMode) row->add(m_blueprintButton, Centre());
     m_revertButton = prism::make<prism::Button>("Revert", prism::Icon::Undo, prism::ButtonStyle::Toolbar);
     m_revertButton->setTooltip("Throw away the unsaved changes and read the file again");
     m_revertButton->onClick = [this] { static_cast<void>(m_editor.RevertEntityEditor()); };
@@ -676,19 +664,15 @@ prism::Ref<prism::Widget> EditorEntityEditor::BuildToolbarRow() {
         }
     };
     row->add(classSettings, Centre());
-    if (prism::Ref<prism::Widget> controls = MakeTouchControlsButton()) {   // touch screens: Undo, Ctrl, ...
-        row->add(controls, Centre());
-    }
     row->add(HSeparator());
 
-    // Simulate is on the sub row, beside the Blueprint button.
     row->add(prism::make<prism::Spacer>(), prism::Slot{1.0F});
     // A fixed width, so a long message never moves the buttons.
     m_statusLabel = prism::make<prism::Label>("", prism::FontRole::Small);
     m_statusLabel->setColor(prism::ThemeColor(&prism::Theme::textDim));
     m_statusLabel->setAlign(prism::HAlign::Right);
     auto statusBox = prism::make<prism::SizeBox>();
-    statusBox->setWidthOverride(380.0F);
+    statusBox->setWidthOverride(220.0F);
     statusBox->setContent(m_statusLabel);
     row->add(statusBox, prism::Slot{0.0F, {}, prism::HAlign::Right, prism::VAlign::Center});
 
@@ -809,6 +793,9 @@ prism::Ref<prism::Widget> EditorEntityEditor::BuildCentre() {
     m_viewport->mode = prism::EngineView::Mode::Hole;
     m_viewport->onInput = [](const prism::EngineInput&) {};
     m_gizmos = prism::make<EditorViewportGizmos>(m_editor);
+    m_gizmos->SetTouchMapping([this](const float x, const float y) {
+        return m_host.ViewportTouchPoint(m_window, x, y);
+    });
     m_gizmos->SetAnimGraphPanel(&m_animGraphPanel);
     m_cameraScreen = prism::make<CameraScreen>();
     m_cameraScreen->setVisible(false);
@@ -817,6 +804,9 @@ prism::Ref<prism::Widget> EditorEntityEditor::BuildCentre() {
         // A widget is designed flat, at its screen resolution: the Designer, not a 3D view.
         m_viewport->setVisible(false);
         m_designer = prism::make<WidgetDesignerView>();
+        m_designer->onSimulationButton = [this](const Scene::Entity widget) {
+            m_editor.QueueEntitySimulationButton(widget);
+        };
         m_designer->onPicked = [this](const Scene::Entity entity) {
             if (entity != Scene::kInvalidEntity) {
                 m_editor.SelectEntity(entity);
@@ -948,10 +938,13 @@ prism::Ref<prism::Widget> EditorEntityEditor::BuildCentre() {
     m_dockVisible = true;
 
     auto centre = prism::make<prism::Splitter>(prism::Orientation::Vertical);
-    centre->add(view, prism::Splitter::Pane{400.0F, 160.0F, 1e9F, true});
+    m_viewportTools = WrapViewportToolbar(m_viewToolbar.Build(true));
+    m_viewportTools->setVisible(!m_widgetMode);
+    auto viewportFrame = FrameEditorViewport(view, m_viewportTools);
+    centre->add(viewportFrame, prism::Splitter::Pane{400.0F, 160.0F, 1e9F, true});
     centre->add(m_dockArea, prism::Splitter::Pane{290.0F, 110.0F, 900.0F, false});
     EditorLayoutStore::Instance().BindSplitter(m_widgetMode ? "widget.centre" : "entity.centre", *centre);
-    m_viewArea = view;
+    m_viewArea = viewportFrame;
     m_centreSplit = centre;
     m_dockFull = false;
     return centre;
@@ -1673,6 +1666,19 @@ void EditorEntityEditor::SyncBlueprintCrumbs() {
     }
     m_crumbSignature = signature;
     m_crumbRow->clearChildren();
+    const auto pageTab = [](std::string label, prism::Icon icon, bool active, std::string hint,
+                            std::function<void()> choose) {
+        auto tab = prism::make<DocumentTab>();
+        tab->setName(std::move(label));
+        tab->setNominalWidth(76.0F);
+        tab->setFallbackIcon(icon);
+        tab->setConnected(true);
+        tab->setActive(active);
+        tab->setAccessRole(prism::AccessRole::Tab);
+        tab->setTooltip(std::move(hint));
+        tab->onClick = std::move(choose);
+        return tab;
+    };
     if (m_widgetMode) {
         // Designer | Graph: the widget's screen, or its graph.
         // One Designer tab per screen (none: the widget is one screen), then + for another.
@@ -1683,12 +1689,10 @@ void EditorEntityEditor::SyncBlueprintCrumbs() {
             const std::string name = screenEm.HasComponent<Scene::NameComponent>(screen)
                                          ? screenEm.GetComponent<Scene::NameComponent>(screen).name
                                          : std::string("Screen");
-            auto tab = prism::make<prism::Button>(name, prism::Icon::LayoutViewport, prism::ButtonStyle::Toolbar);
-            tab->setCheckable(true);
             const bool active = screen == m_activeScreen;
-            tab->setChecked(designerPage && active);
-            tab->setTooltip("Designer: the " + name + " screen. Click it again to rename or delete it");
-            tab->onClick = [this, screen, active, designerPage] {
+            auto tab = pageTab(name, prism::Icon::LayoutViewport, designerPage && active,
+                               "Designer: the " + name + " screen. Click it again to rename or delete it",
+                               [this, screen, active, designerPage] {
                 if (active && designerPage) {
                     ShowScreenSettings(screen);
                     return;
@@ -1696,16 +1700,12 @@ void EditorEntityEditor::SyncBlueprintCrumbs() {
                 m_activeScreen = screen;
                 m_designerSignature = 0;
                 SetWidgetPage(0);
-            };
+            });
             m_crumbRow->add(tab, Centre());
         }
         if (screens.empty()) {
-            auto designer = prism::make<prism::Button>("Designer", prism::Icon::LayoutViewport, prism::ButtonStyle::Toolbar);
-            designer->setCheckable(true);
-            designer->setChecked(designerPage);
-            designer->setTooltip("Designer: lay out the widget's text, buttons and images");
-            designer->onClick = [this] { SetWidgetPage(0); };
-            m_crumbRow->add(designer, Centre());
+            m_crumbRow->add(pageTab("Designer", prism::Icon::LayoutViewport, designerPage,
+                                    "Designer: lay out the widget", [this] { SetWidgetPage(0); }), Centre());
         }
         auto addScreen = prism::make<prism::Button>("", prism::Icon::Plus, prism::ButtonStyle::Toolbar);
         addScreen->setTooltip("Add a screen: another Designer (Settings, Pause, Credits ...) run by the same Graph");
@@ -1714,17 +1714,11 @@ void EditorEntityEditor::SyncBlueprintCrumbs() {
         auto bar0 = prism::make<prism::Label>("|", prism::FontRole::Small);
         bar0->setColor(prism::ThemeColor(&prism::Theme::textDim));
         m_crumbRow->add(bar0, Centre());
-        auto graph = prism::make<prism::Button>(std::string("Graph") + (m_blueprintPanel.Dirty() ? " *" : ""), prism::Icon::BlueprintClass,
-                                                prism::ButtonStyle::Toolbar);
-        graph->setCheckable(true);
-        graph->setChecked(m_blueprintMode);
-        graph->setTooltip("Graph: what the widget does (On Button Clicked, Set Text ...)");
-        graph->onClick = [this] { OpenWidgetGraph(); };
-        auto stage = prism::make<prism::Button>("Stage", prism::Icon::Cube, prism::ButtonStyle::Toolbar);
-        stage->setCheckable(true);
-        stage->setChecked(!m_blueprintMode && m_stageMode);
-        stage->setTooltip("Stage: the 3D world a 3D View shows its asset in - floor, lights, props, StageCamera, ModelSpot");
-        stage->onClick = [this] { SetWidgetPage(2); };
+        auto graph = pageTab("Graph", prism::Icon::BlueprintClass, m_blueprintMode,
+                             "Graph: what the widget does", [this] { OpenWidgetGraph(); });
+        graph->setDirty(m_blueprintPanel.Dirty());
+        auto stage = pageTab("Stage", prism::Icon::Cube, !m_blueprintMode && m_stageMode,
+                             "Stage: the widget's 3D world", [this] { SetWidgetPage(2); });
         m_crumbRow->add(graph, Centre());
         // The Stage is what a 3D View shows: its tab is there once the widget has a 3D View.
         if (HasWidgetView3D()) {
@@ -1756,12 +1750,7 @@ void EditorEntityEditor::SyncBlueprintCrumbs() {
         return;
     }
 
-    auto viewport = prism::make<prism::Button>("Viewport", prism::Icon::LayoutViewport, prism::ButtonStyle::Toolbar);
-    viewport->setCheckable(true);
-    viewport->setChecked(!m_blueprintMode);
-    viewport->setTooltip("The entity's viewport");
-    viewport->onClick = [this] { SetBlueprintMode(false); };
-    m_crumbRow->add(viewport, Centre());
+    // The asset's leading document tab is the return to its viewport.
     if (!m_openBlueprints.empty()) {
         const auto chevron = [this] {
             auto label = prism::make<prism::Label>(">", prism::FontRole::Small);
@@ -1790,12 +1779,10 @@ void EditorEntityEditor::SyncBlueprintCrumbs() {
             chevron();
             const bool isActive = entry.path == active;
             const std::string stem = std::filesystem::path(entry.path).stem().string();
-            auto crumb = prism::make<prism::Button>("Event Graph: " + stem + (isActive && m_blueprintPanel.Dirty() ? " *" : ""), prism::Icon::BlueprintClass,
-                                                    prism::ButtonStyle::Toolbar);
-            crumb->setCheckable(true);
-            crumb->setChecked(isActive);
-            crumb->setTooltip(entry.path + "  (" + m_editor.GetEntityDisplayLabel(entry.target) + ")");
-            crumb->onClick = [this, entry] { OpenBlueprint(entry.path, entry.target); };
+            auto crumb = pageTab(stem, prism::Icon::EventGraph, isActive,
+                                 entry.path + "  (" + m_editor.GetEntityDisplayLabel(entry.target) + ")",
+                                 [this, entry] { OpenBlueprint(entry.path, entry.target); });
+            crumb->setDirty(isActive && m_blueprintPanel.Dirty());
             m_crumbRow->add(crumb, Centre());
             if (isActive) {
                 auto close = ToolButton(prism::Icon::Close, "Close " + stem + " (its edits are saved)");
@@ -1818,6 +1805,7 @@ void EditorEntityEditor::SetBlueprintMode(const bool on) {
         m_dockBar->setVisible(!want);
     }
     m_blueprintMode = want;
+    if (m_tab) m_tab->setActive(!m_widgetMode && m_activeWorkspace < 0 && !want);
     SyncBlueprintTab();
     if (prism::Application::exists()) {
         prism::Application::get().invalidateLayout();
@@ -1859,8 +1847,9 @@ void EditorEntityEditor::ShowWorkspace(const int index) {
         m_dockBar->setVisible(target < 0);
     }
     if (m_tab) {
-        m_tab->setActive(target < 0);
+        m_tab->setActive(!m_widgetMode && target < 0 && !m_blueprintMode);
     }
+    if (m_crumbRow) m_crumbRow->setVisible(target < 0);
     if (m_tabStrip) {
         m_tabStrip->setSelected(target);
     }
@@ -3212,6 +3201,7 @@ void EditorEntityEditor::SetWidgetPage(const int page) {
         return;
     }
     m_stageMode = page == 2;
+    if (m_viewportTools) m_viewportTools->setVisible(m_stageMode);
     if (m_stageMode) {
         EnsureWidgetStage();
     }
@@ -3641,8 +3631,12 @@ void EditorEntityEditor::Refresh() {
                           ? 0.0
                           : std::chrono::duration<double>(now - m_lastTick).count();
     m_lastTick = now;
-    if (m_editor.GetEntitySimulationState() == Editor::EntitySimulationState::Running) {
-        m_editor.TickEntitySimulation(dt);
+    const bool simulating = m_editor.GetEntitySimulationState() == Editor::EntitySimulationState::Running;
+    if (m_designer) m_designer->SetSimulating(simulating);
+    if (simulating) {
+        const bool ownsInput = m_host.IsWindowFocused(m_window) && m_host.App().activeWindow() == m_window &&
+            !m_host.App().windowWantsKeyboard(m_window) && !m_host.App().windowHasBlockingPopup(m_window);
+        m_editor.TickEntitySimulation(dt, ownsInput);
     }
     m_host.App().runInWindow(m_window, [this, dt] {
         RefreshComponents();

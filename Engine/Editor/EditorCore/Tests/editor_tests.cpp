@@ -1187,6 +1187,47 @@ TEST(EditorTest, SessionSettings_MigratesWithoutHiddenWriteAndPreservesDocumentS
     std::filesystem::remove(config.settingsFilePath);
 }
 
+TEST(EditorTest, ClassicGizmoDefaultUpgradesOnceAndKeepsCustomSizes) {
+    const Core::EngineConfig config = MakeEditorTestConfig();
+    std::filesystem::remove(config.settingsFilePath);
+    Core::EngineCore engine(config);
+    engine.Init();
+    ASSERT_TRUE(engine.Load());
+    Core::EngineServices& services = engine.GetServices();
+    Config::IConfigManager& settings = services.GetConfigManager();
+    constexpr auto sizeKey = EditorSettingId::kGizmoSizePx;
+
+    settings.SetDouble(sizeKey, 145.0);
+    {
+        Editor editor(services, "ae_editor_tests_gizmo_size.aescene");
+        editor.Init();
+        EXPECT_DOUBLE_EQ(editor.GetExtendedPreferences().gizmoSizePx, 145.0);
+        editor.Shutdown();
+    }
+
+    // Emulate a pre-upgrade session that stored the then-default value.
+    settings.RemoveKey("editor.viewport.gizmo.classicSizeUpdated");
+    settings.SetDouble(sizeKey, 96.0);
+    {
+        Editor editor(services, "ae_editor_tests_gizmo_size.aescene");
+        editor.Init();
+        EXPECT_DOUBLE_EQ(editor.GetExtendedPreferences().gizmoSizePx, 120.0);
+        EXPECT_DOUBLE_EQ(settings.GetDouble(sizeKey, -1.0), 96.0);
+        ASSERT_TRUE(editor.SetEditorSetting(sizeKey, 96.0));
+        ASSERT_TRUE(EditorAccess::SaveSessionSettings(editor));
+        editor.Shutdown();
+    }
+    {
+        Editor editor(services, "ae_editor_tests_gizmo_size.aescene");
+        editor.Init();
+        EXPECT_DOUBLE_EQ(editor.GetExtendedPreferences().gizmoSizePx, 96.0);
+        editor.Shutdown();
+    }
+
+    engine.Shutdown();
+    std::filesystem::remove(config.settingsFilePath);
+}
+
 TEST(EditorTest, SessionSettings_ReadsValuesSavedUnderTheOldNodeKeys) {
     const Core::EngineConfig config = MakeEditorTestConfig();
     std::filesystem::remove(config.settingsFilePath);

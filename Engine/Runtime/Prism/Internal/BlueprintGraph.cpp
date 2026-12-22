@@ -686,7 +686,7 @@ void BlueprintGraph::layoutNode(BlueprintNode& n) const {
   for (auto& p : n.inputs) {
     float w = kPinX + kPinR + 7 + (p.hideLabel ? 0.f : textWidth(p.name, kLabelPx, Weight::Regular));
     if ((!p.defaultValue.empty() || p.editable) && p.type != PT::Exec) {
-      float bw = p.type == PT::Bool ? 16.f : p.type == PT::Color ? 30.f : std::max(34.f, textWidth(p.defaultValue, kLabelPx - 1, Weight::Regular) + 14.f);
+      float bw = p.type == PT::Bool ? 16.f : p.type == PT::Color ? 30.f : std::max(34.f, textWidth(p.displayedValue(), kLabelPx - 1, Weight::Regular) + 14.f);
       w += 8 + bw;
     }
     leftW = std::max(leftW, w);
@@ -732,7 +732,7 @@ Rect BlueprintGraph::defaultBoxLocal(const BlueprintNode& n, int pin) const {
   const BlueprintPin& p = n.inputs[size_t(pin)];
   Vec2 c = pinLocal(n, pin, true);
   float lw = p.hideLabel ? 0.f : textWidth(p.name, kLabelPx, Weight::Regular);
-  float bw = p.type == PT::Bool ? 16.f : p.type == PT::Color ? 30.f : std::max(34.f, textWidth(p.defaultValue, kLabelPx - 1, Weight::Regular) + 14.f);
+  float bw = p.type == PT::Bool ? 16.f : p.type == PT::Color ? 30.f : std::max(34.f, textWidth(p.displayedValue(), kLabelPx - 1, Weight::Regular) + 14.f);
   float x = c.x + kPinR + 7 + lw + 8;
   float bh = p.type == PT::Bool ? 16.f : 18.f;
   return {x, c.y - bh * 0.5f, bw, bh};

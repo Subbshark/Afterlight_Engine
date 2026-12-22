@@ -17,6 +17,10 @@ public:
   bool framed() const { return m_framed; }
   // Docked strips can be much narrower than the OS window: keep every tab reachable.
   void setAdaptiveStrip(bool adaptive) { m_adaptiveStrip = adaptive; relayout(); }
+  // Pages remain selectable by external controls when omitted from this strip.
+  void setStripFilter(std::function<bool(const Widget*)> filter) { m_stripFilter = std::move(filter); relayout(); }
+  bool armTabDrag(int index, Vec2 position);
+  void cancelTabDrag() { endDrag(); }
   const std::string& tooltipAt(Vec2 p) const override;
   int addTab(std::string title, Icon icon, Ref<Widget> page, bool closable = false);
   Page takeTab(int i);                           // removes tab i and returns it (page stays alive)
@@ -60,6 +64,7 @@ public:
 private:
   bool m_framed = false, m_adaptiveStrip = false;
   float m_stripHeight = 0;
+  std::function<bool(const Widget*)> m_stripFilter;
   struct Tab { std::string title; Icon icon; Ref<Widget> page; bool closable; Rect rect; };
   struct DropTarget {
     TabView* view = nullptr;

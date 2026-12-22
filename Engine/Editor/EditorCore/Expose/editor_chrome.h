@@ -21,6 +21,8 @@
 #include <string>
 #include <vector>
 
+namespace prism { class PanelFrame; }
+
 namespace AE::Editor {
 
 // The window header's row heights: the menu row, the document-tab row, and the logo that spans both.
@@ -70,6 +72,7 @@ public:
     void setFallbackIcon(prism::Icon icon);
     void setDirty(bool dirty);
     void setCompact(bool compact);
+    void setConnected(bool connected) { m_connected = connected; invalidate(); }
     void setNominalWidth(float width) { m_nominalWidth = width; relayout(); }
     /// The tab of the workspace being shown paints raised; another workspace's tab being shown dims this one.
     void setActive(bool active);
@@ -91,6 +94,7 @@ private:
     bool m_dirty = false;
     bool m_compact = false;
     bool m_active = true;
+    bool m_connected = false;
 };
 
 /// The tabs a window adds beside its own document tab (an Entity Editor's Pose Database, say): each with an icon, a
@@ -105,6 +109,8 @@ public:
         bool dirty = false;
     };
     void setTabs(std::vector<Tab> tabs);
+    // Flat tabs meet the command row without an accent cap.
+    void setConnected(bool connected) { m_connected = connected; invalidate(); }
     [[nodiscard]] const std::vector<Tab>& tabs() const noexcept { return m_tabs; }
     void setSelected(int index);
     [[nodiscard]] int selected() const noexcept { return m_selected; }
@@ -139,6 +145,7 @@ private:
     int m_hot = -1;
     int m_hotClose = -1;
     bool m_overflow = false;
+    bool m_connected = false;
     float m_reserve = 360.0F;
     // Laid out by layout(): the x of each tab's left edge from the strip's left, in strip space.
     std::vector<float> m_x;
@@ -151,7 +158,7 @@ class DragStrip final : public prism::Widget {
 public:
     /// The title bar's own strip is drawn hatched; an `extra` strip is further empty title-bar
     /// space (the rest of the document-tab row) that moves the window too.
-    explicit DragStrip(bool extra = false) : m_extra(extra) {}
+    explicit DragStrip(bool extra = false, bool quiet = false) : m_extra(extra), m_quiet(quiet) {}
     prism::Vec2 measure(prism::Vec2) override;
     void arrange(prism::Rect r) override;
     void paint(prism::Canvas& c) override;
@@ -159,6 +166,7 @@ public:
 
 private:
     bool m_extra = false;
+    bool m_quiet = false;
 };
 
 /// A viewport's camera screen: a small frame in the view's lower right corner showing what a
@@ -189,9 +197,8 @@ struct EditorHeaderMenuEntry final {
 
 /// Configuration for BuildEditorHeader: shared by the Level Editor and all secondary asset editors
 /// (Entity, Montage, Retarget, VFX, Animation Library).
-/// - On Desktop: LogoBox spans MenuBar + DocumentTab; if `toolbarRow` is supplied it sits directly below.
-/// - On Mobile (single-surface): if `toolbarRow` is supplied, LogoBox spans BOTH Row 1 ([Menu] [DocTab]
-///   [DragStrip] [Float/Full] [X]) AND Row 2 (`toolbarRow`), keeping the brand logo prominent and clean.
+/// Every editor uses the Level Editor's brand/title row and connected document tabs.
+/// Only windows with a real app-home action opt into a Hub control.
 struct EditorHeaderDesc final {
     std::vector<EditorHeaderMenuEntry> menus;
     /// Optional trailing items added to the collapsed single Menu dropdown on single-surface hosts
@@ -200,15 +207,25 @@ struct EditorHeaderDesc final {
     prism::Ref<DocumentTab> documentTab;
     /// Optional: widgets shown after the document tab - a plugin's slot, and its tab strip.
     std::vector<prism::Ref<prism::Widget>> afterDocumentTab;
-    /// Optional toolbar / Play row. Integrated alongside the 2-row LogoBox on mobile, or stacked below on desktop.
+    /// Optional toolbar / Play row, placed directly beneath the document tabs.
     prism::Ref<prism::Widget> toolbarRow;
     std::function<void()> onClose;
+    // Optional app-home action (not a substitute for closing a secondary document).
+    std::function<void()> onReturnToHub;
     bool mainWindow = false;
     /// Optional pointer receiving the outer header row container (for display-cutout horizontal padding).
     prism::Ref<prism::Box>* outTitleRow = nullptr;
 };
 
 [[nodiscard]] prism::Ref<prism::Widget> BuildEditorHeader(EditorHeaderDesc desc);
+/// Keeps all viewport tools reachable in a narrow dock split.
+[[nodiscard]] prism::Ref<prism::Widget> WrapViewportToolbar(prism::Ref<prism::Widget> toolbar);
+/// Frames the scene/preview without painting over the rendered image. A viewport-only
+/// toolbar, when supplied, lives inside that frame rather than underneath global commands.
+[[nodiscard]] prism::Ref<prism::PanelFrame> FrameEditorViewport(prism::Ref<prism::Widget> body,
+                                                              prism::Ref<prism::Widget> controls = {});
+/// A scrollable group of document tools inside the tab row, with no extra toolbar background.
+[[nodiscard]] prism::Ref<prism::Widget> WrapDocumentTools(prism::Ref<prism::Widget> tools);
 
 /// Shared PRISM title bar for secondary tool windows (Entity Class, Settings, Shortcuts, Input Map,
 /// File Dialog, Network Capture, Audio Mixer) with icon, title, DragStrip, Floating/Full toggle, and Close.

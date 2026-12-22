@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #pragma once
 
+#include <cstdint>
 #include <filesystem>
 #include <string>
 
@@ -11,7 +12,6 @@ namespace AE::Editor {
 struct PackageGamePlan final {
     std::filesystem::path project;
     std::filesystem::path projectLevel;
-    std::filesystem::path currentLevel;
     std::filesystem::path output;
     std::filesystem::path runtimeSource;
     std::string game;
@@ -19,12 +19,12 @@ struct PackageGamePlan final {
     std::string applicationIdentifier;
     std::string problem;
     bool projectLevelAvailable = false;
-    bool useCurrent = false;
+    std::uint64_t projectRevision = 0;
     bool android = false;
     bool androidBundle = false;
 
     [[nodiscard]] const std::filesystem::path& StartupLevel() const noexcept {
-        return useCurrent ? currentLevel : projectLevel;
+        return projectLevel;
     }
     [[nodiscard]] bool operator==(const PackageGamePlan&) const = default;
 };
@@ -35,8 +35,11 @@ struct PackageGamePlan final {
 [[nodiscard]] std::filesystem::path ResolveAndroidGameTemplate(const std::filesystem::path& editorExecutable);
 
 [[nodiscard]] PackageGamePlan InspectPackageGame(
-    const std::filesystem::path& project, const std::filesystem::path& savedLevel,
-    const std::filesystem::path& runtime, const std::filesystem::path& destinationParent,
-    bool useCurrent, bool android = false, bool androidBundle = false);
+    const std::filesystem::path& project, const std::filesystem::path& runtime,
+    const std::filesystem::path& destinationParent, bool android = false, bool androidBundle = false);
+
+/// Save one content-relative scene as the project-wide boot level. Empty result means success.
+[[nodiscard]] std::string SaveProjectMainLevel(const std::filesystem::path& project,
+    const std::filesystem::path& contentRelativeScene, std::uint64_t expectedRevision);
 
 } // namespace AE::Editor

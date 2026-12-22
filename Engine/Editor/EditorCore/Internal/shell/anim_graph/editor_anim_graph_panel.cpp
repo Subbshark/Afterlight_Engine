@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "editor_anim_graph_panel.h"
+#include "prism/EditorSurface.h"
 #include "editor_fit_width.h"
 #include "editor_layout_store.h"
 #include "hierarchy_component.h"
@@ -9,7 +10,6 @@
 #include "editor_blend_space_view.h"
 #include "editor_chrome.h"
 #include "editor_state_machine_view.h"
-#include "editor_touch_controls.h"
 
 #include "animation_external_node.h"
 #include "animation_graph.h"
@@ -133,7 +133,7 @@ public:
     prism::Vec2 measure(prism::Vec2) override { return m_desired = constrain({36.0F, 18.0F}); }
     void paint(prism::Canvas& c) override {
         const prism::Theme& t = prism::theme();
-        c.fillRoundRect(m_rect, 2.0F, t.field);
+        prism::editor_surface::recess(c, m_rect, t, 2.0F);
         if (m_samples == nullptr || m_samples->size() < 2U) {
             return;
         }
@@ -325,9 +325,6 @@ prism::Ref<prism::Widget> EditorAnimGraphPanel::BuildToolbar() {
         m_editor.m_animGraph.previewStepOnce = true;
     };
     row->add(step, CentreSlot());
-    if (prism::Ref<prism::Widget> controls = MakeTouchControlsButton()) {   // touch screens: Undo, Ctrl, ...
-        row->add(controls, CentreSlot());
-    }
     auto rate =prism::make<prism::ComboBox>(std::vector<std::string>{"0.25x", "0.5x", "1x", "2x"}, 2);
     rate->onChange = [this](const int i) {
         static constexpr std::array<float, 4> kRates{0.25F, 0.5F, 1.0F, 2.0F};

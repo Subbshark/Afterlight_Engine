@@ -704,16 +704,57 @@ jobs:
   # ---------------------------------------------------------------------------------------------
   # Single aggregate gate for master branch protection: passes only if all 4 engine jobs succeeded.
   # ---------------------------------------------------------------------------------------------
+  export-templates:
+    name: Unified export templates bundle
+    needs: [release-linux, release-windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: Engine/Build
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-linux
+          path: engine-packages
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-windows
+          path: engine-packages
+      - name: Build and verify the single templates ZIP
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s Engine/Build -p test_export_templates.py
+          python3 Engine/Build/export_templates.py \
+            --linux engine-packages/afterlight-engine-*-linux.aepackage \
+            --windows engine-packages/afterlight-engine-*-windows.aepackage \
+            --revision "$GITHUB_SHA" --output templates
+          mkdir -p "$RUNNER_TEMP/templates-engine"
+          tar -xzf engine-packages/afterlight-engine-*-linux.aepackage -C "$RUNNER_TEMP/templates-engine"
+          XDG_DATA_HOME="$RUNNER_TEMP/templates-storage" \
+            "$RUNNER_TEMP/templates-engine/ae_pack" --install-export-templates templates/*.aetemplates
+          find "$RUNNER_TEMP/templates-storage" -type f -name ae_runtime -executable | grep -F /Linux/ae_runtime
+      - name: Upload one directly installable .aetemplates bundle
+        uses: actions/upload-artifact@v7
+        with:
+          path: templates/*.aetemplates
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
+
   ci-gate:
     name: All CI Checks
     if: always()
-    needs: [linux, release-linux, release-windows, release-android]
+    needs: [linux, release-linux, release-windows, release-android, export-templates]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Verify every CI job passed
         env:
           RES_LINUX: ${{ needs.linux.result }}
+          RES_EXPORT_TEMPLATES: ${{ needs.export-templates.result }}
           RES_RELEASE_LINUX: ${{ needs.release-linux.result }}
           RES_RELEASE_WINDOWS: ${{ needs.release-windows.result }}
           RES_RELEASE_ANDROID: ${{ needs.release-android.result }}
@@ -724,7 +765,8 @@ jobs:
             "Ubuntu / GCC:${RES_LINUX}" \
             "Release / Linux:${RES_RELEASE_LINUX}" \
             "Release / Windows:${RES_RELEASE_WINDOWS}" \
-            "Release / Android:${RES_RELEASE_ANDROID}"; do
+            "Release / Android:${RES_RELEASE_ANDROID}" \
+            "Unified export templates bundle:${RES_EXPORT_TEMPLATES}"; do
             name="${pair%:*}"
             result="${pair##*:}"
             echo "${name}: ${result}"
@@ -794,7 +836,7 @@ jobs:
   publish:
     name: Publish the release
     if: github.repository == 'WestwardStudio/Afterlight_Engine' && github.repository_owner == 'WestwardStudio' && github.event.repository.fork == false && ((github.event_name == 'push' && github.ref == 'refs/heads/master') || startsWith(github.ref, 'refs/tags/v'))
-    needs: [linux, release-linux, release-windows, release-android]
+    needs: [ci-gate, linux, release-linux, release-windows, release-android]
     runs-on: ubuntu-24.04
     # The release token is an environment secret: only this job can read it.
     environment: dev-release
@@ -866,6 +908,14 @@ jobs:
             python3 Engine/Build/package_engine.py --bin "build/android-editor/${abi}" --target "android-${abi}" \
               --tag "${{ needs.release-linux.outputs.release-tag }}" --skip-version-check --require-runtime --output dist
           done
+      - name: Add the verified export templates ZIP to the development release
+        run: |
+          set -euo pipefail
+          python3 Engine/Build/export_templates.py \
+            --linux dist/afterlight-engine-*-linux.aepackage \
+            --windows dist/afterlight-engine-*-windows.aepackage \
+            --revision "$GITHUB_SHA" --output dist
+          (cd dist && sha256sum afterlight-export-templates-*.aetemplates > "$(basename afterlight-export-templates-*.aetemplates).sha256")
       - name: Publish the release
         env:
           GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}

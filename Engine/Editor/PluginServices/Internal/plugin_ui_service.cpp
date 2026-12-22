@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 
 #include "plugin_services_internal.h"
+#include "prism/EditorSurface.h"
 
 #include "plugin_host_context.h"
 #include "plugin_services_editor.h"
@@ -94,14 +95,18 @@ public:
         const prism::Color playhead = prism::Color(250, 117, 111);
         const float tracksBottom = std::min(m_rect.bottom(),
             m_rect.y + rowHeight * static_cast<float>(1U + m_visible.size()));
-        c.fillRect(m_rect, t.field);
+        prism::editor_surface::recess(c, m_rect, t);
         for (std::size_t i = 0; i <= m_visible.size(); ++i) {
             const float y = m_rect.y + static_cast<float>(i) * rowHeight;
             const auto* track = i > 0 ? &m_tracks[m_visible[i - 1U]] : nullptr;
             const bool selected = track && !track->id.empty() && m_selected == track->id;
-            c.fillRect({m_rect.x, y, m_rect.w, rowHeight}, i == 0 ? t.header : (i % 2 ? t.panel : t.window));
-            c.fillRect({m_rect.x, y, left - m_rect.x, rowHeight}, t.header);
-            if (selected) c.fillRect({m_rect.x, y, m_rect.w, rowHeight}, t.highlight.alpha(0.20F));
+            const prism::Rect row{m_rect.x, y, m_rect.w, rowHeight};
+            if (i == 0) prism::editor_surface::band(c, row, t, t.header);
+            else {
+                c.fillRect(row, i % 2 ? t.panel : t.window);
+                prism::editor_surface::band(c, {row.x, row.y, left - row.x, row.h}, t, t.header);
+            }
+            if (selected) prism::editor_surface::raised(c, row.deflated(prism::Margin(1.0F)), t, t.rowSelected);
             float textX = m_rect.x + 9.0F;
             if (track && !track->id.empty()) {
                 const float iconX = BranchX(*track);
@@ -612,7 +617,7 @@ prism::Ref<prism::Widget> MakeWidget(const AeWidgetKind kind) {
         return prism::hbox();
     case AE_WIDGET_PANEL: {
         auto panel = prism::make<prism::Border>();
-        panel->setBackground(&prism::Theme::panel).setBorder(&prism::Theme::border);
+        panel->setBackground(&prism::Theme::card).setBorder(&prism::Theme::border).setRadius(5.0F);
         return panel;
     }
     case AE_WIDGET_SPLITTER_H:

@@ -15,6 +15,11 @@
 
 namespace AE::Editor {
 
+class OutlinerTree final : public prism::TreeView {
+protected:
+    void paintRow(prism::Canvas& canvas, int row, prism::Rect rect, bool hover) override;
+};
+
 class OutlinerResults final : public prism::VirtualList {
 public:
     struct Row {

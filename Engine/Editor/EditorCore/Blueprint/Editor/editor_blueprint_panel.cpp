@@ -146,7 +146,11 @@ using Role = Asset::BlueprintNodeRole;
         return pin;
     };
     for (const Asset::BlueprintPinSpec& spec : pins.inputs) {
-        node.inputs.push_back(pinOf(spec, prism::BlueprintPinKind::Input));
+        auto pin = pinOf(spec, prism::BlueprintPinKind::Input);
+        if (type.key == "open_level" && spec.name == "Level") {
+            pin.valuePlaceholder = "Choose saved level...";
+        }
+        node.inputs.push_back(std::move(pin));
     }
     for (const Asset::BlueprintPinSpec& spec : pins.outputs) {
         node.outputs.push_back(pinOf(spec, prism::BlueprintPinKind::Output));
@@ -314,12 +318,16 @@ prism::Ref<prism::Widget> EditorBlueprintPanel::Build() {
     // A widget pin lists the widget's own widgets of the kind the node acts on.
     m_graph->pinChoices = [this](const prism::BlueprintNode& node, const int pin) -> std::vector<std::string> {
         // An Anim node's Parameter pin lists the entity's Animation Graph parameters.
-        if (animParametersProvider && NodeKey(node).rfind("anim_", 0U) == 0U && pin >= 0 &&
+        const std::string key = NodeKey(node);
+        if (key == "open_level" && pin >= 0 && pin < static_cast<int>(node.inputs.size()) &&
+            node.inputs[static_cast<std::size_t>(pin)].name == "Level") {
+            return SavedLevelChoices();
+        }
+        if (animParametersProvider && key.rfind("anim_", 0U) == 0U && pin >= 0 &&
             pin < static_cast<int>(node.inputs.size()) && node.inputs[static_cast<std::size_t>(pin)].name == "Parameter") {
             return animParametersProvider();
         }
         if (pin != WidgetPinOf(node)) return {};
-        const std::string key = NodeKey(node);
         if (Asset::FindBlueprintInputNode(key)) return InputEventChoices(key);
         return WidgetChoices(key);
     };
@@ -621,14 +629,56 @@ std::string EditorBlueprintPanel::ProjectPath(const std::filesystem::path& absol
     return relative.empty() || *relative.begin() == ".." ? absolute.filename().generic_string() : relative.generic_string();
 }
 
-bool EditorBlueprintPanel::OpenLevel(const Scene::Entity root, const bool create) {
+std::filesystem::path EditorBlueprintPanel::ResolveLevelContentFile(const std::filesystem::path& content,
+                                                                    const std::filesystem::path& relative) {
+    if (content.empty() || relative.empty() || relative.has_root_path() || relative.extension() != ".aebp") return {};
+    for (const auto& part : relative) {
+        if (part.empty() || part == "." || part == "..") return {};
+    }
+    std::error_code ec;
+    const auto root = std::filesystem::canonical(content, ec);
+    if (ec) return {};
+    auto parent = std::filesystem::canonical(root / relative.parent_path(), ec);
+    if (ec || !std::filesystem::is_directory(parent, ec) || ec) return {};
+    const auto inside = parent.lexically_relative(root);
+    if (inside.empty() || *inside.begin() == "..") return {};
+    auto target = parent / relative.filename();
+    const bool symlink = std::filesystem::is_symlink(target, ec);
+    if (symlink || (ec && ec != std::errc::no_such_file_or_directory)) return {};
+    return target;
+}
+
+bool EditorBlueprintPanel::SaveLevelContentFiles(Editor& editor) {
+    auto& em = editor.m_services->GetEntityManager();
+    const auto root = editor.GetDocumentSceneRoot();
+    if (!em.IsAlive(root) || !em.HasComponent<Scene::LevelBlueprintComponent>(root)) return true;
+    const auto& level = em.GetComponent<Scene::LevelBlueprintComponent>(root);
+    const auto content = editor.m_services->GetProjectFileIndex().GetSnapshot().contentRoot;
+    for (std::size_t i = 0; i < level.GraphCount(); ++i) {
+        if (level.ContentPath(i).empty()) continue; // old embedded-only levels
+        const auto target = ResolveLevelContentFile(content, level.ContentPath(i));
+        const auto graph = Asset::ParseBlueprintAsset(level.Graph(i));
+        if (target.empty() || !graph || graph->parentKind != Asset::kLevelBlueprintKind) return false;
+        std::error_code ec;
+        if (std::filesystem::exists(target, ec)) {
+            Asset::BlueprintAsset existing;
+            if (!Asset::LoadBlueprintAsset(target, existing) || existing.parentKind != Asset::kLevelBlueprintKind) return false;
+            if (Asset::SerializeBlueprintAsset(existing) == level.Graph(i)) continue;
+        }
+        if (ec || !Asset::SaveBlueprintAsset(*graph, target)) return false;
+    }
+    return true;
+}
+
+bool EditorBlueprintPanel::OpenLevel(const Scene::Entity root, const bool create, const std::size_t slot) {
     auto& em = m_editor.m_services->GetEntityManager();
     if (!m_editor.IsAuthoringCommandAllowed() || !em.IsAlive(root) ||
         !em.HasComponent<Scene::SceneRootComponent>(root)) return false;
-    if (m_levelGraph && m_target == root) return true;
+    if (m_levelGraph && m_target == root && m_levelSlot == slot) return true;
+    if (m_levelGraph && m_target == root && !ApplyLevelEdits()) return false;
     Asset::BlueprintAsset graph;
     if (!em.HasComponent<Scene::LevelBlueprintComponent>(root)) {
-        if (!create) return false;
+        if (!create || slot != 0) return false;
         graph.parentKind = Asset::kLevelBlueprintKind;
         Asset::BlueprintNode start;
         start.id = 1;
@@ -638,7 +688,9 @@ bool EditorBlueprintPanel::OpenLevel(const Scene::Entity root, const bool create
             Scene::LevelBlueprintComponent{Asset::SerializeBlueprintAsset(graph), {}});
         m_editor.m_sceneDirty = true;
     } else {
-        auto decoded = Asset::ParseBlueprintAsset(em.GetComponent<Scene::LevelBlueprintComponent>(root).graph);
+        const auto& level = em.GetComponent<Scene::LevelBlueprintComponent>(root);
+        if (slot >= level.GraphCount()) return false;
+        auto decoded = Asset::ParseBlueprintAsset(level.Graph(slot));
         if (!decoded || decoded->parentKind != Asset::kLevelBlueprintKind) {
             prism::Application::get().notify("This Level Blueprint could not be opened", prism::ToastLevel::Error);
             return false;
@@ -647,6 +699,7 @@ bool EditorBlueprintPanel::OpenLevel(const Scene::Entity root, const bool create
     }
     Close();
     m_levelGraph = true;
+    m_levelSlot = slot;
     m_target = root;
     if (m_graph) {
         m_graph->setWatermark("Level Blueprint", "Event Graph", prism::Icon::Blueprint);
@@ -667,8 +720,9 @@ bool EditorBlueprintPanel::ApplyLevelEdits() {
     if (!Asset::IsBlueprintAssetValid(graph)) return false;
     auto payload = Asset::SerializeBlueprintAsset(graph);
     if (payload.empty() || payload.size() > Scene::kMaximumLevelBlueprintGraphBytes) return false;
-    if (level.graph != payload) {
-        level.graph = std::move(payload);
+    if (m_levelSlot >= level.GraphCount()) return false;
+    if (level.Graph(m_levelSlot) != payload) {
+        level.Graph(m_levelSlot) = std::move(payload);
         m_editor.m_sceneDirty = true;
     }
     return true;
@@ -863,6 +917,7 @@ void EditorBlueprintPanel::Close() {
     m_path.clear();
     m_widgetGraph = false;
     m_levelGraph = false;
+    m_levelSlot = 0;
     m_target = Scene::kInvalidEntity;
     m_dirty = false;
     if (m_graph) {
@@ -1129,6 +1184,29 @@ std::vector<std::string> EditorBlueprintPanel::InputEventChoices(const std::stri
     return values;
 }
 
+std::vector<std::string> EditorBlueprintPanel::SavedLevelChoices() const {
+    // The cached index has checked the envelope header and excludes symlinks.
+    // Use the same project-relative path that the runtime and packager read.
+    const auto& projectFile = m_editor.GetProjectFilePath();
+    if (projectFile.empty()) return {};
+    const auto snapshot = m_editor.m_services->GetProjectFileIndex().GetSnapshot();
+    if (snapshot.contentRoot.empty()) return {};
+    std::error_code error;
+    const auto projectRoot = std::filesystem::absolute(projectFile, error).lexically_normal().parent_path();
+    if (error) return {};
+    const auto content = std::filesystem::absolute(snapshot.contentRoot, error).lexically_normal();
+    if (error) return {};
+    const auto contentRelative = content.lexically_relative(projectRoot);
+    if (contentRelative.empty() || *contentRelative.begin() == "..") return {};
+    std::vector<std::string> choices;
+    for (const auto& entry : snapshot.entries) {
+        if (!entry.sceneLevel) continue;
+        const auto path = (contentRelative / entry.relativePath).lexically_normal().generic_u8string();
+        choices.emplace_back(path.begin(), path.end());
+    }
+    return choices;
+}
+
 void EditorBlueprintPanel::AddNodeDetails(prism::PropertyGrid& grid, const prism::BlueprintNode& node) {
     const std::string key = NodeKey(node);
     const Asset::BlueprintNodeType* const type = key.empty() ? nullptr : Asset::FindBlueprintNodeType(key);
@@ -1172,7 +1250,9 @@ void EditorBlueprintPanel::AddNodeDetails(prism::PropertyGrid& grid, const prism
             }
         };
         prism::Ref<prism::Widget> editor;
-        std::vector<std::string> choices = i == widgetPin ? WidgetChoices(key) : std::vector<std::string>{};
+        const bool levelPicker = key == "open_level" && pin.name == "Level";
+        std::vector<std::string> choices = levelPicker ? SavedLevelChoices()
+            : (i == widgetPin ? WidgetChoices(key) : std::vector<std::string>{});
         if (choices.empty() && i == widgetPin) {
             choices = InputEventChoices(key);
             if (choices.empty()) choices = FixedChoicesFor(key);
@@ -1184,7 +1264,9 @@ void EditorBlueprintPanel::AddNodeDetails(prism::PropertyGrid& grid, const prism
                 current = items[c] == pin.defaultValue ? static_cast<int>(c) : current;
             }
             if (current < 0) {
-                items.insert(items.begin(), pin.defaultValue.empty() ? std::string("(any)") : pin.defaultValue + "  (missing)");
+                items.insert(items.begin(), pin.defaultValue.empty()
+                    ? std::string(levelPicker ? "Choose saved level..." : "(any)")
+                    : pin.defaultValue + (levelPicker ? "  (not in list)" : "  (missing)"));
                 current = 0;
             }
             const bool extra = items.size() > choices.size();
@@ -1219,7 +1301,8 @@ void EditorBlueprintPanel::AddNodeDetails(prism::PropertyGrid& grid, const prism
             };
             editor = number;
         } else {
-            auto field = prism::make<prism::TextInput>(pin.defaultValue, pin.type == PT::Color ? "r,g,b (0..1)" : "");
+            auto field = prism::make<prism::TextInput>(pin.defaultValue,
+                levelPicker ? "No saved levels in project" : (pin.type == PT::Color ? "r,g,b (0..1)" : ""));
             field->onCommit = [set](const std::string& v) { set(v); };
             editor = field;
         }

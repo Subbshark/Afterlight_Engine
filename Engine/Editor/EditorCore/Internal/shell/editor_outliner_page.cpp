@@ -14,6 +14,22 @@
 
 namespace AE::Editor {
 
+namespace {
+
+void PaintOutlinerStripe(prism::Canvas& canvas, int row, prism::Rect rect) {
+    const auto& t = prism::theme();
+    canvas.fillRect(rect, (row % 2 == 0) ? t.panel.mix(t.field, 0.55F)
+                                         : t.panel.mix(t.header, 0.15F));
+}
+
+} // namespace
+
+void OutlinerTree::paintRow(prism::Canvas& canvas, int row, prism::Rect rect, bool hover) {
+    // Keep Prism's selection, indent guides, hover and drop indicators on top.
+    PaintOutlinerStripe(canvas, row, rect);
+    prism::TreeView::paintRow(canvas, row, rect, hover);
+}
+
 Scene::Entity OutlinerResults::Current() const {
     return m_current < 0 || m_rows.empty() ? Scene::kInvalidEntity : m_rows[m_current].entity;
 }
@@ -69,6 +85,7 @@ const std::string& OutlinerResults::tooltipAt(prism::Vec2 point) const {
 void OutlinerResults::paintRow(prism::Canvas& c, int row, prism::Rect r, bool hover) {
     const auto& t = prism::theme();
     const Row& item = m_rows[row];
+    PaintOutlinerStripe(c, row, r);
     if (m_current == row || hover) {
         c.fillRect(r, m_current == row ? t.rowSelected : t.rowHover);
     }
