@@ -105,6 +105,14 @@ void AskToClose(WindowRec& window) {
     }
 }
 
+prism::Ref<prism::Widget> PluginBody(prism::Ref<prism::Widget> widget) {
+    if (!widget) return nullptr;
+    auto surface = prism::make<prism::Border>();
+    surface->setBackground(&prism::Theme::panel);
+    surface->setChild(std::move(widget));
+    return surface;
+}
+
 prism::Ref<prism::Widget> BuildWindowRoot(const std::shared_ptr<WindowRec>& window) {
     window->tab = std::make_shared<Editor::DocumentTab>();
     window->tab->setFallbackIcon(window->icon);
@@ -136,7 +144,7 @@ prism::Ref<prism::Widget> BuildWindowRoot(const std::shared_ptr<WindowRec>& wind
 
     auto content = prism::vbox();
     content->add(Editor::BuildEditorHeader(std::move(header)));
-    content->add(window->body, prism::Slot{1.0F});
+    content->add(PluginBody(window->body), prism::Slot{1.0F});
     auto frame = prism::make<prism::Border>();
     frame->setBackground(prism::ThemeColor(&prism::Theme::window));
     frame->setBorder(prism::ThemeColor(&prism::Theme::border), prism::Margin(1.0F));
@@ -219,7 +227,7 @@ class PluginWorkspace final : public Editor::IEntityWorkspace {
 public:
     PluginWorkspace(AeWorkspace id, Alive alive, Editor::EditorHost* host, const AeWorkspaceDesc& desc)
         : m_handle(id), m_alive(std::move(alive)), m_host(host), m_id(Safe(desc.id)), m_name(Safe(desc.name)),
-          m_icon(IconNamed(Safe(desc.icon))), m_body(WidgetOfHandle(desc.body)), m_onFrame(desc.onFrame),
+          m_icon(IconNamed(Safe(desc.icon))), m_body(PluginBody(WidgetOfHandle(desc.body))), m_onFrame(desc.onFrame),
           m_onSave(desc.onSave), m_onClose(desc.onCloseRequested), m_user(desc.user) {}
 
     [[nodiscard]] AeWorkspace Handle() const noexcept {

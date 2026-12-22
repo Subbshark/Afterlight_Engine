@@ -68,6 +68,7 @@ struct TreeNode {
   // Host-owned icon image (square, 0xAARRGGBB, straight alpha) drawn instead of `icon` when set.
   const uint32_t* image = nullptr;
   int imageSize = 0;
+  const uint32_t* expandedImage = nullptr;   // Same dimensions; replaces image when children are visible.
   TreeNode* parent = nullptr;
   std::vector<std::unique_ptr<TreeNode>> kids;
 };
@@ -202,6 +203,8 @@ public:
   void addRow(int category, std::string label, Ref<Widget> editor, std::string tip, Ref<Widget> labelExtra);
   void clear();
   void setStackNarrow(bool enabled) { m_stackNarrow = enabled; relayout(); }
+  void setSectionCards(bool enabled) { if (m_sectionCards != enabled) { m_sectionCards = enabled; relayout(); } }
+  [[nodiscard]] bool sectionCards() const { return m_sectionCards; }
   Vec2 measure(Vec2 avail) override;
   void arrange(Rect r) override;
   void paint(Canvas& c) override;
@@ -220,7 +223,7 @@ private:
   static constexpr float kStackBelow = 245.0f;
   static constexpr float kStackLabelH = 24.0f;
   bool stacked(float w) const { return m_stackNarrow && w < kStackBelow; }
-  bool m_dragDiv = false, m_stackNarrow = false;
+  bool m_dragDiv = false, m_stackNarrow = false, m_sectionCards = false;
 };
 
 // ------------------------------------------------------------------ Colour

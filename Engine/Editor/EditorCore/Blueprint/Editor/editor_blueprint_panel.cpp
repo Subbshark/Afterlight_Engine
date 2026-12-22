@@ -629,14 +629,56 @@ std::string EditorBlueprintPanel::ProjectPath(const std::filesystem::path& absol
     return relative.empty() || *relative.begin() == ".." ? absolute.filename().generic_string() : relative.generic_string();
 }
 
-bool EditorBlueprintPanel::OpenLevel(const Scene::Entity root, const bool create) {
+std::filesystem::path EditorBlueprintPanel::ResolveLevelContentFile(const std::filesystem::path& content,
+                                                                    const std::filesystem::path& relative) {
+    if (content.empty() || relative.empty() || relative.has_root_path() || relative.extension() != ".aebp") return {};
+    for (const auto& part : relative) {
+        if (part.empty() || part == "." || part == "..") return {};
+    }
+    std::error_code ec;
+    const auto root = std::filesystem::canonical(content, ec);
+    if (ec) return {};
+    auto parent = std::filesystem::canonical(root / relative.parent_path(), ec);
+    if (ec || !std::filesystem::is_directory(parent, ec) || ec) return {};
+    const auto inside = parent.lexically_relative(root);
+    if (inside.empty() || *inside.begin() == "..") return {};
+    auto target = parent / relative.filename();
+    const bool symlink = std::filesystem::is_symlink(target, ec);
+    if (symlink || (ec && ec != std::errc::no_such_file_or_directory)) return {};
+    return target;
+}
+
+bool EditorBlueprintPanel::SaveLevelContentFiles(Editor& editor) {
+    auto& em = editor.m_services->GetEntityManager();
+    const auto root = editor.GetDocumentSceneRoot();
+    if (!em.IsAlive(root) || !em.HasComponent<Scene::LevelBlueprintComponent>(root)) return true;
+    const auto& level = em.GetComponent<Scene::LevelBlueprintComponent>(root);
+    const auto content = editor.m_services->GetProjectFileIndex().GetSnapshot().contentRoot;
+    for (std::size_t i = 0; i < level.GraphCount(); ++i) {
+        if (level.ContentPath(i).empty()) continue; // old embedded-only levels
+        const auto target = ResolveLevelContentFile(content, level.ContentPath(i));
+        const auto graph = Asset::ParseBlueprintAsset(level.Graph(i));
+        if (target.empty() || !graph || graph->parentKind != Asset::kLevelBlueprintKind) return false;
+        std::error_code ec;
+        if (std::filesystem::exists(target, ec)) {
+            Asset::BlueprintAsset existing;
+            if (!Asset::LoadBlueprintAsset(target, existing) || existing.parentKind != Asset::kLevelBlueprintKind) return false;
+            if (Asset::SerializeBlueprintAsset(existing) == level.Graph(i)) continue;
+        }
+        if (ec || !Asset::SaveBlueprintAsset(*graph, target)) return false;
+    }
+    return true;
+}
+
+bool EditorBlueprintPanel::OpenLevel(const Scene::Entity root, const bool create, const std::size_t slot) {
     auto& em = m_editor.m_services->GetEntityManager();
     if (!m_editor.IsAuthoringCommandAllowed() || !em.IsAlive(root) ||
         !em.HasComponent<Scene::SceneRootComponent>(root)) return false;
-    if (m_levelGraph && m_target == root) return true;
+    if (m_levelGraph && m_target == root && m_levelSlot == slot) return true;
+    if (m_levelGraph && m_target == root && !ApplyLevelEdits()) return false;
     Asset::BlueprintAsset graph;
     if (!em.HasComponent<Scene::LevelBlueprintComponent>(root)) {
-        if (!create) return false;
+        if (!create || slot != 0) return false;
         graph.parentKind = Asset::kLevelBlueprintKind;
         Asset::BlueprintNode start;
         start.id = 1;
@@ -646,7 +688,9 @@ bool EditorBlueprintPanel::OpenLevel(const Scene::Entity root, const bool create
             Scene::LevelBlueprintComponent{Asset::SerializeBlueprintAsset(graph), {}});
         m_editor.m_sceneDirty = true;
     } else {
-        auto decoded = Asset::ParseBlueprintAsset(em.GetComponent<Scene::LevelBlueprintComponent>(root).graph);
+        const auto& level = em.GetComponent<Scene::LevelBlueprintComponent>(root);
+        if (slot >= level.GraphCount()) return false;
+        auto decoded = Asset::ParseBlueprintAsset(level.Graph(slot));
         if (!decoded || decoded->parentKind != Asset::kLevelBlueprintKind) {
             prism::Application::get().notify("This Level Blueprint could not be opened", prism::ToastLevel::Error);
             return false;
@@ -655,6 +699,7 @@ bool EditorBlueprintPanel::OpenLevel(const Scene::Entity root, const bool create
     }
     Close();
     m_levelGraph = true;
+    m_levelSlot = slot;
     m_target = root;
     if (m_graph) {
         m_graph->setWatermark("Level Blueprint", "Event Graph", prism::Icon::Blueprint);
@@ -675,8 +720,9 @@ bool EditorBlueprintPanel::ApplyLevelEdits() {
     if (!Asset::IsBlueprintAssetValid(graph)) return false;
     auto payload = Asset::SerializeBlueprintAsset(graph);
     if (payload.empty() || payload.size() > Scene::kMaximumLevelBlueprintGraphBytes) return false;
-    if (level.graph != payload) {
-        level.graph = std::move(payload);
+    if (m_levelSlot >= level.GraphCount()) return false;
+    if (level.Graph(m_levelSlot) != payload) {
+        level.Graph(m_levelSlot) = std::move(payload);
         m_editor.m_sceneDirty = true;
     }
     return true;
@@ -871,6 +917,7 @@ void EditorBlueprintPanel::Close() {
     m_path.clear();
     m_widgetGraph = false;
     m_levelGraph = false;
+    m_levelSlot = 0;
     m_target = Scene::kInvalidEntity;
     m_dirty = false;
     if (m_graph) {

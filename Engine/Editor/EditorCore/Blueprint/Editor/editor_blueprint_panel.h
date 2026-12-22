@@ -47,7 +47,10 @@ public:
 
     /// Opens `path` (project-relative, as a Script slot stores it) for `target`.
     bool Open(const std::string& path, Scene::Entity target);
-    bool OpenLevel(Scene::Entity root, bool create);
+    bool OpenLevel(Scene::Entity root, bool create, std::size_t slot = 0);
+    static std::filesystem::path ResolveLevelContentFile(const std::filesystem::path& content,
+                                                       const std::filesystem::path& relative);
+    static bool SaveLevelContentFiles(Editor& editor);
     void AddLevelReferenceAtCenter();
     void ShowPinStyleMenu(prism::Rect anchor);
     void Close();
@@ -108,6 +111,7 @@ private:
     std::string m_path;
     bool m_widgetGraph = false;
     bool m_levelGraph = false;
+    std::size_t m_levelSlot = 0;
     Scene::Entity m_target = Scene::kInvalidEntity;
     bool m_dirty = false;
     bool m_loading = false;

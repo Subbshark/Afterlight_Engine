@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "editor_vfx_editor.h"
+#include "prism/Frames.h"
 #include "editor_layout_store.h"
 
 #include "editor.h"
@@ -642,8 +643,8 @@ prism::Ref<prism::Widget> EditorVfxEditor::BuildLeftColumn() {
     m_timeline = prism::make<VfxTimelineWidget>(m_editor);
 
     auto previewPane = prism::vbox(0.0F);
-    previewPane->add(MakeSectionHeader(std::move(previewHeaderRow)));
-    previewPane->add(viewportOverlay, prism::Slot{1.0F});
+    previewPane->add(FrameEditorViewport(viewportOverlay, WrapViewportToolbar(std::move(previewHeaderRow))),
+                     prism::Slot{1.0F});
     previewPane->add(transportBar);
     previewPane->add(m_timeline);
 
@@ -1244,11 +1245,11 @@ void EditorVfxEditor::RebuildSystemOverview() {
     root->expanded = true;
 
     const auto addStage = [this, &nextModuleNodeId](prism::TreeNode* emitterNode, const std::size_t emitterIndex,
-                                 const std::size_t stageIndex, const char* label,
+                                 const std::size_t stageIndex, const char* label, prism::Icon stageIcon,
                                  const std::vector<Asset::ParticleModule>& modules) {
         const int stageId = -2000 - static_cast<int>(emitterIndex * 5U + stageIndex);
         prism::TreeNode* const stageNode = m_hierarchyTree->addNode(
-            emitterNode, label, prism::Icon::Folder, stageId);
+            emitterNode, label, stageIcon, stageId);
         stageNode->toggles = false;
         stageNode->badge = std::to_string(modules.size());
         stageNode->expanded = false;
@@ -1277,15 +1278,15 @@ void EditorVfxEditor::RebuildSystemOverview() {
                                             ? ("Emitter " + std::to_string(i + 1U))
                                             : emitter.name;
         prism::TreeNode* const emitterNode = m_hierarchyTree->addNode(
-            root, emitterName, prism::Icon::Light, -1 - static_cast<int>(i));
+            root, emitterName, prism::Icon::NodeEmitter, -1 - static_cast<int>(i));
         emitterNode->toggles = false;
         emitterNode->badge = emitter.enabled ? "ON" : "OFF";
         emitterNode->expanded = i == session->selectedEmitter;
-        addStage(emitterNode, i, 0U, "Emitter Update", emitter.emitterUpdate);
-        addStage(emitterNode, i, 1U, "Particle Spawn", emitter.particleSpawn);
-        addStage(emitterNode, i, 2U, "Particle Update", emitter.particleUpdate);
-        addStage(emitterNode, i, 3U, "Render", emitter.render);
-        addStage(emitterNode, i, 4U, "Detached", emitter.detached);
+        addStage(emitterNode, i, 0U, "Emitter Update", prism::Icon::NodeTick, emitter.emitterUpdate);
+        addStage(emitterNode, i, 1U, "Particle Spawn", prism::Icon::NodeSpawn, emitter.particleSpawn);
+        addStage(emitterNode, i, 2U, "Particle Update", prism::Icon::NodeLoop, emitter.particleUpdate);
+        addStage(emitterNode, i, 3U, "Render", prism::Icon::Shaded, emitter.render);
+        addStage(emitterNode, i, 4U, "Detached", prism::Icon::NodeBranch, emitter.detached);
     }
 
     int selectedId = -1 - static_cast<int>(session->selectedEmitter);
@@ -1318,6 +1319,7 @@ void EditorVfxEditor::RebuildEmittersList() {
         const bool solo = (session->soloEmitter.has_value() && *session->soloEmitter == i);
 
         auto card = prism::make<prism::Border>();
+        card->setRadius(5.0F);
         card->setBackground(selected ? prism::ThemeColor(&prism::Theme::rowSelected)
                                      : prism::ThemeColor(&prism::Theme::panel));
         card->setBorder(selected ? prism::ThemeColor(&prism::Theme::highlight)
@@ -1667,6 +1669,7 @@ void EditorVfxEditor::RebuildParametersList() {
     for (std::size_t i = 0U; i < session->system.parameters.size(); ++i) {
         const Asset::ParticleUserParameter& param = session->system.parameters[i];
         auto card = prism::make<prism::Border>();
+        card->setRadius(5.0F);
         card->setBackground(prism::ThemeColor(&prism::Theme::panel));
         card->setBorder(prism::ThemeColor(&prism::Theme::border), prism::Margin(1.0F));
         card->setPadding(prism::Margin(6.0F, 4.0F, 6.0F, 4.0F));

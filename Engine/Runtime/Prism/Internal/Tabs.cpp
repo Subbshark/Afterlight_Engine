@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "prism/Tabs.h"
+#include "prism/EditorSurface.h"
 #include "prism/Frames.h"
 #include "prism/Application.h"
 
@@ -304,16 +305,21 @@ void TabView::paint(Canvas& c) {
   const Theme& t = theme();
   if (m_adaptiveStrip) c.pushClip(m_rect);
   Rect strip{m_rect.x, m_rect.y, m_rect.w, m_stripHeight};
-  c.fillRect(strip, t.header);
-  c.fillRect({m_rect.x, strip.bottom(), m_rect.w, std::max(0.0f, m_rect.h - m_stripHeight)}, t.panel);
+  editor_surface::band(c, strip, t, t.header);
+  editor_surface::panel(c, {m_rect.x, strip.bottom(), m_rect.w, std::max(0.0f, m_rect.h - m_stripHeight)}, t);
   for (int i = 0; i < count(); i++) {
     const Tab& tab = m_tabs[size_t(i)];
     bool cur = i == m_cur, hot = i == m_hot;
     Rect r = tab.rect;
     if (r.w <= 0 || r.h <= 0) continue;
     if (cur) {
-      c.fillRect({r.x, r.y, r.w, r.h}, t.panel);
-      c.fillRect({r.x, r.y, r.w, 2}, t.highlight);
+      if (editor_surface::enabled()) {
+        editor_surface::raised(c, r.deflated(Margin(1.f, 2.f, 1.f, 0.f)), t, t.panel);
+        c.fillRect({r.x + 3.f, r.bottom() - 1.f, std::max(0.f, r.w - 6.f), 1.f}, t.highlight);
+      } else {
+        c.fillRect(r, t.panel);
+        c.fillRect({r.x, r.y, r.w, 2}, t.highlight);
+      }
     } else if (hot) {
       c.fillRect({r.x, r.y + 2, r.w, r.h - 2}, t.rowHover);
     }

@@ -13,6 +13,8 @@ namespace {
 constexpr float kPi = 3.14159265f, kHalfPi = 1.57079633f;
 constexpr float kEdgeOn = 0.18f;
 constexpr float kEndOn = 0.97f;   // |axis . view| above this: the axis points at the camera (a dot on screen)   // |axis . view| below this: the arc plane is nearly edge-on
+constexpr float kMoveShaftEnd = 0.80f, kMoveHeadLength = 0.24f;
+constexpr float kMoveTip = kMoveShaftEnd + kMoveHeadLength;
 constexpr float kArcR = 0.64f, kArcHalf = 0.045f, kRotR = 0.85f, kRotHalf = 0.075f;
 
 float sgn(float v) { return v >= 0 ? 1.f : -1.f; }
@@ -175,7 +177,7 @@ int TransformGizmo::hit(Vec2 p) const {
     for (int a = 0; a < 3; a++) {
       if (std::fabs(ax[a].dot(view)) > kEndOn) continue;
       Vec2 se;
-      if (!m_cam.project(org + ax[a] * (L * (mv ? 0.86f : 0.92f)), se)) continue;
+      if (!m_cam.project(org + ax[a] * (L * (mv ? kMoveTip : 0.92f)), se)) continue;
       float d = distSeg(p, so, se);
       if (d < bd) { bd = d; best = a; }
     }
@@ -539,8 +541,8 @@ void TransformGizmo::draw(Canvas& c) const {
       bool on = a == active || (active == 3 && !mv);
       Color col = on ? hotColor : axisColor[a];
       if (mv) {
-        ink(c, org + ax[a] * (L * 0.16f), org + ax[a] * (L * 0.80f), col, on ? 3.6f : 2.6f);
-        cone3(c, org + ax[a] * (L * 0.80f), ax[a], L * 0.24f, L * 0.07f, col);
+        ink(c, org + ax[a] * (L * 0.16f), org + ax[a] * (L * kMoveShaftEnd), col, on ? 3.6f : 2.6f);
+        cone3(c, org + ax[a] * (L * kMoveShaftEnd), ax[a], L * kMoveHeadLength, L * 0.07f, col);
       } else {
         ink(c, org + ax[a] * (L * 0.10f), org + ax[a] * (L * 0.80f), col, on ? 3.6f : 2.6f);
         hex3(c, org + ax[a] * (L * 0.88f), ax[a], L * 0.14f, L * (on ? 0.085f : 0.075f), col);

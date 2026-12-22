@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 // PRISM - Curve Editor & Keyframe Timeline Implementation.
 #include "prism/CurveEditor.h"
+#include "prism/EditorSurface.h"
 #include "prism/Application.h"
 #include <algorithm>
 #include <cmath>
@@ -119,7 +120,7 @@ int CurveEditor::findKeyAt(Vec2 screenPos, float radius) const {
 
 void CurveEditor::paint(Canvas& c) {
   const Theme& t = theme();
-  c.fillRect(m_rect, t.panel);
+  editor_surface::panel(c, m_rect, t);
 
   // -------------------------------------------------- Left Track/Channel Sidebar
   Rect trackRect{m_rect.x, m_rect.y, m_trackListW, m_rect.h};

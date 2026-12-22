@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "editor_chrome.h"
+#include "prism/EditorSurface.h"
 #include "editor_touch_controls.h"
 
 #include "prism/Icons.h"
@@ -9,10 +10,12 @@
 #include "prism/Application.h"
 #include "prism/Canvas.h"
 #include "prism/EngineView.h"
+#include "prism/Frames.h"
 #include "prism/Layouts.h"
 #include "prism/Theme.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <utility>
@@ -22,7 +25,6 @@
 #include <vector>
 
 namespace AE::Editor {
-
 prism::Ref<prism::Widget> Panel(prism::Ref<prism::Widget> child) {
     auto border = prism::make<prism::Border>();
     border->setBackground(prism::ThemeColor(&prism::Theme::panel));
@@ -164,7 +166,7 @@ void DocumentTab::paint(prism::Canvas& c) {
     const prism::Color fill = m_active ? t.panel : t.control;
     c.fillRoundRect(tab, 4.0F, fill);
     c.fillRect(prism::Rect{tab.x, tab.bottom() - 4.0F, tab.w, 4.0F}, fill);
-    if (m_active) {
+    if (m_active && !m_connected) {
         c.fillRect(prism::Rect{tab.x, tab.y, tab.w, 2.0F}, t.highlight);
     }
     const float iconSz = m_compact ? 13.0F : 14.0F;
@@ -234,6 +236,7 @@ prism::Vec2 DocumentTabStrip::measure(const prism::Vec2 available) {
 void DocumentTabStrip::layout() {
     const float width = rect().w;
     m_overflow = contentWidth() + 4.0F > width + 0.5F;
+    if (!m_overflow) m_first = 0; // a wider strip must not hide tabs once they all fit
     const float arrows = m_overflow ? kStripArrowW * 2.0F : 0.0F;
     const float limit = std::max(0.0F, width - arrows);
     m_x.assign(m_tabs.size(), 0.0F);
@@ -309,13 +312,16 @@ void DocumentTabStrip::paint(prism::Canvas& c) {
         }
         const bool active = i == m_selected;
         const bool hot = i == m_hot;
-        c.fillRoundRect(r, 4.0F, active ? t.panel : (hot ? t.controlHover : t.control));
-        c.fillRect(prism::Rect{r.x, r.bottom() - 4.0F, r.w, 4.0F}, active ? t.panel : (hot ? t.controlHover : t.control));
-        if (active) {
-            c.fillRect(prism::Rect{r.x, r.y, r.w, 2.0F}, t.highlight);
+        const prism::Color fill = active ? t.panel : (hot ? t.controlHover : t.control);
+        if (m_connected) {
+            c.fillRect(r, fill);
+        } else {
+            c.fillRoundRect(r, 4.0F, fill);
+            c.fillRect({r.x, r.bottom() - 4.0F, r.w, 4.0F}, fill);
+            if (active) c.fillRect({r.x, r.y, r.w, 2.0F}, t.highlight);
         }
         const prism::Rect iconBox{r.x + 8.0F, std::floor(r.y + (r.h - 14.0F) * 0.5F), 14.0F, 14.0F};
-        prism::drawIcon(c, tab.icon, iconBox, active ? t.highlight : t.textDim);
+        prism::drawIcon(c, tab.icon, iconBox, active ? (m_connected ? t.textBright : t.highlight) : t.textDim);
         c.textIn(*t.ui, prism::Rect{r.x + 28.0F, r.y, std::max(16.0F, r.w - 28.0F - kStripCloseW - 8.0F), r.h}, tab.name,
                  active ? t.textBright : t.text, prism::HAlign::Left, true);
         const prism::Rect x = closeRect(i);
@@ -437,7 +443,7 @@ void DragStrip::arrange(prism::Rect r) {
 }
 
 void DragStrip::paint(prism::Canvas& c) {
-    if (m_extra) {
+    if (m_extra || m_quiet || prism::editor_surface::enabled()) {
         return;
     }
     const prism::Rect r = rect();
@@ -642,28 +648,13 @@ void AddWindowButtons(prism::Box& row, std::function<void()> onClose, const bool
 prism::Ref<prism::Widget> BuildToolWindowTitleBar(std::string title, const prism::Icon icon,
                                                      std::function<void()> onClose,
                                                      prism::Ref<prism::Box>* const outRow) {
-    auto row = prism::hbox(5.0F);
-    row->setPadding(prism::Margin(8.0F, 0.0F, 2.0F, 0.0F));
-    if (icon != prism::Icon::None) {
-        auto iconBtn = prism::make<prism::Button>("", icon, prism::ButtonStyle::Flat);
-        iconBtn->setEnabled(false);
-        row->add(iconBtn, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Center});
-    }
-    auto titleText = prism::make<prism::Label>(std::move(title), prism::FontRole::Semibold);
-    titleText->setColor(prism::ThemeColor(&prism::Theme::textBright));
-    row->add(titleText, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Center});
-    row->add(prism::make<DragStrip>(), prism::Slot{1.0F});
-    AddWindowButtons(*row, std::move(onClose), /*mainWindow*/ false);
-    if (outRow != nullptr) {
-        *outRow = row;
-    }
-    auto sized = prism::make<prism::SizeBox>();
-    sized->setHeightOverride(TitleRowHeight() + 4.0F);
-    sized->setContent(row);
-    auto bar = prism::make<prism::Border>();
-    bar->setBackground(prism::ThemeColor(&prism::Theme::header));
-    bar->setChild(sized);
-    return bar;
+    EditorHeaderDesc desc;
+    desc.documentTab = prism::make<DocumentTab>();
+    desc.documentTab->setName(std::move(title));
+    desc.documentTab->setFallbackIcon(icon);
+    desc.onClose = std::move(onClose);
+    desc.outTitleRow = outRow;
+    return BuildEditorHeader(std::move(desc));
 }
 
 namespace {
@@ -708,17 +699,23 @@ public:
     }
 };
 
-// Legacy asset-editor toolbars reserve different widths. Keep their original buttons/anchors,
-// but make overflow reachable without growing the top chrome or copying Level's commands.
+// Document tools, command rows and viewport controls keep their original actions and anchors,
+// but use the same sizing, overflow navigation and clipping in every studio.
 class EditorCommandViewport final : public prism::Widget {
 public:
-    explicit EditorCommandViewport(prism::Ref<prism::Widget> toolbar) : m_toolbar(std::move(toolbar)) {
+    enum class Lane { Command, Viewport, Tabs };
+    explicit EditorCommandViewport(prism::Ref<prism::Widget> toolbar, Lane lane = Lane::Command)
+        : m_toolbar(std::move(toolbar)), m_lane(lane) {
         addChild(m_toolbar);
     }
 
     prism::Vec2 measure(prism::Vec2 avail) override {
-        m_natural = m_toolbar->measure(avail);
-        return m_desired = constrain({0.0F, std::max(kEditorCommandRowH, m_natural.y)});
+        m_natural = m_toolbar->visible() ? m_toolbar->measure(avail) : prism::Vec2{};
+        if (m_lane == Lane::Tabs) {
+            return m_desired = constrain({std::min(std::max(0.0F, avail.x - 170.0F), m_natural.x), TabRowHeight()});
+        }
+        const float minHeight = m_lane == Lane::Command ? kEditorCommandRowH : prism::theme().toolbarH;
+        return m_desired = constrain({0.0F, std::max(minHeight, m_natural.y)});
     }
 
     void arrange(prism::Rect r) override {
@@ -734,7 +731,13 @@ public:
     void paint(prism::Canvas& c) override {
         const auto& t = prism::theme();
         const auto r = rect();
-        c.fillRect(r, t.panel);
+        if (m_lane == Lane::Command) {
+            // The active document tab joins this surface with no accent cap.
+            c.gradientV(r, t.panel, t.panel.mix(t.window, 0.38F));
+            if (r.h > 0.0F) c.hline(r.x, r.right(), r.bottom() - 1.0F, t.border);
+        } else if (m_lane == Lane::Viewport) {
+            prism::editor_surface::band(c, r, t, t.panel);
+        }
         c.pushClip(m_visible);
         paintChildren(c);
         c.popClip();
@@ -782,6 +785,7 @@ private:
 
     static constexpr float kArrow = 22.0F;
     prism::Ref<prism::Widget> m_toolbar;
+    Lane m_lane;
     prism::Vec2 m_natural{};
     prism::Rect m_visible{};
     float m_offset = 0.0F;
@@ -789,24 +793,84 @@ private:
     bool m_overflow = false;
 };
 
+class HubButton final : public prism::Button {
+public:
+    explicit HubButton(std::function<void()> goHome)
+        : Button("", prism::Icon::None, prism::ButtonStyle::Flat) {
+        setAccessName("Return to Hub");
+        setTooltip("Return to Hub");
+        onClick = std::move(goHome);
+    }
+
+    prism::Vec2 measure(prism::Vec2) override { return m_desired = constrain({44.0F, TabRowHeight()}); }
+
+    void paint(prism::Canvas& c) override {
+        const auto r = rect();
+        const auto m = r.center();
+        const auto& t = prism::theme();
+        const auto ink = hovered() || focused() ? t.textBright : t.text;
+        c.pushClip(r);
+        c.polyline(std::array{m + prism::Vec2{-10, -1}, m + prism::Vec2{0, -10},
+                              m + prism::Vec2{10, -1}}, ink, 1.5F);
+        c.polyline(std::array{m + prism::Vec2{-7, -1}, m + prism::Vec2{-7, 8}, m + prism::Vec2{-2, 8},
+                              m + prism::Vec2{-2, 2}, m + prism::Vec2{2, 2}, m + prism::Vec2{2, 8},
+                              m + prism::Vec2{7, 8}, m + prism::Vec2{7, -1}}, ink, 1.5F);
+        prism::drawFocusRing(c, *this, r.deflated(prism::Margin(2.0F)));
+        c.popClip();
+    }
+};
+
 } // namespace
 
 prism::Ref<prism::Widget> BuildEditorHeader(EditorHeaderDesc desc) {
-    // The header: the menu bar on the first row, the document tab on the second, the logo beside both.
     auto row = prism::hbox();
-    auto menus = prism::make<prism::MenuBar>();
-    menus->setShowLogo(false);
-    menus->setItemPadding(10.0F);
-    for (EditorHeaderMenuEntry& entry : desc.menus) {
-        menus->addMenu(std::move(entry.title), std::move(entry.factory));
+    auto brand = prism::make<prism::SizeBox>();
+    brand->setWidthOverride(44.0F);
+    brand->setContent(prism::make<LogoBox>(/*compact*/ true));
+    row->add(brand);
+    auto product = prism::make<prism::Label>("Afterlight Engine", prism::FontRole::Semibold);
+    product->setColor(prism::ThemeColor(&prism::Theme::textBright));
+    row->add(product, prism::Slot{0.0F, prism::Margin(2.0F, 0.0F, 12.0F, 0.0F),
+                                 prism::HAlign::Left, prism::VAlign::Center});
+    if (!desc.menus.empty() || desc.compactMenuTail) {
+        auto menu = prism::make<prism::Button>("", prism::Icon::Dots, prism::ButtonStyle::Toolbar);
+        menu->setTooltip("Editor menus");
+        menu->setAccessName("Editor menus");
+        std::weak_ptr<prism::Button> anchor = menu;
+        menu->onClick = [anchor, entries = std::move(desc.menus),
+                         tail = std::move(desc.compactMenuTail), isLevel = desc.mainWindow] {
+            const auto button = anchor.lock();
+            if (!button) return;
+            std::vector<prism::MenuItem> items;
+            auto& extensions = prism::MenuExtensions::global();
+            for (const auto& entry : entries) {
+                auto commands = entry.factory ? entry.factory() : std::vector<prism::MenuItem>{};
+                extensions.merge(entry.title, commands);
+                items.push_back(prism::MenuItem::Sub(entry.title, std::move(commands)));
+            }
+            // Level owns arbitrary plugin top-level menus. Other windows keep their
+            // existing commands and extensions of the menus they already expose.
+            if (isLevel) for (const auto& extension : extensions.topLevelMenus()) {
+                if (std::ranges::any_of(entries, [&](const auto& entry) { return entry.title == extension; })) continue;
+                std::vector<prism::MenuItem> commands;
+                extensions.merge(extension, commands);
+                items.push_back(prism::MenuItem::Sub(extension, std::move(commands)));
+            }
+            if (tail) for (auto& command : tail()) items.push_back(std::move(command));
+            prism::showMenu(std::move(items), button->rect(), prism::PopupPlacement::Below);
+        };
+        row->add(menu, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Center});
     }
-    row->add(menus, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Center});
-    row->add(prism::make<DragStrip>(), prism::Slot{1.0F});
+    row->add(prism::make<DragStrip>(false, true), prism::Slot{1.0F});
     AddWindowButtons(*row, std::move(desc.onClose), desc.mainWindow);
 
     auto tabRow = prism::make<EditorTabsRow>();
+    if (desc.onReturnToHub) {
+        tabRow->add(prism::make<HubButton>(std::move(desc.onReturnToHub)));
+    }
     if (desc.documentTab) {
         desc.documentTab->setCompact(false);
+        desc.documentTab->setConnected(true);
         desc.documentTab->setAccessRole(prism::AccessRole::Tab);
         tabRow->add(desc.documentTab, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Fill});
     }
@@ -814,6 +878,9 @@ prism::Ref<prism::Widget> BuildEditorHeader(EditorHeaderDesc desc) {
         if (extra) {
             if (auto* document = dynamic_cast<DocumentTab*>(extra.get())) {
                 document->setAccessRole(prism::AccessRole::Tab);
+                document->setConnected(true);
+            } else if (auto* strip = dynamic_cast<DocumentTabStrip*>(extra.get())) {
+                strip->setConnected(true);
             }
             tabRow->add(extra, prism::Slot{0.0F, prism::Margin(6.0F, 0.0F, 0.0F, 0.0F),
                                           prism::HAlign::Left, prism::VAlign::Fill});
@@ -822,7 +889,7 @@ prism::Ref<prism::Widget> BuildEditorHeader(EditorHeaderDesc desc) {
     tabRow->add(prism::make<DragStrip>(true), prism::Slot{1.0F});
 
     auto titleRow = prism::make<prism::SizeBox>();
-    titleRow->setHeightOverride(TitleRowHeight());
+    titleRow->setHeightOverride(std::max(42.0F, TitleRowHeight() + 6.0F));
     titleRow->setContent(row);
     auto tabRowBox = prism::make<prism::SizeBox>();
     tabRowBox->setHeightOverride(TabRowHeight());
@@ -833,7 +900,6 @@ prism::Ref<prism::Widget> BuildEditorHeader(EditorHeaderDesc desc) {
     right->add(tabRowBox);
 
     auto top = prism::hbox();
-    top->add(prism::make<LogoBox>(/*compact*/ false, /*spansTwoRows*/ false));
     top->add(right, prism::Slot{1.0F});
     if (desc.outTitleRow != nullptr) {
         *desc.outTitleRow = top;
@@ -849,6 +915,29 @@ prism::Ref<prism::Widget> BuildEditorHeader(EditorHeaderDesc desc) {
         return combined;
     }
     return bar;
+}
+
+prism::Ref<prism::Widget> WrapViewportToolbar(prism::Ref<prism::Widget> toolbar) {
+    return prism::make<EditorCommandViewport>(std::move(toolbar), EditorCommandViewport::Lane::Viewport);
+}
+
+prism::Ref<prism::PanelFrame> FrameEditorViewport(prism::Ref<prism::Widget> body,
+                                                       prism::Ref<prism::Widget> controls) {
+    auto frame = prism::make<prism::PanelFrame>();
+    frame->setFilled(false);
+    if (controls) {
+        auto column = prism::vbox();
+        column->add(std::move(controls));
+        column->add(std::move(body), prism::Slot{1.0F});
+        frame->setChild(column);
+    } else {
+        frame->setChild(std::move(body));
+    }
+    return frame;
+}
+
+prism::Ref<prism::Widget> WrapDocumentTools(prism::Ref<prism::Widget> tools) {
+    return prism::make<EditorCommandViewport>(std::move(tools), EditorCommandViewport::Lane::Tabs);
 }
 
 } // namespace AE::Editor

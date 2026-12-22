@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "editor_anim_graph_panel.h"
+#include "prism/EditorSurface.h"
 #include "editor_fit_width.h"
 #include "editor_layout_store.h"
 #include "hierarchy_component.h"
@@ -132,7 +133,7 @@ public:
     prism::Vec2 measure(prism::Vec2) override { return m_desired = constrain({36.0F, 18.0F}); }
     void paint(prism::Canvas& c) override {
         const prism::Theme& t = prism::theme();
-        c.fillRoundRect(m_rect, 2.0F, t.field);
+        prism::editor_surface::recess(c, m_rect, t, 2.0F);
         if (m_samples == nullptr || m_samples->size() < 2U) {
             return;
         }

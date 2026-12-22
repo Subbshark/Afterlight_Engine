@@ -19,7 +19,26 @@ struct Pen {
   Vec2 P(float x, float y) const { return {ox + x * s, oy + y * s}; }
   bool round() const { return w >= 1.15f; }
   void cap(Vec2 v) { if (round()) c.fillCircle(v, w * 0.5f, col); }     // round caps / joins: no gaps at corners
-  void line(float x0, float y0, float x1, float y1) { Vec2 a = P(x0, y0), b = P(x1, y1); c.line(a, b, col, w); cap(a); cap(b); }
+  void line(float x0, float y0, float x1, float y1) {
+    const Vec2 a = P(x0, y0), b = P(x1, y1);
+    const float len = std::hypot(b.x - a.x, b.y - a.y);
+    if (len < 0.001f) { c.fillCircle(a, w * 0.5f, col); return; }
+    if (!round()) { c.line(a, b, col, w); return; }
+    // One convex capsule, so a stroke's cap and body never paint the same pixel twice.
+    const Vec2 u{(b.x - a.x) / len, (b.y - a.y) / len};
+    const Vec2 n{-u.y, u.x};
+    const float r = w * 0.5f;
+    constexpr int steps = 5;
+    std::array<Vec2, (steps + 1) * 2> outline{};
+    for (int i = 0; i <= steps; ++i) {
+      const float t = float(i) * 3.14159265f / float(steps);
+      const Vec2 d{r * (n.x * std::cos(t) - u.x * std::sin(t)),
+                   r * (n.y * std::cos(t) - u.y * std::sin(t))};
+      outline[size_t(i)] = {a.x + d.x, a.y + d.y};
+      outline[size_t(steps + 1 + i)] = {b.x - d.x, b.y - d.y};
+    }
+    c.fillPolygon(outline, col);
+  }
   void poly(std::initializer_list<Vec2> pts, bool closed = false) {
     if (pts.size() < 2) return;
     auto it = pts.begin();
@@ -33,7 +52,7 @@ struct Pen {
       prev = curr;
     }
     cap(prev);
-    if (closed && pts.size() > 2) { c.line(prev, first, col, w); cap(first); }
+    if (closed && pts.size() > 2) c.line(prev, first, col, w);
   }
   void fillPoly(std::initializer_list<Vec2> pts) {
     Vec2 v[16];
@@ -173,6 +192,15 @@ void drawIcon(Canvas& c, Icon icon, Rect box, Color color, float stroke) {
     p.rrect(1.4f, 1.8f, 6.2f, 5.4f, 1.3f); p.line(1.4f, 3.9f, 7.6f, 3.9f);
     p.rrect(8.4f, 8.8f, 6.2f, 5.4f, 1.3f); p.line(8.4f, 10.9f, 14.6f, 10.9f);
     p.bez({7.6f, 5.6f}, {11.4f, 5.6f}, {4.6f, 12.6f}, {8.4f, 12.6f}); break;
+  case Icon::LevelBlueprint: { // two solid graph nodes, one clear wire, and no outer plate
+    const Color ink = p.col;
+    p.col = ink.withAlpha(uint8_t(ink.a * 0.70f));
+    p.bez({6.2f, 5.0f}, {11.2f, 5.0f}, {4.8f, 11.0f}, {9.8f, 11.0f});
+    p.fillRRect(9.0f, 8.7f, 5.8f, 4.6f, 1.0f);
+    p.col = ink;
+    p.fillRRect(1.2f, 2.7f, 5.8f, 4.6f, 1.0f);
+    break;
+  }
   case Icon::EventGraph:       // lightning bolt outline with a solid core
     p.poly({{9.6f, 1.6f}, {3.6f, 9.0f}, {7.6f, 9.0f}, {6.4f, 14.4f}, {12.4f, 7.0f}, {8.4f, 7.0f}}, true);
     { Color k = p.col; p.col = k.withAlpha(uint8_t(k.a * 0.45f)); p.fillPoly({{9.0f, 3.4f}, {5.0f, 8.3f}, {8.1f, 8.3f}}); p.fillPoly({{7.0f, 12.6f}, {11.0f, 7.7f}, {7.9f, 7.7f}}); p.col = k; }
@@ -396,7 +424,16 @@ void drawIcon(Canvas& c, Icon icon, Rect box, Color color, float stroke) {
   case Icon::ParamVector: { p.line(4, 12, 14, 12); p.line(4, 12, 4, 2); p.line(4, 12, 10.5f, 5.5f); p.poly({{12, 10}, {14, 12}, {12, 14}}); p.poly({{2, 4}, {4, 2}, {6, 4}}); p.poly({{8, 5.5f}, {10.5f, 5.5f}, {10.5f, 8}}); } break;
   case Icon::Fire: { p.circle(8, 8, 2.2f); for (int i = 0; i < 8; ++i) { const float a = 0.7854f * float(i); p.line(8 + 4.2f * std::cos(a), 8 + 4.2f * std::sin(a), 8 + 6.4f * std::cos(a), 8 + 6.4f * std::sin(a)); } } break;
   case Icon::PreviewPose: { p.rect(1.5f, 1.5f, 13, 13); p.circle(8, 4.8f, 1.5f); p.line(8, 6.4f, 8, 10); p.line(5.2f, 7.8f, 10.8f, 7.8f); p.line(8, 10, 6, 13); p.line(8, 10, 10, 13); } break;
-  case Icon::Components: { p.rect(2, 1.5f, 6, 4); p.rect(7, 7, 7, 3); p.rect(7, 11.5f, 7, 3); p.line(4, 5.5f, 4, 13); p.line(4, 8.5f, 7, 8.5f); p.line(4, 13, 7, 13); } break;
+  case Icon::Components: {
+    // Root and two children: legible tree silhouette instead of another layers stack.
+    p.fillRect(3.4f, 5.2f, 1.2f, 8.3f);
+    p.fillRect(4.6f, 8.3f, 2.7f, 1.2f);
+    p.fillRect(4.6f, 12.3f, 2.7f, 1.2f);
+    p.fillRRect(1.8f, 1.8f, 4.4f, 3.4f, 0.8f);
+    p.fillRRect(7.3f, 7.3f, 6.9f, 3.2f, 0.8f);
+    p.fillRRect(7.3f, 11.3f, 6.9f, 3.2f, 0.8f);
+    break;
+  }
   case Icon::OutputLog: { p.rrect(3, 1.5f, 10, 13, 1.5f); p.line(5.5f, 5, 10.5f, 5); p.line(5.5f, 8, 10.5f, 8); p.line(5.5f, 11, 8.5f, 11); } break;
   case Icon::CompileResults: { p.line(7, 4, 14, 4); p.line(7, 8, 14, 8); p.line(7, 12, 14, 12); p.poly({{1.8f, 4}, {3, 5.3f}, {5, 2.7f}}); p.line(2, 6.8f, 5, 9.8f); p.line(5, 6.8f, 2, 9.8f); p.dot(3.5f, 12.4f, 1); } break;
   case Icon::FindResults: { p.line(2, 3, 10, 3); p.line(2, 6, 6.5f, 6); p.line(2, 9, 5, 9); p.circle(10, 10, 3); p.line(12.2f, 12.2f, 14.5f, 14.5f); } break;

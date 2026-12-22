@@ -259,7 +259,8 @@ struct EditorExtendedPreferences final {
     std::int64_t gridSubdivisions = 10;
     double gridFadeDistance = 200.0;
     bool gridFollowsCamera = true;
-    double gizmoSizePx = 96.0;
+    static constexpr double kDefaultGizmoSizePx = 120.0;
+    double gizmoSizePx = kDefaultGizmoSizePx;
     double gizmoOpacity = 0.95;
     bool rememberGizmoMode = true;
     std::int64_t defaultTransformSpace = 0; // 0=Local, 1=World

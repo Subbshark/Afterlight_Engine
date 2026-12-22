@@ -9,6 +9,7 @@
 #include <prism/Cards.h>
 #include <prism/Frames.h>
 #include <prism/Controls.h>
+#include <prism/EditorSurface.h>
 #include <prism/EngineView.h>
 #include <prism/Tabs.h>
 #include <prism/RenderBackend.h>
@@ -1626,6 +1627,27 @@ static void testAdaptiveDockAllocation(Application& app) {
   CHECK(field->rect().right() <= 145);
   CHECK(field->text() == "keep this input");
 
+  // Inspector cards retain the narrow layout and collapse without changing the editor value.
+  grid->setSectionCards(true);
+  const Vec2 expanded = grid->measure({145, 200});
+  grid->arrange({0, 0, 145, expanded.y});
+  CHECK(field->rect().right() <= 145);
+  MouseEvent cardClick;
+  cardClick.button = MouseButton::Left;
+  cardClick.pos = {16, 20};
+  CHECK(grid->onMouseDown(cardClick));
+  CHECK(!field->visible());
+  CHECK(grid->measure({145, 200}).y < expanded.y);
+  CHECK(grid->onMouseDown(cardClick));
+  CHECK(field->visible());
+  CHECK(field->text() == "keep this input");
+  auto vector = make<Vec3Field>(0.01f, 3);
+  grid->addRow(category, "Vector", vector);
+  grid->measure({285, 200});
+  grid->arrange({0, 0, 285, 200});
+  CHECK(vector->rect().w >= 250);
+  CHECK(field->rect().x > vector->rect().x);
+
   auto table = make<TableView>();
   table->addColumn({.id = "label", .title = "Label", .width = 190, .minWidth = 66});
   table->addColumn({.id = "value", .title = "Value", .width = 160, .minWidth = 62});
@@ -1641,6 +1663,63 @@ static void testAdaptiveDockAllocation(Application& app) {
 
   app.setRoot(make<Spacer>());
   app.hostResize(static_cast<int>(previous.x), static_cast<int>(previous.y));
+}
+
+static void testSharedEditorSurfaces() {
+  SECTION("shared_editor_surfaces_opt_in");
+  const auto& t = theme();
+  auto grid = make<PropertyGrid>();
+  auto field = make<TextInput>("preserve this value");
+  grid->addRow(grid->addCategory("Playback"), "Blend", field);
+  Canvas c;
+  c.resize(320, 96);
+  const Rect band{0, 0, 320, 22};
+  CHECK(!editor_surface::enabled());
+  editor_surface::band(c, band, t, t.header);
+  CHECK(c.pixels()[2 * 320 + 10] == c.pixels()[18 * 320 + 10]);
+  const auto compact = grid->measure({320, 96});
+
+  editor_surface::setEnabled(true);
+  CHECK(editor_surface::enabled());
+  editor_surface::band(c, band, t, t.header);
+  CHECK(c.pixels()[2 * 320 + 10] != c.pixels()[18 * 320 + 10]);
+
+  auto legacyFrame = make<Border>();
+  legacyFrame->arrange(band);
+  for (auto role : {&Theme::header, &Theme::statusBar}) {
+    legacyFrame->setBackground(ThemeColor(role));
+    legacyFrame->paint(c);
+    CHECK(c.pixels()[2 * 320 + 10] != c.pixels()[18 * 320 + 10]);
+  }
+  for (auto role : {&Theme::window, &Theme::panel}) {
+    legacyFrame->setBackground(ThemeColor(role));
+    legacyFrame->paint(c);
+    CHECK(c.pixels()[2 * 320 + 10] != c.pixels()[18 * 320 + 10]);
+    CHECK(c.pixels()[18 * 320 + 10] == editor_surface::backdrop(t).argb());
+  }
+  legacyFrame->setRadius(5.f).setBackground(ThemeColor(&Theme::card));
+  legacyFrame->paint(c);
+  CHECK(c.pixels()[3 * 320 + 20] != c.pixels()[17 * 320 + 20]);
+  legacyFrame->setRadius(0.f).setBackground(ThemeColor(t.header));
+  legacyFrame->paint(c);
+  CHECK(c.pixels()[2 * 320 + 10] == t.header.argb());
+  CHECK(c.pixels()[18 * 320 + 10] == t.header.argb());
+
+  const auto styled = grid->measure({320, 96});
+  CHECK(styled.y > compact.y);
+  grid->arrange({0, 0, 320, styled.y});
+  CHECK(field->rect().right() <= 320.f);
+  MouseEvent click;
+  click.button = MouseButton::Left;
+  click.pos = {20, 16};
+  CHECK(grid->onMouseDown(click));
+  CHECK(!field->visible());
+  CHECK(grid->onMouseDown(click));
+  CHECK(field->visible());
+  CHECK(field->text() == "preserve this value");
+
+  editor_surface::setEnabled(false);
+  CHECK(grid->measure({320, 96}).y == compact.y);
 }
 
 static void testUtilityPanelDocking(Application& app, TestPlatform& plat) {
@@ -3901,6 +3980,15 @@ static void testGizmo(Application& app) {
   // Move: X arrow, Y arrow, empty space
   g.mode = GizmoMode::Move;
   CHECK(g.hit(tipX) == 0 && g.hit(tipY) == 1 && g.hit({50, 50}) == -1);
+  // The larger editor gizmo's visible arrow tip must still start an X drag on desktop and touch.
+  g.size = 1.25f;
+  Vec2 enlargedTip;
+  CHECK(cam.project({g.length() * 1.04f, 0, 0}, enlargedTip));
+  CHECK(g.hit(enlargedTip) == 0);
+  g.hitScale = 2.f;
+  CHECK(g.hit(enlargedTip) == 0 && g.hit({50, 50}) == -1);
+  g.hitScale = 1.f;
+  g.size = 1.f;
   CHECK(g.begin(0, tipX) && g.dragging() && g.activeOp() == GizmoOp::Move);
   GizmoDelta d = g.drag(tipX + Vec2(60, 0));
   CHECK(d.op == GizmoOp::Move && std::abs(d.translate.x - 1.0f) < 0.02f && d.translate.y == 0 && d.translate.z == 0);   // 60px at z=10, f=600 -> 1 unit
@@ -5604,6 +5692,7 @@ int main(int argc, char** argv) {
   testTransactionService();
   testPropertyReflection();
   testDockEdgeSplitting(app);
+  testSharedEditorSurfaces();
   testAdaptiveDockAllocation(app);
   testUtilityPanelDocking(app, *plat);
   testExternalDockLauncher(app);

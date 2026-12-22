@@ -835,7 +835,7 @@ void BlueprintGraph::paintToolbar(Canvas& c) {
   button("diff", "Diff", false, "Compare with the saved file", {}, 0, true, Icon::Duplicate);
   sep();
   button("classsettings", "", false, "Class Settings", {}, 0, true, Icon::Settings);
-  button("classdefaults", "", false, "Class Defaults", {}, 0, true, Icon::Properties);
+  button("classdefaults", "", false, "Class Defaults", {}, 0, true, Icon::BlueprintClass);
   sep();
   button("layout", "", false, "Auto Layout: arrange nodes left-to-right (selection only if 2+ are selected)", {}, 0, true, Icon::Grid);
   button("variables", "", false, "Variables panel: add variables, drop Get / Set nodes", {}, 0, true, Icon::Script);

@@ -100,6 +100,70 @@ TEST(LevelBlueprintTest, DuplicateNamesDoNotRetargetAfterReparentSaveReloadOrDel
     EXPECT_TRUE(em.IsAlive(sentinel));
 }
 
+TEST(LevelBlueprintTest, ReloadRunsOnlyTheSavedActiveSlotAndRejectsAFifthGraph) {
+    EngineConfig config{};
+    config.headless = true;
+    config.enableConsoleLogging = false;
+    config.threadPoolWorkerCount = 2;
+    EngineCore engine(config);
+    engine.Init();
+    ASSERT_TRUE(engine.Load());
+    ASSERT_TRUE(engine.SetSimulationExecutionMode(SimulationExecutionMode::Paused));
+    auto& em = engine.GetServices().GetEntityManager();
+    auto& scene = engine.GetServices().GetSceneGraph();
+    auto& serializer = engine.GetServices().GetSceneSerializer();
+    const auto root = em.CreateEntity();
+    Scene::ApplySceneRootObjectDefinition(em, root, Scene::SceneRootObjectDefinition{});
+    const auto makeTarget = [&] {
+        const auto entity = em.CreateEntity();
+        scene.AttachTransform(em, entity, Scene::TransformComponent{});
+        scene.SetParent(em, entity, root);
+        return entity;
+    };
+    const auto first = makeTarget();
+    const auto second = makeTarget();
+    const auto makeGraph = [](const char* ref) {
+        ::AE::Tests::TestGraph graph("Level");
+        const auto destroy = graph.Node("destroy_object");
+        graph.Exec(graph.Node("event_level_start"), destroy);
+        graph.Wire(graph.Node("level_object_reference", {"Target"}, ref), 0, destroy, 1);
+        return Asset::SerializeBlueprintAsset(graph.Graph());
+    };
+    Scene::LevelBlueprintComponent level{makeGraph("1"), {{"1", first}, {"2", second}}};
+    level.extraGraphs.push_back({makeGraph("2"), "Second", "Logic/Second.aebp"});
+    level.extraGraphs.push_back({makeGraph("1"), "Third", "Logic/Third.aebp"});
+    level.extraGraphs.push_back({makeGraph("1"), "Fourth", "Logic/Fourth.aebp"});
+    level.activeGraph = 1;
+    ASSERT_TRUE(Scene::IsLevelBlueprintComponentValid(level));
+    auto tooMany = level;
+    tooMany.extraGraphs.push_back({makeGraph("1"), "Fifth", "Logic/Fifth.aebp"});
+    EXPECT_FALSE(Scene::IsLevelBlueprintComponentValid(tooMany));
+    auto invalidActive = level;
+    invalidActive.activeGraph = 4;
+    EXPECT_FALSE(Scene::IsLevelBlueprintComponentValid(invalidActive));
+    em.AddComponent<Scene::LevelBlueprintComponent>(root, level);
+    const auto snapshot = serializer.Capture(em, {root}, Asset::AssetKind::Scene);
+    ASSERT_TRUE(snapshot);
+    const auto loaded = serializer.Restore(em, *snapshot);
+    ASSERT_EQ(loaded.size(), 1U);
+    const auto savedRoot = loaded.front();
+    const auto& saved = em.GetComponent<Scene::LevelBlueprintComponent>(savedRoot);
+    ASSERT_EQ(saved.GraphCount(), 4U);
+    EXPECT_EQ(saved.activeGraph, 1U);
+    EXPECT_EQ(saved.Name(1), "Second");
+    EXPECT_EQ(saved.ContentPath(1), "Logic/Second.aebp");
+    const auto savedFirst = Scene::ResolveLevelBlueprintReference(em, savedRoot, "1");
+    const auto savedSecond = Scene::ResolveLevelBlueprintReference(em, savedRoot, "2");
+    ASSERT_NE(savedFirst, Scene::kInvalidEntity);
+    ASSERT_NE(savedSecond, Scene::kInvalidEntity);
+    ASSERT_TRUE(engine.SetSimulationExecutionMode(SimulationExecutionMode::Running));
+    engine.TickFrame();
+    EXPECT_TRUE(em.IsAlive(first));
+    EXPECT_FALSE(em.IsAlive(second));
+    EXPECT_TRUE(em.IsAlive(savedFirst));
+    EXPECT_FALSE(em.IsAlive(savedSecond));
+}
+
 TEST(LevelBlueprintTest, ExactSwitchKeepsStateAcrossFramesAndTimersFollowPlayLifecycle) {
     using namespace std::chrono_literals;
     EngineConfig config{};

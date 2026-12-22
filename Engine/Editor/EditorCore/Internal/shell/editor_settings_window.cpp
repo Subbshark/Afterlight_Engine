@@ -220,6 +220,26 @@ prism::Ref<prism::Widget> EditorSettingsWindow::EditorFor(const SettingDescripto
     return prism::make<prism::Label>("");
 }
 
+namespace {
+prism::Icon SettingCategoryIcon(std::string_view name) {
+    using prism::Icon;
+    if (name == "Physics") return Icon::Rigid3D;
+    if (name == "Rendering") return Icon::Shaded;
+    if (name == "Shaders" || name == "PostProcessing") return Icon::Shader;
+    if (name == "Audio") return Icon::NodeSound;
+    if (name == "Input") return Icon::NodeInput;
+    if (name == "Project") return Icon::Bundle;
+    if (name == "Viewport") return Icon::LayoutViewport;
+    if (name == "Threading") return Icon::NodeBranch;
+    if (name == "Layers") return Icon::Layers;
+    if (name == "Contacts") return Icon::NodeOverlap;
+    if (name == "Shadows") return Icon::Light;
+    if (name == "Navigation") return Icon::NodeRoute;
+    if (name == "Language" || name == "Localization") return Icon::Globe;
+    return Icon::None;
+}
+} // namespace
+
 void EditorSettingsWindow::RebuildTree() {
     if (!m_tree || m_source.registry == nullptr) {
         return;
@@ -238,7 +258,7 @@ void EditorSettingsWindow::RebuildTree() {
         m_categoryPaths.push_back(object.path);
         parents.resize(static_cast<std::size_t>(object.depth) + 1U, nullptr);
         prism::TreeNode* parent = object.depth > 0 ? parents[static_cast<std::size_t>(object.depth) - 1U] : nullptr;
-        prism::TreeNode* node = m_tree->addNode(parent, object.name, prism::Icon::Folder, static_cast<int>(m_categoryPaths.size()));
+        prism::TreeNode* node = m_tree->addNode(parent, object.name, SettingCategoryIcon(object.name), static_cast<int>(m_categoryPaths.size()));
         node->toggles = false;   // a category, not an object: no eye
         parents[static_cast<std::size_t>(object.depth)] = node;
     }

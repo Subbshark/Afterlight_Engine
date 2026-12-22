@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "editor_keyframe_view.h"
+#include "prism/EditorSurface.h"
 #include "asset_type_registry.h"
 
 #include "editor.h"
@@ -218,7 +219,7 @@ void KeyframeView::KeepPlayheadInView() {
 
 void KeyframeView::paint(prism::Canvas& c) {
     const prism::Theme& t = prism::theme();
-    c.fillRect(m_rect, t.panel);
+    prism::editor_surface::panel(c, m_rect, t);
     const Editor::AnimationTimelineView& view = m_panel.Resync();
     SyncClipChange();
     Editor& editor = m_panel.EditorRef();

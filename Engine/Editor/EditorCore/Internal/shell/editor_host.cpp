@@ -10,6 +10,7 @@
 #include "prism/GpuDevice.h"
 #include "prism/Icons.h"
 #include "prism/Theme.h"
+#include "prism/EditorSurface.h"
 #include "rhi_prism_gpu_device.h"
 #include "logging_macros.h"
 #include "png_metadata.h"
@@ -1041,6 +1042,7 @@ bool EditorHost::Initialize(GLFWwindow* const window, const std::filesystem::pat
     }
 
     g_activeHost = this;
+    prism::editor_surface::setEnabled(true);
     m_chain = std::make_unique<Chain>();
     m_chain->cursorPos = glfwSetCursorPosCallback(window, &Chain::CursorPos);
     m_chain->mouseButton = glfwSetMouseButtonCallback(window, &Chain::MouseButton);
@@ -1085,6 +1087,7 @@ void EditorHost::Shutdown() {
     }
     if (g_activeHost == this) {
         g_activeHost = nullptr;
+        prism::editor_surface::setEnabled(false);
     }
     m_chain.reset();
     if (m_gpuTimer != nullptr) {
@@ -1153,6 +1156,7 @@ bool EditorHost::InitializeRhi(GLFWwindow* const window, const std::filesystem::
     m_app->setRenderBackend(m_rhiBackend);
 
     g_activeHost = this;
+    prism::editor_surface::setEnabled(true);
     m_chain = std::make_unique<Chain>();
     m_chain->cursorPos = glfwSetCursorPosCallback(window, &Chain::CursorPos);
     m_chain->mouseButton = glfwSetMouseButtonCallback(window, &Chain::MouseButton);
