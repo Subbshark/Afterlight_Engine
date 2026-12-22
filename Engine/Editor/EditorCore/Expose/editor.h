@@ -853,6 +853,7 @@ public:
         int qualityPreset = 0;
         /// Session-only A/B switch; only the authoring Level viewport consumes it.
         bool skipPreviewPostAa = false;
+        bool preferSceneSun = true;
         bool sandPreviewShadows = true;
         bool skipPreviewSunShadows = false;
         /// Session-only A/B switch; only the authoring Level viewport consumes it.

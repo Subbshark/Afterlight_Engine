@@ -363,8 +363,12 @@ void ViewportSurface::SetShadingMode(const std::int32_t mode) {
 }
 
 void ViewportSurface::ApplyPreviewLighting(const Editor::Editor::ViewportOverlayState& overlayState,
-                                                 const bool previewAllowed) {
-    const bool hasAuthoredSun = HasAuthoredDirectionalLight();
+                                                 const bool previewAllowed, const bool preferSceneSun) {
+    // Basic3D stores its Sun as a generic LightComponent. Let that light own
+    // the preview too, without changing the authored asset or its shadow flag.
+    const bool hasAuthoredSun = HasAuthoredDirectionalLight() ||
+        (preferSceneSun && previewAllowed && overlayState.previewSun &&
+         ae::integration::HasContributingSceneLight(m_entityManager, true));
     const bool hasAuthoredEnv = HasActiveWorldEnvironment();
 
     Scene::PreviewLightingSettings previewSettings{};

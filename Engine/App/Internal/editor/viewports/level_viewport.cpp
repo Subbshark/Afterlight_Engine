@@ -103,7 +103,8 @@ std::uint64_t LevelViewport::Render(const Math::Vector2& availableSize,
     }
     m_interaction.AdvanceCameraAndPublishFocus(overlayState.input);
 
-    m_surface.ApplyPreviewLighting(overlayState, !gameWorkspaceActive);
+    m_surface.ApplyPreviewLighting(overlayState, !gameWorkspaceActive,
+                                   mobileLevel && overlayState.preferSceneSun);
 
     auto* const capture = m_engine.GetProfilerCapture();
     const auto frame = m_engine.GetFrameStats().frameNumber;

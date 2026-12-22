@@ -106,7 +106,7 @@ void main() {
 
     void SetShadingMode(std::int32_t mode);
     void ApplyPreviewLighting(const Editor::Editor::ViewportOverlayState& overlayState,
-                                 bool previewAllowed);
+                                 bool previewAllowed, bool preferSceneSun = false);
     void ApplyAxisPalette(Editor::Editor& editor,
                              const Editor::Editor::ViewportOverlayState& overlayState);
     void ApplyGridAppearance(const Editor::Editor& editor,
