@@ -32,6 +32,15 @@ channel `stable`, that the commit is on master, verified and passed `All CI Chec
 was not released before. It needs the repository variable `STABLE_PROMOTION` set to `on` (off by default),
 the typed confirmation, and approval in the `stable-release` environment.
 
+## Export templates
+
+**Unified export templates bundle** uploads one installable
+`afterlight-export-templates-<version>.aetemplates` directly, without a second
+GitHub ZIP wrapper. It contains Windows, Linux and Android templates only.
+The development release carries the same bundle format with a checksum.
+Use **File → Package Game → Install Export Templates…** in a matching engine.
+The engine packages remain separate.
+
 ## Measurements - off by default
 
 The repository variable `DIAGNOSTIC_ARTIFACTS` set to `true` uploads the test log of a failed Linux

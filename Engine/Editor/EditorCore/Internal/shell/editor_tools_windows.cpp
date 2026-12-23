@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "editor_tools_windows.h"
+#include "prism/EditorSurface.h"
 #include "editor_layout_store.h"
 
 #include "editor.h"
@@ -44,7 +45,7 @@ public:
     prism::Vec2 measure(prism::Vec2 avail) override { return m_desired = constrain(avail); }
     void paint(prism::Canvas& c) override {
         const prism::Theme& t = prism::theme();
-        c.fillRect(m_rect, t.panel);
+        prism::editor_surface::panel(c, m_rect, t);
         Editor& editor = m_window.EditorRef();
         const std::vector<std::size_t>& rows = m_window.Rows();
         const auto visible = static_cast<std::size_t>(std::max(1.0F, std::floor(m_rect.h / ToolRowHeight())));
@@ -92,7 +93,7 @@ public:
     prism::Vec2 measure(prism::Vec2 avail) override { return m_desired = constrain(avail); }
     void paint(prism::Canvas& c) override {
         const prism::Theme& t = prism::theme();
-        c.fillRect(m_rect, t.panel);
+        prism::editor_surface::panel(c, m_rect, t);
         const Network::InspectedPacket* const packet = m_editor.m_captureSelected == Editor::kNoCaptureSelection
                                                               ? nullptr
                                                               : m_editor.m_packetCapture.TryAt(m_editor.m_captureSelected);
@@ -139,14 +140,14 @@ public:
 
     void paint(prism::Canvas& c) override {
         const prism::Theme& t = prism::theme();
-        c.fillRect(m_rect, t.panel);
+        prism::editor_surface::panel(c, m_rect, t);
         const EditorAudioMixerSnapshot snapshot = Snapshot();
         c.pushClip(m_rect);
         const auto master = m_editor.m_services->GetAudioSystem().GetMasterOutputMeter();
         PaintMasterMeter(c, t, master);
         const float tableY = m_rect.y + MasterMeterHeight();
         const Columns col = ComputeColumns();
-        c.fillRect(prism::Rect{m_rect.x, tableY, m_rect.w, ToolRowHeight()}, t.header);
+        prism::editor_surface::band(c, {m_rect.x, tableY, m_rect.w, ToolRowHeight()}, t, t.header);
         c.textIn(*t.small, prism::Rect{col.name, tableY, 200.0F, ToolRowHeight()}, "Bus", t.textDim);
         c.textIn(*t.small, prism::Rect{col.mute, tableY, 20.0F, ToolRowHeight()}, "M", t.textDim, prism::HAlign::Center);
         c.textIn(*t.small, prism::Rect{col.solo, tableY, 20.0F, ToolRowHeight()}, "S", t.textDim, prism::HAlign::Center);
@@ -166,7 +167,7 @@ public:
             toggle(col.mute, row.muted, t.error, "M");
             toggle(col.solo, row.soloed, t.warning, "S");
             const prism::Rect track{col.volume, y + 8.0F, col.volumeW, 6.0F};
-            c.fillRoundRect(track, 3.0F, t.field);
+            prism::editor_surface::recess(c, track, t, 3.0F);
             c.fillRoundRect(prism::Rect{track.x, track.y, std::max(6.0F, track.w * std::clamp(row.volume, 0.0F, 1.0F)), track.h}, 3.0F, t.highlight);
             c.textIn(*t.small, prism::Rect{col.volume + col.volumeW + 4.0F, y, 36.0F, ToolRowHeight()},
                      std::to_string(static_cast<int>(std::lround(row.volume * 100.0F))) + "%", t.textDim);

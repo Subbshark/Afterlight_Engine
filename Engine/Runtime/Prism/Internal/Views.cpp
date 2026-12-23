@@ -1,5 +1,7 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "prism/Views.h"
+#include "prism/EditorSurface.h"
+#include "InspectorSurface.h"
 #include "prism/ColorPicker.h"
 #include "prism/Application.h"
 #include "prism/Menu.h"
@@ -9,6 +11,12 @@
 #include <ctime>
 
 namespace prism {
+namespace editor_surface {
+namespace { bool g_enabled = false; }
+void setEnabled(bool value) { g_enabled = value; }
+bool enabled() { return g_enabled; }
+} // namespace editor_surface
+
 namespace {
 std::string lower(std::string s) {
   for (auto& ch : s) ch = char(std::tolower(static_cast<unsigned char>(ch)));
@@ -31,6 +39,8 @@ int VirtualList::rowAt(Vec2 p) const {
 }
 
 void VirtualList::paint(Canvas& c) {
+  // The body of docked lists and consoles uses the same surface as inspector cards.
+  if (editor_surface::enabled()) editor_surface::panel(c, m_rect, theme());
   c.pushClip(m_rect);
   int n = rowCount();
   int first = std::max(0, int(std::floor(m_scroll / m_rowH)));
@@ -360,7 +370,9 @@ void TreeView::paintRow(Canvas& c, int row, Rect r, bool hover) {
   TreeNode* n = rw.n;
   bool sel = isSelected(n);
   if (sel) {
-    c.fillRect(r, m_focused ? t.rowSelected : t.rowSelectedInactive);
+    const Color selected = m_focused ? t.rowSelected : t.rowSelectedInactive;
+    if (editor_surface::enabled()) editor_surface::raised(c, r.deflated(Margin(2.f, 1.f)), t, selected, 4.f);
+    else c.fillRect(r, selected);
     if (m_focused) c.fillRect({r.x, r.y, 2, r.h}, t.highlight);
   } else if (hover) {
     c.fillRect(r, t.rowHover);
@@ -391,10 +403,13 @@ void TreeView::paintRow(Canvas& c, int row, Rect r, bool hover) {
   x += 16;
   Color ic = n->hasTint ? n->tint : t.textDim;
   if (!n->visible) ic = ic.alpha(0.4f);
-  if (n->image != nullptr && n->imageSize > 0)
-    c.blitBlend(n->image, n->imageSize, n->imageSize, n->imageSize, {x, std::floor(r.y + (r.h - 16) * 0.5f), 16, 16});
-  else
+  const bool showChildren = !n->kids.empty() && (n->expanded || filt);
+  const auto* iconImage = showChildren && n->expandedImage ? n->expandedImage : n->image;
+  if (iconImage != nullptr && n->imageSize > 0) {
+    c.blitBlend(iconImage, n->imageSize, n->imageSize, n->imageSize, {x, std::floor(r.y + (r.h - 16) * 0.5f), 16, 16});
+  } else {
     drawIcon(c, n->icon, {x, r.y + (r.h - 16) * 0.5f, 16, 16}, ic);
+  }
   x += 22;
   float rightEdge = r.right() - 6;
   if (n->toggles) {
@@ -626,7 +641,7 @@ bool LogView::onMouseMove(const MouseEvent& e) {
 void LogView::paintRow(Canvas& c, int row, Rect r, bool hover) {
   const Theme& t = theme();
   const Entry& e = m_entries[size_t(m_vis[size_t(row)])];
-  if (row == m_sel) c.fillRect(r, t.rowSelected);
+  if (row == m_sel) editor_surface::raised(c, r, t, t.rowSelected, editor_surface::enabled() ? 4.f : 0.f);
   else if (hover) c.fillRect(r, t.rowHover);
   else if (row % 2) c.fillRect(r, Color(255, 255, 255, 5));
   Color col = t.text;
@@ -702,6 +717,75 @@ bool LogView::onKeyDown(const KeyEvent& e) {
 }
 
 // ------------------------------------------------------------------ PropertyGrid
+namespace {
+Icon inspectorSectionIcon(std::string_view section) {
+  const auto slash = section.find(" / ");
+  const auto primary = section.substr(0, slash);
+  const auto group = slash == std::string_view::npos ? std::string_view{} : section.substr(slash + 3);
+  if (group.starts_with("Filter")) return Icon::Filter;
+  if (group.starts_with("Shape") || group.starts_with("Fit to Mesh")) return Icon::Cube;
+  if (group.starts_with("Surface")) return Icon::Material;
+  if (group.starts_with("Preview")) return Icon::Eye;
+  if (primary == "Transform") return Icon::Move;
+  if (primary == "Object") return Icon::EntityAsset;
+  if (primary == "Asset") return Icon::File;
+  if (primary == "Project") return Icon::Bundle;
+  if (primary == "Runtime") return Icon::Settings;
+  if (primary == "IK") return Icon::TwoBoneIK;
+  if (primary == "Boot") return Icon::NodeEntry;
+  if (primary == "Crash Reporting") return Icon::Warning;
+  if (primary == "Entity") return Icon::EntityAsset;
+  if (primary == "Graph") return Icon::Blueprint;
+  if (primary == "New Blueprint Class") return Icon::BlueprintClass;
+  if (primary == "Variables") return Icon::NodeSlider;
+  if (primary == "Parameters") return Icon::ParamFloat;
+  if (primary == "State Machine") return Icon::StateMachine;
+  if (primary == "States" || primary == "State") return Icon::StateGraph;
+  if (primary == "Transitions") return Icon::NodeTransition;
+  if (primary == "Conditions") return Icon::NodeCompare;
+  if (primary == "Blend" || primary == "Blending") return Icon::NodeBlend;
+  if (primary == "Curves") return Icon::Curve;
+  if (primary == "Events") return Icon::AnimEvent;
+  if (primary == "Motion Montage") return Icon::AnimMontage;
+  if (primary == "Sections") return Icon::MontageSections;
+  if (primary == "Playback") return Icon::Play;
+  if (primary == "Particle System") return Icon::VfxGraph;
+  if (primary.starts_with("Emitter: ")) return Icon::NodeEmitter;
+  if (primary.starts_with("Shader")) return Icon::Shader;
+  if (primary == "Preview Log") return Icon::OutputLog;
+  if (primary == "Preview Position") return Icon::Move;
+  if (primary == "Preview Sky") return Icon::Environment;
+  if (primary == "Preview Sun") return Icon::DirectionalLight;
+  if (primary == "Render profiling") return Icon::Profiler;
+  if (primary == "Process") return Icon::NodeTick;
+  if (primary == "Thread Group") return Icon::NodeBranch;
+  if (primary == "Physics Interpolation") return Icon::Curve;
+  if (primary == "Auto Translate") return Icon::Globe;
+  if (primary == "Editor Description") return Icon::OutputLog;
+  if (primary.starts_with("Collider") || primary.starts_with("Collision")) return Icon::Collider;
+  if (primary.starts_with("Camera")) return Icon::Camera;
+  if (primary.find("Light") != std::string_view::npos) return Icon::Light;
+  if (primary.starts_with("Material")) return Icon::Material;
+  if (primary.starts_with("BoxMesh")) return Icon::Cube;
+  if (primary.starts_with("SphereMesh")) return Icon::Sphere;
+  if (primary.starts_with("PlaneMesh")) return Icon::Plane;
+  if (primary.starts_with("CylinderMesh")) return Icon::Cylinder;
+  if (primary.find("Mesh") != std::string_view::npos) return Icon::MeshInstance;
+  if (primary.starts_with("Render") || primary.starts_with("Surface")) return Icon::Shaded;
+  if (primary.starts_with("Rigid")) return Icon::Rigid3D;
+  if (primary.starts_with("Skeleton") || primary.starts_with("Ragdoll")) return Icon::Skeleton;
+  if (primary.starts_with("Prefab")) return Icon::Prefab;
+  if (primary.starts_with("Visibility")) return Icon::Eye;
+  if (primary.starts_with("Script")) return Icon::Script;
+  if (primary.starts_with("Animation")) return Icon::AnimClip;
+  // Do not pretend unknown sections share a meaning by repeating a generic icon.
+  return Icon::None;
+}
+
+bool wideInspectorField(const Widget* field, float available) {
+  return available < 200.f && dynamic_cast<const Vec3Field*>(field) != nullptr;
+}
+} // namespace
 int PropertyGrid::addCategory(std::string name, bool expanded) {
   m_cats.push_back({std::move(name), expanded, {}, {}});
   relayout();
@@ -743,12 +827,13 @@ Vec2 PropertyGrid::measure(Vec2 avail) {
   float w = avail.x, lw = labelW(w), h = 0;
   const bool stack = stacked(w);
   for (auto& c : m_cats) {
-    h += 26;
+    h += m_sectionCards ? 37.f : editor_surface::enabled() ? 31.f : 26.f;
     if (!c.expanded) continue;
     for (auto& r : c.rows) {
-      Vec2 d = r.editor->measure({std::max(0.f, w - (stack ? 16.f : lw + 16.f)), 1e4f});
-      r.h = std::max(26.f, d.y + 4) + (stack ? kStackLabelH : 0.f);
-      if (r.extra) r.extra->measure({stack ? w : lw, stack ? kStackLabelH : r.h});
+      const bool rowStack = stack || (m_sectionCards && wideInspectorField(r.editor.get(), w - lw - 16.f));
+      Vec2 d = r.editor->measure({std::max(0.f, w - (rowStack ? 16.f : lw + 16.f)), 1e4f});
+      r.h = std::max(26.f, d.y + 4) + (rowStack ? kStackLabelH : 0.f);
+      if (r.extra) r.extra->measure({rowStack ? w : lw, rowStack ? kStackLabelH : r.h});
       h += r.h;
     }
   }
@@ -760,23 +845,28 @@ void PropertyGrid::arrange(Rect r) {
   const bool stack = stacked(r.w);
   float lw = stack ? r.w : labelW(r.w), y = r.y;
   for (auto& c : m_cats) {
-    c.header = {r.x, y, r.w, 26};
-    y += 26;
+    if (m_sectionCards) y += 7.f;
+    else if (editor_surface::enabled()) y += 5.f;
+    const float headerH = m_sectionCards ? 30.f : 26.f;
+    c.header = {r.x, y, r.w, headerH};
+    y += headerH;
     if (!c.expanded) continue;
     for (auto& row : c.rows) {
       row.rect = {r.x, y, r.w, row.h};
-      float ex = r.x + (stack ? 6.f : lw + 6.f), ew = r.right() - ex - 10;
-      const float labelH = stack ? kStackLabelH : row.h;
-      const float fieldH = stack ? row.h - labelH : row.h;
-      const float fieldY = stack ? y + labelH : y;
+      const bool rowStack = stack || (m_sectionCards && wideInspectorField(row.editor.get(), r.w - lw - 16.f));
+      const float labelW = rowStack ? r.w : lw;
+      float ex = r.x + (rowStack ? (m_sectionCards ? 10.f : 6.f) : lw + 6.f), ew = r.right() - ex - 10;
+      const float labelH = rowStack ? kStackLabelH : row.h;
+      const float fieldH = rowStack ? row.h - labelH : row.h;
+      const float fieldY = rowStack ? y + labelH : y;
       Vec2 d = row.editor->desired();
       float eh = std::min(fieldH - 4, std::max(22.f, d.y));
       row.editor->arrange({ex, fieldY + std::floor((fieldH - eh) * 0.5f), std::max(10.f, ew), eh});
       if (row.extra) {
         // At the label column's right edge, against the divider before the value.
         const Vec2 xd = row.extra->desired();
-        const float xw = std::min(xd.x, std::max(0.f, lw - 30));
-        const float xx = r.x + lw - 4 - xw;
+        const float xw = std::min(xd.x, std::max(0.f, labelW - 30));
+        const float xx = r.x + labelW - 4 - xw;
         const float xh = std::min(labelH - 4, std::max(18.f, xd.y));
         row.extra->arrange({xx, y + std::floor((labelH - xh) * 0.5f), xw, xh});
       }
@@ -789,17 +879,72 @@ void PropertyGrid::paint(Canvas& c) {
   const Theme& t = theme();
   const bool stack = stacked(m_rect.w);
   float lw = stack ? m_rect.w : labelW(m_rect.w);
+  const bool cards = m_sectionCards || editor_surface::enabled();
   for (auto& cat : m_cats) {
-    c.fillRect(cat.header, t.header);
-    c.fillRect({cat.header.x, cat.header.bottom() - 1, cat.header.w, 1}, t.border);
-    drawIcon(c, cat.expanded ? Icon::TriDown : Icon::TriRight, {cat.header.x + 6, cat.header.y + 6, 14, 14}, t.textDim);
-    c.textIn(*t.semibold, {cat.header.x + 24, cat.header.y, cat.header.w - 30, cat.header.h}, cat.name, t.text);
+    if (cards) {
+      Rect card = cat.header;
+      if (cat.expanded && !cat.rows.empty()) card.h = cat.rows.back().rect.bottom() - card.y;
+      const bool nested = cat.name.find(" / ") != std::string::npos;
+      const bool open = cat.expanded && !cat.rows.empty();
+      const bool hot = Application::exists() && m_hovered &&
+                       cat.header.contains(Application::get().mousePos());
+      const bool dark = t.panel.luminance() < 0.5f;
+      const Color body = dark ? t.panel.mix(t.header, 0.36f) : t.panel.mix(t.card, 0.62f);
+      const Color head = open ? t.header.mix(body, nested ? 0.32f : 0.08f)
+                              : t.panel.mix(t.header, nested ? 0.32f : 0.52f);
+      const Color top = open ? head.mix(dark ? t.textDim : t.card, nested ? 0.10f : 0.16f)
+                             : head.mix(dark ? t.textDim : t.card, 0.035f);
+      const Color bottom = head.mix(t.panel, open ? 0.50f : 0.34f);
+      const Color edge = hot ? t.borderSoft.mix(t.borderStrong, 0.46f) : t.borderSoft;
+      c.fillRoundRect({card.x, card.y + (open ? 2.f : 1.f), card.w, card.h},
+                      6.f, t.border.mix(t.panel, 0.25f));
+      c.fillRoundRect(card, 6.f, body);
+      c.fillRoundRect(cat.header, 6.f, head);
+      if (open)
+        c.fillRect({cat.header.x, cat.header.bottom() - 6.f, cat.header.w, 6.f}, bottom);
+      const Rect sheen = cat.header.deflated(Margin(3.f, 2.f, 3.f, 2.f));
+      if (!sheen.empty()) c.gradientV(sheen, top, bottom);
+      c.strokeRoundRect(card, 6.f, edge);
+      if (open)
+        c.hline(cat.header.x + 2.f, cat.header.right() - 2.f, cat.header.bottom() - 1.f,
+                t.border.mix(body, 0.30f));
+      const auto centerY = cat.header.center().y;
+      drawIcon(c, inspectorSectionIcon(cat.name), {cat.header.x + 9.f, centerY - 8.f, 16.f, 16.f},
+               t.textDim);
+      if (cat.header.w >= 58.f) {
+        drawIcon(c, cat.expanded ? Icon::ChevronDown : Icon::ChevronRight,
+                 {cat.header.right() - 23.f, centerY - 7.f, 14.f, 14.f}, t.textDim);
+        c.textIn(*t.semibold, {cat.header.x + 33.f, cat.header.y,
+                             std::max(0.f, cat.header.w - 61.f), cat.header.h},
+                 cat.name, cat.expanded ? t.textBright : t.text);
+      }
+    } else {
+      c.fillRect(cat.header, t.header);
+      c.fillRect({cat.header.x, cat.header.bottom() - 1, cat.header.w, 1}, t.border);
+      drawIcon(c, cat.expanded ? Icon::TriDown : Icon::TriRight, {cat.header.x + 6, cat.header.y + 6, 14, 14}, t.textDim);
+      const Icon sectionIcon = inspectorSectionIcon(cat.name);
+      const bool showIcon = sectionIcon != Icon::None && cat.header.w >= 80.f;
+      if (showIcon)
+        drawIcon(c, sectionIcon, {cat.header.x + 23.f, cat.header.center().y - 7.f, 14.f, 14.f}, t.textDim);
+      const float inset = showIcon ? 43.f : 24.f;
+      c.textIn(*t.semibold, {cat.header.x + inset, cat.header.y,
+                           std::max(0.f, cat.header.w - inset - 6.f), cat.header.h}, cat.name, t.text);
+    }
     if (!cat.expanded) continue;
     for (auto& r : cat.rows) {
-      c.fillRect({r.rect.x, r.rect.bottom() - 1, r.rect.w, 1}, Color(255, 255, 255, 7));
+      if (!cards || &r != &cat.rows.back()) {
+        const float inset = cards ? 9.f : 0.f;
+        c.fillRect({r.rect.x + inset, r.rect.bottom() - 1, std::max(0.f, r.rect.w - 2.f * inset), 1},
+                   cards ? t.borderSoft : Color(255, 255, 255, 7));
+      }
       const float extraW = r.extra && r.extra->visible() ? r.extra->rect().w + 8 : 0.f;
-      c.textIn(*t.ui, {r.rect.x + 24, r.rect.y, std::max(10.f, lw - 30 - extraW), stack ? kStackLabelH : r.rect.h}, r.label, t.textDim, HAlign::Left, true);
-      if (!stack) c.fillRect({r.rect.x + lw, r.rect.y, 1, r.rect.h}, Color(255, 255, 255, m_dragDiv ? 40 : 10));
+      const bool rowStack = stack || (m_sectionCards && wideInspectorField(r.editor.get(), m_rect.w - lw - 16.f));
+      const float labelInset = m_sectionCards ? 12.f : 24.f;
+      const float labelWidth = rowStack ? m_rect.w : lw;
+      c.textIn(*t.ui, {r.rect.x + labelInset, r.rect.y, std::max(10.f, labelWidth - labelInset - 6.f - extraW), rowStack ? kStackLabelH : r.rect.h}, r.label, t.textDim, HAlign::Left, true);
+      if (!rowStack && (!m_sectionCards || m_dragDiv))
+        c.fillRect({r.rect.x + lw, r.rect.y, 1, r.rect.h},
+                   cards ? inspector_surface::selectedEdge(t) : Color(255, 255, 255, m_dragDiv ? 40 : 10));
     }
   }
   paintChildren(c);
@@ -818,7 +963,11 @@ const std::string& PropertyGrid::tooltipAt(Vec2 p) const {
   for (auto& c : m_cats)
     if (c.expanded)
       for (auto& r : c.rows)
-        if (r.rect.contains(p) && (stacked(m_rect.w) ? p.y < r.rect.y + kStackLabelH : p.x < m_rect.x + lw)) return r.tip;
+        if (r.rect.contains(p)) {
+          const bool rowStack = stacked(m_rect.w) ||
+              (m_sectionCards && wideInspectorField(r.editor.get(), m_rect.w - lw - 16.f));
+          if (rowStack ? p.y < r.rect.y + kStackLabelH : p.x < m_rect.x + lw) return r.tip;
+        }
   return none;
 }
 

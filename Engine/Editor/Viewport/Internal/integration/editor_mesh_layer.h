@@ -50,7 +50,7 @@ struct EditorMeshLayerResult final {
 /// as "the scene has lighting" to a naive check, and the headlight then switches itself off for a
 /// scene nothing lights: a black mesh with nothing on screen to explain it. Asking the light
 /// system what it would actually light closes that gap at its source.
-[[nodiscard]] bool HasContributingSceneLight(AE::Scene::IEntityManager& entityManager);
+[[nodiscard]] bool HasContributingSceneLight(AE::Scene::IEntityManager& entityManager, bool directionalOnly = false);
 
 /// True when the document's own DirectionalLight3D lights the scene: the same question as
 /// HasContributingSceneLight(), narrowed to a sun, and asked for the same reason. The editor's

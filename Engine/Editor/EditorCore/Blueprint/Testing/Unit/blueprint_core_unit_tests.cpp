@@ -285,7 +285,7 @@ TEST(BlueprintNodesUnitTest, PerCategoryNodeModulesRegisterUniqueCompleteCatalog
         std::size_t expectedCount;
     };
     constexpr std::array<CategoryModuleCheck, 18> kModules{{
-        {"Events", &Nodes::RegisterEventsBlueprintNodes, 20U},
+        {"Events", &Nodes::RegisterEventsBlueprintNodes, 21U},
         {"Flow", &Nodes::RegisterFlowBlueprintNodes, 18U},
         {"Utilities", &Nodes::RegisterUtilitiesBlueprintNodes, 63U},
         {"Transform", &Nodes::RegisterTransformBlueprintNodes, 19U},
@@ -312,7 +312,7 @@ TEST(BlueprintNodesUnitTest, PerCategoryNodeModulesRegisterUniqueCompleteCatalog
         EXPECT_EQ(local.size(), mod.expectedCount) << mod.label;
         categorySum += local.size();
     }
-    EXPECT_EQ(categorySum, 364U);
+    EXPECT_EQ(categorySum, 365U);
 
     const auto& all = Asset::GetBlueprintNodeTypes();
     EXPECT_GT(all.size(), categorySum);

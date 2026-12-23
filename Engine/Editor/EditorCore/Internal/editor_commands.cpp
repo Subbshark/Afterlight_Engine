@@ -68,6 +68,7 @@ void Editor::RegisterEditorCommands() {
     add("file.saveAll", "Save All", "File", {Key(EditorKey::S, true, true)},
         [this] { return IsAuthoringCommandAllowed(); }, [this] { static_cast<void>(SaveAll()); }, true);
     add("file.loadScene", "Load Scene", "File", {}, always, [this] { static_cast<void>(LoadScene()); });
+    add("file.packageGame", "Package Game...", "File", {}, always, [this] { m_packageGameRequested = true; });
     add("file.projectSettings", "Project Settings", "File", {}, always, [this] { OpenProjectSettings(); });
     add("file.inputMap", "Input Map", "File", {}, always, [this] { OpenInputMap(); });
     add("file.preferences", "Editor Preferences", "File", {Key(EditorKey::Comma, true)}, always,

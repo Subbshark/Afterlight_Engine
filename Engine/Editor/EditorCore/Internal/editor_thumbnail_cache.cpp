@@ -145,7 +145,9 @@ Editor::AssetTableItemType Editor::GetAssetTableEntryType(
     if (kind.has_value()) {
         switch (*kind) {
             case Asset::AssetKind::Scene: return AssetTableItemType::Scene;
-            case Asset::AssetKind::Prefab: return AssetTableItemType::Prefab;
+            case Asset::AssetKind::Prefab:
+                return extensionType == AssetTableItemType::Blueprint
+                    ? AssetTableItemType::WidgetBlueprint : AssetTableItemType::Prefab;
             case Asset::AssetKind::Bundle: return AssetTableItemType::Bundle;
             case Asset::AssetKind::Mesh: return AssetTableItemType::Mesh;
             case Asset::AssetKind::Texture: return AssetTableItemType::Texture;
@@ -587,7 +589,7 @@ namespace {
 struct TextureThumbnailPixels final {
     std::uint32_t width = 0U;
     std::uint32_t height = 0U;
-    std::vector<std::uint8_t> rgba8;
+    std::vector<std::uint32_t> argb;
     bool decoded = false;
 };
 
@@ -607,7 +609,7 @@ void StoreTextureThumbnailPixels(const std::uint8_t* source, const std::uint32_t
                                            : height;
     output.width = targetWidth;
     output.height = targetHeight;
-    output.rgba8.resize(static_cast<std::size_t>(targetWidth) * targetHeight * 4U);
+    output.argb.resize(static_cast<std::size_t>(targetWidth) * targetHeight);
     for (std::uint32_t y = 0U; y < targetHeight; ++y) {
         const std::uint32_t sourceY = static_cast<std::uint32_t>(
             (static_cast<std::uint64_t>(y) * height) / targetHeight);
@@ -616,9 +618,10 @@ void StoreTextureThumbnailPixels(const std::uint8_t* source, const std::uint32_t
                 (static_cast<std::uint64_t>(x) * width) / targetWidth);
             const std::size_t sourceOffset =
                 (static_cast<std::size_t>(sourceY) * width + sourceX) * 4U;
-            const std::size_t targetOffset =
-                (static_cast<std::size_t>(y) * targetWidth + x) * 4U;
-            std::copy_n(source + sourceOffset, 4U, output.rgba8.data() + targetOffset);
+            const auto* p = source + sourceOffset;
+            output.argb[static_cast<std::size_t>(y) * targetWidth + x] =
+                (static_cast<std::uint32_t>(p[3]) << 24U) | (static_cast<std::uint32_t>(p[0]) << 16U) |
+                (static_cast<std::uint32_t>(p[1]) << 8U) | static_cast<std::uint32_t>(p[2]);
         }
     }
     output.decoded = true;
@@ -660,7 +663,7 @@ void StoreTextureThumbnailPixels(const std::uint8_t* source, const std::uint32_t
 
 } // namespace
 
-ThumbnailTexture Editor::GetTextureThumbnail(const std::filesystem::path& relativePath) {
+Editor::TextureThumbnail Editor::GetTextureThumbnail(const std::filesystem::path& relativePath) {
     const std::string cacheKey = relativePath.generic_string();
     const auto cachedIt = m_textureThumbnailCache.find(cacheKey);
     if (cachedIt != m_textureThumbnailCache.end()) {
@@ -695,28 +698,20 @@ ThumbnailTexture Editor::GetTextureThumbnail(const std::filesystem::path& relati
             if (generation != m_textureThumbnailGeneration) return;
             const auto pending = m_textureThumbnailRequests.find(cacheKey);
             if (pending == m_textureThumbnailRequests.end() || pending->second != *requestToken) return;
+            m_textureThumbnailRequests.erase(pending);
+            ++m_textureThumbnailRevision;
             const Asset::ProjectFileSnapshot current = m_services->GetProjectFileIndex().GetSnapshot();
-            if (current.refreshGeneration != refreshGeneration || current.contentRoot != contentRoot ||
-                !result.succeeded || !pixels->decoded || pixels->width == 0U || pixels->height == 0U) {
-                m_textureThumbnailRequests.erase(pending);
-                m_textureThumbnailCache.insert_or_assign(cacheKey, ThumbnailTexture{});
+            if (current.refreshGeneration != refreshGeneration || current.contentRoot != contentRoot) return;
+            if (!result.succeeded || !pixels->decoded || pixels->width == 0U || pixels->height == 0U) {
+                m_textureThumbnailCache.insert_or_assign(cacheKey, TextureThumbnail{});
                 return;
             }
-            m_thumbnailGpuWorkQueue.emplace_back([this, cacheKey, pixels, generation, refreshGeneration, contentRoot, requestToken] {
-                if (generation != m_textureThumbnailGeneration) return;
-                const auto queued = m_textureThumbnailRequests.find(cacheKey);
-                if (queued == m_textureThumbnailRequests.end() || queued->second != *requestToken) return;
-                m_textureThumbnailRequests.erase(queued);
-                const Asset::ProjectFileSnapshot latest = m_services->GetProjectFileIndex().GetSnapshot();
-                if (latest.refreshGeneration != refreshGeneration || latest.contentRoot != contentRoot) return;
-                const std::uintptr_t textureId = EditorUiAssets::UploadDynamicTexture(
-                    pixels->rgba8.data(), static_cast<int>(pixels->width), static_cast<int>(pixels->height));
-                m_textureThumbnailCache.insert_or_assign(cacheKey,
-                    ThumbnailTexture{textureId, static_cast<int>(pixels->width), static_cast<int>(pixels->height)});
-            });
+            m_textureThumbnailCache.insert_or_assign(cacheKey, TextureThumbnail{
+                std::make_shared<const std::vector<std::uint32_t>>(std::move(pixels->argb)),
+                static_cast<int>(pixels->width), static_cast<int>(pixels->height)});
         });
     if (request == 0U) {
-        m_textureThumbnailCache.emplace(cacheKey, ThumbnailTexture{});
+        m_textureThumbnailCache.emplace(cacheKey, TextureThumbnail{});
     } else {
         *requestToken = request;
         m_textureThumbnailRequests.emplace(cacheKey, request);
@@ -730,9 +725,7 @@ void Editor::ClearTextureThumbnailCache() noexcept {
         m_loadingManager->Cancel(request);
     }
     m_textureThumbnailRequests.clear();
-    for (auto& [path, texture] : m_textureThumbnailCache) {
-        EditorUiAssets::DeleteDynamicTexture(texture.id);
-    }
+    ++m_textureThumbnailRevision;
     m_textureThumbnailCache.clear();
 }
 

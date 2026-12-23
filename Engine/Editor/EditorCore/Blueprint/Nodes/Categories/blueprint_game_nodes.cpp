@@ -21,8 +21,8 @@ void RegisterGameBlueprintNodes(std::vector<Asset::BlueprintNodeType>& out) {
     b.Action("resume_game", "Resume Game", "Game", {}, "game.resume()", "unpause continue");
     b.Pure("is_game_paused", "Is Game Paused", "Game", {}, {Pin{"Paused", T::Bool, ""}}, {"game.is_paused()"}, "paused");
     b.Action("quit_game", "Quit Game", "Game", {}, "game.quit()", "exit close end", "Ends the game (stops Play in the editor)");
-    b.Action("open_level", "Open Level", "Game", {Pin{"Level", T::String, "Levels/Main.aescene"}}, "game.open_level({1})",
-             "load map scene travel", "Loads another level once this frame is done");
+    b.Action("open_level", "Open Level", "Game", {Pin{"Level", T::String, ""}}, "game.open_level({1})",
+             "load map scene travel", "Choose a saved level to open after this frame");
     b.Pure("get_level_name", "Get Current Level Name", "Game", {}, {Pin{"Level", T::String, ""}}, {"game.level_name()"}, "map scene");
 
     // Saved game data

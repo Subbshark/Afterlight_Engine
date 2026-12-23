@@ -15,6 +15,15 @@ namespace AE::Scene {
 bool IsLevelBlueprintComponentValid(const LevelBlueprintComponent& value) {
     if (value.graph.empty() || value.graph.size() > kMaximumLevelBlueprintGraphBytes ||
         value.references.size() > kMaximumLevelBlueprintReferences) return false;
+    if (value.extraGraphs.size() >= kMaximumLevelBlueprints || value.activeGraph >= value.GraphCount()) return false;
+    std::unordered_set<std::string_view> paths;
+    for (std::size_t slot = 0; slot < value.GraphCount(); ++slot) {
+        const auto& graph = value.Graph(slot);
+        const auto& path = value.ContentPath(slot);
+        if (graph.empty() || graph.size() > kMaximumLevelBlueprintGraphBytes || value.Name(slot).size() > 96 ||
+            path.size() > 1024 || (slot != 0 && (path.empty() || value.Name(slot).empty())) ||
+            (!path.empty() && !paths.insert(path).second)) return false;
+    }
     std::unordered_set<std::string_view> ids;
     for (const auto& ref : value.references) {
         if (ref.id.empty() || ref.id.size() > 20U ||

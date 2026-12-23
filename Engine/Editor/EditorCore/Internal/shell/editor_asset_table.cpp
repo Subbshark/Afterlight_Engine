@@ -1,9 +1,9 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "asset_type_registry.h"
 #include "editor_asset_table.h"
+#include "editor_folder_kind.h"
 #include "editor_dock_toolbar.h"
 #include "editor_asset_type_extension.h"
-#include "editor_folder_kind.h"
 #include "editor_layout_store.h"
 #include <functional>
 #include <iterator>
@@ -82,11 +82,6 @@ void Hash(std::uint64_t& h, const std::string& s) {
     std::transform(extension.begin(), extension.end(), extension.begin(),
                    [](const unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return extension;
-}
-
-[[nodiscard]] bool IsEntityAsset(const std::filesystem::path& path) {
-    const std::optional<Asset::AssetKind> kind = Asset::ExpectedAssetKindForPath(path);
-    return kind == Asset::AssetKind::Prefab;
 }
 
 /// `path` is `folder` or lies inside it (generic content-relative paths).
@@ -365,12 +360,13 @@ class EditorAssetTable::Tile final : public prism::Widget {
 public:
     Tile(EditorAssetTable& owner, const std::size_t entryIndex, std::string name, const ItemType type,
             const bool selected, const std::uint32_t* preview, const int previewW, const int previewH, const float scale,
-            const prism::Vec2 size, const bool row, const FolderKind folderKind = FolderKind::Plain)
+            const prism::Vec2 size, const bool row)
         : m_owner(owner), m_entryIndex(entryIndex), m_name(std::move(name)), m_type(type), m_selected(selected),
           m_preview(preview), m_previewW(previewW), m_previewH(previewH), m_previewScale(scale), m_size(size),
-          m_row(row), m_folderKind(folderKind) {}
+          m_row(row) {}
 
     prism::Vec2 measure(prism::Vec2) override { return m_desired = constrain(m_size); }
+    void setTexturePath(const std::filesystem::path& path) { m_texturePath = path; }
     void setSelected(const bool selected) {
         if (selected != m_selected) {
             m_selected = selected;
@@ -395,21 +391,17 @@ public:
             return;
         }
         if (m_type == ItemType::Folder) {
-            // The same layout as every other tile: the shape in the square well, the name and "Folder" under it.
-            if (m_selected) {
-                c.fillRoundRect(r, t.radiusCard, t.rowSelected);
-            } else if (m_hot) {
-                c.fillRoundRect(r, t.radiusCard, t.rowHover);
+            // Classic folder grid: artwork floats on the panel, with only its name below.
+            if (m_selected || m_hot) {
+                c.fillRoundRect(r, t.radiusCard, m_selected ? t.rowSelected : t.rowHover);
             }
-            const float well = prism::assetTileWellHeight(r);
-            const prism::Rect box{std::floor(r.x + (r.w - well) * 0.5F), r.y + 4.0F, well, well};
-            PaintFolder(c, box);
-            PaintEmblem(c, box, m_folderKind);
-            const prism::Rect footer{r.x + 4.0F, box.bottom() + 4.0F, r.w - 8.0F, r.bottom() - box.bottom() - 6.0F};
-            c.textIn(*t.medium, prism::Rect{footer.x, footer.y, footer.w, 15.0F}, m_name, m_selected ? t.textBright : t.text,
-                     prism::HAlign::Left, true);
-            c.textIn(*t.small, prism::Rect{footer.x, footer.y + 15.0F, footer.w, 14.0F}, std::string(FolderKindLabel(m_folderKind)), t.textDim,
-                     prism::HAlign::Left, true);
+            const float side = std::max(1.0F, std::floor(prism::assetTileWellHeight(r) * 0.95F));
+            const prism::Rect art{std::floor(r.x + (r.w - side) * 0.5F), r.y + 3.0F, side, side};
+            if (const auto folder = m_owner.m_icons.Folder(static_cast<int>(side)); folder) {
+                c.blitBlend(folder.pixels, folder.size, folder.size, folder.size, art);
+            }
+            c.textIn(*t.medium, {r.x + 3.0F, art.bottom(), r.w - 6.0F, 20.0F}, m_name,
+                     m_selected ? t.textBright : t.text, prism::HAlign::Center, true);
             return;
         }
         // PRISM's content tile and thumbnail, fed with the engine's own classification of the file.
@@ -425,6 +417,20 @@ public:
         record.thumbnailW = m_previewW;
         record.thumbnailH = m_previewH;
         record.thumbnailScale = m_previewScale;
+        if (!m_texturePath.empty()) {
+            const auto clip = c.clip();
+            if (r.x + r.w < clip.x - 1 || r.y + r.h < clip.y - 1 ||
+                r.x > clip.x + clip.w + 1 || r.y > clip.y + clip.h + 1) return;
+            // The editor cache owns the pixels for the duration of painting.
+            // PRISM copies them to the DrawList before this call returns.
+            const auto image = m_owner.m_editor.GetTextureThumbnail(m_texturePath);
+            if (image.pixels) {
+                record.thumbnail = image.pixels->data();
+                record.thumbnailW = image.width;
+                record.thumbnailH = image.height;
+                record.thumbnailScale = 1.0F;
+            }
+        }
         prism::paintAssetTile(c, r, record, m_selected, m_hot);
         if (m_type == ItemType::Blueprint || m_type == ItemType::WidgetBlueprint) {
             // A Blueprint's well is the word, not a glyph.
@@ -478,71 +484,6 @@ public:
     }
 
 private:
-    /// The engine's own icon for a kind of folder: the same glyph the Content Browser shows for that kind of asset.
-    static prism::Icon GlyphFor(const FolderKind kind) {
-        switch (kind) {
-            case FolderKind::Plain: return prism::Icon::None;
-            case FolderKind::Blueprints: return prism::Icon::BlueprintClass;
-            case FolderKind::Widgets: return prism::Icon::WidgetGraph;
-            case FolderKind::Code: return prism::Icon::Script;
-            case FolderKind::Textures: return prism::Icon::NodeTexture;
-            case FolderKind::Materials: return prism::Icon::Material;
-            case FolderKind::Models: return prism::Icon::Model;
-            case FolderKind::Animation: return prism::Icon::AnimClip;
-            case FolderKind::Audio: return prism::Icon::NodeSound;
-            case FolderKind::Levels: return prism::Icon::SceneAsset;
-            case FolderKind::Effects: return prism::Icon::Light;
-            case FolderKind::Shaders: return prism::Icon::Shader;
-            case FolderKind::Fonts: return prism::Icon::NodeText;
-            case FolderKind::Plugins: return prism::Icon::Components;
-            case FolderKind::Assets: return prism::Icon::Folder;
-        }
-        return prism::Icon::None;
-    }
-
-    /// A folder that is for something carries that thing's glyph on its front, pressed into the gold (a light edge below, a
-    /// dark one above), the way a file-type icon theme marks a folder by its name: the folder keeps its shape and the
-    /// glyph says what is in it.
-    static void PaintEmblem(prism::Canvas& c, const prism::Rect b, const FolderKind kind) {
-        const prism::Icon glyph = GlyphFor(kind);
-        if (glyph == prism::Icon::None) {
-            return;
-        }
-        const float h = b.h * 0.72F;
-        const float y = b.y + (b.h - h) * 0.5F;
-        const prism::Rect front{b.x, y + h * 0.26F, b.w, h * 0.74F};
-        const float side = std::floor(std::min(front.h - 8.0F, front.w * 0.42F));
-        if (side < 10.0F) {
-            return;
-        }
-        const prism::Rect box{std::floor(front.x + (front.w - side) * 0.5F), std::floor(front.y + (front.h - side) * 0.5F + 1.0F), side, side};
-        prism::drawIcon(c, glyph, prism::Rect{box.x, box.y + 1.0F, box.w, box.h}, prism::Color(250, 214, 140, 150), 1.7F);
-        prism::drawIcon(c, glyph, box, prism::Color(104, 68, 20, 235), 1.7F);
-    }
-
-    /// A filled folder, shaded: the tab and back in the darker gold-brown, the front lighter with a
-    /// highlight along its top edge and a soft shadow under it.
-    static void PaintFolder(prism::Canvas& c, const prism::Rect b) {
-        const prism::Color back(138, 96, 34);
-        const prism::Color front(196, 142, 58);
-        const prism::Color frontLow(170, 118, 44);
-        const float w = b.w;
-        const float h = b.h * 0.78F;
-        const float x = b.x;
-        const float y = b.y + (b.h - h) * 0.5F;
-        c.fillRoundRect(prism::Rect{x + 3.0F, y + h * 0.18F + 4.0F, w - 4.0F, h * 0.82F}, 6.0F, prism::theme().shadow.withAlpha(70));
-        // Back and tab.
-        c.fillRoundRect(prism::Rect{x, y, w * 0.42F, h * 0.24F}, 4.0F, back);
-        c.fillRoundRect(prism::Rect{x, y + h * 0.10F, w, h * 0.90F}, 5.0F, back);
-        // Front, a shade lighter, with a vertical fall-off and a highlight on its top edge.
-        const prism::Rect frontRect{x, y + h * 0.26F, w, h * 0.74F};
-        c.fillRoundRect(frontRect, 5.0F, front);
-        c.gradientV(prism::Rect{frontRect.x + 2.0F, frontRect.y + frontRect.h * 0.45F, frontRect.w - 4.0F,
-                                frontRect.h * 0.55F - 3.0F},
-                    front, frontLow);
-        c.fillRect(prism::Rect{frontRect.x + 4.0F, frontRect.y + 1.0F, frontRect.w - 8.0F, 1.5F}, prism::Color(240, 196, 120, 200));
-    }
-
     EditorAssetTable& m_owner;
     std::size_t m_entryIndex = 0;
     std::string m_name;
@@ -551,13 +492,13 @@ private:
     bool m_hot = false;
     bool m_pressed = false;
     prism::Vec2 m_pressPos{0.0F, 0.0F};
+    std::filesystem::path m_texturePath;
     const std::uint32_t* m_preview = nullptr;
     int m_previewW = 0;
     int m_previewH = 0;
     float m_previewScale = 1.0F;
     prism::Vec2 m_size{108.0F, 136.0F};
     bool m_row = false;
-    FolderKind m_folderKind = FolderKind::Plain;
 };
 
 /// The item area: a click on empty space clears the pick, a right click opens the create menu.
@@ -1051,10 +992,11 @@ void EditorAssetTable::RebuildFolders() {
     m_folderIds.emplace_back("");
     prism::TreeNode* root = m_folders->addNode(nullptr, "Content", prism::Icon::FolderOpen, 1);
     root->toggles = false;
-    if (const EditorIcons::Image icon = m_icons.ContentType("folder_open", 16); icon) {
-        root->image = icon.pixels;
-        root->imageSize = icon.size;
-    }
+    const auto closedIcon = m_icons.Folder(16);
+    const auto openIcon = m_icons.Folder(16, true);
+    root->image = closedIcon.pixels;
+    root->imageSize = closedIcon.size;
+    root->expandedImage = openIcon.pixels;
     std::map<std::string, prism::TreeNode*> nodes{{"", root}};
     std::sort(folders.begin(), folders.end());
     int selectedId = m_editor.m_assetTableDirectory.empty() ? 1 : 0;
@@ -1066,10 +1008,9 @@ void EditorAssetTable::RebuildFolders() {
         const int id = static_cast<int>(m_folderIds.size());
         prism::TreeNode* node = m_folders->addNode(parentNode, p.filename().string(), prism::Icon::Folder, id);
         node->toggles = false;
-        if (const EditorIcons::Image icon = m_icons.ContentType("Folder", 16); icon) {
-            node->image = icon.pixels;
-            node->imageSize = icon.size;
-        }
+        node->image = closedIcon.pixels;
+        node->imageSize = closedIcon.size;
+        node->expandedImage = openIcon.pixels;
         nodes[folder] = node;
         if (m_editor.m_assetTableDirectory.generic_string() == folder) {
             selectedId = id;
@@ -1086,6 +1027,12 @@ void EditorAssetTable::RebuildFolders() {
 void EditorAssetTable::RebuildItems() {
     if (!m_itemsHost) {
         return;
+    }
+    // Completed decodes only affect paint. Rebuilding tiles would also reset
+    // scroll offsets and interrupt an active drag.
+    if (m_textureRevisionShown != m_editor.m_textureThumbnailRevision) {
+        m_textureRevisionShown = m_editor.m_textureThumbnailRevision;
+        m_itemsHost->invalidate();
     }
     Asset::IProjectFileIndex& index = m_editor.m_services->GetProjectFileIndex();
     // The project listing is copied only when the tiles (or the pick) have to change: an unchanged
@@ -1345,7 +1292,7 @@ void EditorAssetTable::BuildTiles(const Asset::ProjectFileSnapshot& snapshot) {
                                                             : prism::Vec2(84.0F, 124.0F);   // square wells (see assetTileWellHeight)
     auto tiles = prism::make<TileGrid>(size, rows);
     m_tileWidgets.clear();
-    // What each folder holds (the extensions of the files directly in it), once for the whole listing, for its emblem.
+    // Keep folder classifications in tooltips without replacing the shared folder artwork.
     std::unordered_map<std::string, std::vector<std::string>> folderContents;
     for (const Asset::ProjectFileEntry& other : snapshot.entries) {
         if (other.kind != Asset::ProjectFileEntryKind::Directory) {
@@ -1379,15 +1326,22 @@ void EditorAssetTable::BuildTiles(const Asset::ProjectFileSnapshot& snapshot) {
                 scale = 0.62F;
             }
         }
-        FolderKind folderKind = FolderKind::Plain;
+        auto tile = prism::make<Tile>(*this, i, DisplayName(entry), type, selected, pixels, pw, ph, scale, size, rows);
+        if (!rows && type == ItemType::Texture) {
+            tile->setTexturePath(entry.relativePath);
+        }
+        std::string tooltip = entry.relativePath.filename().string() + "\nType: " + m_facts[n].type;
         if (type == ItemType::Folder) {
-            const auto held = folderContents.find(entry.relativePath.generic_string());
+            const auto held = folderContents.find(key);
             const std::span<const std::string> extensions =
                 held != folderContents.end() ? std::span<const std::string>(held->second) : std::span<const std::string>{};
-            folderKind = ResolveFolderKind(entry.relativePath.filename().string(), extensions);
+            const FolderKind folderKind = ResolveFolderKind(entry.relativePath.filename().string(), extensions);
+            if (folderKind != FolderKind::Plain) {
+                tooltip += "\nContents: ";
+                tooltip += FolderKindLabel(folderKind);
+            }
         }
-        auto tile = prism::make<Tile>(*this, i, DisplayName(entry), type, selected, pixels, pw, ph, scale, size, rows, folderKind);
-        tile->setTooltip(entry.relativePath.filename().string() + "\nType: " + m_facts[n].type);
+        tile->setTooltip(tooltip);
         m_tileWidgets.emplace_back(key, tile);
         tiles->add(tile);
     }
@@ -1679,9 +1633,10 @@ void EditorAssetTable::BuildColumns(const Asset::ProjectFileSnapshot& snapshot) 
                                         [&](const Asset::ProjectFileEntry& e) { return e.relativePath == entry.relativePath; });
         const std::size_t index = found == snapshot.entries.end() ? 0U
                                                                   : static_cast<std::size_t>(found - snapshot.entries.begin());
-        preview->add(prism::make<Tile>(*this, index, DisplayName(entry), type, true, pixels, pw, ph, scale,
-                                          prism::Vec2(160.0F, 198.0F), false),
-                     prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Top});
+        auto tile = prism::make<Tile>(*this, index, DisplayName(entry), type, true, pixels, pw, ph, scale,
+                                      prism::Vec2(160.0F, 198.0F), false);
+        if (type == ItemType::Texture) tile->setTexturePath(entry.relativePath);
+        preview->add(tile, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Top});
         const ContentFileFacts disk = m_editor.GetContentFileFacts(snapshot.contentRoot, entry, snapshot.refreshGeneration);
         for (const std::string& line : {std::string("Type: ") + Editor::GetAssetTableItemTypeLabel(type),
                                         std::string("Size: ") + FormatSize(disk.size),
@@ -2144,8 +2099,7 @@ void EditorAssetTable::CreateBlueprint() {
     std::vector<std::string> labels;
     for (const Asset::ProjectFileEntry& entry : snapshot.entries) {
         const std::filesystem::path absolute = snapshot.contentRoot / entry.relativePath;
-        if (entry.kind == Asset::ProjectFileEntryKind::File &&
-            Asset::ExpectedAssetKindForPath(absolute) == Asset::AssetKind::Prefab) {
+        if (entry.kind == Asset::ProjectFileEntryKind::File && Asset::IsEntityAssetPath(absolute)) {
             entities.push_back(absolute);
             const std::string where = entry.relativePath.parent_path().generic_string();
             labels.push_back(entry.relativePath.stem().string() + (where.empty() ? std::string{} : "   (" + where + ")"));
@@ -2414,7 +2368,7 @@ void EditorAssetTable::OpenBlueprint(const std::filesystem::path& full) {
     const std::string name = full.filename().string();
     for (const Asset::ProjectFileEntry& other : snapshot.entries) {
         if (other.kind != Asset::ProjectFileEntryKind::File ||
-            Asset::ExpectedAssetKindForPath(snapshot.contentRoot / other.relativePath) != Asset::AssetKind::Prefab) {
+            !Asset::IsEntityAssetPath(snapshot.contentRoot / other.relativePath)) {
             continue;
         }
         const std::filesystem::path entityPath = snapshot.contentRoot / other.relativePath;
@@ -2488,7 +2442,7 @@ void EditorAssetTable::ShowItemMenu(const std::size_t entryIndex, const prism::V
     if (directory) {
         add(prism::MenuItem::Item("Open", [this, entryIndex] { OpenEntry(entryIndex); }, "", prism::Icon::FolderOpen));
     }
-    if (!directory && IsEntityAsset(absolute)) {
+    if (!directory && Asset::IsEntityAssetPath(absolute)) {
         // Opens the entity in the Entity Editor's own window; the level stays open beside it.
         add(prism::MenuItem::Item("Open Entity", [this, absolute, name] {
             if (!m_editor.OpenEntityEditor(absolute)) {
@@ -2510,7 +2464,7 @@ void EditorAssetTable::ShowItemMenu(const std::size_t entryIndex, const prism::V
         }
     }
     if (type == ItemType::Scene) {
-        add(prism::MenuItem::Item("Open Scene", [this, entryIndex] { OpenEntry(entryIndex); }, "", prism::Icon::Globe));
+        add(prism::MenuItem::Item("Open Level", [this, entryIndex] { OpenEntry(entryIndex); }, "", prism::Icon::Globe), allowed);
     }
     if (extension == ".ashd") {
         add(prism::MenuItem::Item("Edit Shader", [this, entry] {
@@ -2857,7 +2811,7 @@ const EditorAssetTable::Preview* EditorAssetTable::PreviewFor(
     std::uint64_t generation = m_editor.m_meshThumbnailGeneration;
     bool renderTarget = false;
     switch (type) {
-        case ItemType::Texture: texture = m_editor.GetTextureThumbnail(entry.relativePath); break;
+        case ItemType::Texture: return nullptr; // Loaded by visible tiles, with the type icon as fallback.
         case ItemType::Material:
             texture = m_editor.GetMaterialThumbnail(entry.relativePath);
             generation = m_editor.GetMaterialThumbnailRevision(entry.relativePath);
@@ -3013,6 +2967,48 @@ void EditorAssetTable::DeleteContent(const std::vector<std::filesystem::path>& r
     Changed();
 }
 
+void EditorAssetTable::OpenSavedLevel(const std::filesystem::path& path) {
+    if (!m_editor.IsAuthoringCommandAllowed() || m_editor.m_entityDocumentActive) return;
+    const auto current = m_editor.GetActiveScenePath();
+    std::error_code error;
+    if (!current.empty() && std::filesystem::equivalent(current, path, error) && !error) {
+        if (onLevelOpened) onLevelOpened();
+        return;
+    }
+    if (Asset::ExpectedAssetKindForPath(path) != Asset::AssetKind::Scene) {
+        prism::Application::get().notify("That saved level is no longer available.", prism::ToastLevel::Warning);
+        return;
+    }
+    static_cast<void>(m_editor.CommitComponentPropertyPreview());
+    const auto open = [this, current, path] {
+        // A dialog can outlive the initial click. Never replace a different active level.
+        if (!m_editor.IsAuthoringCommandAllowed() || m_editor.m_entityDocumentActive ||
+            m_editor.GetActiveScenePath() != current) return;
+        if (!m_editor.OpenSceneAsset(path)) {
+            prism::Application::get().notify("Could not open the saved level.", prism::ToastLevel::Warning);
+            return;
+        }
+        if (onLevelOpened) onLevelOpened();
+    };
+    if (!m_editor.IsSceneDirty()) {
+        open();
+        return;
+    }
+    auto info = prism::make<prism::TextBlock>(current.empty()
+        ? "Save the current level before opening another one."
+        : "The current level has unsaved changes. Save them before switching?");
+    std::vector<prism::DialogButton> buttons{{"Cancel", current.empty(), {}}};
+    if (!current.empty()) {
+        buttons.push_back({"Save & Open", true, [this, current, open] {
+            if (!m_editor.IsAuthoringCommandAllowed() || m_editor.m_entityDocumentActive ||
+                m_editor.GetActiveScenePath() != current) return;
+            if (m_editor.SaveScene()) open();
+            else prism::Application::get().notify("Couldn't save. The current level is still open.", prism::ToastLevel::Warning);
+        }});
+    }
+    prism::showDialog("Switch Level", info, std::move(buttons), 400.0F);
+}
+
 void EditorAssetTable::OpenEntry(const std::size_t entryIndex) {
     const Asset::ProjectFileSnapshot snapshot = m_editor.m_services->GetProjectFileIndex().GetSnapshot();
     if (entryIndex >= snapshot.entries.size()) {
@@ -3033,9 +3029,7 @@ void EditorAssetTable::OpenEntry(const std::size_t entryIndex) {
             }
             break;
         case ItemType::Scene:
-            if (!m_editor.OpenSceneAsset(full)) {
-                m_editor.m_contentStatusMessage = "Could not open " + name + " as a scene.";
-            }
+            OpenSavedLevel(full);
             break;
         case ItemType::MotionMontage:
             if (!m_editor.OpenMontageEditor(full)) {

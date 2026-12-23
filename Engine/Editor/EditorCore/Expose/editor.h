@@ -541,6 +541,7 @@ class Editor final {
     friend class EditorNetworkCaptureWindow;
     friend class EditorAudioMixerWindow;
     friend class EditorPluginsWindow;
+    friend class EditorPackageGameWindow;
     friend void ShowPluginsWindow(Editor& editor);
     friend class PacketList;
     friend class PacketDetail;
@@ -852,6 +853,9 @@ public:
         int qualityPreset = 0;
         /// Session-only A/B switch; only the authoring Level viewport consumes it.
         bool skipPreviewPostAa = false;
+        bool preferSceneSun = true;
+        bool sandPreviewShadows = true;
+        bool skipPreviewSunShadows = false;
         /// Session-only A/B switch; only the authoring Level viewport consumes it.
         bool trialLowerPreviewResolution = false;
         // Session-only Level diagnostics. The shell clears authoring before Game/Play.
@@ -1417,7 +1421,8 @@ public:
     bool StopEntitySimulation();
     [[nodiscard]] EntitySimulationState GetEntitySimulationState() const noexcept;
     /// Advances a running simulation by `deltaSeconds` (the Entity Editor calls it each frame).
-    void TickEntitySimulation(double deltaSeconds);
+    void TickEntitySimulation(double deltaSeconds, bool allowInput = false);
+    void QueueEntitySimulationButton(Scene::Entity button);
     /// Updates bone followers after the Entity Editor has sampled the graph/clip preview pose.
     void TickEntityPosePreview(double deltaSeconds);
     /// One place the open entity mentions a searched text: an object's name or type, a component,
@@ -2334,6 +2339,7 @@ private:
     bool m_showCaptureWindow = false;
     bool m_captureFocusPending = false;
     bool m_showPluginsWindow = false;
+    bool m_packageGameRequested = false;
     bool m_pluginsFocusPending = false;
     bool m_showAudioMixerWindow = false;
     bool m_audioMixerFocusPending = false;
@@ -3075,10 +3081,14 @@ private:
     [[nodiscard]] ContentFileFacts GetContentFileFacts(const std::filesystem::path& contentRoot,
                                                              const Asset::ProjectFileEntry& entry,
                                                              std::uint64_t refreshGeneration);
-    /// Returns the GL texture and extent of a decoded image. While loading, callers receive an
-    /// empty thumbnail and can show the generic icon. Failed or unsupported images are cached
-    /// as empty rather than retried every frame.
-    [[nodiscard]] ThumbnailTexture GetTextureThumbnail(const std::filesystem::path& relativePath);
+    // Both texture consumers paint through PRISM. Keep the worker's final ARGB
+    // pixels alive across cache clears until the last tile releases its view.
+    struct TextureThumbnail final {
+        std::shared_ptr<const std::vector<std::uint32_t>> pixels;
+        int width = 0;
+        int height = 0;
+    };
+    [[nodiscard]] TextureThumbnail GetTextureThumbnail(const std::filesystem::path& relativePath);
     void ClearTextureThumbnailCache() noexcept;
     /// Renders and caches a mesh preview on first request. An invalid or empty mesh returns
     /// an empty thumbnail so callers can show the generic icon.
@@ -3419,9 +3429,9 @@ private:
     std::uint64_t m_contentFileFactsGeneration = 0U;
     std::filesystem::path m_contentFileFactsRoot;
     /// Texture thumbnail requests share the editor loading scheduler. Workers only read/decode
-    /// CPU pixels; the completion callback uploads the resulting texture on the editor/render thread.
-    /// An empty cached entry means the decode failed and callers should use the generic asset icon.
-    std::map<std::string, ThumbnailTexture> m_textureThumbnailCache;
+    /// CPU pixels. An empty entry caches a failed decode.
+    std::map<std::string, TextureThumbnail> m_textureThumbnailCache;
+    std::uint64_t m_textureThumbnailRevision = 0U;
     std::map<std::string, EditorLoadRequestId> m_textureThumbnailRequests;
     EditorLoadSessionId m_thumbnailLoadingSession = 0U;
     /// GPU uploads and thumbnail renders are drained on the editor thread under a strict per-frame budget.

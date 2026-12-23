@@ -11,7 +11,13 @@ public:
     AndroidWindowManager(const AndroidWindowManager&) = delete;
     AndroidWindowManager& operator=(const AndroidWindowManager&) = delete;
     bool IsValid() const noexcept override;
-    void AttachInputSystem(Input::IInputSystem*) noexcept override {}
+    void AttachInputSystem(Input::IInputSystem*) noexcept override;
+    void HardwareKey(int glfwKey, bool down);
+    void HardwareMouseButton(int glfwButton, bool down);
+    void HardwareMousePosition(float x, float y);
+    void HardwareMouseScroll(float delta);
+    void ResetHardwareKeyboard();
+    void ResetHardwareMouse();
     void PollEvents() override;
     void SetFocused(bool focused);
     bool IsFocused() const noexcept override;

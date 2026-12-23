@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "prism/Cards.h"
+#include "prism/EditorSurface.h"
 #include "prism/Canvas.h"
 #include "prism/TextLayout.h"
 #include <algorithm>
@@ -121,8 +122,12 @@ Card::Card() {
 void Card::paint(Canvas& c) {
   const Theme& t = theme();
   const float r = t.radiusCard;
-  c.fillRoundRect(m_rect, r, t.card);
-  if (m_hovered && enabled()) c.fillRoundRect(m_rect, r, t.rowHover);
+  if (editor_surface::enabled()) {
+    editor_surface::raised(c, m_rect, t, m_hovered && enabled() ? t.rowHover : t.card, r);
+  } else {
+    c.fillRoundRect(m_rect, r, t.card);
+    if (m_hovered && enabled()) c.fillRoundRect(m_rect, r, t.rowHover);
+  }
   paintChildren(c);
   if (m_dimmed) c.fillRoundRect(m_rect, r, Color(t.panel.r, t.panel.g, t.panel.b, 90));
   drawFocusRing(c, *this, m_rect, r);

@@ -13,6 +13,7 @@
 #include "asset_content_fingerprint.h"
 
 #include "logging_macros.h"
+#include "canvas_component.h"
 #include "hierarchy_component.h"
 #include "prefab_instance_component.h"
 #include "transform_component.h"
@@ -53,8 +54,11 @@ Asset::AssetGuid PrefabSystem::SavePrefab(IEntityManager& entityManager,
                                                     Entity rootEntity, const std::filesystem::path& path) {
     // New authoring uses .aentity; existing prefab paths can still be saved without breaking references.
     const auto extension = Asset::NormalizeAssetPathExtension(path);
+    // Class and Widget Blueprints share .acpp. Only a Canvas may use the prefab envelope.
+    const bool widgetPath = extension == "acpp" && entityManager.IsAlive(rootEntity) &&
+                            entityManager.HasComponent<CanvasComponent>(rootEntity);
     if (path.empty() ||
-        (extension != "asset" && extension != "aewbp" && extension != "awbp" &&
+        (!widgetPath && extension != "asset" && extension != "aewbp" && extension != "awbp" &&
          Asset::ExpectedAssetKindForExtension(extension) != Asset::AssetKind::Prefab)) {
         AE_ERROR("PrefabSystem: prefab path must use a supported Afterlight prefab/entity extension");
         return Asset::kInvalidAssetGuid;

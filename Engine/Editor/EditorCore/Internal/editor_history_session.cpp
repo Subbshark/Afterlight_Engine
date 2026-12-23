@@ -660,6 +660,11 @@ void Editor::ApplyLayoutPreset(const EditorLayoutPreset preset) noexcept {
     }
 }
 
+namespace {
+constexpr std::string_view kClassicGizmoSizeUpdated = "editor.viewport.gizmo.classicSizeUpdated";
+constexpr double kPreviousDefaultGizmoSizePx = 96.0;
+} // namespace
+
 void Editor::LoadSessionSettings() {
     Config::IConfigManager& config = m_services->GetConfigManager();
     constexpr std::int64_t kSessionVersion = 1;
@@ -711,7 +716,12 @@ void Editor::LoadSessionSettings() {
             continue;
         }
         if (const std::optional<Config::SettingValue> value = m_settingsRegistry.GetValue(config, descriptor->id)) {
-            static_cast<void>(SetEditorSetting(descriptor->id, *value));
+            // Old sessions saved even unchanged defaults. Upgrade 96 once, preserve other custom
+            // sizes, and allow choosing 96 explicitly again after the first save.
+            const bool upgradeClassicGizmo = descriptor->id == EditorSettingId::kGizmoSizePx &&
+                !config.GetBool(kClassicGizmoSizeUpdated, false) &&
+                std::get<double>(*value) == kPreviousDefaultGizmoSizePx;
+            static_cast<void>(SetEditorSetting(descriptor->id, upgradeClassicGizmo ? descriptor->defaultValue : *value));
         }
     }
     // The host owns the viewport's axis defaults. Adopt a complete stored palette only; otherwise
@@ -788,6 +798,7 @@ bool Editor::SaveSessionSettings() {
     }
     Config::IConfigManager& config = m_services->GetConfigManager();
     config.SetInt("editor.sessionSettingsVersion", 1);
+    config.SetBool(kClassicGizmoSizeUpdated, true);
     // Each value was accepted by a setter whose range is the one its setting declares, so the
     // registry takes it. The exception is the Game workspace, which a session is never restored
     // into: that write is refused and the last restorable workspace stays stored.

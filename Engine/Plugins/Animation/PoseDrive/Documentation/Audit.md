@@ -906,3 +906,266 @@ The Pose Database preview now reads both `TrajectoryPosition` and `TrajectoryFac
 7. Remove Takedown-only source files, tests, registrations and documentation after equivalent Interaction tests cover approach, synchronization, completion, interruption, missing characters, clip refusal, ragdoll fallback, recording/replay and old-file migration.
 
 **Implementation order:** (a) add the versioned Interaction variant/execution data model and lossless legacy conversion with round-trip tests; (b) consolidate runtime/session/commands; (c) extend Interaction Editor and preview/test; (d) migrate asset/graph registration and remove duplicate Takedown surfaces. Each stage must leave existing projects loadable. No code is claimed migrated by this design entry.
+
+### 21.30.1 Restore the master verification gate (2026-12-19)
+
+**Design:** Resolve master failures independently before landing new locomotion
+features. Linux CI explicitly selects all tests when the optional filter is empty
+and rejects a successful process that ran no tests. Preserve the separate driver
+checks. The repair does not modify the database format, the graph schema version,
+or the plugin ABI.
+
+A plugin may declare at most 64 visible and 64 hidden inspector fields. The two
+budgets are independent so built-in compatibility settings cannot suppress
+authorable controls. The saved setting bag supports both sets together, bounded
+at 128 values; existing keys remain editable at capacity and duplicates do not
+consume a descriptor slot. Reusable PoseDrive headers belong in the Runtime
+module's exposed include directory. Conformed playback identifies pelvis and
+feet from humanoid semantics, with the existing legacy labels usable as aliases.
+
+Repair current-format inputs rather than registering retired import suffixes.
+Validate .asset by its envelope kind, .astd for material sidecars and .ashd
+as either a shader envelope or a recognizable, valid material graph. Fixtures
+must exercise genuine production paths including sparse particle migration,
+instance rendering submissions, and headless inspector behavior.
+
+**Verification limits:** The initial unfiltered Linux run reproduced 76 failures.
+Focused repairs are not a substitute for the rebuilt full suite and editor.
+Audio fixtures use a null device. An instancing submission test does not prove
+real driver image correctness. Native play, Windows, and Android are outside
+this baseline gate.
+
+### Fork full-suite reconciliation
+
+Keep the upstream CI test launcher, platform build layout, typed importer
+replacement guards and explicit instancing paths. Preserve the fork's saved
+graph budgets and manual/controller authoring round-trip, typed material graph
+diagnostics, semantic retarget grounding and Mesa smoke coverage. This merge
+does not include traversal tuning or change animation asset formats.
+
+**Descriptor budget compatibility:** Preserve the fork's full 128-entry authoring
+capacity. Keep the upstream parser's separate visible and hidden budgets and
+duplicate handling; derive both budgets from the existing saved setting capacity.
+Hidden descriptors do not add stored settings. The saved bag remains capped at
+128 values, with no ABI or format change. The plugin-host regression must prove
+that the first editable control still survives a full hidden budget and that the
+storage bound remains enforced. This is not a gameplay or cross-platform test.
+
+### PoseDrive continuity and search coverage roadmap
+
+**Audit baseline:** integration/animation-fixes at `cffc91f99d0323d72af29e4d742a1f645085e0cb`. This is a design and validation plan, not a declaration that the work below has landed. Recheck each gap against the synced integration tree and the separately verified trajectory changes before implementation. Keep one canonical locomotion database and the existing optional database router; never split the bank just to make coverage or testing appear better.
+
+| Priority | Design | Release gate |
+| --- | --- | --- |
+| P0: Baseline and safety | Preserve the existing query, normalized continuation test, search cache, exact index backends, trace capture and authoring tools. Run the suite with an explicit all-tests filter and fail the gate if no PoseDrive suites run. Close remaining Handoff lifetime/ownership bugs, starting with scaling data captured by asynchronous cooks. Pin a reproducible bank, graph, input script, seed and source commit for each take. | Verify cancel/rebuild/destruction with shared scaling, import old assets, deterministic same-input replay, positive test count and separate known-failure disposition. Keep legacy clips/config/settings readable. |
+| P1: Continuity and eligibility | Extend the current continuation decision rather than replacing it. Add independent entry eligibility and cook exclusion semantics; a playing clip can cross an entry veto but no new search can enter it. Add signed continuing/base cost data and explicit interruption reasons, bounded per-instance reselect history and a loop-aware same-asset seek guard. Keep querying long enough to find a truly eligible row rather than exhausting a fixed shortlist; prove exact ranking with the full cost model before using an accelerated path. | Edge and loop-seam tests; blocked-entry versus continuing playback; exclude/reimport/recook; signed bias versus exact scan; history expiry/reset; no winning wrong-side poses or unintended same-clip restarts in the stress bank. |
+| P1: Query and live playback | Reuse the current controller/root history and approved contextual trajectory prediction. Port the existing authored swing/fade and linked live-query work without redesign; expose the scored samples, not a cosmetic overlay. Feed tracked joints from a bounded per-character, per-node record of the final played pose using configured rig semantics. Keep explicit source selection and safe stale/teleport fallback. Restore verified mirrored playback only where the asset supplies valid pairs, including contact and marker semantics. | Identical results across runs; two-character isolation; stale input, teleport, double evaluation in one frame, mirroring, signed yaw, diagonal inputs, and controller-versus-predictor error measured on the same clock. Compare path, chosen row and rendered pose. |
+| P1: Blend and contacts | Preserve current visual-transition behavior as default. Reuse a proven velocity-aware handoff where available; expand per-bone profiles and optional bounded multi-player blending only where interruption measurements justify it. Keep planted-contact stabilization separate from authored slides and airborne motion. Add an opt-in, data-bound crossing term only after measuring false positives and intentional crossover clips. No bone, clip or mapping names in scoring code. | Compare transform and velocity jumps over interrupted handoffs; check foot-world drift only during authored plants, hand/leg reach limits, both authored slides, light/heavy landings, and uneven support. Keep root motion and collision under their current owners. |
+| P2: Authoring and diagnostics | Extend existing asset editors and trace/replay, rather than making a parallel tool. Surface active source, winner/continuing/closest rejected rows, reasons, notify ownership, contact, index stats and exact versus approximate ranking. Add timed origin-space joint channels, optional query source per channel and typed data-driven sampling attributes when a real use case cannot use existing bindings. Version serialized data/services only when necessary. | Save/reload old and new assets, validate rig bindings and range boundaries, verify live table against runtime data and export deliberate invalid inputs. Confirm disabled controls do not change runtime behavior. |
+| P3: Optimization only when profiled | Preserve the exact linear/KD/VP oracle and existing quantization. Evaluate row deduplication without erasing clip/time/tag/mirror identity; benchmark dimensionality reduction or candidate refinement only if the existing exact paths miss an agreed latency or memory budget. Treat permutation indexing and multi-role stitching as separate, opt-in experiments, not blockers for one-bank locomotion. | Report recall, cost regret, index build time, memory and p50/p95/p99 query times against the same exact bank, with fallback on insufficient candidates and unchanged winner where exactness is promised. |
+
+**Gameplay validation before declaring a feature complete:** Use an uncut real Play capture at normal speed, out-of-sample clips, one bank, a rear view and the exact search trajectory. Run start/stop and directional changes in eight directions, sprint/walk braking, rapid forward and backward zigzags with held input, yaw seam and 180-degree pivots, jump/landing severity, both authored slides, and slopes/steps. Include Foot Plant off/on deliberately and preserve intentional motion. Log foot contact/drift, yaw and pose velocity discontinuities, wrong-side winners, same-clip seeks, selection dwell, trajectory prediction error, and performance. Repeat across controlled tick rates and at least two characters/rig mappings. An asset preview, directed playlist, or green compile is not a gameplay stress result.
+
+**Limits:** The baseline has runnable coverage but not a completed quality claim. Existing local patches and later tested trees are separate evidence until integrated and retested. Start with safety, continuity and observability, not feature-count parity.
+
+### Live trajectory integration design
+
+Preserve the authored swing, far-to-near search and fade behavior. Keep the
+single-database graph and legacy controller or previously saved settings as
+the fallback. The standalone source supplies a typed, per-instance trajectory
+query; its debug drawing reads the actual scored query. Preserve upstream editor
+and engine changes. Exclude unrelated traversal and controller changes.
+
+The public baseline remains Graph v11. Reserve Graph v18 for the integrated
+trajectory layout, separate from the experimental v12 through v17 layouts.
+Leave the two experimental trace slots zero. Require both the supported
+version and complete structure before reading the tail. Retain the v11
+prefix; archived experimental binaries are not supported. No saved graph schema migration is planned.
+
+Verification: Linux Debug AETests and AEditor built. The full suite passed
+7,217 with zero failures and 104 skips. All five Handoff checks passed.
+Native Play exercised the same one-bank, 22-clip zigzag and yaw route with the
+link on and off, 480 consecutive ticks each. With the link on, the host
+published five scored samples each tick. The selected clip or clip time differed
+on 453 ticks while the recorded controller path was identical. This is a
+runtime trace, not a rendered capture or a seamlessness claim.
+
+Limits: At 12 ticks after each of three forward-left to forward-right changes,
+the enabled replay still showed the left 20-degree clip; disabled replay had
+already selected the right 20-degree clip. Keep the current swing response and
+investigate score, candidate eligibility and the handoff clock separately.
+Runtime mirror playback and a support-foot penalty are not part of this swing
+integration. The current stage trace reports leaders, not necessarily the
+accepted playback row. Cross-platform gameplay and contact drift were not tested.
+
+### Swing challenger eligibility
+
+Keep the five scored trajectory stages and their recorded leader. If that
+leader cannot be played without reselecting the current asset, retain it for
+diagnostics and run the same staged ranking over legal challengers only when
+continuation is ended or refused. Use
+the existing improvement and minimum-switch thresholds for valid continuing
+playback. An ended or refused clip must not hide another eligible asset.
+Compare trace leader, legal challenger, accepted playback and clip clock
+separately. First prove the ended one-bank case in isolation; do not blame
+the measured diagonal delay on eligibility alone.
+
+The regression reproduces a near row from the ended asset winning over an
+equivalent eligible alternative in a single bank. After the change, the
+other asset is accepted without reselecting the ended asset; the same test
+also verifies no restart while the continuing clock is valid. In the 480-tick
+one-bank Linux Play replay, both the playback trace and all 2,400 recorded
+stage samples were identical to the integrated baseline with Swing enabled.
+That replay does not exercise the ended-asset fallback. The resulting
+fallback adds one staged scan on the exceptional path only; no large-bank
+performance claim is made.
+
+A separate committed-cut forecast trial led from the far sample but only
+improved one of three measured right reversals. It is not included. The
+combined replay still takes 13 fixed ticks to reach the right clip in these
+three reversals. Inspect per-stage eligibility, continuity and authored turn
+coverage before altering the Swing authoring or forcing a direction.
+
+Linux Debug verification: 34 focused regressions passed; the full suite
+passed 7,218 with 104 skips and zero failures. Both targets built and all
+five handoff checks passed. The Linux fixture does not test foot-contact
+quality on the full production bank or certify other platforms.
+
+### Manual Player3D Play: child-collider trajectory floor
+
+The native editor's Player3D prefab supports a separate Collider3D child.
+A manually authored capsule child reproduces a first-frame assertion in
+the controller's animation sample, despite the physics mover accepting
+the child shape. The sample reads a collider on the player root instead.
+Carry the solved shape's world bottom from the movement result that
+already resolved the collider. The overlay should use the real shape,
+including its authored offset and scale; the pose query keeps the player's
+motion root. Do not publish a floor trajectory for a shapeless fall.
+Do not alter movement, playback, or Swing scoring. Reproduce on the
+normal fixed-step path, verify the floor for a child collider and retest
+the unchanged manually authored editor scene.
+
+Reproduced on the manually built Linux Editor scene and by the new
+EngineCore test before the fix. On the rebuilt Editor, the same scene
+entered Play and accepted live movement input without the assertion;
+the controller-driven five-point trajectory updated with that input.
+Linux Debug: 48 focused tests passed, full suite 7,220 passed with
+103 skipped and no failures, AEditor built, and all five handoff
+checks passed. The floor fix does not rebind relocated animation
+assets, change which pose wins, or verify other platforms.
+
+### Manual locomotion: floor overlay must not paint over the player
+
+With W held in native Play, the projected trajectory can cross the
+character's silhouette because it paints after the scene without testing
+the scene depth. Use the existing viewport depth for lines, sample dots
+and world labels. Keep the five scored points, color scheme, swing,
+and past trace intact. Bound the ribbon interpolation to each segment's
+endpoints on every axis so it cannot overshoot its samples or leave a flat
+segment in a tight cluster. The screen-space query readout is unchanged.
+Check W press/hold/release and a diagonal in the saved native scene.
+This is a presentation fix, not a change to data selection or playback.
+
+Play's game camera normally does not export CPU depth for authoring
+gizmos. Request the existing asynchronous export while a Play trace is
+available, using the actual game camera's depth basis. Without depth
+(for example Compatibility mode), keep the numeric readout and suppress
+the world ribbon rather than falling back to X-ray.
+
+A live skim of the moving mannequin exposed a second issue: Play used the
+authoring camera to linearize depth, and the cached authoring cadence can
+lag the moving silhouette. Linearize against the game camera and submit
+asynchronously while the live floor trace is shown, with the same two
+in-flight buffers. Omit world strokes when Play depth is more than two
+viewport frames old. Idle authoring retains its existing budget.
+
+Manual W isolated a separate asset-authoring regression: the replacement
+QA database retained the animation library but dropped its per-clip rules
+and loop flags. In native Play a constant forward input accepted
+a one-shot slide row, then repeatedly jumped from 0.433 s to 0.233 s
+at 0.20 s intervals. The diagnostic database created in the editor keeps
+the animation library and marks its ground loops as looping, with the
+unclassified one-shots out of the W-only test. In that test the run cycle
+plays visibly instead of the slide restart. This is not validation of
+all one-shot transitions or a new global eligibility policy.
+
+Use conservative silhouette coverage for the ribbon, dots and numeral
+footprints. Testing only glyph anchors can still let the ink overlap a
+moving leg. Opaque depth remains the occluder; translucent materials
+that do not write scene depth are outside this validation.
+
+Observed on Linux in an uninterrupted manual Editor Play take:
+straight run, right diagonal, release. The mannequin occludes the
+ribbon in the rear view while the exposed diagonal markers stay visible
+on the floor. The Prism suite passed 16,218 checks (including an opaque
+wall clipping check and a separate silhouette margin check). This is
+not a transparent-material, irregular-terrain, or full-animation-bank
+verification; the exact full engine gates are separate.
+
+### Level Play trajectory ribbon
+
+Use one small transient world mesh in the level viewport, rendered
+against the scene's current GPU depth with depth writes disabled. Reuse
+the existing editor triangle batch; no scene mesh entity, collision,
+asset, or CPU depth readback is required for this Play ribbon. Keep the
+current root, bounded future curve, five sampled points, facing arrows,
+and exact numeric query. Past motion is one solid pink ribbon, not
+dashes. Green rings mark the same future samples, and the facing arrows
+remain separate. Only rendering changes; do not feed floor-projected
+positions or colors back into the query, movement, or database.
+
+Project both edges of each connected strip through bounded downward
+queries. Reuse a collider query session for the mesh refresh and
+exclude the tracked character's collision hierarchy. Reuse the mesh
+between refreshes; never connect across missing support or an excessive
+height discontinuity. Reproject against physics support, not arbitrary
+non-colliding render meshes. Omit world ink when scene depth is absent.
+Exercise exactly five markers around a bend, continuity on a ramp, no
+bridging over a gap, and renderer occlusion independently.
+
+The geometry function is independent of the OpenGL viewport, so the
+same tests verify connected history, immutable search stages, five
+markers, an inclined plane, a support gap, steep-wall rejection, and
+missing-floor markers. This is an editor preview, not a navigation or
+collision predictor. Projection follows colliders within the local ray
+height window; a render-only or intentionally non-depth-writing surface
+does not provide the same occlusion or floor contact guarantee.
+
+Linux Debug: seven targeted trajectory geometry and graph-link tests
+passed. The Editor built and a fresh manual W then W+A run on the flat
+test floor showed an unbroken pink past trail, five green rings with
+blue facing marks, and opaque character occlusion. The level Play view
+does not request a CPU depth readback just to draw this ribbon. The
+separate flat-ground diagnostic bank remains the same 22 loops.
+
+### Hairline trail refinement
+
+Reduce the Play ribbon's full stroke width from 52 mm to 18 mm so the
+pink history reads as one fine line instead of a band. Apply the same
+thin weight to the green forecast stroke, leaving its rings, digits,
+facing arrows, colors, depth, and search samples unchanged.
+
+Second visual pass: narrow the strip to 12 mm. Give the two strokes
+brighter pink and green tints for contrast at the same rear view.
+Keep the marker palette separate so rings, digits, arrows and blocked
+warning symbols do not change with stroke styling.
+
+### Purpose-coded monochrome palette
+
+Use a charcoal historical core with a subdued narrow ivory edge and a
+matte black future core with a brighter ivory edge inside the same 12 mm width. Edges are
+adjacent geometry within the same probed strip, not stacked rasters.
+Number rings and glyphs use black rims around ivory ink; the root is a
+solid ivory dot and facing uses ivory chevrons. Blocked support ends the
+predictive strip at the break and gets an amber X where it has a floor
+hit. Gaps have no floating marks. The palette has no gameplay input.
+
+Eight focused geometry and graph-link checks pass, including that amber
+is confined to the blocked cross and an explicit no-floor marker leaves
+no incoming or outgoing ribbon. Manual flat-ground Play confirms the
+monochrome palette without changing the query or stage values.
+
+Final Linux Debug gate: 7,222 passed, zero failures, and 106 skipped.
+The AEditor build and all five handoff checks passed. Manual visual
+confirmation covers the flat opaque test floor; it does not verify all
+render backends, transparent materials, or Editor frame rate.

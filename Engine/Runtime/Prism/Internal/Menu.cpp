@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "prism/Menu.h"
+#include "prism/EditorSurface.h"
 #include <sstream>
 #include <algorithm>
 #include "prism/Application.h"
@@ -38,7 +39,7 @@ public:
   void paint(Canvas& c) override {
     const Theme& t = theme();
     const bool compact = isCompact();
-    c.fillRoundRect(m_rect, 5, t.popup);
+    editor_surface::raised(c, m_rect, t, t.popup, 5.f);
     c.strokeRoundRect(m_rect, 5, t.borderStrong);
     const Rect clip = m_rect.deflated(Margin(1.f, kPadY));
     const float totalH = totalContentHeight();
@@ -61,7 +62,7 @@ public:
         continue;
       }
       bool hot = i == m_hover && it.enabled;
-      if (hot) c.fillRoundRect(r, 3, t.rowSelected);
+      if (hot) editor_surface::raised(c, r, t, t.rowSelected, 3.f);
       Color fg = !it.enabled ? t.textDisabled : (hot ? t.textBright : t.text);
       Color dim = !it.enabled ? t.textDisabled : (hot ? t.text : t.textDim);
       Rect ic{r.x + 6, r.y + (r.h - iconSz) * 0.5f, iconSz, iconSz};

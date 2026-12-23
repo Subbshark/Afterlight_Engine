@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 
+#include "Core/Strings/Expose/decimal_from_chars.h"
 #include "animation_external_node.h"
+#include "animation_trajectory_link.h"
 
 #include <algorithm>
 #include <charconv>
@@ -59,7 +61,10 @@ std::string ValidateAnimationExternalNode(const AnimationGraphNode& node) {
         return {};
     }
     const std::shared_ptr<const IAnimationExternalNodeType> type = AnimationExternalNodes().Find(node.externalType);
-    if (type && node.inputs.size() != ((type->IsPoseModifier() || type->IsRootWarp()) ? 1U : 0U)) return "Wrong number of plugin pose inputs.";
+    const bool optionalTrajectory=IsAnimationTrajectoryConsumer(node) && node.inputs.size()==1U &&
+        node.inputs.front()==0U;
+    if (type && !optionalTrajectory && node.inputs.size() != ((type->IsPoseModifier() || type->IsRootWarp()) ? 1U : 0U))
+        return "Wrong number of plugin pose inputs.";
     return type == nullptr ? std::string{} : type->Validate(node);
 }
 
@@ -82,7 +87,7 @@ std::vector<std::string_view> Split(const std::string_view text, const char sepa
 /// A plain decimal; the fallback when the text is empty or not a finite number.
 float Decimal(const std::string_view text, const float fallback) {
     float value = 0.0F;
-    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+    const auto [end, error] = AE::Core::DecimalFromChars(text.data(), text.data() + text.size(), value);
     return error == std::errc{} && end == text.data() + text.size() && std::isfinite(value) ? value : fallback;
 }
 
@@ -92,8 +97,10 @@ std::vector<AnimationExternalField> ParseAnimationExternalFields(const std::stri
     constexpr std::size_t kFixedColumns = 9U;
     constexpr std::size_t kMaximumChoices = 256U;
     std::vector<AnimationExternalField> fields;
+    std::size_t visible = 0U;
+    std::size_t hidden = 0U;
     for (const std::string_view line : Split(text, '\n')) {
-        if (fields.size() >= kMaximumAnimationExternalParameters) {
+        if (visible == kMaximumAnimationExternalVisibleFields && hidden == kMaximumAnimationExternalHiddenFields) {
             break;
         }
         const std::vector<std::string_view> column = Split(line, '\t');
@@ -116,10 +123,15 @@ std::vector<AnimationExternalField> ParseAnimationExternalFields(const std::stri
         } else {
             continue;
         }
-        field.name = std::string{column[1]};
-        if (std::ranges::any_of(fields, [&field](const AnimationExternalField& other) { return other.name == field.name; })) {
+        const bool isHidden = field.kind == AnimationExternalField::Kind::Hidden;
+        auto& count = isHidden ? hidden : visible;
+        const std::size_t limit = isHidden ? kMaximumAnimationExternalHiddenFields : kMaximumAnimationExternalVisibleFields;
+        if (count == limit || std::ranges::any_of(fields, [&column](const AnimationExternalField& other) {
+                return other.name == column[1];
+            })) {
             continue;
         }
+        field.name = std::string{column[1]};
         field.label = std::string{column[2]};
         field.tooltip = std::string{column[3]};
         field.minimum = Decimal(column[4], field.minimum);
@@ -139,6 +151,7 @@ std::vector<AnimationExternalField> ParseAnimationExternalFields(const std::stri
             }
         }
         fields.push_back(std::move(field));
+        ++count;
     }
     return fields;
 }

@@ -9,6 +9,7 @@
 #include <fstream>
 #include <memory>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -681,10 +682,11 @@ TEST(ShaderCrossCompilerBuiltInTest, TranspilesComplexBuiltInShadersToVulkanGlsl
                                         ShaderTargetDialect::VulkanGlsl450);
     ASSERT_TRUE(shadowVert.ok) << shadowVert.errorMessage;
     EXPECT_EQ(shadowVert.source.find("gl_InstanceID"), std::string::npos);
-    EXPECT_NE(shadowVert.source.find("uniform mat4 uModel;") == std::string::npos
-                  ? shadowVert.source.find("uModel")
-                  : std::string::npos,
-              std::string::npos);
+    EXPECT_EQ(shadowVert.source.find("gl_InstanceIndex"), std::string::npos);
+    EXPECT_EQ(shadowVert.source.find("AE_INSTANCED_UBO"), std::string::npos);
+    EXPECT_EQ(shadowVert.source.find("InstanceTransformBlock"), std::string::npos);
+    EXPECT_NE(shadowVert.source.find("mat4 model = uModel;"), std::string::npos);
+    EXPECT_EQ(shadowVert.source.find("uniform mat4 uModel;"), std::string::npos);
 
     std::string shadowInstancedSrc = "#define AE_INSTANCED 1\n";
     shadowInstancedSrc += BuiltIn::kShadowDepthSource;

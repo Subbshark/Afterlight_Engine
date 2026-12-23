@@ -124,8 +124,8 @@ private:
 class NavGizmo {
 public:
   Color axisColor[3] = {Color(230, 78, 78), Color(110, 200, 70), Color(70, 140, 235)};
-  void setCamera(const GizmoCamera& c) { m_cam = c; }
-  void setArea(Rect r) { m_area = r; }          // the square the widget occupies (canvas pixels)
+  void setCamera(const GizmoCamera& c);
+  void setArea(Rect r);          // the square the widget occupies (canvas pixels)
   Rect area() const { return m_area; }
   int hit(Vec2 p) const;
   bool contains(Vec2 p) const;                  // inside the widget's disc
@@ -134,7 +134,11 @@ public:
   void draw(Canvas& c) const;
   static Vec3 facingDirection(int id);          // the world axis direction of a ball
 private:
-  Vec2 ballCentre(int id) const;
+  // Positions and draw order depend on orientation and area, never translation.
+  void updateLayout() const;
+  mutable bool m_layoutDirty = true;
+  mutable Vec2 m_centres[6]{};
+  mutable int m_order[6]{};
   float ballRadius(int id) const;
   GizmoCamera m_cam;
   Rect m_area{0, 0, 96, 96};
@@ -160,6 +164,7 @@ struct GizmoDepth {
   float minTolerance = 0.02f;   // and at least this far (world units)
   float farDepth = 1e30f;
   float zOffset = 0.f;          // subtracted from a tested depth (the drawing camera's eye sits this far behind the host's)
+  float occlusionMarginPixels = 0.f;  // optional conservative coverage around an overlay stroke
   bool valid() const { return data != nullptr && width > 0 && height > 0 && area.w > 0 && area.h > 0; }
   float sample(Vec2 p) const;   // depth under canvas point p (+inf outside the buffer)
   // True when a point at canvas p and view depth z is in front of the scene there.

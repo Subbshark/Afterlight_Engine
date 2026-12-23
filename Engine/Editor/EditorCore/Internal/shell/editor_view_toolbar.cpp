@@ -6,7 +6,6 @@
 #include "engine_services.h"
 #include "i_renderer_3d.h"
 #include "editor_chrome.h"
-#include "editor_touch_controls.h"
 
 #include "prism/Application.h"
 #include "prism/Containers.h"
@@ -78,9 +77,6 @@ prism::Ref<prism::Widget> EditorViewToolbar::Build(const bool gizmoOnly, prism::
     settings->add(m_snapLevelButton, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Center});
     settings->add(m_gridButton, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Center});
     settings->add(m_collisionButton, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Center});
-    if (prism::Ref<prism::Widget> controls = MakeTouchControlsButton()) {   // touch screens only
-        settings->add(controls, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Center});
-    }
     if (gizmoOnly) {
         // The Entity Editor's view: the gizmo and its snapping only; the camera, shading and preview
         // lighting are the studio's own.
@@ -274,6 +270,23 @@ void EditorViewToolbar::ShowPreviewSettings(const prism::Rect anchor) {
     toggle("Skip host depth", &Editor::ViewportOverlayState::skipPreviewDepth);
     toggle("Skip scene composite", &Editor::ViewportOverlayState::skipPreviewComposite);
     toggle("Skip SSAO and bloom", &Editor::ViewportOverlayState::skipPreviewPost);
+    const auto previewProfile = m_editor.GetRendererProfileResolution().effective;
+    if (previewProfile == Platform::RendererProfile::Mobile ||
+        previewProfile == Platform::RendererProfile::Compatibility) {
+        auto sceneSun = prism::make<prism::CheckBox>("", state.preferSceneSun);
+        sceneSun->onChange = [this](bool on) { m_editor.m_viewportOverlayState.preferSceneSun = on; };
+        grid->addRow(profiling, "Prefer scene sun", sceneSun,
+                     "Use the project's directional light alone. Turn off to add the preview sun to legacy lights.");
+    }
+    if (previewProfile == Platform::RendererProfile::Mobile) {
+        auto sand = prism::make<prism::CheckBox>("", state.sandPreviewShadows);
+        sand->onChange = [this](bool on) { m_editor.m_viewportOverlayState.sandPreviewShadows = on; };
+        grid->addRow(profiling, "Sand shadows", sand, "Smooth sun shadow edges in the Level preview.");
+        auto skip = prism::make<prism::CheckBox>("", state.skipPreviewSunShadows);
+        skip->onChange = [this](bool on) { m_editor.m_viewportOverlayState.skipPreviewSunShadows = on; };
+        grid->addRow(profiling, "Skip sun shadows", skip,
+                     "Compare direct lighting alone. Overrides Sand shadows without editing the Level.");
+    }
 #endif
     auto skipAa = prism::make<prism::CheckBox>("", state.skipPreviewPostAa);
     skipAa->onChange = [this](const bool on) { m_editor.m_viewportOverlayState.skipPreviewPostAa = on; };

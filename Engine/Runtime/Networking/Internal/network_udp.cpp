@@ -20,6 +20,7 @@
 #include <unistd.h>
 #endif
 
+// Darwin can expose the socket byte-order helpers as expression macros; keep their calls unqualified.
 namespace AE::Network {
 
 namespace {
@@ -260,7 +261,7 @@ std::optional<std::uint32_t> ResolveUdpHost(const std::string& host) {
     // Numeric fast path: dotted quads never touch the name service (no block, no DNS).
     in_addr parsed{};
     if (::inet_pton(AF_INET, host.c_str(), &parsed) == 1) {
-        return ::ntohl(parsed.s_addr);
+        return ntohl(parsed.s_addr);
     }
     if (!EnsureSocketLibrary()) {
         return std::nullopt;
@@ -277,7 +278,7 @@ std::optional<std::uint32_t> ResolveUdpHost(const std::string& host) {
         return std::nullopt;
     }
     const auto* ipv4 = reinterpret_cast<const sockaddr_in*>(list->ai_addr);
-    const std::uint32_t hostOrder = ::ntohl(ipv4->sin_addr.s_addr);
+    const std::uint32_t hostOrder = ntohl(ipv4->sin_addr.s_addr);
     ::freeaddrinfo(list);
     return hostOrder;
 }
@@ -311,7 +312,7 @@ std::optional<UdpTransportEndpoint> CreateUdpTransportEndpoint(
     }
     sockaddr_in remote{};
     remote.sin_family = AF_INET;
-    remote.sin_addr.s_addr = ::htonl(*resolved);
+    remote.sin_addr.s_addr = htonl(*resolved);
     remote.sin_port = htons(config.remotePort);
     if (::connect(socket, reinterpret_cast<sockaddr*>(&remote), sizeof(remote)) != 0) {
         return fail();
@@ -324,7 +325,7 @@ std::optional<UdpTransportEndpoint> CreateUdpTransportEndpoint(
     socklen_t boundLength = static_cast<socklen_t>(sizeof(bound));
 #endif
     if (::getsockname(socket, reinterpret_cast<sockaddr*>(&bound), &boundLength) == 0) {
-        localPort = ::ntohs(bound.sin_port);
+        localPort = ntohs(bound.sin_port);
     }
     auto state = std::make_shared<UdpSocketState>();
     state->socket = socket;
@@ -337,14 +338,14 @@ namespace {
 
 // Addresses cross in host byte order; the wire speaks network order, converted here.
 [[nodiscard]] UdpEndpointAddress AddressFromSockaddr(const sockaddr_in& from) noexcept {
-    return UdpEndpointAddress{::ntohl(from.sin_addr.s_addr), ::ntohs(from.sin_port)};
+    return UdpEndpointAddress{ntohl(from.sin_addr.s_addr), ntohs(from.sin_port)};
 }
 
 [[nodiscard]] sockaddr_in SockaddrFromAddress(const UdpEndpointAddress& address) noexcept {
     sockaddr_in to{};
     to.sin_family = AF_INET;
-    to.sin_addr.s_addr = ::htonl(address.host);
-    to.sin_port = ::htons(address.port);
+    to.sin_addr.s_addr = htonl(address.host);
+    to.sin_port = htons(address.port);
     return to;
 }
 
@@ -641,7 +642,7 @@ std::optional<UdpListener> CreateUdpListener(const UdpListenerConfig& config) {
     socklen_t boundLength = static_cast<socklen_t>(sizeof(bound));
 #endif
     if (::getsockname(socket, reinterpret_cast<sockaddr*>(&bound), &boundLength) == 0) {
-        localPort = ::ntohs(bound.sin_port);
+        localPort = ntohs(bound.sin_port);
     }
     auto state = std::make_shared<UdpListenerState>();
     state->socket = socket;

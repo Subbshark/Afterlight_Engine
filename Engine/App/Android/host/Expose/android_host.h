@@ -7,6 +7,7 @@
 // (android_glfw.h), and pumps the activity's events between frames.
 
 #include <cstdint>
+#include <unordered_set>
 #include <filesystem>
 #include <functional>
 #include <string>
@@ -15,6 +16,7 @@
 #include "android_activity.h"
 
 struct android_app;
+struct AInputEvent;
 struct AAssetManager;
 
 namespace AE::Window {
@@ -74,7 +76,11 @@ struct ActivityState final {
     /// Remaining frames to keep draining the IME queue after keyboardShown turns false.
     int imeDrainTailFrames = 0;
     /// Last polled hardware mouse/keyboard connection state from AEActivity.
-    bool lastHardwareInputConnected = false;
+    int lastHardwareInputMask = 0;
+    std::unordered_set<int> heldHardwareKeys;
+    // The editor can route a Play viewport gesture to the real game input path.
+    std::function<void(const AInputEvent*)> playTouchEvent;
+    bool playTouchOwned = false;
     /// Timestamp (steady ms) of the last touch, key, IME, or lifecycle interaction (for smart idle).
     std::int64_t lastInteractionMs = 0;
     /// Surface pixels per density-independent pixel (density / 160 dpi).

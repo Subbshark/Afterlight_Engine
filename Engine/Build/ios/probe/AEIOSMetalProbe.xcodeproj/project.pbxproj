@@ -1,0 +1,118 @@
+// !$*UTF8*$!
+{
+    archiveVersion = 1;
+    classes = {};
+    objectVersion = 56;
+    objects = {
+        A00000000000000000000001 = {
+            isa = PBXProject;
+            buildConfigurationList = A0000000000000000000000B;
+            compatibilityVersion = "Xcode 14.0";
+            developmentRegion = en;
+            knownRegions = (en, Base);
+            mainGroup = A00000000000000000000002;
+            productRefGroup = A00000000000000000000003;
+            projectDirPath = "";
+            projectRoot = "";
+            targets = (A00000000000000000000004);
+        };
+        A00000000000000000000002 = {
+            isa = PBXGroup;
+            children = (
+                A00000000000000000000005,
+                A00000000000000000000010,
+                A00000000000000000000003,
+            );
+            sourceTree = "<group>";
+        };
+        A00000000000000000000003 = {
+            isa = PBXGroup;
+            children = (A00000000000000000000006);
+            name = Products;
+            sourceTree = "<group>";
+        };
+        A00000000000000000000004 = {
+            isa = PBXNativeTarget;
+            buildConfigurationList = A0000000000000000000000C;
+            buildPhases = (A00000000000000000000007);
+            buildRules = ();
+            dependencies = ();
+            name = AEIOSMetalProbe;
+            productName = AEIOSMetalProbe;
+            productReference = A00000000000000000000006;
+            productType = "com.apple.product-type.application";
+        };
+        A00000000000000000000005 = {
+            isa = PBXFileReference;
+            lastKnownFileType = sourcecode.cpp.objcpp;
+            path = main.mm;
+            sourceTree = "<group>";
+        };
+        A00000000000000000000006 = {
+            isa = PBXFileReference;
+            explicitFileType = wrapper.application;
+            includeInIndex = 0;
+            path = AEIOSMetalProbe.app;
+            sourceTree = BUILT_PRODUCTS_DIR;
+        };
+        A00000000000000000000007 = {
+            isa = PBXSourcesBuildPhase;
+            buildActionMask = 2147483647;
+            files = (A00000000000000000000008);
+            runOnlyForDeploymentPostprocessing = 0;
+        };
+        A00000000000000000000008 = {
+            isa = PBXBuildFile;
+            fileRef = A00000000000000000000005;
+        };
+        A0000000000000000000000B = {
+            isa = XCConfigurationList;
+            buildConfigurations = (A0000000000000000000000D);
+            defaultConfigurationIsVisible = 0;
+            defaultConfigurationName = Release;
+        };
+        A0000000000000000000000C = {
+            isa = XCConfigurationList;
+            buildConfigurations = (A0000000000000000000000E);
+            defaultConfigurationIsVisible = 0;
+            defaultConfigurationName = Release;
+        };
+        A0000000000000000000000D = {
+            isa = XCBuildConfiguration;
+            buildSettings = {
+                ARCHS = arm64;
+                CLANG_CXX_LANGUAGE_STANDARD = "c++20";
+                CLANG_ENABLE_OBJC_ARC = YES;
+                GCC_TREAT_WARNINGS_AS_ERRORS = YES;
+                IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+                SDKROOT = iphoneos;
+                SUPPORTED_PLATFORMS = iphoneos;
+                SUPPORTS_MACCATALYST = NO;
+            };
+            name = Release;
+        };
+        A0000000000000000000000E = {
+            isa = XCBuildConfiguration;
+            buildSettings = {
+                CODE_SIGN_STYLE = Automatic;
+                GENERATE_INFOPLIST_FILE = NO;
+                INFOPLIST_FILE = Info.plist;
+                OTHER_LDFLAGS = (
+                    "$(inherited)", "-framework", UIKit, "-framework", MetalKit,
+                    "-framework", Metal, "-framework", QuartzCore, "-framework", CoreGraphics,
+                );
+                PRODUCT_BUNDLE_IDENTIFIER = dev.afterlight.ios-metal-probe;
+                PRODUCT_NAME = AEIOSMetalProbe;
+                TARGETED_DEVICE_FAMILY = 1;
+            };
+            name = Release;
+        };
+        A00000000000000000000010 = {
+            isa = PBXFileReference;
+            lastKnownFileType = text.plist.xml;
+            path = Info.plist;
+            sourceTree = "<group>";
+        };
+    };
+    rootObject = A00000000000000000000001;
+}

@@ -247,6 +247,64 @@ TEST(PluginGraphPoseService, OnlyLiveControllerEvaluationProvidesAStepSnapshot) 
     host.RunUnload();
 }
 
+TEST(PluginGraphPoseService, TrajectoryTraceIsScopedAndRejectsInvalidSamples) {
+    Plugins::PluginHostContext host("test.trajectory_trace", {AE_CAPABILITY_RUNTIME_GRAPH}, nullptr, nullptr);
+    const auto* service = GraphServiceTable();
+    ASSERT_GE(service->header.version, AE_GRAPH_TRAJECTORY_TRACE_VERSION);
+    auto descriptor = Descriptor();
+    descriptor.typeName = "test.trajectory_trace";
+    descriptor.modifyPose = nullptr;
+    unsigned mode = 0U;
+    descriptor.user = &mode;
+    descriptor.step = [](void* user, void*, const AeGraphStepContext*, const AeGraphStep* step,
+                         AeGraphPlayback* out) -> int32_t {
+        EXPECT_GE(step->structSize, offsetof(AeGraphStep, publishTrajectory) + sizeof(step->publishTrajectory));
+        EXPECT_EQ(step->reservedExperimentalTrajectory[0], nullptr);
+        EXPECT_EQ(step->reservedExperimentalTrajectory[1], nullptr);
+        const auto mode = *static_cast<unsigned*>(user);
+        if (mode == 0U) {
+            EXPECT_EQ(step->publishTrajectory, nullptr);
+            EXPECT_EQ(step->trajectoryContext, nullptr);
+        } else {
+            EXPECT_NE(step->publishTrajectory, nullptr);
+            if (step->publishTrajectory) {
+                AeGraphTrajectoryTrace trace{};
+                for (std::size_t i = 0; i < 5U; ++i) {
+                    trace.query[i][0] = static_cast<float>(i + 1U) * .1F;
+                    trace.stageRows[i] = static_cast<std::int32_t>(i);
+                }
+                trace.pastCount = mode == 2U ? 4U : 1U;
+                trace.past[0][0] = 2.F;
+                if (mode == 3U) trace.query[2][0] = trace.query[1][0];
+                step->publishTrajectory(step->trajectoryContext, &trace);
+            }
+        }
+        out->clip = 8U;
+        out->speed = 1.F;
+        return 1;
+    };
+    ASSERT_EQ(service->registerNodeType(host.Host(), &descriptor), AE_OK);
+    Scene::AnimationGraphNode node;
+    ASSERT_TRUE(Scene::InitializeAnimationExternalNode(node, descriptor.typeName));
+    const auto type = Scene::AnimationExternalNodes().Find(descriptor.typeName);
+    auto instance = type->Create(node);
+    ASSERT_NE(instance, nullptr);
+    const std::vector<Scene::AnimationParameter> parameters;
+    Scene::AnimationExternalContext context{node, parameters};
+    EXPECT_TRUE(instance->Step(context));
+    unsigned published = 0U;
+    context.publishTrajectory = [&](const auto& query, const auto& past, std::uint32_t count, const auto& rows) {
+        ++published;
+        EXPECT_FLOAT_EQ(query[4][0], .5F);
+        EXPECT_FLOAT_EQ(past[0].x, 2.F);
+        EXPECT_EQ(count, 1U);
+        EXPECT_EQ(rows[4], 4);
+    };
+    for (mode = 1U; mode <= 3U; ++mode) EXPECT_TRUE(instance->Step(context));
+    EXPECT_EQ(published, 1U);
+    host.RunUnload();
+}
+
 TEST(PluginGraphPoseService, JointGuidesRespectDescriptorSizeAndRejectInvalidEdges) {
     Plugins::PluginHostContext host("test.joint_guides", {AE_CAPABILITY_RUNTIME_GRAPH}, nullptr, nullptr);
     const auto* service = GraphServiceTable();
@@ -447,6 +505,37 @@ TEST(PluginGraphPoseService, FlagsOnlyDescriptorNeverReadsTheAdjacentModifier) {
     descriptor.flags = 0x100U; // reserved bits in the prefix, not a callable function
     EXPECT_EQ(GraphServiceTable()->registerNodeType(host.Host(), &descriptor), AE_ERR_INVALID_ARGUMENT);
     host.RunUnload();
+}
+TEST(PluginGraphPoseService, HiddenDescriptionsDoNotDisplaceEditableFields) {
+    using Kind = Scene::AnimationExternalField::Kind;
+    const auto limit = Scene::kMaximumAnimationExternalParameters;
+    std::string description;
+    for (std::size_t i = 0; i <= limit; ++i) {
+        description += "hidden\thidden." + std::to_string(i) + "\t\t\t\t\t\t\t\n";
+    }
+    // A visible setting must survive even if the hidden budget is full.
+    description += "text\ttraversal.request\tTraversal ask\t\t\t\t\t\t\n";
+    for (std::size_t i = 1; i <= limit; ++i) {
+        description += "text\tvisible." + std::to_string(i) + "\t\t\t\t\t\t\t\n";
+    }
+    const auto fields = Scene::ParseAnimationExternalFields(description);
+    ASSERT_EQ(fields.size(), 2U * limit);
+    EXPECT_EQ(fields[limit - 1U].kind, Kind::Hidden);
+    EXPECT_EQ(fields[limit].kind, Kind::Text);
+    EXPECT_EQ(fields[limit].name, "traversal.request");
+    EXPECT_EQ(fields.back().name, "visible." + std::to_string(limit - 1U));
+
+    Scene::AnimationGraphNode node;
+    node.kind = Scene::AnimationGraphNodeKind::External;
+    for (std::size_t i = 1; i < limit; ++i) {
+        ASSERT_TRUE(Scene::SetAnimationExternalSetting(node, fields[limit + i], 0, ""));
+    }
+    EXPECT_TRUE(Scene::SetAnimationExternalSetting(node, fields[limit], 0, "jump"));
+    EXPECT_EQ(Scene::AnimationExternalText(node, fields[limit]), "jump");
+    auto extra = fields[limit];
+    extra.name = "extra";
+    EXPECT_FALSE(Scene::SetAnimationExternalSetting(node, extra, 0, ""));
+    EXPECT_EQ(node.externalParameters.size(), limit);
 }
 TEST(PluginGraphPoseService, BoneFieldsRetainTextStorage) {
     const auto fields = Scene::ParseAnimationExternalFields("bone\tupper\tUpper arm\tSelect a bone\t\t\t\t\tarm\n");

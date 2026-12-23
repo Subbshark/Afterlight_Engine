@@ -1,6 +1,7 @@
 build/
 build-*/
 .aebt/
+/Engine/Build/ExportTemplates/
 .ccache/
 .venv/
 ThirdParty/

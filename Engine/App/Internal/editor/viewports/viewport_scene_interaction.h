@@ -130,7 +130,8 @@ public:
     void ExportSceneDepthForHost(ViewportSurface& surface,
                                     const Editor::Editor::ViewportOverlayState& overlayState,
                                     int width,
-                                    int height);
+                                    int height,
+                                    std::optional<Scene::Entity> lookThroughCamera = std::nullopt);
 
     /// Updates cached selection triangles and either reads back a silhouette mask for PRISM or
     /// renders the GL selection outline directly into the currently bound MSAA framebuffer.
@@ -288,6 +289,7 @@ private:
     int m_hostDepthWidth = 0;
     int m_hostDepthHeight = 0;
     std::uint64_t m_hostDepthTargetGeneration = 0U;
+    bool m_hostDepthIsPlay = false;
     std::shared_ptr<const std::vector<float>> m_cachedHostDepth;
     std::uint64_t m_cachedHostDepthKey = 0U;
     std::uint64_t m_cachedHostDepthFrame = 0U;

@@ -94,6 +94,8 @@ struct AnimationExternalContext final {
     AnimationFootWeights contacts{};
     std::optional<AnimationLookTarget> lookTarget{};
     const CharacterAnimationMotion* controllerMotion = nullptr;
+    std::function<void(const std::array<std::array<float,4>,5>&,const std::array<Math::Vector3,3>&,
+        std::uint32_t,const std::array<std::int32_t,5>&)> publishTrajectory;
 };
 
 /// What a type asks the node to play. Returned only when it wants a change; no answer means "keep going".
@@ -375,10 +377,14 @@ private:
 /// The settings the node's type offers (empty for a node that is not External, or whose type is not registered).
 [[nodiscard]] std::vector<AnimationExternalField> DescribeAnimationExternalNode(const AnimationGraphNode& node);
 
+/// Separate budgets let alternate-mode hidden markers coexist with every edit control.
+inline constexpr std::size_t kMaximumAnimationExternalVisibleFields = kMaximumAnimationExternalParameters;
+inline constexpr std::size_t kMaximumAnimationExternalHiddenFields = kMaximumAnimationExternalParameters;
+
 /// The settings a plugin's type describes as text (one line per setting, fields separated by a tab; see ae_graph.h):
 /// kind, name, label, tooltip, minimum, maximum, step, defaultNumber, defaultText, then the choices. A line that is
-/// not a setting (unknown kind, no name, a name already given, too few fields) is left out; at most
-/// `kMaximumAnimationExternalParameters` settings and 256 choices each are kept.
+/// not a setting (unknown kind, no name, a name already given, too few fields) is left out.
+/// Visible descriptors and hidden markers have independent limits; each descriptor keeps up to 256 choices.
 [[nodiscard]] std::vector<AnimationExternalField> ParseAnimationExternalFields(std::string_view text);
 
 /// What an author reads for a type: its name without the plugin's prefix (everything up to the last '.'), with the

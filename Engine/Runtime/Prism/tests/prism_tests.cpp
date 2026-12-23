@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include <cstdlib>
+#include <cstring>
 #include <limits>
 #include "../Internal/BlueprintNodeIcons.h"
 #include "../Internal/GpuDamage.h"
@@ -9,6 +10,7 @@
 #include <prism/Cards.h>
 #include <prism/Frames.h>
 #include <prism/Controls.h>
+#include <prism/EditorSurface.h>
 #include <prism/EngineView.h>
 #include <prism/Tabs.h>
 #include <prism/RenderBackend.h>
@@ -552,13 +554,52 @@ static void testGpuDamage() {
   edits[76].x += 1.0f;
   edits[133].color ^= 1U;
   const auto range = detail::changedVertices(original, edits);
-  CHECK(range.first > 0 && range.first <= 76 && range.first + range.count > 133);
-  CHECK(range.first + range.count < edits.size());
+  CHECK(range.first == 76 && range.count == 58);
   edits = original;
   edits.resize(207);
   const auto added = detail::changedVertices(original, edits);
   CHECK(added.first == 203 && added.count == 4);
   CHECK(detail::changedVertices(edits, original).count == 0);
+
+  GpuFrame retained, reference;
+  GpuBuildCache cache;
+  std::array<uint32_t, 16> icon{};
+  for (int frame = 0; frame < 12; ++frame) {
+    const float scale = frame < 6 ? 1.0f : 1.25f;
+    if (frame == 8) atlas.reset();
+    if (frame == 9) retained.clear();
+    canvas.beginFrame();
+    canvas.clear(Color(20, 21, 22));
+    canvas.pushClip({5, 5, 260, 120});
+    icon[0] = 0xFF000000U | uint32_t(frame);
+    canvas.blitBlend(icon.data(), 4, 4, 4, {300, 10, 80, 80});
+    CHECK(canvas.list().pixels.empty());
+    canvas.blitBlend(icon.data(), 4, 4, 4, {6, 6, 12, 12});
+    for (int i = 0; i < 100; ++i) {
+      const float x = float(i + (i == 72 ? frame : 0));
+      canvas.fillRoundRect({x, 22, 8, 8}, 2, Color(45, 55, 65));
+    }
+    canvas.text(*theme().ui, {20, 35}, frame == 5 ? "Changed" : "Panel", Color(255, 255, 255));
+    canvas.popClip();
+    if (frame % 2) canvas.fillCircle({300, 150}, 10, Color(45, 55, 65));
+    CHECK(buildGpuFrame(canvas.list(), atlas, retained, scale, &cache));
+    if (frame == 8 || frame == 9 || frame == 6 || frame == 5) CHECK(cache.reusedCommands == 0);
+    if (frame == 3) CHECK(cache.reusedCommands == 64);
+    CHECK(buildGpuFrame(canvas.list(), atlas, reference, scale));
+    CHECK(retained.indices == reference.indices);
+    CHECK(retained.vertices.size() == reference.vertices.size() &&
+          std::memcmp(retained.vertices.data(), reference.vertices.data(), retained.vertices.size() * sizeof(GpuVertex)) == 0);
+    CHECK(retained.images.size() == 1 && retained.images[0].argb == canvas.list().pixels.data() &&
+          retained.images[0].argb[0] == icon[0]);
+    CHECK(retained.batches.size() == reference.batches.size());
+    for (size_t i = 0; i < std::min(retained.batches.size(), reference.batches.size()); ++i) {
+      const auto& a = retained.batches[i];
+      const auto& b = reference.batches[i];
+      CHECK(a.firstIndex == b.firstIndex && a.indexCount == b.indexCount && a.texture == b.texture &&
+            a.kind == b.kind && a.image == b.image && a.replace == b.replace &&
+            a.sx == b.sx && a.sy == b.sy && a.sw == b.sw && a.sh == b.sh);
+    }
+  }
 
   const auto cutout = [&](Rect view, uint32_t value) {
     canvas.beginFrame();
@@ -1626,6 +1667,27 @@ static void testAdaptiveDockAllocation(Application& app) {
   CHECK(field->rect().right() <= 145);
   CHECK(field->text() == "keep this input");
 
+  // Inspector cards retain the narrow layout and collapse without changing the editor value.
+  grid->setSectionCards(true);
+  const Vec2 expanded = grid->measure({145, 200});
+  grid->arrange({0, 0, 145, expanded.y});
+  CHECK(field->rect().right() <= 145);
+  MouseEvent cardClick;
+  cardClick.button = MouseButton::Left;
+  cardClick.pos = {16, 20};
+  CHECK(grid->onMouseDown(cardClick));
+  CHECK(!field->visible());
+  CHECK(grid->measure({145, 200}).y < expanded.y);
+  CHECK(grid->onMouseDown(cardClick));
+  CHECK(field->visible());
+  CHECK(field->text() == "keep this input");
+  auto vector = make<Vec3Field>(0.01f, 3);
+  grid->addRow(category, "Vector", vector);
+  grid->measure({285, 200});
+  grid->arrange({0, 0, 285, 200});
+  CHECK(vector->rect().w >= 250);
+  CHECK(field->rect().x > vector->rect().x);
+
   auto table = make<TableView>();
   table->addColumn({.id = "label", .title = "Label", .width = 190, .minWidth = 66});
   table->addColumn({.id = "value", .title = "Value", .width = 160, .minWidth = 62});
@@ -1643,7 +1705,64 @@ static void testAdaptiveDockAllocation(Application& app) {
   app.hostResize(static_cast<int>(previous.x), static_cast<int>(previous.y));
 }
 
-static void testUtilityPanelDocking(Application& app) {
+static void testSharedEditorSurfaces() {
+  SECTION("shared_editor_surfaces_opt_in");
+  const auto& t = theme();
+  auto grid = make<PropertyGrid>();
+  auto field = make<TextInput>("preserve this value");
+  grid->addRow(grid->addCategory("Playback"), "Blend", field);
+  Canvas c;
+  c.resize(320, 96);
+  const Rect band{0, 0, 320, 22};
+  CHECK(!editor_surface::enabled());
+  editor_surface::band(c, band, t, t.header);
+  CHECK(c.pixels()[2 * 320 + 10] == c.pixels()[18 * 320 + 10]);
+  const auto compact = grid->measure({320, 96});
+
+  editor_surface::setEnabled(true);
+  CHECK(editor_surface::enabled());
+  editor_surface::band(c, band, t, t.header);
+  CHECK(c.pixels()[2 * 320 + 10] != c.pixels()[18 * 320 + 10]);
+
+  auto legacyFrame = make<Border>();
+  legacyFrame->arrange(band);
+  for (auto role : {&Theme::header, &Theme::statusBar}) {
+    legacyFrame->setBackground(ThemeColor(role));
+    legacyFrame->paint(c);
+    CHECK(c.pixels()[2 * 320 + 10] != c.pixels()[18 * 320 + 10]);
+  }
+  for (auto role : {&Theme::window, &Theme::panel}) {
+    legacyFrame->setBackground(ThemeColor(role));
+    legacyFrame->paint(c);
+    CHECK(c.pixels()[2 * 320 + 10] != c.pixels()[18 * 320 + 10]);
+    CHECK(c.pixels()[18 * 320 + 10] == editor_surface::backdrop(t).argb());
+  }
+  legacyFrame->setRadius(5.f).setBackground(ThemeColor(&Theme::card));
+  legacyFrame->paint(c);
+  CHECK(c.pixels()[3 * 320 + 20] != c.pixels()[17 * 320 + 20]);
+  legacyFrame->setRadius(0.f).setBackground(ThemeColor(t.header));
+  legacyFrame->paint(c);
+  CHECK(c.pixels()[2 * 320 + 10] == t.header.argb());
+  CHECK(c.pixels()[18 * 320 + 10] == t.header.argb());
+
+  const auto styled = grid->measure({320, 96});
+  CHECK(styled.y > compact.y);
+  grid->arrange({0, 0, 320, styled.y});
+  CHECK(field->rect().right() <= 320.f);
+  MouseEvent click;
+  click.button = MouseButton::Left;
+  click.pos = {20, 16};
+  CHECK(grid->onMouseDown(click));
+  CHECK(!field->visible());
+  CHECK(grid->onMouseDown(click));
+  CHECK(field->visible());
+  CHECK(field->text() == "preserve this value");
+
+  editor_surface::setEnabled(false);
+  CHECK(grid->measure({320, 96}).y == compact.y);
+}
+
+static void testUtilityPanelDocking(Application& app, TestPlatform& plat) {
   SECTION("utility_panel_docking");
   DockSpace docks("utility-panels");
   auto outliner = make<TabView>();
@@ -1653,8 +1772,8 @@ static void testUtilityPanelDocking(Application& app) {
   auto profiler = make<Spacer>();
   outliner->addTab("Outliner", Icon::Layers, make<Spacer>());
   inspector->addTab("Inspector", Icon::Properties, make<Spacer>());
-  bottom->addTab("Asset Table", Icon::AssetBrowser, assets);
-  bottom->addTab("Profiler", Icon::Profiler, profiler);
+  bottom->addTab("Asset Table", Icon::AssetBrowser, assets, true);
+  bottom->addTab("Profiler", Icon::Profiler, profiler, true);
   docks.attach(*bottom);
   docks.attach(*outliner);
   docks.attach(*inspector);
@@ -1721,6 +1840,100 @@ static void testUtilityPanelDocking(Application& app) {
   CHECK(bottomFrame->parent() == root.get());
   CHECK(outliner->count() == 1);
   CHECK(inspector->count() == 1);
+
+  const auto closeTab = [&](TabView& view, const Widget* page) {
+    const int index = view.indexOf(page);
+    CHECK(index >= 0);
+    if (index < 0) return;
+    const Rect tab = view.tabRect(index);
+    const Vec2 close{tab.right() - 14.0f, tab.center().y + 1.0f};
+    app.hostMouseMove(close);
+    app.hostMouseButton(close, MouseButton::Left, true);
+    app.hostMouseButton(close, MouseButton::Left, false);
+    plat.ms += 2;
+    app.tick();
+    app.render();
+  };
+
+  app.render();
+  closeTab(*bottom, assets.get());
+  CHECK(assets->parent() == nullptr);
+  CHECK(bottom->count() == 1);
+  CHECK(profiler->parent() == bottom.get());
+  bottom->insertTab(0, {"Asset Table", Icon::AssetBrowser, assets, true});
+  app.tick();
+  app.render();
+  const Rect bottomArea = bottom->rect();
+  drag(*bottom, profiler.get(), {bottomArea.right() - 8, bottomArea.center().y});
+  auto* const profilerSplit = dynamic_cast<TabView*>(profiler->parent());
+  CHECK(profilerSplit != nullptr && profilerSplit != bottom.get());
+  if (profilerSplit && profilerSplit != bottom.get()) closeTab(*profilerSplit, profiler.get());
+  CHECK(profiler->parent() == nullptr);
+  CHECK(bottomGroups->paneCount() == 1);
+  CHECK(assets->parent() == bottom.get());
+
+  bottom->insertTab(1, {"Profiler", Icon::Profiler, profiler, true});
+  app.tick();
+  app.render();
+  drag(*bottom, profiler.get(), {panels->rect().center().x, panels->rect().y + 35});
+  auto* const profilerFloat = dynamic_cast<TabView*>(profiler->parent());
+  CHECK(docks.floatingCount() == 1);
+  CHECK(profilerFloat != nullptr && profilerFloat != bottom.get());
+  if (profilerFloat && profilerFloat != bottom.get()) closeTab(*profilerFloat, profiler.get());
+  CHECK(docks.floatingCount() == 0);
+  CHECK(profiler->parent() == nullptr);
+  CHECK(bottomFrame->parent() == root.get());
+  CHECK(assets->parent() == bottom.get());
+  app.setRoot(make<Spacer>());
+}
+
+static void testExternalDockLauncher(Application& app) {
+  SECTION("external_dock_launcher");
+  DockSpace docks("external-launcher");
+  auto home = make<TabView>();
+  auto target = make<TabView>();
+  auto asset = make<Spacer>();
+  auto plugin = make<Spacer>();
+  home->setStripFilter([page = asset.get()](const Widget* w) { return w != page; });
+  home->addTab("Asset Table", Icon::AssetBrowser, asset, true);
+  home->addTab("Extension", Icon::Plus, plugin, true);
+  target->addTab("Outliner", Icon::Layers, make<Spacer>());
+  docks.attach(*home);
+  docks.attach(*target);
+  auto panes = make<Splitter>(Orientation::Horizontal);
+  panes->add(home, {.size = 300, .minSize = 90, .flex = true});
+  panes->add(target, {.size = 290, .minSize = 90});
+  app.setRoot(panes);
+  home->setCurrent(home->indexOf(asset.get()));
+  app.tick();
+  CHECK(home->tabRect(home->indexOf(asset.get())).h == 0.f);
+  CHECK(home->tabRect(home->indexOf(plugin.get())).h == theme().tabH);
+
+  auto extension = home->takeTab(home->indexOf(plugin.get()));
+  app.tick();
+  CHECK(near(asset->rect().y, home->rect().y));
+  const Vec2 start{home->rect().x + 40.f, home->rect().bottom() - 15.f};
+  const Rect dest = target->rect();
+  MouseEvent e;
+  e.pos = {dest.center().x, dest.bottom() - 12.f};
+  CHECK(home->armTabDrag(home->indexOf(asset.get()), start));
+  CHECK(home->onMouseMove(e));
+  home->cancelTabDrag();
+  CHECK(asset->parent() == home.get());
+  CHECK(!home->onMouseUp(e));
+
+  CHECK(home->armTabDrag(home->indexOf(asset.get()), start));
+  CHECK(home->onMouseMove(e));
+  CHECK(home->onMouseUp(e));
+  app.tick();
+  auto* split = dynamic_cast<TabView*>(asset->parent());
+  CHECK(split && split != home.get() && split != target.get());
+  if (split && split != home.get() && split != target.get()) {
+    CHECK(split->tabRect(split->indexOf(asset.get())).h == theme().tabH);
+    CHECK(split->rect().y >= target->rect().bottom());
+  }
+  docks.dissolve(*home);
+  home->insertTab(home->count(), std::move(extension));
   app.setRoot(make<Spacer>());
 }
 
@@ -1751,6 +1964,27 @@ static void testLocalization() {
 
   // Reset to en-US
   loc.setLocale("en-US");
+}
+
+static void testCurveEditorTouchCancel(Application& app) {
+  SECTION("curve_editor_touch_cancel");
+  app.setPointerKind(PointerKind::Touch);
+  CurveEditor curve;
+  curve.arrange({0.f, 0.f, 800.f, 500.f});
+  curve.clearKeyframes();
+  MouseEvent press{};
+  press.button = MouseButton::Left;
+  press.pos = {520.f, 240.f};
+  CHECK(curve.onMouseDown(press));
+  CHECK(curve.keyframes().empty());
+  MouseEvent cancelled = press;
+  cancelled.pos = {-100000.f, -100000.f};
+  CHECK(curve.onMouseUp(cancelled));
+  CHECK(curve.keyframes().empty());
+  CHECK(curve.onMouseDown(press));
+  CHECK(curve.onMouseUp(press));
+  CHECK(curve.keyframes().size() == 1);
+  app.setPointerKind(PointerKind::Mouse);
 }
 
 static void testCurveEditor() {
@@ -2252,6 +2486,73 @@ static void testBlueprintInteraction(Application& app) {
 
 // A touch host cancels a press by lifting the button far off-screen (Android: -100000) when a second
 // finger or a long press takes over: a node drag in progress goes back, a marquee keeps the selection.
+static void testBlueprintTouchTargets(Application& app) {
+  SECTION("blueprint_touch_targets");
+  app.closeAllPopups();
+  app.hostResize(1000, 700);
+  // A tablet with peripherals keeps the compact layout, but a finger should
+  // still get enlarged graph hit targets and touch gesture rules.
+  app.setPointerKind(PointerKind::Mouse);
+  app.setEventPointerKind(PointerKind::Touch);
+  CHECK(app.pointerKind() == PointerKind::Touch && theme().density == Density::Compact);
+  auto g = make<BlueprintGraph>();
+  app.setRoot(g);
+  g->clear();
+  g->setView({0, 0}, 0.55f);
+  BlueprintNode source;
+  source.title = "Source";
+  source.pos = {110, 110};
+  source.outputs = {{"Output value", BlueprintPinType::Float, BlueprintPinKind::Output}};
+  BlueprintNode target;
+  target.title = "Target";
+  target.pos = {560, 240};
+  target.inputs = {{"Input value", BlueprintPinType::Float, BlueprintPinKind::Input}};
+  const int a = source.id = 1;
+  g->addNode(source);
+  const int b = target.id = 2;
+  g->addNode(target);
+  g->commit("Setup");
+  app.tick(); app.render();
+
+  const Vec2 out = g->pinScreenPos(a, 0, false);
+  const Vec2 in = g->pinScreenPos(b, 0, true);
+  // A tap in the lower header is still a node tap, even near the first pin.
+  const Vec2 header{out.x, g->worldToScreen({110, 110}).y + (bp::kHeaderShort - 2.f) * .55f};
+  app.hostMouseButton(header, MouseButton::Left, true);
+  app.hostMouseButton(header, MouseButton::Left, false);
+  CHECK(g->findNode(a)->selected);
+
+  // Start on the label and land past the old mouse hit radius. No final MOVE event.
+  const Vec2 label = out - Vec2{22.f, 0.f};
+  const Vec2 loose = in - Vec2{20.f, 0.f};
+  app.hostMouseButton(label, MouseButton::Left, true);
+  app.hostMouseMove((out + in) * .5f);
+  app.hostMouseButton(loose, MouseButton::Left, false);
+  CHECK(g->wireCount() == 1 && g->isPinConnected(b, 0, true));
+
+  // A tap with ordinary finger jitter must not pick up a connected data wire.
+  app.hostMouseButton(in, MouseButton::Left, true);
+  app.hostMouseMove(in + Vec2{5.f, 2.f});
+  app.hostMouseButton(in + Vec2{5.f, 2.f}, MouseButton::Left, false);
+  CHECK(g->wireCount() == 1 && g->isPinConnected(b, 0, true));
+
+  const Vec2 empty{830.f, 590.f};
+  app.hostMouseButton(in, MouseButton::Left, true);
+  app.hostMouseMove(empty);
+  app.hostMouseButton(empty, MouseButton::Left, false);
+  CHECK(g->wireCount() == 1 && g->isPinConnected(b, 0, true));
+
+  const Vec2 cancelled{-100000.f, -100000.f};
+  app.hostMouseButton(in, MouseButton::Left, true);
+  app.hostMouseMove(empty);
+  app.hostMouseMove(cancelled);
+  app.hostMouseButton(cancelled, MouseButton::Left, false);
+  CHECK(g->wireCount() == 1 && g->isPinConnected(b, 0, true));
+  app.setEventPointerKind(std::nullopt);
+  CHECK(app.pointerKind() == PointerKind::Mouse && theme().density == Density::Compact);
+  app.closeAllPopups();
+}
+
 static void testClippedBlueprintNodeSettings(Application& app) {
   SECTION("clipped_blueprint_node_settings");
   app.closeAllPopups();
@@ -3121,8 +3422,12 @@ static void testDeviceBackend(Application& app) {
     CHECK(s1.draws > 0 && s1.vertices > 0 && s1.indices > 0 && s1.atlasUploads == 1 && s1.imageUploads == 1);
     CHECK(dev->draws == s1.draws && dev->idx == s1.indices);
     size_t texAfter1 = dev->tex.size();
-    be.submit(rc.list());                                       // same frame again: nothing re-uploaded but the image
+    be.submit(rc.list());                                       // same frame again: no texture updates
     CHECK(dev->frames == 2 && dev->badCalls == 0 && be.lastFrame().atlasUploads == 0 && be.totalAtlasUploads() == 1);
+    CHECK(be.lastFrame().imageUploads == 0);
+    rc.list().pixels.back() ^= 1U;
+    be.submit(rc.list());
+    CHECK(be.lastFrame().imageUploads == 1);
     CHECK(dev->tex.size() == texAfter1);                        // textures are pooled, not leaked per frame
     CHECK(!be.readback());                                      // a device without readback reports none
   }
@@ -3719,6 +4024,15 @@ static void testGizmo(Application& app) {
   // Move: X arrow, Y arrow, empty space
   g.mode = GizmoMode::Move;
   CHECK(g.hit(tipX) == 0 && g.hit(tipY) == 1 && g.hit({50, 50}) == -1);
+  // The larger editor gizmo's visible arrow tip must still start an X drag on desktop and touch.
+  g.size = 1.25f;
+  Vec2 enlargedTip;
+  CHECK(cam.project({g.length() * 1.04f, 0, 0}, enlargedTip));
+  CHECK(g.hit(enlargedTip) == 0);
+  g.hitScale = 2.f;
+  CHECK(g.hit(enlargedTip) == 0 && g.hit({50, 50}) == -1);
+  g.hitScale = 1.f;
+  g.size = 1.f;
   CHECK(g.begin(0, tipX) && g.dragging() && g.activeOp() == GizmoOp::Move);
   GizmoDelta d = g.drag(tipX + Vec2(60, 0));
   CHECK(d.op == GizmoOp::Move && std::abs(d.translate.x - 1.0f) < 0.02f && d.translate.y == 0 && d.translate.z == 0);   // 60px at z=10, f=600 -> 1 unit
@@ -4430,6 +4744,16 @@ static void testHostGizmos() {
   CHECK(nav.hit(Vec2{15, 50}) == 1);
   CHECK(nav.contains(Vec2{50, 50}) && !nav.contains(Vec2{0, 0}));
   CHECK(NavGizmo::facingDirection(5).z == -1.f);
+  GizmoCamera navCamera = persp;
+  navCamera.eye.x += 10.f;
+  nav.setCamera(navCamera);
+  CHECK(nav.hit(Vec2{85, 50}) == 0);
+  navCamera.right = {-1, 0, 0};
+  navCamera.fwd = {0, 0, 1};
+  nav.setCamera(navCamera);
+  CHECK(nav.hit(Vec2{85, 50}) == 1);
+  nav.setArea(Rect{20, 0, 100, 100});
+  CHECK(nav.hit(Vec2{105, 50}) == 1);
 
   // World lines clip at the near plane rather than wrapping behind the camera.
   Canvas c;
@@ -4448,6 +4772,14 @@ static void testHostGizmos() {
   GizmoDepth depth;
   depth.data = depthTexels.data(); depth.width = 4; depth.height = 4; depth.area = Rect{0, 0, 200, 200};
   CHECK(depth.visible(Vec2{60, 60}, 9.f) && !depth.visible(Vec2{60, 60}, 12.f));
+  CHECK(depth.visible(Vec2{101, 60}, 12.f));                    // the anchor misses a nearby silhouette
+  depth.occlusionMarginPixels = 3.f;
+  CHECK(!depth.visible(Vec2{101, 60}, 12.f));
+  CHECK(depth.visible(Vec2{101, 60}, 9.f));
+  depthTexels[1 * 4 + 2] = 10.3f;
+  CHECK(depth.visible(Vec2{101, 60}, 10.3f));                  // continuous floor is not widened into an edge
+  depthTexels[1 * 4 + 2] = 1e30f;
+  depth.occlusionMarginPixels = 0.f;
   CHECK(depth.visible(Vec2{160, 160}, 500.f));                  // nothing drawn there
   depth.zOffset = 5.f;
   CHECK(depth.visible(Vec2{60, 60}, 14.f));                      // the drawing eye sits 5 behind the host's
@@ -5422,10 +5754,13 @@ int main(int argc, char** argv) {
   testTransactionService();
   testPropertyReflection();
   testDockEdgeSplitting(app);
+  testSharedEditorSurfaces();
   testAdaptiveDockAllocation(app);
-  testUtilityPanelDocking(app);
+  testUtilityPanelDocking(app, *plat);
+  testExternalDockLauncher(app);
   testLocalization();
   testCurveEditor();
+  testCurveEditorTouchCancel(app);
   testCodeEditor();
   testAssetBrowser();
   testColorPicker();
@@ -5441,6 +5776,7 @@ int main(int argc, char** argv) {
   testBlueprintInteraction(app);
   testClippedBlueprintNodeSettings(app);
   testBlueprintGestureCancel(app);
+  testBlueprintTouchTargets(app);
   testColorPickerWindow(app);
   testBlueprintGraphTypes(app);
   testBlueprintAdvanced(app);

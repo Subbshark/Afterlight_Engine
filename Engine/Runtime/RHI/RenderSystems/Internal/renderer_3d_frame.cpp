@@ -362,7 +362,11 @@ void Renderer3D::RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity
     m_impl->visibilitySet.viewLayerMask =
         capturingProbe ? m_impl->probeCaptureVisibilityLayers : 0xFFFFFFFFU;
     m_impl->visibilitySet.frustumTestsDisabled = frustumCullingFrozen;
-    const LightData* const earlyShadowCaster = FindShadowCaster(lights);
+    const bool levelPreview = !capturingProbe &&
+        m_impl->rendererProfileResolution.effective == Platform::RendererProfile::Mobile &&
+        m_impl->levelShadowPreview != LevelShadowPreview::Inactive;
+    const bool lightingOnly = levelPreview && m_impl->levelShadowPreview == LevelShadowPreview::LightingOnly;
+    const LightData* const earlyShadowCaster = lightingOnly ? nullptr : FindShadowCaster(lights);
     m_impl->meshRenderer.SynchronizeSpatialAcceleration(entityManager, m_impl->assetManager,
                                                            m_impl->assetDatabase);
     if (!frustumCullingFrozen && earlyShadowCaster == nullptr) {
@@ -498,7 +502,7 @@ void Renderer3D::RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity
 
     const auto effectiveProfile = m_impl->rendererProfileResolution.effective;
     const std::size_t activeCascadeCount = ShadowCascadeBudget(effectiveProfile);
-    const LightData* const shadowCaster = activeCascadeCount > 0U ? FindShadowCaster(lights) : nullptr;
+    const LightData* const shadowCaster = activeCascadeCount > 0U ? earlyShadowCaster : nullptr;
     bool shadowsReady = !capturingProbe && shadowCaster != nullptr && m_impl->shadowProgram->IsValid() &&
                         AreShadowMapTargetsValid(m_impl->shadowMapTargets, activeCascadeCount);
     ShadowCascadeMatrices lightSpaceMatrices{};
@@ -635,7 +639,9 @@ void Renderer3D::RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity
     }
     // The profile owns the low-cost policy, even when a light asks for soft filtering.
     if (effectiveProfile != Platform::RendererProfile::ForwardPlus) {
-        shadowPcfKernelRadius = 0;
+        // -1 selects the Level-only four-compare filter. All ordinary mobile
+        // passes retain their hard-shadow budget, including spot/point lights.
+        shadowPcfKernelRadius = levelPreview && m_impl->levelShadowPreview == LevelShadowPreview::Sand ? -1 : 0;
     }
 
     // ---- Atlas shadows (spot + point) ----------------------------------------------------------
@@ -1143,24 +1149,47 @@ void Renderer3D::RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity
     const RenderGraphResourceHandle colorResource = renderGraph.ImportTexture(m_impl->colorTarget, "MainColor");
     const RenderGraphResourceHandle depthResource = renderGraph.ImportTexture(m_impl->depthTarget, "MainDepth");
 
+    if (!levelPreview || !shadowsReady) {
+        for (auto& history : m_impl->levelShadowHistory) history.valid = false;
+    }
     if (shadowsReady) {
         for (std::size_t cascadeIndex = 0; cascadeIndex < activeCascadeCount; ++cascadeIndex) {
+            auto& history = m_impl->levelShadowHistory[cascadeIndex];
+            const auto& draws = m_impl->shadowPrimitiveQueues[cascadeIndex];
+            const bool retain = levelPreview && m_impl->CanRetainLevelDepth(cascadeIndex);
+            if (retain && history.valid && history.lightSpace == lightSpaceMatrices[cascadeIndex] &&
+                std::equal(draws.begin(), draws.end(), history.casters.begin(), history.casters.end(),
+                           [](const auto& draw, const auto& caster) {
+                               return draw.kind == caster.kind && draw.worldMatrix == caster.model;
+                           })) {
+                ++m_impl->lastFrameDiagnostics.reusedLevelShadowCascades;
+                continue;
+            }
+            history.valid = false;
             const std::string_view passName = GetRendererUniformNames().shadowPasses[cascadeIndex];
             const std::array<RenderGraphResourceUse, 1U> shadowPassResources{
                 RenderGraphResourceUse{shadowResources[cascadeIndex], RenderGraphResourceAccess::Write}};
             renderGraph.AddPass(
                 passName, shadowPassResources,
-                [this, &lightSpaceMatrices, shadowCaster, cascadeIndex](ICommandBuffer& commandBuffer) {
+                [this, &lightSpaceMatrices, shadowCaster, cascadeIndex, retain](ICommandBuffer& commandBuffer) {
                     const ShadowPassCounters cascadeCounters{
                         &m_impl->lastFrameDiagnostics.shadowBatchesRecorded,
                         &m_impl->lastFrameDiagnostics.shadowBatchedItems,
                         &m_impl->lastFrameDiagnostics.shadowInstancedDrawCallsRecorded};
-                    static_cast<void>(m_impl->RecordShadowPass(
+                    const auto recorded = m_impl->RecordShadowPass(
                         m_impl->shadowQueues[cascadeIndex].opaqueItems,
                         m_impl->shadowPrimitiveQueues[cascadeIndex],
                         lightSpaceMatrices[cascadeIndex],
                         m_impl->shadowMapTargets[cascadeIndex], shadowCaster != nullptr,
-                        m_impl->shadowBatches[cascadeIndex], commandBuffer, cascadeCounters));
+                        m_impl->shadowBatches[cascadeIndex], commandBuffer, cascadeCounters);
+                    const auto& primitives = m_impl->shadowPrimitiveQueues[cascadeIndex];
+                    if (retain && recorded == primitives.size()) {
+                        auto& saved = m_impl->levelShadowHistory[cascadeIndex];
+                        saved.lightSpace = lightSpaceMatrices[cascadeIndex];
+                        saved.casters.clear();
+                        for (const auto& draw : primitives) saved.casters.push_back({draw.worldMatrix, draw.kind});
+                        saved.valid = true;
+                    }
                 });
         }
     }
@@ -3324,6 +3353,9 @@ void Renderer3D::RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity
     }
 
     const bool graphExecuted = renderGraph.Execute(commandBuffer, graphOptions).IsCompleted();
+    if (!graphExecuted) {
+        for (auto& history : m_impl->levelShadowHistory) history.valid = false;
+    }
     AE_ASSERT(graphExecuted && "Renderer3D must build a valid render graph");
     if (activeWriteSlot != nullptr && activeWriteSlot->frameActive) {
         const RenderOperationResult stamped =

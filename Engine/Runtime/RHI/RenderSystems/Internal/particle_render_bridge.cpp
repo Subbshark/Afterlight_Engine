@@ -35,8 +35,16 @@ bool ValidateParticleRenderSnapshot(const ParticleRenderSnapshot& snapshot,
     return true;
 }
 
-bool ParticleRenderBridge::BuildGpuParticleSeed(
+namespace {
+
+constexpr VFX::VfxAttributeMask kFullGpuSeedAttributes =
+    VFX::ToMask(VFX::VfxAttributeBit::Position) | VFX::ToMask(VFX::VfxAttributeBit::Velocity) |
+    VFX::ToMask(VFX::VfxAttributeBit::Color) | VFX::ToMask(VFX::VfxAttributeBit::Size) |
+    VFX::ToMask(VFX::VfxAttributeBit::Rotation) | VFX::ToMask(VFX::VfxAttributeBit::Spin);
+
+bool BuildGpuParticleSeedForAttributes(
     const VFX::VfxEmitterState& state,
+    const VFX::VfxAttributeMask attributes,
     std::vector<VfxGpuParticleState>& outParticles,
     std::string* const outError) {
     const auto reject = [outError](const char* const message) {
@@ -54,12 +62,24 @@ bool ParticleRenderBridge::BuildGpuParticleSeed(
 
     const std::size_t count = state.liveCount;
     const auto hasCount = [count](const auto& lane) { return lane.size() >= count; };
-    if (!hasCount(state.posX) || !hasCount(state.posY) || !hasCount(state.posZ) ||
-        !hasCount(state.velX) || !hasCount(state.velY) || !hasCount(state.velZ) ||
+    const bool hasPosition = VFX::HasVfxAttribute(attributes, VFX::VfxAttributeBit::Position);
+    const bool hasVelocity = VFX::HasVfxAttribute(attributes, VFX::VfxAttributeBit::Velocity);
+    const bool hasColor = VFX::HasVfxAttribute(attributes, VFX::VfxAttributeBit::Color);
+    const bool hasSize = VFX::HasVfxAttribute(attributes, VFX::VfxAttributeBit::Size);
+    const bool hasRotation = VFX::HasVfxAttribute(attributes, VFX::VfxAttributeBit::Rotation);
+    const bool hasSpin = VFX::HasVfxAttribute(attributes, VFX::VfxAttributeBit::Spin);
+    // The CPU allocates only the lanes its compiled program asks for. Missing *unrequested*
+    // lanes are valid and receive the same defaults as CPU spawning; a requested lane must
+    // still be complete so corrupt snapshots cannot change ownership.
+    const auto validLanes = [hasCount](const bool required, const auto&... lanes) {
+        return required ? (hasCount(lanes) && ...) : (lanes.empty() && ...);
+    };
+    if (!validLanes(hasPosition, state.posX, state.posY, state.posZ) ||
+        !validLanes(hasVelocity, state.velX, state.velY, state.velZ) ||
+        !validLanes(hasColor, state.colR, state.colG, state.colB, state.colA) ||
+        !validLanes(hasSize, state.sizeX, state.sizeY) ||
+        !validLanes(hasRotation, state.rotation) || !validLanes(hasSpin, state.spin) ||
         !hasCount(state.age) || !hasCount(state.lifetime) ||
-        !hasCount(state.colR) || !hasCount(state.colG) || !hasCount(state.colB) ||
-        !hasCount(state.colA) || !hasCount(state.sizeX) || !hasCount(state.sizeY) ||
-        !hasCount(state.rotation) || !hasCount(state.spin) ||
         !hasCount(state.id) || !hasCount(state.seed)) {
         return reject("CPU VFX emitter has an incomplete SoA lane; GPU ownership was not transferred.");
     }
@@ -70,25 +90,25 @@ bool ParticleRenderBridge::BuildGpuParticleSeed(
     uniqueIds.reserve(count);
     for (std::size_t index = 0U; index < count; ++index) {
         VfxGpuParticleState particle;
-        particle.positionX = state.posX[index];
-        particle.positionY = state.posY[index];
-        particle.positionZ = state.posZ[index];
+        particle.positionX = hasPosition ? state.posX[index] : 0.0F;
+        particle.positionY = hasPosition ? state.posY[index] : 0.0F;
+        particle.positionZ = hasPosition ? state.posZ[index] : 0.0F;
         particle.ageSeconds = state.age[index];
-        particle.velocityX = state.velX[index];
-        particle.velocityY = state.velY[index];
-        particle.velocityZ = state.velZ[index];
+        particle.velocityX = hasVelocity ? state.velX[index] : 0.0F;
+        particle.velocityY = hasVelocity ? state.velY[index] : 0.0F;
+        particle.velocityZ = hasVelocity ? state.velZ[index] : 0.0F;
         particle.lifetimeSeconds = state.lifetime[index];
-        particle.colorR = state.colR[index];
-        particle.colorG = state.colG[index];
-        particle.colorB = state.colB[index];
-        particle.colorA = state.colA[index];
-        particle.sizeX = state.sizeX[index];
-        particle.sizeY = state.sizeY[index];
+        particle.colorR = hasColor ? state.colR[index] : 1.0F;
+        particle.colorG = hasColor ? state.colG[index] : 1.0F;
+        particle.colorB = hasColor ? state.colB[index] : 1.0F;
+        particle.colorA = hasColor ? state.colA[index] : 1.0F;
+        particle.sizeX = hasSize ? state.sizeX[index] : 1.0F;
+        particle.sizeY = hasSize ? state.sizeY[index] : 1.0F;
         // The CPU VFX ABI stores rotation and spin in degrees (see VfxAttributeBit),
         // while the GPU particle ABI stores both values in radians.
         constexpr float kDegreesToRadians = 0.01745329251994329577F;
-        particle.rotationRadians = state.rotation[index] * kDegreesToRadians;
-        particle.spinRadiansPerSecond = state.spin[index] * kDegreesToRadians;
+        particle.rotationRadians = hasRotation ? state.rotation[index] * kDegreesToRadians : 0.0F;
+        particle.spinRadiansPerSecond = hasSpin ? state.spin[index] * kDegreesToRadians : 0.0F;
         particle.id = state.id[index];
         particle.seed = state.seed[index];
         particle.flags = kVfxGpuParticleAlive;
@@ -112,6 +132,15 @@ bool ParticleRenderBridge::BuildGpuParticleSeed(
 
     outParticles = std::move(candidate);
     return true;
+}
+
+} // namespace
+
+bool ParticleRenderBridge::BuildGpuParticleSeed(
+    const VFX::VfxEmitterState& state,
+    std::vector<VfxGpuParticleState>& outParticles,
+    std::string* const outError) {
+    return BuildGpuParticleSeedForAttributes(state, kFullGpuSeedAttributes, outParticles, outError);
 }
 
 bool IsVfxGpuEmitterProgramCompatible(
@@ -489,7 +518,7 @@ bool ParticleRenderBridge::MigrateEmitterToGpu(
 
     const VFX::VfxEmitterState& cpuState = instance.GetEmitterState(emitterIndex);
     std::vector<VfxGpuParticleState> seed;
-    if (!BuildGpuParticleSeed(cpuState, seed, outError)) {
+    if (!BuildGpuParticleSeedForAttributes(cpuState, program.attributeMask, seed, outError)) {
         (void)instance.AbortEmitterSimulationTransfer(emitterIndex, transferSerial);
         return false;
     }

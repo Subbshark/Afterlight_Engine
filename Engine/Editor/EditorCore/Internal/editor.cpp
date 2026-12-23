@@ -776,6 +776,10 @@ bool Editor::SaveScene() {
         return false;
     }
 
+    if (!EditorBlueprintPanel::SaveLevelContentFiles(*this)) {
+        m_contentStatusMessage = "Could not save the Level Blueprint assets in project Content.";
+        return false;
+    }
     const std::vector<Scene::Entity> roots = GetDocumentRoots();
     const bool saved = m_services->GetSceneSerializer().Save(
         m_services->GetEntityManager(), roots, m_activeScenePath, Asset::AssetKind::Scene);

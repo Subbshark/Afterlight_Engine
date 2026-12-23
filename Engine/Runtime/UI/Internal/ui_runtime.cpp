@@ -349,7 +349,8 @@ void UIRuntime::SetDeltaTime(const float deltaTime) noexcept {
 }
 
 void UIRuntime::Tick(Scene::IEntityManager& entityManager, const Input::IInputSystem& inputSystem,
-                           const UITextLocalization& localization) {
+                           const UITextLocalization& localization,
+                           const std::optional<Input::TouchPointerFrame> touchPointer) {
     // Anchors resolve first (roots against the viewport, children against fresh parent rects),
     // then containers auto-size to content and position their children, then active tweens
     // override the resting arrangement: hit-testing and every emitted quad agree on where a
@@ -357,7 +358,8 @@ void UIRuntime::Tick(Scene::IEntityManager& entityManager, const Input::IInputSy
     // Tick-frozen pointer state, hoisted above the layout passes: the scrollbar drag below
     // applies before LayoutUIScrollContainers stacks the children, and input cannot
     // change mid-tick, so every pass reads the same values it always has.
-    const Math::Vector2 rawMousePosition = inputSystem.GetMousePosition();
+    const Math::Vector2 rawMousePosition =
+        touchPointer ? touchPointer->position : inputSystem.GetMousePosition();
     const Math::Vector2 mousePosition{
         (rawMousePosition.x * m_coordinateTransform.inputScaleX - m_coordinateTransform.inputOffsetX -
          m_coordinateTransform.offsetX) /
@@ -365,8 +367,9 @@ void UIRuntime::Tick(Scene::IEntityManager& entityManager, const Input::IInputSy
         (rawMousePosition.y * m_coordinateTransform.inputScaleY - m_coordinateTransform.inputOffsetY -
          m_coordinateTransform.offsetY) /
             m_coordinateTransform.scaleY};
-    const bool mouseDown = inputSystem.IsMouseButtonDown(Input::MouseButton::Left);
-    const bool mousePressedThisFrame = inputSystem.WasMouseButtonPressedThisFrame(Input::MouseButton::Left);
+    const bool mouseDown = touchPointer ? touchPointer->down : inputSystem.IsMouseButtonDown(Input::MouseButton::Left);
+    const bool mousePressedThisFrame = touchPointer ? touchPointer->pressed
+                                                    : inputSystem.WasMouseButtonPressedThisFrame(Input::MouseButton::Left);
     ResolveUIAnchors(entityManager, m_viewportSize);
     LayoutUIContainers(entityManager, m_fontAtlas);
     // Scrollbar drags apply BEFORE the scroll layout stacks the children, so dragged content

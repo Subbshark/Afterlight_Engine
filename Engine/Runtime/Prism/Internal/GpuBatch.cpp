@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "prism/GpuBatch.h"
 #include <cmath>
+#include <cstring>
+#include <type_traits>
 
 namespace prism {
 
@@ -64,6 +66,7 @@ void GlyphAtlas::reset() {
   std::fill(pixels.begin(), pixels.end(), uint8_t(0));
   m_x = m_y = 1;
   m_rowH = 0;
+  dirtyBegin = dirtyEnd = 0;
   generation++;
   version++;
 }
@@ -75,6 +78,7 @@ bool GlyphAtlas::grow(int maxSize) {
   m_map.clear();
   m_x = m_y = 1;
   m_rowH = 0;
+  dirtyBegin = dirtyEnd = 0;
   generation++;
   version++;
   return true;
@@ -90,6 +94,8 @@ const GlyphAtlas::Entry* GlyphAtlas::get(const Font& f, char32_t cp) {
     if (m_x + g.w + 1 > size) { m_x = 1; m_y += m_rowH + 1; m_rowH = 0; }
     if (m_y + g.h + 1 > size) return nullptr;
     e.x = m_x; e.y = m_y;
+    dirtyBegin = dirtyEnd == 0 ? m_y : std::min(dirtyBegin, m_y);
+    dirtyEnd = std::max(dirtyEnd, m_y + g.h);
     for (int j = 0; j < g.h; j++)
       std::copy_n(&g.bitmap[size_t(j) * size_t(g.w)], g.w, &pixels[size_t(m_y + j) * size_t(size) + size_t(m_x)]);
     m_x += g.w + 1;
@@ -180,7 +186,7 @@ struct Builder {
   void roundRect(Rect r, float radius, Color c, int stroke /*0 = fill*/) {
     int x0 = int(std::lround(r.x)), y0 = int(std::lround(r.y)), x1 = int(std::lround(r.x + r.w)), y1 = int(std::lround(r.y + r.h));
     int w = x1 - x0, h = y1 - y0;
-    if (w <= 0 || h <= 0 || c.a == 0) return;
+    if (w <= 0 || h <= 0 || c.a == 0 || x1 <= clip.x0 || y1 <= clip.y0 || x0 >= clip.x1 || y0 >= clip.y1) return;
     int rr = std::min(int(std::lround(radius)), std::min(w, h) / 2);
     if (stroke == 0 && rr <= 0) { fillRect(Rect(float(x0), float(y0), float(w), float(h)), c); return; }
     if (stroke > 0) stroke = std::min({stroke, w / 2 + 1, h / 2 + 1});
@@ -189,7 +195,13 @@ struct Builder {
     shapeQuad(b, float(x0), float(y0), float(x1), float(y1), c, stroke ? GpuMode::BoxStroke : GpuMode::BoxFill, s0, float(rr), float(stroke));
   }
 
+  bool outside(Vec2 p, float extent) const {
+    return p.x + extent <= float(clip.x0) || p.x - extent >= float(clip.x1) ||
+           p.y + extent <= float(clip.y0) || p.y - extent >= float(clip.y1);
+  }
+
   void circle(Vec2 ctr, float r, Color c) {
+    if (outside(ctr, r + 1)) return;
     float s0[4] = {ctr.x, ctr.y, r, r};
     GpuBatch& b = batchFor(GpuBatch::Texture::None, -1, false);
     shapeQuad(b, ctr.x - r - 1, ctr.y - r - 1, ctr.x + r + 1, ctr.y + r + 1, c, GpuMode::BoxFill, s0, r, 0);
@@ -197,6 +209,7 @@ struct Builder {
 
   void ring(Vec2 ctr, float r, Color c, float t) {
     float ro = r + t * 0.5f + 1;
+    if (outside(ctr, ro)) return;
     float s0[4] = {ctr.x, ctr.y, r, t};
     GpuBatch& b = batchFor(GpuBatch::Texture::None, -1, false);
     shapeQuad(b, ctr.x - ro, ctr.y - ro, ctr.x + ro, ctr.y + ro, c, GpuMode::Ring, s0, 0, 0);
@@ -259,6 +272,9 @@ struct Builder {
   // One glyph at pen position (pixel x, baseline y). Colour glyphs become image quads (blended).
   void glyph(const Font& f, char32_t key, float px, float baseY, Color c) {
     const Glyph& g = f.glyph(key);
+    const int left = int(std::lround(px)) + g.left;
+    const int top = int(std::lround(baseY)) - g.top;
+    if (left >= clip.x1 || top >= clip.y1 || left + g.w <= clip.x0 || top + g.h <= clip.y0) return;
     if (!g.argb.empty() && g.w > 0 && g.h > 0) {
       float gx = float(int(std::lround(px)) + g.left), gy = float(int(std::lround(baseY)) - g.top);
       int idx = int(out.images.size());
@@ -305,7 +321,7 @@ struct Builder {
 
   void image(const DrawCmd& d, Rect dst, bool replace = true) {
     int x0 = int(std::lround(dst.x)), y0 = int(std::lround(dst.y)), x1 = int(std::lround(dst.x + dst.w)), y1 = int(std::lround(dst.y + dst.h));
-    if (x1 <= x0 || y1 <= y0) return;
+    if (x1 <= x0 || y1 <= y0 || x1 <= clip.x0 || y1 <= clip.y0 || x0 >= clip.x1 || y0 >= clip.y1) return;
     int idx = int(out.images.size());
     out.images.push_back({d.w, d.h, list.pixels.data() + d.i0});
     GpuBatch& b = batchFor(GpuBatch::Texture::Image, idx, replace);
@@ -399,9 +415,15 @@ struct Builder {
     }
   }
 
-  void run() {
-    for (const DrawCmd& d : list.cmds) {
-      switch (d.op) {
+  void run(GpuBuildCache* cache, size_t prefix) {
+    for (size_t iCmd = 0; iCmd < list.cmds.size(); ++iCmd) {
+      const DrawCmd& d = list.cmds[iCmd];
+      // Clips are cheap and stateful. Replaying only them reconstructs an
+      // arbitrarily deep stack even if a checkpoint falls inside a scroll area.
+      const bool clipOp = d.op == DrawOp::PushClip || d.op == DrawOp::PopClip;
+      if (iCmd < prefix && !clipOp) continue;
+      const size_t imagesBefore = out.images.size();
+      if (clipOp || d.op == DrawOp::Clear || (clip.x0 < clip.x1 && clip.y0 < clip.y1)) switch (d.op) {
       case DrawOp::Clear: {
         GpuBatch b;
         b.kind = GpuBatch::Kind::Clear;
@@ -464,23 +486,110 @@ struct Builder {
       case DrawOp::GlyphRun: glyphRun(d); break;
       }
       if (atlasFull) return;
+      if (cache && iCmd >= prefix) {
+        if (out.images.size() != imagesBefore) {
+          // Colour glyphs borrow a font bitmap, not a DrawList pixel offset.
+          // Only retain the prefix before such a run.
+          if (d.op == DrawOp::Text || d.op == DrawOp::GlyphRun) {
+            cache = nullptr;
+            continue;
+          }
+          cache->imageCommands.push_back(iCmd);
+        }
+        if ((iCmd + 1) % 32 == 0 || iCmd + 1 == list.cmds.size()) {
+          cache->checkpoints.push_back({iCmd + 1, out.vertices.size(), out.indices.size(),
+                                        out.batches.size(), out.images.size(),
+                                        out.batches.empty() ? GpuBatch::Texture::None : out.batches.back().texture});
+        }
+      }
     }
   }
 };
 
+template <typename T>
+bool samePayload(const std::vector<T>& a, const std::vector<T>& b) {
+  static_assert(std::is_trivially_copyable_v<T>);
+  return a.size() == b.size() && (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(T)) == 0);
+}
+
+// Keep only complete, unchanged blocks. Object representation comparison
+// can conservatively miss on padding but never accepts a changed command.
+// A payload edit makes the whole list cold. Images instead get fresh pointers
+// and are content-checked independently by the backend on every submission.
+size_t restorePrefix(GpuBuildCache& cache, const DrawList& list, const GlyphAtlas& atlas,
+                     GpuFrame& out, float scale, int width, int height) {
+  static_assert(std::is_trivially_copyable_v<DrawCmd>);
+  auto& prev = cache.input;
+  size_t keep = 0, first = 0;
+  if (out.width == width && out.height == height && scale == cache.scale &&
+      cache.owner == &atlas && atlas.generation == cache.generation && prev.text == list.text &&
+      samePayload(prev.glyphs, list.glyphs) && samePayload(prev.points, list.points)) {
+    for (const auto& block : cache.checkpoints) {
+      if (block.vertices > out.vertices.size() || block.indices > out.indices.size() ||
+          block.batches > out.batches.size() || block.images > cache.imageCommands.size() ||
+          block.commands > list.cmds.size() || block.commands > prev.cmds.size() ||
+          std::memcmp(prev.cmds.data() + first, list.cmds.data() + first,
+                      (block.commands - first) * sizeof(DrawCmd)) != 0) break;
+      ++keep;
+      first = block.commands;
+    }
+  }
+  cache.checkpoints.resize(keep);
+  if (keep == 0) {
+    out.clear();
+    cache.imageCommands.clear();
+  } else {
+    const auto& block = cache.checkpoints.back();
+    out.vertices.resize(block.vertices);
+    out.indices.resize(block.indices);
+    out.batches.resize(block.batches);
+    if (!out.batches.empty()) {
+      auto& last = out.batches.back();
+      if (last.kind == GpuBatch::Kind::Draw) last.indexCount = uint32_t(block.indices - last.firstIndex);
+      last.texture = block.lastTexture;
+    }
+    out.images.clear();
+    cache.imageCommands.resize(block.images);
+    for (size_t index : cache.imageCommands) {
+      const auto& cmd = list.cmds[index];
+      out.images.push_back({cmd.w, cmd.h, list.pixels.data() + cmd.i0});
+    }
+  }
+  prev.cmds.resize(list.cmds.size());
+  if (first < list.cmds.size())
+    std::memcpy(prev.cmds.data() + first, list.cmds.data() + first, (list.cmds.size() - first) * sizeof(DrawCmd));
+  if (!keep) {
+    prev.text = list.text;
+    prev.glyphs = list.glyphs;
+    prev.points = list.points;
+  }
+  cache.owner = &atlas;
+  cache.generation = atlas.generation;
+  cache.scale = scale;
+  cache.reusedCommands = first;
+  return first;
+}
+
 } // namespace
 
-bool buildGpuFrame(const DrawList& list, GlyphAtlas& atlas, GpuFrame& out, float pixelScale) {
+bool buildGpuFrame(const DrawList& list, GlyphAtlas& atlas, GpuFrame& out, float pixelScale, GpuBuildCache* cache) {
   const float scale = (std::isfinite(pixelScale) && pixelScale > 0.0f) ? pixelScale : 1.0f;
   const int targetW = list.width > 0 ? std::max(1, int(std::lround(float(list.width) * scale))) : 0;
   const int targetH = list.height > 0 ? std::max(1, int(std::lround(float(list.height) * scale))) : 0;
+  if (cache && (list.cmds.size() > 4096 || list.text.size() > 65536 ||
+                list.points.size() > 8192 || list.glyphs.size() > 4096)) {
+    *cache = {};
+    cache = nullptr;
+  }
   for (int attempt = 0; attempt < 4; attempt++) {
-    out.clear();
+    const size_t prefix = cache ? restorePrefix(*cache, list, atlas, out, scale, targetW, targetH) : 0;
+    if (!cache) out.clear();
     out.width = targetW;
     out.height = targetH;
     Builder b(list, atlas, out, scale);
-    b.run();
+    b.run(cache, prefix);
     if (!b.atlasFull) return true;
+    if (cache) cache->checkpoints.clear();
     if (attempt == 0) atlas.reset(); // atlas full: start over with only what this frame needs
     else if (!atlas.grow()) break;   // single frame exceeded current size: double up to 4096
   }

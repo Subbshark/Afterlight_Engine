@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "editor_timeline_draw.h"
+#include "prism/EditorSurface.h"
 
 #include "editor_timeline_tracks.h"
 
@@ -31,7 +32,7 @@ const char* TimelineChannelName(const int channel) noexcept {
 void DrawTimelineRuler(prism::Canvas& c, const prism::Rect ruler, const TimelineScale& scale, const double frameRate,
                           const double endSeconds, const float gridBottom, const bool frameLabels) {
     const prism::Theme& t = prism::theme();
-    c.fillRect(ruler, t.header);
+    prism::editor_surface::band(c, ruler, t, t.header);
     c.fillRect(prism::Rect{ruler.x, ruler.bottom() - 1.0F, ruler.w, 1.0F}, t.border);
     const double rate = std::max(1.0, frameRate);
     const double tick = PickTimelineTickStep(scale.pixelsPerSecond, rate, 56.0F);
@@ -101,7 +102,7 @@ void DrawTimelinePlayhead(prism::Canvas& c, const prism::Rect area, const float 
 
 void DrawTimelineRowHeader(prism::Canvas& c, const prism::Rect header, const std::string& label, const prism::Color text) {
     const prism::Theme& t = prism::theme();
-    c.fillRect(header, t.header);
+    prism::editor_surface::band(c, header, t, t.header);
     c.textIn(*t.small, prism::Rect{header.x + 6.0F, header.y, header.w - 8.0F, header.h}, label, text);
     c.fillRect(prism::Rect{header.x, header.bottom() - 1.0F, header.w, 1.0F}, t.border);
 }

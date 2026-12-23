@@ -115,6 +115,11 @@ std::string NormalizeAssetPathExtension(const std::filesystem::path& path) {
     return NormalizeAssetExtension(path.extension().string());
 }
 
+bool HasCanonicalAssetExtension(const std::filesystem::path& path, const AssetKind kind) {
+    const auto extension = CanonicalAssetExtensionForKind(kind);
+    return extension && NormalizeAssetPathExtension(path) == *extension;
+}
+
 std::optional<AssetKind> ExpectedAssetKindForExtension(const std::string_view extension) {
     const std::string normalized = NormalizeAssetExtension(extension);
     if (const EnvelopeExtensionEntry* const entry = FindEnvelopeExtensionEntry(normalized); entry != nullptr) {
@@ -141,6 +146,9 @@ std::optional<AssetKind> ExpectedAssetKindForPath(const std::filesystem::path& p
         if (!canonicalExtension.has_value() || *canonicalExtension != extension) return std::nullopt;
         return actualKind;
     }
+
+    // Widget Blueprints share .acpp with Blueprint Classes, but store a Canvas prefab envelope.
+    if (extension == "acpp" && actualKind == AssetKind::Prefab) return actualKind;
 
     // Specialized extensions (including legacy .aorm) must agree with the envelope header.
     if (!expectedKind.has_value() || *expectedKind != actualKind) return std::nullopt;

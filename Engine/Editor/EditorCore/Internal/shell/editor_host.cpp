@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "editor_host.h"
+#include "editor_touch_controls.h"
 #include "editor_click_sequence.h"
 #include "editor_ui_scale.h"
 #include "editor_layout_store.h"
@@ -9,6 +10,7 @@
 #include "prism/GpuDevice.h"
 #include "prism/Icons.h"
 #include "prism/Theme.h"
+#include "prism/EditorSurface.h"
 #include "rhi_prism_gpu_device.h"
 #include "logging_macros.h"
 #include "png_metadata.h"
@@ -220,6 +222,7 @@ struct EditorHost::Window final {
     int pageResizeEdges = 0; // bit 0=L, 1=R, 2=T, 3=B while resizing a floating page
     prism::Vec2 pageResizeStart{};
     prism::Rect pageResizeStartBounds{};
+    std::vector<ViewImage> frameViews;
     std::uint64_t paintedGen = ~0ULL;
     std::chrono::steady_clock::time_point paintedAt{};
     int dragOverWindow = -1;  ///< the other window a PRISM drag from this one is over (-1: none)
@@ -751,7 +754,7 @@ struct EditorHost::Chain final {
     template <typename F>
     [[nodiscard]] static bool ToPage(F&& fn) {
         Window* const page = g_activeHost != nullptr ? g_activeHost->VisiblePage() : nullptr;
-        if (page == nullptr) {
+        if (page == nullptr || (page->pageFloating && g_activeHost->m_app->activeWindow() != page->id)) {
             return false;
         }
         if (page->scope) {
@@ -827,6 +830,15 @@ struct EditorHost::Chain final {
         }
     }
     static void Key(GLFWwindow* w, const int key, const int scancode, const int action, const int mods) {
+        if (Window* main = Main(); main && g_activeHost->m_singleSurface && action == GLFW_RELEASE) {
+            // A key held while switching pages must not remain held in the old viewport.
+            const ViewKey viewKey = ToViewKey(key);
+            if (viewKey != ViewKey::Count) {
+                const auto index = static_cast<std::size_t>(viewKey);
+                main->keysDown.reset(index);
+                for (auto& [id, page] : g_activeHost->m_windows) page->keysDown.reset(index);
+            }
+        }
         if (ToPage([=](Window& page) { g_activeHost->OnKey(page, key, scancode, action, mods); })) {
             return;
         }
@@ -1032,6 +1044,7 @@ bool EditorHost::Initialize(GLFWwindow* const window, const std::filesystem::pat
     }
 
     g_activeHost = this;
+    prism::editor_surface::setEnabled(true);
     m_chain = std::make_unique<Chain>();
     m_chain->cursorPos = glfwSetCursorPosCallback(window, &Chain::CursorPos);
     m_chain->mouseButton = glfwSetMouseButtonCallback(window, &Chain::MouseButton);
@@ -1076,6 +1089,7 @@ void EditorHost::Shutdown() {
     }
     if (g_activeHost == this) {
         g_activeHost = nullptr;
+        prism::editor_surface::setEnabled(false);
     }
     m_chain.reset();
     if (m_gpuTimer != nullptr) {
@@ -1144,6 +1158,7 @@ bool EditorHost::InitializeRhi(GLFWwindow* const window, const std::filesystem::
     m_app->setRenderBackend(m_rhiBackend);
 
     g_activeHost = this;
+    prism::editor_surface::setEnabled(true);
     m_chain = std::make_unique<Chain>();
     m_chain->cursorPos = glfwSetCursorPosCallback(window, &Chain::CursorPos);
     m_chain->mouseButton = glfwSetMouseButtonCallback(window, &Chain::MouseButton);
@@ -1549,6 +1564,9 @@ void EditorHost::UpdatePointerKind() {
 #endif
     // The preference (or --touch-preview) gives touch-sized controls whatever is pointing.
     m_app->setPointerKind(fingerIsPointer || g_forceTouchTargets.load() || g_touchPreview.load() ? prism::PointerKind::Touch : prism::PointerKind::Mouse);
+#if defined(__ANDROID__)
+    RefreshTouchControlsVisibility();
+#endif
 }
 
 void EditorHost::BeginFrame() {
@@ -1596,7 +1614,7 @@ EditorViewportInput EditorHost::CaptureViewInput(const int id, const prism::Rect
     input.ctrl = (w.mods & prism::ModCtrl) != 0;
     input.alt = (w.mods & prism::ModAlt) != 0;
 #if defined(__ANDROID__)
-    input.touchNavigation = m_singleSurface && !AE::Window::AndroidGlfwHasHardwareInput();
+    input.touchNavigation = m_singleSurface && AE::Window::AndroidGlfwPointerIsTouch();
 #else
     input.touchNavigation = m_singleSurface;
 #endif
@@ -1611,6 +1629,7 @@ EditorViewportInput EditorHost::CaptureViewInput(const int id, const prism::Rect
         input.pressPos[i] = Math::Vector2{w.pressPos[i].x * scale, w.pressPos[i].y * scale};
         input.dragDistance[i] = w.dragDistance[i] * scale;
     }
+    input.RebaseTouchMotion();
     if (!input.wantTextInput) {
         input.keysDown = w.keysDown;
         input.keysPressed = w.keysPressed;
@@ -1806,7 +1825,8 @@ void EditorHost::RenderWindowImpl(const int id, std::span<const ViewImage> views
         EndInputFrame(w);
         return;
     }
-    std::vector<ViewImage> collected;
+    auto& collected = w.frameViews;
+    collected.clear();
     if (collect != nullptr && *collect) {
         (*collect)(collected);
         views = collected;
@@ -1890,6 +1910,21 @@ void EditorHost::HidePage(const int id) {
     }
 }
 
+std::optional<prism::Vec2> EditorHost::ViewportTouchPoint(const int id, const float x, const float y) const {
+    const Window* const view = Find(id);
+    if (!view || !view->window || !m_app || m_app->activeWindow() != id ||
+        glfwGetWindowAttrib(view->window, GLFW_FOCUSED) == 0 ||
+        m_app->windowHasBlockingPopup(id)) return std::nullopt;
+    if (id == kMainWindow) {
+        if (const Window* page = VisiblePage(); page &&
+            (!page->pageFloating || page->pageBounds.contains(ToUi(*view, x, y)))) return std::nullopt;
+    }
+    const auto p = ToUi(*view, x, y);
+    if (!prism::Rect{0.0F, 0.0F, static_cast<float>(view->uiWidth), static_cast<float>(view->uiHeight)}.contains(p))
+        return std::nullopt;
+    return p;
+}
+
 bool EditorHost::HasOpaqueFullPage() const {
     if (!m_singleSurface) {
         return false;
@@ -1965,6 +2000,10 @@ void EditorHost::SetKeyHook(std::function<bool(int key, int action)> hook) {
 }
 
 void EditorHost::OnCursorPos(Window& w, const double x, const double y) {
+#if defined(__ANDROID__)
+    m_app->setEventPointerKind(AE::Window::AndroidGlfwPointerIsTouch() || g_forceTouchTargets.load() ||
+        g_touchPreview.load() ? prism::PointerKind::Touch : prism::PointerKind::Mouse);
+#endif
     const prism::Vec2 pointer = ToUi(w, x, y);
     w.clickSequence.Move(pointer.x, pointer.y, kClickDragSlop);
     if (w.page && w.pageFloating && w.pageResizeEdges != 0 && m_main != nullptr) {
@@ -2058,6 +2097,10 @@ void EditorHost::OnCursorPos(Window& w, const double x, const double y) {
 }
 
 void EditorHost::OnMouseButton(Window& w, const int button, const int action, const int mods) {
+#if defined(__ANDROID__)
+    m_app->setEventPointerKind(AE::Window::AndroidGlfwPointerIsTouch() || g_forceTouchTargets.load() ||
+        g_touchPreview.load() ? prism::PointerKind::Touch : prism::PointerKind::Mouse);
+#endif
     w.mods = ToPrismMods(mods);
     m_app->hostSetModifiers(w.mods);
     const int slot = ToViewButton(button);
@@ -2280,6 +2323,10 @@ void EditorHost::UpdateWindowDrag(Window& w) {
 }
 
 void EditorHost::OnScroll(Window& w, const double dx, const double dy) {
+#if defined(__ANDROID__)
+    m_app->setEventPointerKind(AE::Window::AndroidGlfwPointerIsTouch() || g_forceTouchTargets.load() ||
+        g_touchPreview.load() ? prism::PointerKind::Touch : prism::PointerKind::Mouse);
+#endif
     w.clickSequence.Cancel();
     w.wheel += static_cast<float>(dy);
     m_app->windowMouseWheel(w.id, w.mouse, prism::Vec2{static_cast<float>(dx), static_cast<float>(dy)});

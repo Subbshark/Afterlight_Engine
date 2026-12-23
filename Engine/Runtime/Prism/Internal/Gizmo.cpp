@@ -13,6 +13,8 @@ namespace {
 constexpr float kPi = 3.14159265f, kHalfPi = 1.57079633f;
 constexpr float kEdgeOn = 0.18f;
 constexpr float kEndOn = 0.97f;   // |axis . view| above this: the axis points at the camera (a dot on screen)   // |axis . view| below this: the arc plane is nearly edge-on
+constexpr float kMoveShaftEnd = 0.80f, kMoveHeadLength = 0.24f;
+constexpr float kMoveTip = kMoveShaftEnd + kMoveHeadLength;
 constexpr float kArcR = 0.64f, kArcHalf = 0.045f, kRotR = 0.85f, kRotHalf = 0.075f;
 
 float sgn(float v) { return v >= 0 ? 1.f : -1.f; }
@@ -175,7 +177,7 @@ int TransformGizmo::hit(Vec2 p) const {
     for (int a = 0; a < 3; a++) {
       if (std::fabs(ax[a].dot(view)) > kEndOn) continue;
       Vec2 se;
-      if (!m_cam.project(org + ax[a] * (L * (mv ? 0.86f : 0.92f)), se)) continue;
+      if (!m_cam.project(org + ax[a] * (L * (mv ? kMoveTip : 0.92f)), se)) continue;
       float d = distSeg(p, so, se);
       if (d < bd) { bd = d; best = a; }
     }
@@ -539,8 +541,8 @@ void TransformGizmo::draw(Canvas& c) const {
       bool on = a == active || (active == 3 && !mv);
       Color col = on ? hotColor : axisColor[a];
       if (mv) {
-        ink(c, org + ax[a] * (L * 0.16f), org + ax[a] * (L * 0.80f), col, on ? 3.6f : 2.6f);
-        cone3(c, org + ax[a] * (L * 0.80f), ax[a], L * 0.24f, L * 0.07f, col);
+        ink(c, org + ax[a] * (L * 0.16f), org + ax[a] * (L * kMoveShaftEnd), col, on ? 3.6f : 2.6f);
+        cone3(c, org + ax[a] * (L * kMoveShaftEnd), ax[a], L * kMoveHeadLength, L * 0.07f, col);
       } else {
         ink(c, org + ax[a] * (L * 0.10f), org + ax[a] * (L * 0.80f), col, on ? 3.6f : 2.6f);
         hex3(c, org + ax[a] * (L * 0.88f), ax[a], L * 0.14f, L * (on ? 0.085f : 0.075f), col);
@@ -581,11 +583,32 @@ Vec3 NavGizmo::facingDirection(int id) {
   return {a == 0 ? s : 0.f, a == 1 ? s : 0.f, a == 2 ? s : 0.f};
 }
 
-Vec2 NavGizmo::ballCentre(int id) const {
-  const Vec3 d = facingDirection(id);
+void NavGizmo::setCamera(const GizmoCamera& c) {
+  const auto changed = [](Vec3 a, Vec3 b) { return a.x != b.x || a.y != b.y || a.z != b.z; };
+  if (changed(m_cam.right, c.right) || changed(m_cam.up, c.up) || changed(m_cam.fwd, c.fwd))
+    m_layoutDirty = true;
+  m_cam = c;
+}
+
+void NavGizmo::setArea(Rect r) {
+  if (r.x != m_area.x || r.y != m_area.y || r.w != m_area.w || r.h != m_area.h)
+    m_layoutDirty = true;
+  m_area = r;
+}
+
+void NavGizmo::updateLayout() const {
+  if (!m_layoutDirty) return;
   const float r = std::min(m_area.w, m_area.h) * 0.5f;
   const Vec2 c = m_area.center();
-  return {c.x + d.dot(m_cam.right) * r * 0.70f, c.y - d.dot(m_cam.up) * r * 0.70f};
+  float depth[6];
+  for (int id = 0; id < 6; ++id) {
+    const Vec3 d = facingDirection(id);
+    m_centres[id] = {c.x + d.dot(m_cam.right) * r * 0.70f, c.y - d.dot(m_cam.up) * r * 0.70f};
+    depth[id] = d.dot(m_cam.fwd);
+    m_order[id] = id;
+  }
+  std::sort(m_order, m_order + 6, [&](int a, int b) { return depth[a] > depth[b]; });
+  m_layoutDirty = false;
 }
 
 float NavGizmo::ballRadius(int id) const {
@@ -601,11 +624,12 @@ bool NavGizmo::contains(Vec2 p) const {
 }
 
 int NavGizmo::hit(Vec2 p) const {
+  updateLayout();
   // Front-most first: the ball nearest the camera wins where two overlap.
   int best = -1;
   float bestDepth = 1e9f;
   for (int id = 0; id < 6; id++) {
-    const Vec2 b = ballCentre(id);
+    const Vec2 b = m_centres[id];
     const float rr = ballRadius(id) + 2.f;
     const float dx = p.x - b.x, dy = p.y - b.y;
     if (dx * dx + dy * dy > rr * rr) continue;
@@ -619,16 +643,14 @@ void NavGizmo::draw(Canvas& c) const {
   const Vec2 centre = m_area.center();
   const float r = std::min(m_area.w, m_area.h) * 0.5f;
   if (m_active || m_hover >= 0 || m_hover == -2) c.fillCircle(centre, r, Color(255, 255, 255, m_active ? 34 : 22));
-  int order[6] = {0, 1, 2, 3, 4, 5};
-  // Back to front: furthest along the view direction first.
-  std::sort(order, order + 6, [&](int a, int b) { return facingDirection(a).dot(m_cam.fwd) > facingDirection(b).dot(m_cam.fwd); });
+  updateLayout();
   static const char* const kLetters[3] = {"X", "Y", "Z"};
   const Theme& t = theme();
   for (int k = 0; k < 6; k++) {
-    const int id = order[k];
+    const int id = m_order[k];
     const int axis = id / 2;
     const bool positive = id % 2 == 0;
-    const Vec2 b = ballCentre(id);
+    const Vec2 b = m_centres[id];
     const float br = ballRadius(id);
     Color col = axisColor[axis];
     const bool hot = id == m_hover;
@@ -674,7 +696,19 @@ float GizmoDepth::sample(Vec2 p) const {
 }
 
 bool GizmoDepth::visible(Vec2 p, float z) const {
-  const float d = sample(p);
+  const float center = sample(p);
+  float d = center;
+  const float m = occlusionMarginPixels;
+  if (m > 0.f) {
+    for (const Vec2 o : {Vec2{m, 0}, Vec2{-m, 0}, Vec2{0, m}, Vec2{0, -m},
+                         Vec2{m, m}, Vec2{-m, m}, Vec2{m, -m}, Vec2{-m, -m}}) {
+      const float near = sample(p + o);
+      // Dilation is for a silhouette edge, not a continuous surface such as
+      // the floor, which can be slightly nearer in an adjacent texel.
+      if (near < farDepth && center - near > std::max(.08f, near * .06f))
+        d = std::min(d, near);
+    }
+  }
   if (!(d < farDepth)) return true;
   z -= zOffset;
   return z <= d + std::max(minTolerance, std::fabs(d) * bias);

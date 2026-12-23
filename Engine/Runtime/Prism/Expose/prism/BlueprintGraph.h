@@ -50,6 +50,8 @@ struct BlueprintPin {
   bool hideLabel = false;
   bool required = false;      // unconnected required inputs are reported by compile()
   bool editable = false;      // keeps its value box even while empty (text a user may clear)
+  std::string valuePlaceholder{}; // presentation only, never serialized as the pin value
+  const std::string& displayedValue() const { return defaultValue.empty() ? valuePlaceholder : defaultValue; }
 };
 
 enum class BlueprintNodeCategory {
@@ -462,7 +464,7 @@ private:
   bool m_snap = true;
   bool m_needFrame = false;   // frame the whole graph on the next arrange (after a preset load)
 
-  enum class Drag { None, Pan, Nodes, Marquee, Wire, Comment, CommentResize, Minimap } m_drag = Drag::None;
+  enum class Drag { None, Pan, Nodes, Marquee, PendingWire, Wire, Comment, CommentResize, Minimap } m_drag = Drag::None;
   Vec2 m_dragStartScreen{0, 0}, m_panStart{0, 0}, m_dragCurrent{0, 0};
   bool m_dragMoved = false, m_rightDown = false;
   std::vector<std::pair<int, Vec2>> m_dragOrigin;        // node id -> original world pos

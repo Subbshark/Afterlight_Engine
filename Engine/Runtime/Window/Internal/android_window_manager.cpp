@@ -2,6 +2,9 @@
 #include <array>
 #include <android/native_window.h>
 #include <EGL/egl.h>
+#include "android_glfw.h"
+#include "glfw_input_codes.h"
+#include "i_input_system.h"
 #include "i_event_system.h"
 #include "logging_macros.h"
 #include "window_events.h"
@@ -57,6 +60,7 @@ struct AndroidWindowManager::Impl {
     Impl(Events::IEventSystem& events, ANativeWindow* window, bool vsync)
         : m_events(events), m_window(window), m_vsync(vsync) {}
     Events::IEventSystem& m_events;
+    Input::IInputSystem* m_input = nullptr;
     bool m_focused = true;
     std::uint32_t m_lastWidth = 0U;
     std::uint32_t m_lastHeight = 0U;
@@ -134,6 +138,45 @@ bool AndroidWindowManager::TryRecoverSurface() noexcept {
     }
     eglSwapInterval(m_impl->m_display, m_impl->m_vsync ? 1 : 0);
     return true;
+}
+void AndroidWindowManager::AttachInputSystem(Input::IInputSystem* const input) noexcept {
+    m_impl->m_input = input;
+}
+void AndroidWindowManager::HardwareKey(const int glfwKey, const bool down) {
+    if (!m_impl->m_input || !m_impl->m_focused || glfwKey == GLFW_KEY_UNKNOWN) return;
+    for (int i = 0; i < static_cast<int>(Input::KeyCode::Count); ++i) {
+        const auto key = static_cast<Input::KeyCode>(i);
+        if (glfwKey == ToGlfwKey(key)) {
+            m_impl->m_input->SetKeyState(key, down);
+            break;
+        }
+    }
+}
+void AndroidWindowManager::HardwareMouseButton(const int glfwButton, const bool down) {
+    if (!m_impl->m_input || !m_impl->m_focused) return;
+    for (int i = 0; i < static_cast<int>(Input::MouseButton::Count); ++i) {
+        const auto button = static_cast<Input::MouseButton>(i);
+        if (glfwButton == ToGlfwMouseButton(button)) {
+            m_impl->m_input->SetMouseButtonState(button, down);
+            break;
+        }
+    }
+}
+void AndroidWindowManager::HardwareMousePosition(const float x, const float y) {
+    if (m_impl->m_input && m_impl->m_focused) m_impl->m_input->SetMousePosition({x, y});
+}
+void AndroidWindowManager::HardwareMouseScroll(const float delta) {
+    if (m_impl->m_input && m_impl->m_focused) m_impl->m_input->SetMouseScrollDelta(delta);
+}
+void AndroidWindowManager::ResetHardwareKeyboard() {
+    if (!m_impl->m_input) return;
+    for (int i = 0; i < static_cast<int>(Input::KeyCode::Count); ++i)
+        m_impl->m_input->SetKeyState(static_cast<Input::KeyCode>(i), false);
+}
+void AndroidWindowManager::ResetHardwareMouse() {
+    if (!m_impl->m_input) return;
+    for (int i = 0; i < static_cast<int>(Input::MouseButton::Count); ++i)
+        m_impl->m_input->SetMouseButtonState(static_cast<Input::MouseButton>(i), false);
 }
 void AndroidWindowManager::PollEvents() {
     const auto width = GetWidth();

@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "prism/Docking.h"
+#include "prism/EditorSurface.h"
 #include "prism/Application.h"
 #include "prism/Layouts.h"
 #include "prism/Controls.h"
@@ -24,11 +25,11 @@ public:
   Vec2 measure(Vec2 avail) override { return m_desired = constrain(Vec2(avail.x, kH)); }
   void paint(Canvas& c) override {
     const Theme& t = theme();
-    c.fillRect(m_rect, t.header);
+    editor_surface::band(c, m_rect, t, t.header);
     c.fillRect(Rect{m_rect.x, m_rect.bottom() - 1.0f, m_rect.w, 1.0f}, t.border);
     // drag-area hatch
     Rect hatch{tabRight() + 14.0f, m_rect.y + 6.0f, std::max(0.0f, btnLeft() - tabRight() - 22.0f), m_rect.h - 12.0f};
-    if (hatch.w > 4) {
+    if (hatch.w > 4 && !editor_surface::enabled()) {
       c.pushClip(hatch);
       for (float x = hatch.x - hatch.h; x < hatch.right(); x += 6.0f)
         c.line(Vec2(x, hatch.bottom()), Vec2(x + hatch.h, hatch.y), Color(255, 255, 255, 12), 1.0f);
@@ -332,6 +333,14 @@ void DockSpace::wire(TabView& v) {
     scheduleSweep();
     if (onChanged) onChanged();
   };
+  // A closable page must still close after a split or float creates a new host.
+  // Views that own document-close policies keep their own handler.
+  if (!v.onClose) {
+    v.onClose = [&v](int index) {
+      auto page = v.takeTab(index);
+      if (page.page && v.onTabsChanged) v.onTabsChanged();
+    };
+  }
   v.onDockSplit = [this](TabView* target, TabView::DockZone z, TabView::Page p) { split(target, z, std::move(p)); };
   v.onTabTorn = [this](TabView* src, TabView::Page p, Vec2 pos) {
     std::weak_ptr<TabView> keepAlive;

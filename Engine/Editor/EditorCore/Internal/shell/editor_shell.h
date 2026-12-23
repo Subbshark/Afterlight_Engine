@@ -24,6 +24,7 @@
 #include "editor_input_map_window.h"
 #include "editor_tools_windows.h"
 #include "editor_plugins_window.h"
+#include "editor_package_game_window.h"
 #include "editor_view_toolbar.h"
 #include "editor_viewport_resize.h"
 #include "editor_display_timing.h"
@@ -31,6 +32,7 @@
 #include "editor_tooling_services.h"
 
 #include "entity.h"
+#include "scene_object_type.h"
 
 #include "prism/Frames.h"
 #include "prism/Menu.h"
@@ -110,10 +112,14 @@ private:
     [[nodiscard]] prism::Ref<prism::Widget> BuildOutliner();
     [[nodiscard]] prism::Ref<prism::Widget> BuildViewport();
     [[nodiscard]] prism::Ref<prism::Widget> BuildLevelBlueprintPage();
-    void ShowLevelBlueprint();
+    void ShowLevelBlueprint(std::size_t slot);
+    void ShowLevelBlueprintMenu();
+    void PromptLevelBlueprint(std::optional<std::size_t> rename = std::nullopt);
+    void RefreshLevelBlueprintTabs();
     void ShowLevelViewport();
     [[nodiscard]] prism::Ref<prism::Widget> BuildDetails();
     [[nodiscard]] prism::Ref<prism::Widget> BuildDock();
+    [[nodiscard]] prism::Ref<prism::Widget> BuildDockBar();
     void ShowDockPanel(int index);
     void SyncLevelPanels();
     enum class PanelPlacement { Tab, Beside, Below, Floating };
@@ -126,6 +132,7 @@ private:
     /// Shows a side column only while it holds a panel (a panel can be docked elsewhere) and the
     /// Window menu has not hidden it.
     void UpdateDockColumns();
+    void RefreshExperimentalSidebar();
     /// Puts the Outliner and Details back in their own columns and closes split / floating areas.
     void ResetPanelLayout();
     /// Window > Layout: 0 Default, 1 Details under Outliner, 2 Details beside Outliner, 3 Wide Viewport.
@@ -140,6 +147,8 @@ public:
     /// Places content dropped on the level viewport at the scene point under `at` (the surface
     /// there, else the ground plane), through the same calls as the Outliner drop.
     bool DropContentOnViewport(const std::string& relativePath, prism::Vec2 at);
+    [[nodiscard]] bool CanPlaceShape(Scene::Objects::SceneObjectKind kind) const;
+    bool DropShapeOnViewport(Scene::Objects::SceneObjectKind kind, prism::Vec2 at);
     /// While content is dragged over the viewport: shows where it would land, or clears the marker.
     void PreviewViewportDrop(std::optional<prism::Vec2> at);
     /// True when `relativePath` is something a drop can place (entity asset, prefab, model, clip).
@@ -150,7 +159,10 @@ private:
     /// could not. `surface` names the panel for the "cannot place this kind of file" message.
     bool PlaceDroppedContent(const std::string& relativePath, Scene::Entity parent, std::string_view surface);
 
-    void ShowAddMenu(Scene::Entity explicitParent = Scene::kInvalidEntity);
+    void ShowAddMenu(Scene::Entity explicitParent = Scene::kInvalidEntity,
+                     std::optional<prism::Rect> anchor = std::nullopt);
+    void ShowShapesPalette();
+    void ReturnToHub();
     /// The command palette (Ctrl+Shift+P): every command, searchable, the recent ones first.
     void ShowCommandPalette();
     void RefreshOutliner();
@@ -184,6 +196,7 @@ private:
     EditorNetworkCaptureWindow m_captureWindow;
     EditorAudioMixerWindow m_audioMixerWindow;
     EditorPluginsWindow m_pluginsWindow;
+    EditorPackageGameWindow m_packageGameWindow;
     // The Motion Montage Editor's window (opened while a montage is open).
     EditorMontageEditor m_montageEditor;
     EditorMaterialGraphEditor m_materialGraphEditor;
@@ -210,6 +223,7 @@ private:
     std::chrono::steady_clock::time_point m_outlinerCheckedAt{};
     bool m_uploadBudgetSet = false;
     std::vector<std::string> m_renderLoadNames;
+    std::vector<EditorHost::ViewImage> m_frameViews;
     EditorHost::ViewImage m_lastView{};
     ViewportMotionScale m_motionScale;
     EditorDisplayTiming m_displayTiming;
@@ -235,21 +249,22 @@ private:
     std::shared_ptr<prism::TreeView> m_outliner;
     std::shared_ptr<prism::TextInput> m_outlinerSearch;
     std::shared_ptr<prism::Button> m_addButton;
-    std::shared_ptr<prism::Button> m_filterButton;
+    std::shared_ptr<prism::Button> m_placeObjectButton;
     std::shared_ptr<prism::EngineView> m_viewport;
     std::shared_ptr<prism::StackSwitcher> m_centerPages;
     std::shared_ptr<prism::StackSwitcher> m_levelBlueprintPages;
-    std::shared_ptr<prism::Button> m_levelBlueprintButton;
     std::shared_ptr<EditorViewportGizmos> m_gizmos;
     std::shared_ptr<CameraScreen> m_cameraScreen;
-    std::shared_ptr<prism::ComboBox> m_selectionMode;
     std::shared_ptr<prism::Button> m_playButton;
     std::shared_ptr<prism::Button> m_pauseButton;
+    std::shared_ptr<prism::Button> m_stepButton;
     std::shared_ptr<prism::Button> m_stopButton;
+    std::shared_ptr<prism::Button> m_restartButton;
     std::shared_ptr<prism::PropertyGrid> m_details;
     std::shared_ptr<prism::TextInput> m_detailsSearch;
     std::shared_ptr<prism::Label> m_detailsTitle;
     std::shared_ptr<prism::Label> m_statusLabel;
+    std::shared_ptr<prism::Button> m_sceneCommand;
     std::shared_ptr<prism::Button> m_rendererProfileButton;
     std::shared_ptr<prism::Button> m_terrainBrushButton;
     EditorTerrainBrushSettings m_terrainBrushSettings{};
@@ -259,13 +274,21 @@ private:
     std::shared_ptr<prism::PanelFrame> m_viewportFrame;
     std::shared_ptr<prism::TabView> m_bottomTabs;
     std::array<std::shared_ptr<prism::Widget>, 5> m_dockPanelsByIndex;
+    std::array<std::shared_ptr<prism::Button>, 5> m_dockButtons;
     int m_lastBottomPanel = 0;
     std::shared_ptr<DocumentTab> m_viewportNameTab;
-    std::shared_ptr<DocumentTab> m_levelBlueprintTab;
+    std::shared_ptr<prism::Button> m_levelBlueprintMenuButton;
+    prism::Ref<DocumentTabStrip> m_levelBlueprintTabs;
+    std::vector<std::size_t> m_openLevelBlueprints;
+    std::optional<std::size_t> m_shownLevelBlueprint;
+    Scene::Entity m_levelBlueprintRoot = Scene::kInvalidEntity;
     std::shared_ptr<prism::Widget> m_outlinerColumn;
+    prism::Ref<prism::Splitter> m_sidebarColumn;
     std::shared_ptr<prism::Widget> m_detailsColumn;
     // The side dock areas; utility panels also have their own bottom dock area.
     std::shared_ptr<prism::TabView> m_outlinerTabs;
+    std::shared_ptr<prism::TabView> m_shapesTabs;
+    prism::Ref<prism::Widget> m_shapesPalette;
     std::shared_ptr<prism::TabView> m_detailsTabs;
     std::shared_ptr<prism::Widget> m_inspectorDockPage;
 

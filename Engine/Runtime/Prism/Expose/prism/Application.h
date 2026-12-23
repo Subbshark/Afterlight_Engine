@@ -6,6 +6,7 @@
 #include "Widget.h"
 #include "Adaptive.h"
 #include <memory>
+#include <optional>
 
 namespace prism {
 
@@ -74,7 +75,9 @@ public:
   std::function<void(LayoutClass)> onLayoutClassChanged;
   // What the user last pointed with. The host sets it as input arrives; a finger switches the interface to the Touch
   // density (bigger rows, bars and hit areas), a mouse or a pen back to Compact.
-  PointerKind pointerKind() const { return m_pointerKind; }
+  PointerKind pointerKind() const { return m_eventPointerKind.value_or(m_pointerKind); }
+  // Hybrid devices use the actual pointer for hit testing without relayout on every event.
+  void setEventPointerKind(std::optional<PointerKind> kind) { m_eventPointerKind = kind; }
   void setPointerKind(PointerKind kind);
   // How long the pointer rests on something before its tooltip shows (milliseconds).
   void setTooltipDelayMs(int ms) { m_tooltipDelayMs = ms < 0 ? 0 : ms; }
@@ -306,6 +309,7 @@ private:
   LayoutClass m_layoutClass = LayoutClass::Expanded;
   bool m_layoutClassKnown = false;
   PointerKind m_pointerKind = PointerKind::Mouse;
+  std::optional<PointerKind> m_eventPointerKind;
   int m_tooltipDelayMs = 550;
   std::string m_tooltipText;
   Rect m_tooltipRect;

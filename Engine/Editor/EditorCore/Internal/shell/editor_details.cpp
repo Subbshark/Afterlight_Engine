@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "asset_type_registry.h"
+#include "prism/EditorSurface.h"
 #include "editor_details.h"
+#include "editor_icons.h"
 #include "editor_prefab_overrides.h"
 #include "editor_collision_inspector_registration.h"
 #include "model_animations.h"
@@ -273,6 +275,60 @@ public:
     std::array<std::shared_ptr<prism::NumberField>, 4> m_fields;
 };
 
+class InspectorBackdrop final : public prism::Border {
+public:
+    void paint(prism::Canvas& canvas) override {
+        const auto& theme = prism::theme();
+        canvas.fillRect(rect(), prism::editor_surface::backdrop(theme));
+        Border::paint(canvas);
+    }
+};
+
+class InspectorSectionsButton final : public prism::Button {
+public:
+    InspectorSectionsButton() : Button("", prism::Icon::None, prism::ButtonStyle::Flat) {
+        setAccessName("Browse Inspector sections");
+        setTooltip("Browse Inspector sections");
+    }
+    void paint(prism::Canvas& canvas) override {
+        const auto& theme = prism::theme();
+        const auto center = rect().center();
+        const auto ink = enabled() ? theme.textDim : theme.textDisabled;
+        const float x = std::round(center.x - 7.0F), y = std::round(center.y - 5.5F);
+        for (int row = 0; row < 3; ++row) {
+            const float dy = static_cast<float>(row) * 4.0F;
+            canvas.fillRoundRect({x, y + dy, 2.5F, 2.0F}, 0.6F, ink);
+            canvas.fillRoundRect({x + 5.0F, y + dy, 9.0F - static_cast<float>(row) * 2.0F, 2.0F}, 0.6F, ink);
+        }
+        prism::drawFocusRing(canvas, *this, rect());
+    }
+};
+
+class InspectorIdentityMark final : public prism::Widget {
+public:
+    using Kind = Scene::Objects::SceneObjectKind;
+    explicit InspectorIdentityMark(std::function<std::optional<Kind>()> objectKind)
+        : m_objectKind(std::move(objectKind)) {}
+    prism::Vec2 measure(prism::Vec2) override { return m_desired = constrain({30.0F, 30.0F}); }
+    void paint(prism::Canvas& canvas) override {
+        const auto& theme = prism::theme();
+        const auto box = rect();
+        const auto mid = box.center();
+        const prism::Rect mark{std::round(mid.x - 10.0F), std::round(mid.y - 10.0F), 20.0F, 20.0F};
+        if (const auto kind = m_objectKind()) {
+            if (const auto icon = m_icons.Object(*kind, 20); icon) {
+                canvas.blitBlend(icon.pixels, icon.size, icon.size, icon.size, mark);
+                return;
+            }
+        }
+        prism::drawIcon(canvas, prism::Icon::Properties, mark, theme.textBright);
+    }
+    bool hitSelf() const override { return false; }
+private:
+    std::function<std::optional<Kind>()> m_objectKind;
+    EditorIcons m_icons;
+};
+
 } // namespace
 
 prism::Ref<prism::Widget> WithAssetDrop(std::function<std::filesystem::path()> contentRoot, prism::Ref<prism::Widget> slot,
@@ -287,24 +343,84 @@ EditorDetails::~EditorDetails() = default;
 
 prism::Ref<prism::Widget> EditorDetails::Build() {
     auto page = prism::vbox(4.0F);
-    page->setPadding(prism::Margin(4.0F));
-    m_search = prism::makeSearchField("Search the inspector");
-    m_search->onChanged = [this](const std::string& text) {
-        m_filter = Lower(text);
-        m_signature = 0;
-    };
-    page->add(m_search);
+    page->setPadding(prism::Margin(8.0F, 5.0F, 8.0F, 6.0F));
+
     m_title = prism::make<prism::Label>("Nothing selected", prism::FontRole::Semibold);
-    page->add(m_title);
+    m_title->setColor(prism::ThemeColor(&prism::Theme::textBright));
     m_subtitle = prism::make<prism::Label>("Select an object in the Outliner or the Viewport.", prism::FontRole::Small);
     m_subtitle->setColor(prism::ThemeColor(&prism::Theme::textDim));
-    page->add(m_subtitle);
+    auto identityText = prism::vbox(1.0F);
+    identityText->add(m_title);
+    identityText->add(m_subtitle);
+    auto identity = prism::hbox(8.0F);
+    identity->add(prism::make<InspectorIdentityMark>([this]() -> std::optional<Scene::Objects::SceneObjectKind> {
+        if (!m_editor.HasSingleDocumentSelection() || !m_editor.IsDocumentEntity(m_entity)) return std::nullopt;
+        return Scene::ResolveSceneObjectKind(m_editor.m_services->GetEntityManager(), m_entity);
+    }), prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Center});
+    identity->add(identityText, prism::Slot{1.0F, {}, prism::HAlign::Fill, prism::VAlign::Center});
+    auto header = prism::make<prism::Border>();
+    header->setChild(identity).setPadding(prism::Margin(3.0F, 6.0F, 3.0F, 8.0F));
+    page->add(header);
+
+    m_search = prism::makeSearchField("Search properties");
+    m_search->setText(m_filter);
+    m_search->onChanged = [this](const std::string& value) {
+        m_filter = Lower(value);
+        m_signature = 0;
+    };
+    const std::weak_ptr<prism::TextInput> search = m_search;
+    auto browse = prism::make<InspectorSectionsButton>();
+    const std::weak_ptr<prism::Button> anchor = browse;
+    browse->onClick = [this, search, anchor] {
+        const auto button = anchor.lock();
+        if (!button) return;
+        std::vector<prism::MenuItem> items;
+        const auto add = [&](std::string label, std::string query) {
+            const bool selected = Lower(query) == m_filter;
+            items.push_back(prism::MenuItem::Check(std::move(label), selected,
+                [search, query = std::move(query)] {
+                    if (auto field = search.lock()) field->setText(query, true);
+                }));
+        };
+        add("All properties", "");
+        const Scene::Entity entity = m_editor.GetSelectedEntity();
+        if (m_editor.HasSingleDocumentSelection() && m_editor.IsDocumentEntity(entity)) {
+            items.push_back(prism::MenuItem::Sep());
+            items.push_back(prism::MenuItem::Header("OBJECT SECTIONS"));
+            add("Object", "Name");
+            const auto& em = m_editor.m_services->GetEntityManager();
+            const auto snapshot = Scene::GetSceneComponentMetadataRegistry().GetSnapshot();
+            const bool widget = std::any_of(snapshot.entries.begin(), snapshot.entries.end(), [&](const Entry& entry) {
+                return entry.typeId.ToString().starts_with("component.ui_") && em.HasComponent(entity, entry.typeIndex);
+            });
+            if (!widget && em.HasComponent<Scene::TransformComponent>(entity)) add("Transform", "Transform");
+            std::vector<std::string> titles;
+            for (const Entry& entry : snapshot.entries) {
+                if (IsCustomDrawn(entry.typeId.ToString()) || !em.HasComponent(entity, entry.typeIndex)) continue;
+                const void* instance = em.GetComponentPointer(entity, entry.typeIndex);
+                const std::string title = entry.sectionTitle ? std::string(entry.sectionTitle(instance)) : entry.displayName;
+                if (!title.empty() && !IsAdvancedSection(title)) titles.push_back(title);
+            }
+            std::sort(titles.begin(), titles.end());
+            titles.erase(std::unique(titles.begin(), titles.end()), titles.end());
+            for (const auto& title : titles) add(title, title);
+        }
+        prism::showMenu(std::move(items), button->rect(), prism::PopupPlacement::Below);
+    };
+    auto tools = prism::hbox(6.0F);
+    tools->add(m_search, prism::Slot{1.0F, {}, prism::HAlign::Fill, prism::VAlign::Fill});
+    tools->add(browse, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Fill});
+    page->add(tools);
+
     m_grid = prism::make<prism::PropertyGrid>();
     m_grid->setStackNarrow(true);
+    m_grid->setSectionCards(true);
     auto scroll = prism::make<prism::ScrollView>();
     scroll->setContent(m_grid);
     page->add(scroll, prism::Slot{1.0F});
-    return page;
+    auto backdrop = prism::make<InspectorBackdrop>();
+    backdrop->setChild(page);
+    return backdrop;
 }
 
 bool EditorDetails::MatchesFilter(const std::string& text) const {
@@ -1127,11 +1243,13 @@ void EditorDetails::AddProperty(const int category, const Entry& entry, const Pr
                 }
             };
             // Content-relative, as these rows have always stored it; a file outside Content keeps its full path.
-            const std::function<void(const std::filesystem::path&)> useFile = [this, e, p, scriptSlot, skySlot](const std::filesystem::path& picked) {
-                // A shader graph picked for a material slot stands for the material made for it.
+            const bool materialSlot = property.customDrawerId == "file:material";
+            const std::function<void(const std::filesystem::path&)> useFile =
+                [this, e, p, scriptSlot, skySlot, materialSlot](const std::filesystem::path& picked) {
+                // A graph picked for a material slot stands for the material made for it.
                 std::filesystem::path absolute = picked;
-                if (Lower(picked.extension().string()) == ".ashd") {
-                    absolute = PathOfGuid(MaterialForGraph(picked));
+                if (materialSlot) {
+                    absolute = PathOfGuid(PublishPickedMaterial(picked));
                     if (absolute.empty()) {
                         return;
                     }
@@ -1158,7 +1276,7 @@ void EditorDetails::AddProperty(const int category, const Entry& entry, const Pr
                 // The renderer finds a path slot's file through the asset database (Override and
                 // Overlay materials). A file the author just picked is not in it yet, so the slot
                 // would name a file nothing can resolve and the mesh would draw nothing.
-                if (!skySlot) {
+                if (!skySlot && !materialSlot) {
                     static_cast<void>(PublishPicked(absolute));
                 }
                 static_cast<void>(m_editor.SetSelectedComponentProperty(*e, *p, &value));
@@ -1409,8 +1527,8 @@ void EditorDetails::AddProperty(const int category, const Entry& entry, const Pr
                 static_cast<void>(m_editor.SetSelectedMeshSource(guid, std::nullopt));
             };
         } else {
-            useFile = [this, e, p, meshMaterial](const std::filesystem::path& absolute) {
-                const Asset::AssetGuid guid = PublishPicked(absolute);
+            useFile = [this, e, p, material, meshMaterial](const std::filesystem::path& absolute) {
+                const Asset::AssetGuid guid = material ? PublishPickedMaterial(absolute) : PublishPicked(absolute);
                 if (guid == Asset::AssetGuid{}) {
                     m_editor.m_contentStatusMessage = "Could not use " + absolute.filename().string() + ".";
                     return;

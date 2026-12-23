@@ -24,6 +24,7 @@
 #include <utility>
 #include <vector>
 
+#include "ae_file_envelope.h"
 #include "asset_guid.h"
 #include "i_asset_database.h"
 #include "texture_asset.h"
@@ -31,6 +32,12 @@
 #include "logging_macros.h"
 
 namespace AE::Asset::Detail {
+
+/// The destination must have the kind's canonical extension. An existing asset may be
+/// replaced only by a new payload of the same kind, even when kinds share ".asset".
+[[nodiscard]] bool CanPublishNativeImport(const std::filesystem::path& destinationPath,
+                                          AssetKind kind, const char* importerName);
+
 
 /// Reads a source file into memory under a hard byte cap, logging with the caller's importer name
 /// so diagnostics stay format-specific. Returns false (and logs) when the file cannot be opened,
@@ -42,7 +49,7 @@ namespace AE::Asset::Detail {
 
 /// Foundation WP7: turns a texture filename authored inside a model file (FBX today, MTL when it
 /// adopts this) into the GUID of an ALREADY IMPORTED texture, or `kInvalidAssetGuid`.
-/// The only evidence accepted is a registered `.aetex` record whose stem equals the authored
+/// The only evidence accepted is a registered native Texture envelope whose stem equals the authored
 /// file's stem and whose directory is the destination's directory (the import's siblings):
 /// first match in the database's deterministic order wins. Nothing is registered, created or
 /// guessed - an unresolved reference stays empty and the caller reports it, because inventing a
@@ -60,7 +67,7 @@ namespace AE::Asset::Detail {
                                        const TextureImportSettings& settings,
                                        TextureAsset& outTexture);
 
-/// Publishes an image carried inside another file as a `.aetex`, through the same decode -> mip
+/// Publishes an image carried inside another file as a typed `.asset`, through the same decode -> mip
 /// chain -> validate -> atomic-publish path an image on disk takes, so a texture that arrived inside
 /// a model is indistinguishable from one the author imported by hand.
 [[nodiscard]] bool PublishEmbeddedTexture(const std::filesystem::path& destinationPath,

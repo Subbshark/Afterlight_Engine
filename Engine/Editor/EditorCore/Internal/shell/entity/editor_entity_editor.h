@@ -238,6 +238,7 @@ private:
     std::shared_ptr<prism::TabView> m_detailsTabs;
     std::shared_ptr<prism::Splitter> m_centreSplit;
     std::shared_ptr<prism::Widget> m_viewArea;
+    std::shared_ptr<prism::Widget> m_viewportTools;
     std::shared_ptr<prism::Button> m_fullButton;
     std::shared_ptr<prism::Button> m_viewportButton;
     bool m_dockFull = false;

@@ -215,8 +215,8 @@ public:
         return was;
     }
     bool onMouseWheel(const prism::MouseEvent& e) override {
-        if (onZoom && e.wheel.y != 0.0F) {
-            onZoom(e.wheel.y > 0.0F ? 0.9F : 1.0F / 0.9F);
+        if (onZoom && std::isfinite(e.wheel.y) && e.wheel.y != 0.0F) {
+            onZoom(std::pow(0.9F, std::clamp(e.wheel.y, -8.0F, 8.0F)));
         }
         return true;
     }
@@ -1047,7 +1047,7 @@ struct EditorMaterialGraphEditor::Impl final {
                 static_cast<void>(editor.SetEditorSetting(EditorSettingId::kPreviewBackgroundMode, static_cast<std::int64_t>(mode)));
             };
             previewBackdropCombo = backdrop;
-            previewPane->add(shapeRow);
+            previewPane->add(WrapViewportToolbar(shapeRow));
             auto backdropRow = prism::hbox(6.0F);
             backdropRow->setPadding(prism::Margin(6.0F, 0.0F, 6.0F, 4.0F));
             backdropRow->add(prism::make<prism::Label>("Background", prism::FontRole::Small), CentreSlot());
@@ -1152,10 +1152,7 @@ struct EditorMaterialGraphEditor::Impl final {
         row->add(add, CentreSlot());
         row->add(layout, CentreSlot());
         row->add(fit, CentreSlot());
-        auto bar = prism::make<prism::Border>();
-        bar->setBackground(prism::ThemeColor(&prism::Theme::header));
-        bar->setChild(row);
-        return bar;
+        return row;
     }
 
     // ---- every frame

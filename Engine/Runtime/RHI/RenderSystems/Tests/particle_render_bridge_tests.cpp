@@ -4,6 +4,7 @@
 #include "compute_system.h"
 #include "null_render_device.h"
 #include "render_queue.h"
+#include "scalar.h"
 #include "particle_system_asset.h"
 #include "vfx_templates.h"
 #include "vfx_gpu_compute_shaders.h"
@@ -67,8 +68,8 @@ TEST(ParticleRenderBridgeTest, BuildGpuParticleSeed_PacksCpuSoaAndPreservesIdent
     state.colA = {1.0F, 0.8F};
     state.sizeX = {1.0F, 2.0F};
     state.sizeY = {1.5F, 2.5F};
-    state.rotation = {0.2F, 0.4F};
-    state.spin = {0.6F, 0.8F};
+    state.rotation = {45.0F, 90.0F};
+    state.spin = {90.0F, 180.0F};
     state.id = {17U, 29U};
     state.seed = {101U, 202U};
 
@@ -81,7 +82,8 @@ TEST(ParticleRenderBridgeTest, BuildGpuParticleSeed_PacksCpuSoaAndPreservesIdent
     EXPECT_FLOAT_EQ(gpuParticles[1].ageSeconds, 0.5F);
     EXPECT_FLOAT_EQ(gpuParticles[1].colorG, 0.25F);
     EXPECT_FLOAT_EQ(gpuParticles[0].sizeY, 1.5F);
-    EXPECT_FLOAT_EQ(gpuParticles[1].rotationRadians, 0.4F);
+    EXPECT_FLOAT_EQ(gpuParticles[1].rotationRadians, Math::kPi / 2.0F);
+    EXPECT_FLOAT_EQ(gpuParticles[1].spinRadiansPerSecond, Math::kPi);
     EXPECT_EQ(gpuParticles[0].id, 17U);
     EXPECT_EQ(gpuParticles[1].seed, 202U);
     EXPECT_EQ(gpuParticles[0].flags, kVfxGpuParticleAlive);
@@ -344,12 +346,12 @@ TEST(ParticleRenderBridgeTest, GpuSpawnSchedulePreservesSpawnRateFractionalCarry
         1.0F, parameters, schedule, spawnCount, &error)) << error;
     EXPECT_EQ(spawnCount, 0U);
     ASSERT_EQ(schedule.spawnCarry.size(), 1U);
-    EXPECT_DOUBLE_EQ(schedule.spawnCarry[0], 0.5);
+    EXPECT_NEAR(schedule.spawnCarry[0], 0.5, 1.0e-7);
 
     ASSERT_TRUE(BuildVfxGpuSpawnSchedule(program, cpuState, 0.05F, 2.0F, true, false,
         1.0F, parameters, schedule, spawnCount, &error)) << error;
     EXPECT_EQ(spawnCount, 1U);
-    EXPECT_DOUBLE_EQ(schedule.spawnCarry[0], 0.0);
+    EXPECT_NEAR(schedule.spawnCarry[0], 0.0, 1.0e-7);
     EXPECT_FLOAT_EQ(schedule.emitterAgeSeconds, 0.1F);
 }
 
@@ -401,7 +403,8 @@ TEST(ParticleRenderBridgeTest, GpuSpawnScheduleSplitsLoopBoundaryAndClampsToEmit
         1.0F, parameters, schedule, spawnCount, &error)) << error;
     EXPECT_EQ(spawnCount, 4U);
     EXPECT_FLOAT_EQ(schedule.emitterAgeSeconds, 0.05F);
-    EXPECT_DOUBLE_EQ(schedule.spawnCarry[0], 0.0);
+    // A float timestep is multiplied by a high rate and accumulated in double.
+    EXPECT_NEAR(schedule.spawnCarry[0], 0.0, 2.0e-6);
 }
 
 TEST(ParticleRenderBridgeTest, GpuSpawnScheduleStoppedEmitterAdvancesClockWithoutEmitting) {

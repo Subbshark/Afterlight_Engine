@@ -1230,7 +1230,17 @@ template <typename VectorT>
 [[nodiscard]] nlohmann::json ToJson(const LevelBlueprintComponent& value) {
     auto refs = nlohmann::json::array();
     for (const auto& ref : value.references) refs.push_back({{"id", ref.id}, {"targetLocalId", -1}});
-    return {{"graph", value.graph}, {"references", std::move(refs)}};
+    nlohmann::json out{{"graph", value.graph}, {"references", std::move(refs)}};
+    if (!value.name.empty()) out["name"] = value.name;
+    if (!value.contentPath.empty()) out["contentPath"] = value.contentPath;
+    if (value.activeGraph != 0) out["activeGraph"] = value.activeGraph;
+    if (!value.extraGraphs.empty()) {
+        out["extraGraphs"] = nlohmann::json::array();
+        for (const auto& graph : value.extraGraphs) {
+            out["extraGraphs"].push_back({{"graph", graph.graph}, {"name", graph.name}, {"contentPath", graph.contentPath}});
+        }
+    }
+    return out;
 }
 
 [[nodiscard]] nlohmann::json ToJson(const SceneRootComponent&) {
@@ -3252,6 +3262,19 @@ void ReadColliderPayload(const nlohmann::json& json, ColliderComponent& collider
             MakeRegistration<LevelBlueprintComponent>([](const nlohmann::json& json) {
                 LevelBlueprintComponent out;
                 out.graph = json.at("graph").get<std::string>();
+                out.name = json.value("name", std::string{});
+                out.contentPath = json.value("contentPath", std::string{});
+                out.activeGraph = json.value("activeGraph", std::size_t{0});
+                if (const auto it = json.find("extraGraphs"); it != json.end()) {
+                    if (!it->is_array() || it->size() >= kMaximumLevelBlueprints) {
+                        throw std::runtime_error("Too many Level Blueprints");
+                    }
+                    for (const auto& graph : *it) {
+                        out.extraGraphs.push_back({graph.at("graph").get<std::string>(),
+                                                  graph.at("name").get<std::string>(),
+                                                  graph.at("contentPath").get<std::string>()});
+                    }
+                }
                 const auto& refs = json.at("references");
                 if (!refs.is_array() || refs.size() > kMaximumLevelBlueprintReferences) {
                     throw std::runtime_error("Invalid Level Blueprint references");
@@ -4152,8 +4175,16 @@ void RollbackRestoredEntities(IEntityManager& entityManager, std::vector<Entity>
                 AE_ERROR("SceneSerializer: malformed entity list in \"{}\"", sourceDescription);
                 return std::nullopt;
             }
+            std::unordered_set<std::string_view> canonicalComponents;
             for (const auto& [componentName, componentJson] : components.items()) {
                 const std::string_view canonicalKey = CanonicalComponentName(componentName);
+                // A legacy alias plus the modern spelling would otherwise attempt to add the
+                // same ECS type twice, aborting a debug build before restore can unwind.
+                if (!canonicalComponents.insert(canonicalKey).second) {
+                    AE_ERROR("SceneSerializer: duplicate component \"{}\" on local id {} in \"{}\"",
+                             canonicalKey, localId, sourceDescription);
+                    return std::nullopt;
+                }
                 if (canonicalKey == "DisabledComponent") {
                     if (!componentJson.is_object()) {
                         AE_ERROR("SceneSerializer: malformed disabled-component data in \"{}\"", sourceDescription);

@@ -20,21 +20,21 @@
 namespace AE::Asset {
 namespace {
 
-struct EntityFileStamp final {
+struct AssetHeaderStamp final {
     std::filesystem::file_time_type modified;
     std::uintmax_t bytes;
-    bool prefab;
+    AssetKind kind;
 };
 
-using EntityFileCache = std::unordered_map<std::string, EntityFileStamp>;
+using AssetHeaderCache = std::unordered_map<std::string, AssetHeaderStamp>;
 
-[[nodiscard]] bool CachedEntityPrefab(const std::filesystem::path& absolutePath,
-                                      const std::filesystem::path& relativePath,
-                                      const std::string& key,
-                                      const EntityFileCache* prior, EntityFileCache& next) {
+[[nodiscard]] std::optional<AssetKind> CachedHeaderKind(const std::filesystem::path& absolutePath,
+                                                       const std::filesystem::path& relativePath,
+                                                       const std::string& key,
+                                                       const AssetHeaderCache* prior, AssetHeaderCache& next) {
     const std::string extension = NormalizeAssetPathExtension(relativePath);
     if (extension != "asset" && ExpectedAssetKindForExtension(extension) != AssetKind::Prefab) {
-        return false;
+        return std::nullopt;
     }
     std::error_code timeError;
     std::error_code sizeError;
@@ -44,15 +44,15 @@ using EntityFileCache = std::unordered_map<std::string, EntityFileStamp>;
         const auto found = prior->find(key);
         if (found != prior->end() && found->second.modified == modified && found->second.bytes == bytes) {
             next.emplace(key, found->second);
-            return found->second.prefab;
+            return found->second.kind;
         }
     }
     const auto header = ReadAeFileHeader(absolutePath);
-    const bool prefab = header && header->assetType == AssetKind::Prefab;
-    if (!timeError && !sizeError && header) {
-        next.emplace(key, EntityFileStamp{modified, bytes, prefab});
+    if (!header) return std::nullopt;
+    if (!timeError && !sizeError) {
+        next.emplace(key, AssetHeaderStamp{modified, bytes, header->assetType});
     }
-    return prefab;
+    return header->assetType;
 }
 
 [[nodiscard]] bool ProjectFileEntryLess(const ProjectFileEntry& left, const ProjectFileEntry& right) {
@@ -73,7 +73,7 @@ struct ProjectFileIndex::Impl {
     std::filesystem::path contentRoot;
     mutable std::mutex mutex;
     ProjectFileSnapshot snapshot;
-    std::shared_ptr<const EntityFileCache> entityFiles;
+    std::shared_ptr<const AssetHeaderCache> assetHeaders;
 };
 
 ProjectFileIndex::ProjectFileIndex(std::filesystem::path contentRoot)
@@ -92,7 +92,7 @@ bool ProjectFileIndex::Refresh(const IAssetDatabase& assetDatabase) {
         std::lock_guard<std::mutex> lock(m_impl->mutex);
         refreshedSnapshot.refreshGeneration = m_impl->snapshot.refreshGeneration + 1U;
         m_impl->snapshot = std::move(refreshedSnapshot);
-        m_impl->entityFiles.reset();
+        m_impl->assetHeaders.reset();
         return true;
     }
 
@@ -112,7 +112,7 @@ bool ProjectFileIndex::Refresh(const IAssetDatabase& assetDatabase) {
         std::lock_guard<std::mutex> lock(m_impl->mutex);
         refreshedSnapshot.refreshGeneration = m_impl->snapshot.refreshGeneration + 1U;
         m_impl->snapshot = std::move(refreshedSnapshot);
-        m_impl->entityFiles.reset();
+        m_impl->assetHeaders.reset();
         return true;
     }
     if (std::filesystem::is_symlink(rootStatus) || !std::filesystem::is_directory(rootStatus)) {
@@ -126,14 +126,14 @@ bool ProjectFileIndex::Refresh(const IAssetDatabase& assetDatabase) {
     // The traversal itself - iterator lifecycle, symlink fencing, root-boundary checks - is
     // shared with ProjectChangeWatcher (Detail::WalkProjectContentTree); the index keeps
     // its historical silent-failure contract and discards the diagnostic.
-    std::shared_ptr<const EntityFileCache> priorEntities;
+    std::shared_ptr<const AssetHeaderCache> priorHeaders;
     {
         const std::lock_guard<std::mutex> lock(m_impl->mutex);
-        priorEntities = m_impl->entityFiles;
+        priorHeaders = m_impl->assetHeaders;
     }
-    auto nextEntities = std::make_shared<EntityFileCache>();
+    auto nextHeaders = std::make_shared<AssetHeaderCache>();
     std::string walkDiagnostic;
-    const auto indexOneEntry = [&refreshedSnapshot, &registeredAssetsByRelativePath, &priorEntities, &nextEntities](
+    const auto indexOneEntry = [&refreshedSnapshot, &registeredAssetsByRelativePath, &priorHeaders, &nextHeaders](
                                    const std::filesystem::path& absoluteEntryPath,
                                    const std::filesystem::path& relativePath,
                                    const ProjectFileEntryKind kind) {
@@ -146,8 +146,11 @@ bool ProjectFileIndex::Refresh(const IAssetDatabase& assetDatabase) {
             if (registeredIt != registeredAssetsByRelativePath.end()) {
                 indexedEntry.registeredAssetGuid = registeredIt->second;
             }
-            indexedEntry.entityPrefab = CachedEntityPrefab(absoluteEntryPath, relativePath, key,
-                                                          priorEntities.get(), *nextEntities);
+            const auto headerKind = CachedHeaderKind(absoluteEntryPath, relativePath, key,
+                                                     priorHeaders.get(), *nextHeaders);
+            indexedEntry.entityPrefab = headerKind == AssetKind::Prefab;
+            indexedEntry.sceneLevel = headerKind == AssetKind::Scene &&
+                                      NormalizeAssetPathExtension(relativePath) == "asset";
         }
         refreshedSnapshot.entries.push_back(std::move(indexedEntry));
         return true;
@@ -161,7 +164,7 @@ bool ProjectFileIndex::Refresh(const IAssetDatabase& assetDatabase) {
         std::lock_guard<std::mutex> lock(m_impl->mutex);
         refreshedSnapshot.refreshGeneration = m_impl->snapshot.refreshGeneration + 1U;
         m_impl->snapshot = std::move(refreshedSnapshot);
-        m_impl->entityFiles = std::move(nextEntities);
+        m_impl->assetHeaders = std::move(nextHeaders);
     }
     return true;
 }

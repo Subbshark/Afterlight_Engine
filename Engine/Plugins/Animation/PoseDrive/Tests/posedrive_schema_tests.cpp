@@ -2,16 +2,19 @@
 
 #include "posedrive_schema.h"
 
+
 #include <filesystem>
 #include <string>
 
 #include <gtest/gtest.h>
 
+#include "Support/test_scratch.h"
+
 namespace AE::PoseDrive {
 namespace {
 
 std::filesystem::path PluginRoot() {
-    return std::filesystem::path(__FILE__).parent_path().parent_path();
+    return AE::Tests::RepositoryRoot() / "Engine/Plugins/Animation/PoseDrive";
 }
 
 PoseSchema MinimalSchema() {

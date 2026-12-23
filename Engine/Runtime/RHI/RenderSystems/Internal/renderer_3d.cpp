@@ -914,6 +914,10 @@ PostProcessSettings Renderer3D::GetPostProcessSettings() const noexcept {
     return m_impl->postProcessSettings;
 }
 
+void Renderer3D::SetLevelShadowPreview(LevelShadowPreview mode) {
+    m_impl->levelShadowPreview = mode;
+}
+
 void Renderer3D::SetMaterialColorPreview(const MaterialColorPreview* preview) {
     m_impl->materialColorPreview = preview;
     m_impl->previewMaterial.reset();

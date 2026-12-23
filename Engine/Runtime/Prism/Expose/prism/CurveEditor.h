@@ -76,6 +76,8 @@ private:
   Vec2 m_dragStartPos;
   CurveKeyframe m_dragStartKey;
 
+  bool m_touchAddPending = false;
+  float m_playheadStart = 0.0f;
   float m_playheadTime = 0.35f;
   bool m_draggingPlayhead = false;
 

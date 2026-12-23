@@ -9,11 +9,13 @@
 
 #include <gtest/gtest.h>
 
+#include "Support/headless_prism_test_host.h"
 #include "Support/test_scratch.h"
 #include "anim_graph/editor_anim_graph_panel.h"
 #include "animation_external_node.h"
 #include "editor.h"
 #include "engine_core.h"
+#include "prism/Application.h"
 
 namespace AE::Editor {
 namespace {
@@ -48,6 +50,8 @@ TEST(EditorTest, AnimationAddNodePaletteRefreshesWhenPluginTypesChange) {
     engine.Init();
     ASSERT_TRUE(engine.Load());
     {
+        ::AE::Tests::HeadlessPrismTestHost uiHost;
+        ASSERT_TRUE(uiHost.Init());
         Editor editor(engine.GetServices(), scratch / "scene.asset");
         EditorAnimGraphPanel panel(editor);
         const auto root = panel.Build();

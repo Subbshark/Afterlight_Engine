@@ -18,6 +18,8 @@
 #include <GLES3/gl32.h>
 using PFNGLGETBUFFERSUBDATAPROC = void (GL_APIENTRYP)(GLenum, GLintptr, GLsizeiptr, void*);
 #include <GLES2/gl2ext.h>
+#elif defined(__APPLE__)
+#include "gl_system_headers.h"
 #else
 #include <GL/gl.h>
 #include <GL/glext.h>

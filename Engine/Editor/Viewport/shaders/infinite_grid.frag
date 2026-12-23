@@ -101,7 +101,7 @@ vec4 Over(vec4 dst, vec3 srcColor, float srcAlpha) {
 // the signed value is smooth through zero. Nothing here branches or discards, so the derivative
 // quad stays valid. A ray (nearly) parallel to the axis sees it as a single point, so the line
 // fades out there instead of smearing across the view.
-float AxisLineCoverage(vec3 nearPoint, vec3 rayDir, vec3 axis, float widthPixels, out vec3 closestPoint) {
+float AxisLineCoverage(vec3 nearPoint, vec3 rayDir, float invRayLength, vec3 axis, float widthPixels, out vec3 closestPoint) {
     vec3 nearPerp = nearPoint - dot(nearPoint, axis) * axis;
     vec3 rayPerp = rayDir - dot(rayDir, axis) * axis;
     float t = clamp(-dot(nearPerp, rayPerp) / max(dot(rayPerp, rayPerp), 1e-9), -1e6, 1e6);
@@ -110,7 +110,7 @@ float AxisLineCoverage(vec3 nearPoint, vec3 rayDir, vec3 axis, float widthPixels
     float sideLength = max(length(side), 1e-9);
     float signedDistance = dot(closestPoint, side) / sideLength;
     float worldPerPixel = max(length(vec2(dFdx(signedDistance), dFdy(signedDistance))), 1e-9);
-    float notAlongRay = smoothstep(0.02, 0.08, sideLength / max(length(rayDir), 1e-9));
+    float notAlongRay = smoothstep(0.02, 0.08, sideLength * invRayLength);
     return AxisCoverage(signedDistance, worldPerPixel, widthPixels) * (t > 0.0 ? 1.0 : 0.0) * notAlongRay;
 }
 
@@ -154,7 +154,9 @@ void main() {
     // the depth then came from that far-away point and the whole row, axis lines included, failed
     // the depth test. isnan() cannot be relied on to catch it (compilers may assume no NaNs), so
     // the hit is kept finite here - the near point stands in - and its contribution zeroed.
-    float groundHitValid = abs(denom) > 1e-6 * length(rayDir) ? 1.0 : 0.0;
+    float rayLength = length(rayDir);
+    float invRayLength = 1.0 / max(rayLength, 1e-9);
+    float groundHitValid = abs(denom) > 1e-6 * rayLength ? 1.0 : 0.0;
     float safeDenom = groundHitValid > 0.5 ? denom : 1.0;
     float t = groundHitValid > 0.5 ? clamp(-planeNear.y / safeDenom, -1e6, 1e6) : 0.0;
     // Only a hit in front of the near plane is a hit. With the eye on the ground itself (an
@@ -177,9 +179,9 @@ void main() {
     vec3 axisXClosestPoint;
     vec3 axisYClosestPoint;
     vec3 axisZClosestPoint;
-    float axisX = AxisLineCoverage(vNearPoint, rayDir, vec3(1.0, 0.0, 0.0), uAxisWidthPixels, axisXClosestPoint);
-    float axisY = AxisLineCoverage(vNearPoint, rayDir, vec3(0.0, 1.0, 0.0), uAxisWidthPixels, axisYClosestPoint);
-    float axisZ = AxisLineCoverage(vNearPoint, rayDir, vec3(0.0, 0.0, 1.0), uAxisWidthPixels, axisZClosestPoint);
+    float axisX = AxisLineCoverage(vNearPoint, rayDir, invRayLength, vec3(1.0, 0.0, 0.0), uAxisWidthPixels, axisXClosestPoint);
+    float axisY = AxisLineCoverage(vNearPoint, rayDir, invRayLength, vec3(0.0, 1.0, 0.0), uAxisWidthPixels, axisYClosestPoint);
+    float axisZ = AxisLineCoverage(vNearPoint, rayDir, invRayLength, vec3(0.0, 0.0, 1.0), uAxisWidthPixels, axisZClosestPoint);
     // An axis that passes through the eye - the X axis in a Left or Right view, Z in Front or Back,
     // Y in Top or Bottom - is a single vanishing point on screen, not a line. Every ray starts on
     // it, so without this it "hit" at the eye itself, behind the near plane, and that depth failed
@@ -218,7 +220,17 @@ void main() {
     float spacing2 = spacing1 * 10.0;
     float spacing3 = spacing2 * 10.0;
 
-    float cov0 = GridCoverage(worldPos.xz, spacing0, worldPerPixel, uLineWidthPixels);
+    vec2 halfLine = max(worldPerPixel * (uLineWidthPixels * 0.5), vec2(1e-9));
+    vec2 fineDistance = abs(fract(worldPos.xz / spacing0 - 0.5) - 0.5) * spacing0;
+    // Every coarser line is also a fine line. Reject empty fragments before
+    // evaluating three more tiers and blending. Keep a rounding guard for
+    // non-binary spacings and distant coordinates. All derivatives are above.
+    if (axisXAlpha == 0.0 && axisYAlpha == 0.0 && axisZAlpha == 0.0) {
+        vec2 guard = (abs(worldPos.xz) + spacing3) * 2.0e-6;
+        if (all(greaterThan(fineDistance, halfLine + guard))) discard;
+    }
+    vec2 fineCoverage = 1.0 - clamp(fineDistance / halfLine, 0.0, 1.0);
+    float cov0 = max(fineCoverage.x, fineCoverage.y);
     float cov1 = GridCoverage(worldPos.xz, spacing1, worldPerPixel, uLineWidthPixels);
     float cov2 = GridCoverage(worldPos.xz, spacing2, worldPerPixel, uLineWidthPixels);
     float cov3 = GridCoverage(worldPos.xz, spacing3, worldPerPixel, uLineWidthPixels);

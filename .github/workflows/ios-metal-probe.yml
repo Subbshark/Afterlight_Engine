@@ -1,0 +1,37 @@
+# Copyright (c) 2026 Westward Studio. All Rights Reserved.
+name: iPhoneOS native Metal prerequisite
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/ios-metal-probe.yml'
+      - 'Engine/Build/ios/probe/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  iphoneos-build:
+    name: Compile and link an unsigned arm64 iPhoneOS probe
+    runs-on: xcode-27
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build with the device SDK and verify executable platform
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          derived="$RUNNER_TEMP/afterlight-ios-metal-probe"
+          project=Engine/Build/ios/probe/AEIOSMetalProbe.xcodeproj
+          xcodebuild -project "$project" -scheme AEIOSMetalProbe -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$derived" \
+            CODE_SIGNING_ALLOWED=NO build
+          app="$derived/Build/Products/Release-iphoneos/AEIOSMetalProbe.app"
+          test -x "$app/AEIOSMetalProbe"
+          test "$(xcrun lipo -archs "$app/AEIOSMetalProbe")" = arm64
+          xcrun vtool -show-build "$app/AEIOSMetalProbe" > "$RUNNER_TEMP/ios-metal-build-version.txt"
+          cat "$RUNNER_TEMP/ios-metal-build-version.txt"
+          grep -Eq '^[[:space:]]*platform[[:space:]]+IOS[[:space:]]*$' "$RUNNER_TEMP/ios-metal-build-version.txt"
+          /usr/bin/plutil -lint "$app/Info.plist"

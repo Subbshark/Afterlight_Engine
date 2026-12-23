@@ -287,7 +287,10 @@ bool ImportObjMaterials(const std::string_view objSource, const std::filesystem:
             }
             const std::string stem =
                 MakeMaterialFileStem(modelStem, source.name, index, "material", usedStems);
-            const std::filesystem::path materialPath = destinationPath.parent_path() / (stem + (destinationPath.extension() == ".amdl" ? ".amat" : ".aemat"));
+            const std::filesystem::path materialPath = destinationPath.parent_path() / (stem + ".astd");
+            if (!CanPublishNativeImport(materialPath, AssetKind::Material, kObjImporterName)) {
+                return false;
+            }
             if (!PublishAssetAtomically(
                     materialPath, kObjImporterName, kObjTemporarySuffix,
                     [&material](const std::filesystem::path& temporaryPath) {

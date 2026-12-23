@@ -169,8 +169,16 @@ constexpr std::string_view kBmpSignature{"BM", 2U};
             return kInvalidAssetGuid;
         }
 
-        const std::filesystem::path texturePath =
-            destinationPath.parent_path() / (std::string(textureStem) + (".asset"));
+        std::filesystem::path texturePath =
+            destinationPath.parent_path() / (std::string(textureStem) + ".asset");
+        // A model and a texture can now share the same extension. Reserve the model's filename
+        // before either exists, including case-only aliases on case-insensitive platforms.
+        if (ToLower(texturePath.filename().string()) == ToLower(destinationPath.filename().string())) {
+            texturePath = destinationPath.parent_path() / (std::string(textureStem) + ".texture.asset");
+        }
+        if (!CanPublishNativeImport(texturePath, AssetKind::Texture, options.importerName)) {
+            return kInvalidAssetGuid;
+        }
         if (!PublishAssetAtomically(
                 texturePath, options.importerName, options.temporarySuffix,
                 [&texture](const std::filesystem::path& temporaryPath) {

@@ -56,7 +56,7 @@ struct ShaderManager::Impl {
         Detail::PreprocessResult preprocess;
         std::string compiledBackendSource;
         std::string backendCompileError;
-        bool isVulkanBackend = false;
+        bool gl410Backend = false;
     };
     std::vector<SourceJob> completedSourceJobs; // guarded by mutex - written from worker threads
 
@@ -517,11 +517,12 @@ struct BuiltInSourceEntry {
 [[nodiscard]] ShaderManager::Impl::SourceJob PrepareSourceJob(
     Asset::IFileSystem& fileSystem, const std::filesystem::path& cachePath,
     const bool injectDebugDefine, const bool isVulkan, const std::string_view backendName,
+    const ShaderTargetDialect glDialect,
     const std::shared_ptr<ShaderSource>& target, const ShaderSourceCompileDesc& desc) {
     ShaderManager::Impl::SourceJob job{};
     job.target = target;
     job.desc = desc;
-    job.isVulkanBackend = isVulkan;
+    job.gl410Backend = !isVulkan && backendName == "OpenGL" && glDialect == ShaderTargetDialect::OpenGL410;
 
     if (isVulkan) {
         std::optional<std::string> rawBinary;
@@ -541,8 +542,11 @@ struct BuiltInSourceEntry {
         }
     }
 
-    const std::vector<std::pair<std::string, std::string>> defines =
+    std::vector<std::pair<std::string, std::string>> defines =
         BuildDefines(desc.stage, injectDebugDefine, isVulkan, desc.extraDefines);
+    if (job.gl410Backend) {
+        defines.emplace_back("AE_GL_410", "1");
+    }
     job.preprocess = Detail::PreprocessShaderSource(
         fileSystem, desc.virtualFilePath, desc.embeddedFallbackSourceCode, defines);
     if (!job.preprocess.success) {
@@ -556,13 +560,8 @@ struct BuiltInSourceEntry {
         // Route real OpenGL devices through the same dialect translator used by Vulkan, while
         // keeping NullRenderDevice's source-inspection behavior unchanged.
         if (backendName == "OpenGL") {
-#if defined(__ANDROID__)
-            constexpr ShaderTargetDialect kGlDialect = ShaderTargetDialect::OpenGLES300;
-#else
-            constexpr ShaderTargetDialect kGlDialect = ShaderTargetDialect::OpenGL430;
-#endif
             const ShaderCrossCompileResult transpiled =
-                TranspileShaderSourceForDialect(job.preprocess.resolvedSource, desc.stage, kGlDialect);
+                TranspileShaderSourceForDialect(job.preprocess.resolvedSource, desc.stage, glDialect);
             if (!transpiled.ok) {
                 job.backendCompileError = transpiled.errorMessage;
                 return job;
@@ -729,11 +728,23 @@ void ShaderManager::SubmitSourceCompileJob(Impl& impl, const std::shared_ptr<Sha
                                                   const ShaderSourceCompileDesc& desc) {
     const bool isVulkan = IsVulkanBackend(impl.renderDevice);
     const std::string backendName(impl.renderDevice.GetBackendName());
+    auto glDialect = ShaderTargetDialect::OpenGL430;
+#if defined(__ANDROID__)
+    glDialect = ShaderTargetDialect::OpenGLES300;
+#else
+    // Capture the capability on the render thread, not in the preprocessing worker.
+    if (backendName == "OpenGL") {
+        const auto version = impl.renderDevice.GetCapabilities().desktopGlslVersion;
+        if (version >= 410U && version < 430U) {
+            glDialect = ShaderTargetDialect::OpenGL410;
+        }
+    }
+#endif
 
     if (impl.config.compileSynchronously) {
         Impl::SourceJob job = PrepareSourceJob(impl.fileSystem, impl.config.cachePath,
                                                impl.config.injectDebugDefine, isVulkan, backendName,
-                                               target, desc);
+                                               glDialect, target, desc);
         std::lock_guard<std::mutex> lock(impl.mutex);
         ++impl.pendingJobCount;
         impl.completedSourceJobs.push_back(std::move(job));
@@ -747,10 +758,10 @@ void ShaderManager::SubmitSourceCompileJob(Impl& impl, const std::shared_ptr<Sha
     impl.threadPool.Submit(
         // Init-captures: a plain capture of these const& parameters would be const, and the
         // moves below would quietly copy.
-        [&impl, target = target, desc = desc, isVulkan, backendName]() mutable {
+        [&impl, target = target, desc = desc, isVulkan, backendName, glDialect]() mutable {
             Impl::SourceJob job = PrepareSourceJob(impl.fileSystem, impl.config.cachePath,
                                                    impl.config.injectDebugDefine, isVulkan,
-                                                   backendName, target, desc);
+                                                   backendName, glDialect, target, desc);
             // Hand the target over rather than copying it. A copy left in this job's captures
             // can be the last reference once the main thread has drained and linked, and the
             // worker then runs the shader's deleter itself: off the render thread, at whatever
@@ -803,8 +814,11 @@ void ShaderManager::DrainCompletedSourceJobs(Impl& impl) {
                 }
                 source.m_handle = newHandle;
                 source.m_resolvedSource = job.preprocess.resolvedSource;
+                // The same authored source can produce 4.10 and 4.30 binaries.
+                // Use the actual 4.10 stream to keep it out of the existing 4.30 cache.
                 source.m_contentHash = ComputeSourceContentHash(
-                    impl.renderDevice.GetBackendName(), job.preprocess.resolvedSource,
+                    impl.renderDevice.GetBackendName(),
+                    job.gl410Backend ? job.compiledBackendSource : job.preprocess.resolvedSource,
                     job.desc.stage, job.desc.entryPointName);
                 source.m_dependencyClosure = job.preprocess.dependencyClosure;
                 source.m_valid = true;
