@@ -621,7 +621,7 @@ struct EditorHost::GpuTimer final {
     std::size_t next = 0U;   ///< the slot the next frame uses, which is also the oldest one issued
     bool supported = false;
     bool active = false;
-    float lastMs = 0.0F;
+    float lastMs = -1.0F;
 
     template <typename T>
     static bool Load(T& fn, const std::string& name) {
@@ -668,6 +668,7 @@ struct EditorHost::GpuTimer final {
     /// Takes every finished result, oldest first, so lastMs ends on the newest one.
     void Poll() {
 #if defined(__ANDROID__)
+        lastMs = -1.0F;
         GLint disjoint = 0;
         glGetIntegerv(GL_GPU_DISJOINT_EXT, &disjoint);
 #endif
@@ -689,7 +690,7 @@ struct EditorHost::GpuTimer final {
             GLuint64 nanoseconds = 0U;
             getQueryObjectui64v(queries[i], GL_QUERY_RESULT, &nanoseconds);
             pending[i] = false;
-            if (!tainted[i]) {
+            if (!tainted[i] && nanoseconds > 0 && nanoseconds < 1000000000ULL) {
                 lastMs = static_cast<float>(static_cast<double>(nanoseconds) / 1.0e6);
             }
         }
@@ -1747,17 +1748,19 @@ void EditorHost::Render(const std::span<const ViewImage> views) {
     EndInputFrame(*m_main);
 }
 
-void EditorHost::BeginGpuTimer(const bool requested) {
+void EditorHost::BeginGpuTimer(const bool requested, const bool measuring) {
 #if defined(__ANDROID__)
-    // Some Android GLES stacks report implausible elapsed-query values despite
-    // advertising the extension. Until device validation, don't issue queries
-    // or expose them as GPU frame duration on this platform.
+    // Opt-in diagnostic only. Some mobile drivers advertise broken timers.
     static_cast<void>(requested);
+    const bool enabled = measuring;
 #else
+    static_cast<void>(measuring);
+    const bool enabled = requested;
+#endif
     if (!m_ready) {
         return;
     }
-    if (!requested) {
+    if (!enabled) {
         if (m_gpuTimer != nullptr) {
             m_gpuTimer->Shutdown();
             m_gpuTimer.reset();
@@ -1769,7 +1772,6 @@ void EditorHost::BeginGpuTimer(const bool requested) {
         m_gpuTimer->Initialize();
     }
     m_gpuTimer->Begin();
-#endif
 }
 
 void EditorHost::EndGpuTimer() {

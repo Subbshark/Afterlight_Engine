@@ -77,6 +77,7 @@ void main() {
 
     /// Applies post-processing and lighting policy, independent of the host's target size.
     void ApplyQualityPreset();
+    void UseMotionTargets(bool reduced);
 
     /// True when the active profile prefers GPU-side selection outlines (avoiding glReadPixels).
     [[nodiscard]] bool PreferGpuSelectionOutline() const noexcept { return m_gpuOutlineOnly; }
@@ -134,7 +135,7 @@ void main() {
     void BlitMeshLayer(const ae::integration::EditorMeshLayerResult& meshResult,
                           const ae::camera::OrbitCamera& camera,
                           int width,
-                          int height);
+                          int height, bool emptyScene = false);
 
     /// Resolves MSAA if needed; returns the scene texture directly when post processing is off.
     /// Restores both caller framebuffer bindings, even when they refer to different targets.
@@ -159,6 +160,12 @@ private:
     bool m_studioTried = false;
 
     bool m_glewInitialized = false;
+    struct MotionTargets {
+        GLuint msaaFbo{}, msaaColor{}, msaaDepth{}, sceneFbo{}, sceneColor{}, sceneDepth{}, resolveFbo{}, resolveColor{};
+        int width{}, height{}, samples = -1;
+    } m_inactiveTargets;
+    bool m_motionTargets = false;
+    void SwapTargets();
     GLuint m_msaaFbo = 0U;
     GLuint m_msaaColorRb = 0U;
     GLuint m_msaaDepthRb = 0U;

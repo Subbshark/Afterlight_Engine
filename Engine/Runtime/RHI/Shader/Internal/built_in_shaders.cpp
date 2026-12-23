@@ -3499,7 +3499,7 @@ vec3 SampleTriplanarNormal(sampler2D normalMap, UvSet set, vec4 transform, float
 // One map read its own way: its UV set, tiling and offset, then the channel, invert and strength
 // (strength 0 is `neutral`: what the material looks like without the map).
 vec4 ReadMap(sampler2D map, UvSet uv1, UvSet uv2, vec4 transform, vec4 control, vec4 neutral) {
-#if defined(AE_DEFAULT_DIRECTIONAL)
+#if defined(AE_DEFAULT_DIRECTIONAL) || defined(AE_PREVIEW_UNTEXTURED) || defined(AE_PREVIEW_AMBIENT)
     // The built-in default material binds no maps. Resolve its neutral controls
     // at compile time so UV transforms and texture samplers drop out together.
     return neutral;
@@ -3529,7 +3529,7 @@ vec4 ReadMap(sampler2D map, UvSet uv1, UvSet uv2, vec4 transform, vec4 control, 
 #endif
 }
 vec3 ApplyNormalMap(vec3 geometricNormal, UvSet uv1, UvSet uv2) {
-#if defined(AE_DEFAULT_DIRECTIONAL)
+#if defined(AE_DEFAULT_DIRECTIONAL) || defined(AE_PREVIEW_UNTEXTURED) || defined(AE_PREVIEW_AMBIENT)
     return geometricNormal;
 #else
     if (uNormalMapControl.z >= 0.999) {
@@ -3560,7 +3560,9 @@ vec3 ApplyNormalMap(vec3 geometricNormal, UvSet uv1, UvSet uv2) {
 }
 
 int ActiveLightCount(int limit) {
-#if defined(AE_DEFAULT_DIRECTIONAL)
+#if defined(AE_PREVIEW_AMBIENT)
+    return 0;
+#elif defined(AE_DEFAULT_DIRECTIONAL)
     return uActiveLightCount > 0 ? 1 : 0;
 #else
     return uActiveLightCount < 0 ? 0 : (uActiveLightCount > 0 ? min(uActiveLightCount, limit) : limit);

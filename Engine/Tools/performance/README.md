@@ -76,10 +76,23 @@ for each run because the editor consumes the starter file when it saves the firs
 On a phone, close the Profiler and select **Preview > Render profiling > Measure 8 s**
 in the Level editor. After a two-second lead-in, the editor samples frame-start intervals
 for eight seconds. Repeat one action continuously until the result appears. Run idle,
-thumb pad movement, box selection and divider dragging separately. The result shows the
-effective profile, average FPS and p95 interval in milliseconds. Reopen Preview to read it
-again. These intervals include pacing and waits. Use device presentation timings to
-verify smoothness on screen. Repeat at a larger viewport size with the same settings.
+orbit, thumb pad movement, box selection and divider dragging separately. Reopen Preview
+for the effective profile, FPS, p50/p95/p99 intervals, mean Level CPU wall time (including
+driver waits), and the number of reused frames. The last frame shows target size, display
+rate when available, mesh and primitive draws, triangles and selected scene passes.
+A reused frame has zero scene draws. The shell still handles UI, camera input and gizmos.
+
+For an Android A/B comparison, switch **Disable idle cache** on in an empty Level.
+Move the camera, change the grid and preview sun, add a cube and undo. Check that every
+change appears immediately. Isolate sky, grid, scene submission, host depth, composite,
+SSAO/bloom and post-AA one switch at a time. Keep the idle cache disabled while isolating
+passes and restore all switches before comparing profiles. These controls are session-only.
+
+With **Adaptive motion resolution** enabled, three late moving frames (over 115% of
+the detected display interval) reduce each render dimension to 80% of idle for Compatibility
+or 85% for Mobile and Forward+, subject to minimum interaction DPI. The UI stays at native
+size. Check that picking still aligns and the original resolution returns 200 ms after
+motion stops. Without a usable refresh rate, the editor retains the idle size.
 
 Generate fresh fixtures for `compatibility`, `mobile`, and `forward_plus`. Use a fixed
 camera/viewpoint, viewport dimensions, and display/power mode. Record the requested profile, the **effective** profile and the graphics
@@ -88,6 +101,10 @@ requested profile. Track the sustained runs for each device and profile independ
 For a synthetic desktop test, the editor's `--prism-demo-object` adds a box and directional light;
 `--prism-demo-grid 16` adds an overlapping-geometry stress case. Do not compare either synthetic
 case with an empty scene and attribute the whole difference to shadows.
+On builds accepting editor command-line arguments, use `--prism-demo-cubes 100` and
+`--prism-demo-cubes 1000` on separate disposable empty projects to measure batching.
+The switches create actual Level objects. Keep the grid of cubes in the camera frustum
+and compare triangle counts as well as draw counts.
 
 1. Record frame intervals with the Profiler dock closed. For timing comparisons, warm shaders first
    and alternate control/treatment/control rather than comparing the first run to the last.
@@ -100,11 +117,16 @@ case with an empty scene and attribute the whole difference to shadows.
    `Editor shell (CPU)`, and `EngineCore::Present (CPU wait)` scopes. The shell includes the
    viewport scopes, so do not add them to its total. These scopes measure CPU wall time, not GPU
    execution or when the frame was displayed; the graphics driver can defer work to Present.
-4. The Android editor shell's GPU field is intentionally unavailable until it has a validated
-   device-side measurement. The desktop shell only issues timer queries while the Profiler is
-   visible. Use platform-level actual presentation timings for release checks and keep Android
-   Adreno, Android Mali, and desktop Forward+ results separate. Record p50/p95/p99 separately for
-   each warmed workload and repeat a sustained run before interpreting peak FPS.
+4. During measurement, Android polls optional disjoint timer queries for shell GPU time
+   and EGL display timestamps for mean presentation intervals. Both can arrive several
+   frames late. Missing samples show as `n/a`. Treat GPU time as an estimate and validate
+   with a device trace. Desktop only issues timer queries while the Profiler is visible.
+5. On physical Adreno and Mali devices, repeat each warmed empty idle and orbit test
+   three times at each available 60, 90 and 120 Hz mode. Use the actual active refresh rate.
+   Target at least 95% of that FPS and p95 at most 110% of one refresh interval (18.33,
+   12.22 or 9.17 ms). Cross-check presented frames in a platform trace. Repeat after
+   15 minutes of sustained use, logging thermal state and any display mode changes.
+   Keep the heavier mesh workloads and desktop results separate from the empty Level gate.
 
 Verify with the same manipulation sequence on all three profiles: orbit; show grid and selection;
 toggle the comparison switch on and off; move a dock divider; return to Play-in-Editor and check

@@ -854,6 +854,19 @@ public:
         bool skipPreviewPostAa = false;
         /// Session-only A/B switch; only the authoring Level viewport consumes it.
         bool trialLowerPreviewResolution = false;
+        // Session-only Level diagnostics. The shell clears authoring before Game/Play.
+        bool levelAuthoring = false;
+        bool adaptivePreview = true;
+        bool reducedPreview = false;
+        bool skipPreviewSky = false;
+        bool skipPreviewGrid = false;
+        bool skipPreviewScene = false;
+        bool skipPreviewDepth = false;
+        bool skipPreviewComposite = false;
+        bool skipPreviewPost = false;
+        bool disablePreviewCache = false;
+        mutable bool cameraMoved = false;
+        mutable bool reusedPreview = false;
         /// Runtime UI input and layout stay in host pixels, independent of the scene target.
         std::optional<Math::Vector2> levelHostPixelOrigin;
         std::optional<Math::Vector2> levelHostPixelExtent;

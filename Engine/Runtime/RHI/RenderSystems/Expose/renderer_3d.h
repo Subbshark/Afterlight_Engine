@@ -92,6 +92,21 @@ public:
     void SetVfxDrawList(const VfxDrawList* vfxDrawList) noexcept override;
     /// The editor will composite its own backdrop; the scene sky still lights the meshes.
     void SetExternalEditorBackdrop(bool enabled) noexcept;
+
+    // Scoped to one Android Level submission. Other views share the renderer.
+    struct LevelPreviewOptions {
+        bool active = false;
+        bool emptyDocument = false;
+        bool skipSky = false;
+        bool skipPost = false;
+    };
+    struct LevelPreviewResult {
+        bool skyCovers = false;
+        bool empty = false;
+        bool cacheable = false;
+    };
+    void SetLevelPreviewOptions(LevelPreviewOptions options) noexcept;
+    [[nodiscard]] LevelPreviewResult LastLevelPreview() const noexcept;
     void SetStudioFloor(const std::optional<StudioFloorSettings>& settings) noexcept override;
     /// Renders every 3D View the UI drew last frame (UIView3DComponent) into its own picture,
     /// which the UI pass then draws in its rect. Called at the start of each frame.
@@ -102,6 +117,7 @@ public:
     void SetPhysicsInterpolationAlpha(float alpha) noexcept override;
 
     [[nodiscard]] Renderer3DFrameDiagnostics GetLastFrameDiagnostics() const noexcept override;
+    [[nodiscard]] Renderer3DFrameDiagnostics GetLastFrameCounters() const noexcept override;
     [[nodiscard]] SceneDepthExport GetLastSceneDepth() const noexcept override;
 
 private:

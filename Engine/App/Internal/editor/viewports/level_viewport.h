@@ -3,6 +3,7 @@
 
 #include "ae/render/gl_api.h"
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -61,6 +62,21 @@ private:
     Core::EngineCore& m_engine;
     ViewportSurface m_surface;
     ViewportSceneInteraction m_interaction;
+
+    struct EmptyFrame {
+        std::uint64_t hierarchy, archetypes;
+        int width, height, profile, shading;
+        std::array<float, 16> camera;
+        float distance;
+        ae::render::GridSettings grid;
+        bool gridVisible, sun, skipAa, skipPost;
+        float azimuth, altitude, energy, ambient;
+        std::array<float, 3> sunColor, sky, horizon, ground;
+        bool operator==(const EmptyFrame&) const = default;
+    };
+    std::optional<EmptyFrame> m_emptyFrame;
+    std::uint64_t m_emptyTexture = 0;
+    std::optional<std::array<float, 16>> m_previousCamera;
 
     bool m_pieCallbacksRegistered = false;
     std::optional<GameRequest> m_gameRequest;

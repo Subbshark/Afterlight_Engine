@@ -25,6 +25,8 @@
 #include "editor_tools_windows.h"
 #include "editor_plugins_window.h"
 #include "editor_view_toolbar.h"
+#include "editor_viewport_resize.h"
+#include "editor_display_timing.h"
 #include "editor_viewport_gizmos.h"
 #include "editor_tooling_services.h"
 
@@ -209,6 +211,8 @@ private:
     bool m_uploadBudgetSet = false;
     std::vector<std::string> m_renderLoadNames;
     EditorHost::ViewImage m_lastView{};
+    ViewportMotionScale m_motionScale;
+    EditorDisplayTiming m_displayTiming;
 
     // Widgets the frame updates.
     std::shared_ptr<prism::Border> m_safeFrame;

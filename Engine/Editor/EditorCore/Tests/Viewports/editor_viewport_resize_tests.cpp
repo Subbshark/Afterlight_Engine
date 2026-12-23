@@ -7,6 +7,46 @@
 namespace AE::Editor {
 namespace {
 
+TEST(ViewportResizeTest, MotionScaleRespectsMinimumInteractionDpi) {
+    EXPECT_FLOAT_EQ(ResolveMotionScale(0.85F, 0.8F, 2.0F), 0.68F);
+    EXPECT_FLOAT_EQ(ResolveMotionScale(0.55F, 0.8F, 0.5F), 0.50F);
+    EXPECT_FLOAT_EQ(ResolveMotionScale(0.85F, 0.8F, 0.25F), 0.85F);
+    EXPECT_FLOAT_EQ(ResolveMotionScale(0.85F, 0.8F, 0.0F), 0.85F);
+}
+
+TEST(ViewportResizeTest, ReducesOnlyAfterRepeatedMissesAndRestoresAfterMotion) {
+    using namespace std::chrono_literals;
+    using Profile = Platform::RendererProfile;
+    for (auto profile : {Profile::Compatibility, Profile::Mobile, Profile::ForwardPlus}) {
+        ViewportMotionScale scale;
+        auto t = ViewportMotionScale::Clock::time_point{} + 10s;
+        EXPECT_FLOAT_EQ(scale.Update(t, false, 120, profile), 1.0F);
+        for (int i = 0; i < 10; ++i) {
+            EXPECT_FLOAT_EQ(scale.Update(t += 8333us, true, 120, profile), 1.0F);
+        }
+        EXPECT_FLOAT_EQ(scale.Update(t += 17ms, true, 120, profile), 1.0F);
+        EXPECT_FLOAT_EQ(scale.Update(t += 17ms, true, 120, profile), 1.0F);
+        const float reduced = profile == Profile::Compatibility ? 0.80F : 0.85F;
+        EXPECT_FLOAT_EQ(scale.Update(t += 17ms, true, 120, profile), reduced);
+        EXPECT_FLOAT_EQ(scale.Update(t += 8ms, true, 120, profile), reduced);
+        EXPECT_FLOAT_EQ(scale.Update(t + 199ms, false, 120, profile), reduced);
+        EXPECT_FLOAT_EQ(scale.Update(t + 200ms, false, 120, profile), 1.0F);
+    }
+}
+
+TEST(ViewportResizeTest, RefreshChangeAndIdleSpikesDoNotForceLowerResolution) {
+    using namespace std::chrono_literals;
+    ViewportMotionScale scale;
+    auto t = ViewportMotionScale::Clock::time_point{} + 1s;
+    const auto profile = Platform::RendererProfile::Mobile;
+    for (int i = 0; i < 8; ++i) {
+        EXPECT_FLOAT_EQ(scale.Update(t += 40ms, false, 90, profile), 1.0F);
+    }
+    for (int i = 0; i < 4; ++i) scale.Update(t += 17ms, true, 90, profile);
+    EXPECT_FLOAT_EQ(scale.Update(t += 17ms, true, 60, profile), 1.0F);
+    EXPECT_FLOAT_EQ(scale.Update(t += 500ms, true, 60, profile), 1.0F);
+}
+
 TEST(ViewportResizeTest, ThePictureIsAlwaysTheRectsExactSizeInPixels) {
     ViewportResizeInput in;
     in.rectWidth = 800.0F;

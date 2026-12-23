@@ -189,13 +189,28 @@ AeMaterialSurface EvaluateMaterialGraph(vec2 uv, vec3 n, vec3 v, vec3 w, float t
         source = self.mesh_shader_source()
         texture = self.bind_mesh_triangle()
 
-        def render(profile, specialized):
+        def render(profile, variant=None, instanced=False):
             defs = {"AE_MOBILE": 1, profile: 1, "AE_EARLY_Z": 1}
-            if specialized:
-                defs["AE_DEFAULT_DIRECTIONAL"] = 1
+            if variant:
+                defs[variant] = 1
+            if instanced:
+                defs["AE_INSTANCED_UBO"] = 1
             uniform, samplers = self.use_mesh_program(source, defs, texture)
             for name in ("Albedo", "Normal", "MetallicRoughness", "Occlusion", "Emissive"):
                 gl.glUniform4f(uniform("u" + name + "MapControl"), FLOAT(0), FLOAT(0), FLOAT(1), FLOAT(0))
+            if instanced:
+                matrix = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+                # Only the final model intersects the viewport. An incorrect stride,
+                # instance ID or truncated draw must not pass by rendering slot zero.
+                offscreen = matrix.copy()
+                offscreen[12] = 10
+                block = (FLOAT * 1024)(*(offscreen * 31 + matrix * 33))
+                buffer = UINT()
+                gl.glGenBuffers(1, c.byref(buffer))
+                self.addCleanup(gl.glDeleteBuffers, 1, c.byref(buffer))
+                gl.glBindBuffer(0x8A11, buffer)
+                gl.glBufferData(0x8A11, c.c_ssize_t(c.sizeof(block)), block, 0x88E4)
+                gl.glBindBufferBase(0x8A11, 0, buffer)
             gl.glUniform3f(uniform("uViewPosition"), FLOAT(0), FLOAT(0), FLOAT(2))
             gl.glUniform3f(uniform("uCameraForward"), FLOAT(0), FLOAT(0), FLOAT(-1))
             gl.glUniform3f(uniform("uAlbedoColor"), FLOAT(.64), FLOAT(.67), FLOAT(.7))
@@ -208,16 +223,27 @@ AeMaterialSurface EvaluateMaterialGraph(vec2 uv, vec3 n, vec3 v, vec3 w, float t
             gl.glUniform3f(uniform("uLights[0].color"), FLOAT(1), FLOAT(.98), FLOAT(.94))
             gl.glUniform1f(uniform("uLights[0].intensity"), FLOAT(2.5))
             gl.glUniform1f(uniform("uLights[0].specular"), FLOAT(1))
+            gl.glUniform3f(uniform("uLights[1].direction"), FLOAT(0), FLOAT(0), FLOAT(-1))
+            gl.glUniform3f(uniform("uLights[1].color"), FLOAT(0), FLOAT(.5), FLOAT(.1))
+            gl.glUniform1i(uniform("uLights[1].cullMask"), 1)
+            gl.glUniform1f(uniform("uLights[1].intensity"), FLOAT(1.5))
             pixels = []
             # Retain slot zero when switching the light off. The CPU sends -1 for an empty list.
             for lights, mask, mode, ortho in ((1, 1, 0, 0), (-1, 1, 0, 0), (1, 2, 0, 0),
-                                              (1, 1, 3, 0), (1, 1, 4, 0), (1, 1, 0, 1)):
+                                              (1, 1, 3, 0), (1, 1, 4, 0), (1, 1, 0, 1), (2, 1, 0, 0)):
                 gl.glUniform1i(uniform("uActiveLightCount"), lights)
                 gl.glUniform1i(uniform("uLights[0].cullMask"), mask)
                 gl.glUniform1i(uniform("uShadingMode"), mode)
                 gl.glUniform1i(uniform("uOrthographic"), ortho)
                 gl.glClear(0x4000)
-                gl.glDrawArrays(4, 0, 3)
+                if instanced:
+                    gl.glDrawArraysInstanced(4, 0, 3, 31)
+                    empty = (c.c_ubyte * 4)()
+                    gl.glReadPixels(0, 0, 1, 1, 0x1908, 0x1401, empty)
+                    self.assertEqual(tuple(empty), (0, 0, 0, 0))
+                    gl.glDrawArraysInstanced(4, 0, 3, 32)
+                else:
+                    gl.glDrawArrays(4, 0, 3)
                 rgba = (c.c_ubyte * 4)()
                 gl.glReadPixels(0, 0, 1, 1, 0x1908, 0x1401, rgba)
                 self.assertEqual(gl.glGetError(), 0)
@@ -226,12 +252,20 @@ AeMaterialSurface EvaluateMaterialGraph(vec2 uv, vec3 n, vec3 v, vec3 w, float t
 
         for profile in ("AE_COMPATIBILITY", "AE_MOBILE_PROFILE"):
             with self.subTest(profile=profile):
-                regular, full_units = render(profile, False)
-                optimized, reduced_units = render(profile, True)
+                regular, full_units = render(profile)
+                optimized, reduced_units = render(profile, "AE_DEFAULT_DIRECTIONAL")
+                ambient, ambient_units = render(profile, "AE_PREVIEW_AMBIENT")
+                multi, multi_units = render(profile, "AE_PREVIEW_UNTEXTURED")
+                instances, _ = render(profile, instanced=True)
+                self.assertLess(ambient_units, full_units)
+                self.assertLess(multi_units, full_units)
+                self.assertNotEqual(regular[0], regular[-1])
                 self.assertLess(reduced_units, full_units)
                 self.assertNotEqual(regular[0], regular[1])
                 self.assertEqual(regular[1], regular[2])
-                for observed, expected in zip(optimized, regular):
+                comparisons = [(ambient[1], regular[1]), *zip(optimized[:-1], regular[:-1]),
+                               *zip(multi, regular), *zip(instances, regular)]
+                for observed, expected in comparisons:
                     for channel, reference in zip(observed, expected):
                         self.assertAlmostEqual(channel, reference, delta=1)
 
@@ -481,19 +515,44 @@ AeMaterialSurface EvaluateMaterialGraph(vec2 uv, vec3 n, vec3 v, vec3 w, float t
             else:
                 self.assertGreaterEqual(min(receiver), 253, "The empty plane must not occlude itself")
 
+    def editor_shader(self, path, name):
+        match = re.search(rf'{name} = R"\(#version 330 core\n(.*?)\n\)"',
+                          (VIEWPORT / path).read_text(encoding="utf-8"), re.S)
+        self.assertIsNotNone(match, name)
+        return "#version 300 es\nprecision highp float;\nprecision highp int;\n" + match[1]
+
+    def test_empty_scene_blit_keeps_grid_depth_clear(self):
+        gl = self.gl
+        vertex = self.editor_shader("viewport_surface.h", "kFullscreenTriangleVertexShader")
+        fragment = self.editor_shader("viewport_surface.cpp", "kMeshBlitFragmentShader")
+        # Expose the computed fragment depth in alpha on the color-only pbuffer.
+        fragment = fragment.replace("void main()", "void blit()")
+        program = self.compile_program(vertex, fragment + "\nvoid main(){ blit(); FragColor.a = gl_FragDepth; }")
+        gl.glUseProgram(program)
+        uniform = lambda name: gl.glGetUniformLocation(program, name.encode())
+        gl.glUniform2f(uniform("uOutSize"), FLOAT(1), FLOAT(1))
+        gl.glUniform1i(uniform("uDirectSceneDepth"), 1)
+        texture = UINT()
+        gl.glGenTextures(1, c.byref(texture))
+        gl.glBindTexture(0x0DE1, texture)
+        gl.glTexParameteri(0x0DE1, 0x2801, 0x2600)
+        pixel = (c.c_ubyte * 4)(64, 128, 192, 255)
+        gl.glTexImage2D(0x0DE1, 0, 0x8058, 1, 1, 0, 0x1908, 0x1401, pixel)
+        gl.glDisable(0x0BD0)
+        gl.glViewport(0, 0, 1, 1)
+        for mode, depth in ((1, 64), (-1, 255), (0, 0)):
+            with self.subTest(mode=mode):
+                gl.glUniform1i(uniform("uHasDepth"), mode)
+                gl.glDrawArrays(4, 0, 3)
+                gl.glReadPixels(0, 0, 1, 1, 0x1908, 0x1401, pixel)
+                self.assertEqual(list(pixel), [64, 128, 192, depth])
+                self.assertEqual(gl.glGetError(), 0)
+
     def test_distant_geometry_remains_distinct_from_neighbors_and_clear(self):
         gl = self.gl
-        header = "#version 300 es\nprecision highp float;\nprecision highp int;\n"
-
-        def editor_shader(path, name):
-            match = re.search(rf'{name} = R"\(#version 330 core\n(.*?)\n\)"',
-                              (VIEWPORT / path).read_text(encoding="utf-8"), re.S)
-            self.assertIsNotNone(match, name)
-            return header + match[1]
-
         # The ES implementation is the first kHostDepthFragmentShader definition.
-        program = self.compile_program(editor_shader("viewport_surface.h", "kFullscreenTriangleVertexShader"),
-                                       editor_shader("viewport_scene_interaction.cpp", "kHostDepthFragmentShader"))
+        program = self.compile_program(self.editor_shader("viewport_surface.h", "kFullscreenTriangleVertexShader"),
+                                       self.editor_shader("viewport_scene_interaction.cpp", "kHostDepthFragmentShader"))
         gl.glUseProgram(program)
         uniform = lambda name: gl.glGetUniformLocation(program, name.encode())
         gl.glUniform1i(uniform("uDepth"), 0)

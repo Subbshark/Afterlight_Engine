@@ -5682,6 +5682,31 @@ TEST_F(Renderer3DTest, SetRendererProfile_InvalidatesRetiredDepthBeforeTheNextFr
     EXPECT_EQ(desc.format, TextureFormat::Depth32Float);
 }
 
+TEST_F(Renderer3DTest, LevelPreviewSkipsGeometryEffectsOnlyForAnEmptyFrame) {
+    const Scene::Entity camera = MakeCameraEntity();
+    WaitUntilShadowProgramReady();
+    renderer3D->SetRendererProfile(Platform::RendererProfile::ForwardPlus);
+    renderer3D->SetLevelPreviewOptions({true, true, false, false});
+    renderer3D->RenderFrame(entityManager, camera);
+    EXPECT_TRUE(renderer3D->LastLevelPreview().empty);
+    EXPECT_FALSE(renderer3D->GetLastFrameDiagnostics().ssaoPassRecorded);
+    EXPECT_TRUE(renderer3D->GetLastFrameDiagnostics().bloomPassRecorded);
+
+    renderer3D->SetLevelPreviewOptions({});
+    renderer3D->RenderFrame(entityManager, camera);
+    EXPECT_TRUE(renderer3D->GetLastFrameDiagnostics().ssaoPassRecorded);
+
+    // Even a stale empty hint must not suppress geometry or allow frame reuse.
+    Scene::PrimitiveMeshComponent cube{Scene::PrimitiveMeshKind::Cube, Math::Vector3{0.9F, 0.9F, 0.9F}};
+    MakePrimitiveEntity(Math::Vector3{0.0F, 0.0F, -10.0F}, cube);
+    renderer3D->SetLevelPreviewOptions({true, true, false, false});
+    renderer3D->RenderFrame(entityManager, camera);
+    EXPECT_FALSE(renderer3D->LastLevelPreview().empty);
+    EXPECT_FALSE(renderer3D->LastLevelPreview().cacheable);
+    EXPECT_TRUE(renderer3D->GetLastFrameDiagnostics().ssaoPassRecorded);
+    EXPECT_GT(renderer3D->GetLastFrameDiagnostics().primitiveDrawCallsRecorded, 0U);
+}
+
 TEST_F(Renderer3DTest, SetRendererProfile_DefersUnusedPostTargetsAndRestoresThemForCachedSizes) {
     const Scene::Entity camera = MakeCameraEntity();
     WaitUntilShadowProgramReady();

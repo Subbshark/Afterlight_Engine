@@ -11,6 +11,10 @@
 
 #include "camera_3d.h"
 #include "engine_core.h"
+#include "editor_internal_entity_component.h"
+#include "scene_root.h"
+#include "scene_folder.h"
+#include "renderer_3d.h"
 #include "engine_services.h"
 #include "i_entity_manager.h"
 #include "player_3d.h"
@@ -51,8 +55,16 @@ std::uint64_t LevelViewport::Render(const Math::Vector2& availableSize,
                                           const Editor::Editor::ViewportOverlayState& overlayState) {
     const int width = std::max(1, static_cast<int>(availableSize.x));
     const int height = std::max(1, static_cast<int>(availableSize.y));
+#if defined(__ANDROID__)
+    const bool preview = overlayState.levelAuthoring && !overlayState.gameWorkspaceActive &&
+                         m_editor.GetPlayModeState() == Editor::EditorPlayModeState::Edit;
+#else
+    constexpr bool preview = false;
+#endif
+    m_surface.UseMotionTargets(preview && overlayState.reducedPreview);
     m_surface.ApplyQualityPreset();
     if (!m_surface.PrepareFrame(width, height)) {
+        m_emptyFrame.reset();
         return 0U;
     }
 
@@ -84,13 +96,67 @@ std::uint64_t LevelViewport::Render(const Math::Vector2& availableSize,
     }
     m_interaction.AdvanceCameraAndPublishFocus(overlayState.input);
 
-    m_surface.ApplyPreviewLighting(overlayState, !gameWorkspaceActive);
+    const bool authoring = preview && !lookThroughCamera && !m_interaction.IsPreviewingCamera();
+    const bool skipScene = authoring && overlayState.skipPreviewScene;
+    const bool skipComposite = authoring && overlayState.skipPreviewComposite;
+    Render::Renderer3D* renderer = nullptr;
+    std::optional<EmptyFrame> key;
+    bool emptyDocument = false;
+    if (authoring) {
+        const auto& camera = m_interaction.Camera();
+        // Measure motion at a constant aspect so a target-size change cannot sustain it.
+        std::array<float, 16> pose{};
+        const auto matrix = camera.ViewProjection(1.0F);
+        std::copy_n(matrix.Data(), pose.size(), pose.begin());
+        overlayState.cameraMoved = m_previousCamera && *m_previousCamera != pose;
+        m_previousCamera = pose;
+        auto& entities = m_surface.EntityManager();
+        // Blank levels still have a scene root, an Outliner viewport and hidden
+        // editor proxies. Only these structural entities may survive an idle hit.
+        std::size_t structural = 0;
+        entities.ForEach<Scene::EditorInternalEntityComponent>(
+            [&](Scene::Entity, const Scene::EditorInternalEntityComponent&) { ++structural; });
+        entities.ForEach<Scene::SceneRootComponent>(
+            [&](Scene::Entity entity, const Scene::SceneRootComponent&) {
+                if (!entities.HasComponent<Scene::EditorInternalEntityComponent>(entity)) ++structural;
+            });
+        entities.ForEach<Scene::OutlinerViewport3DComponent>(
+            [&](Scene::Entity entity, const Scene::OutlinerViewport3DComponent&) {
+                if (!entities.HasComponent<Scene::EditorInternalEntityComponent>(entity) &&
+                    !entities.HasComponent<Scene::SceneRootComponent>(entity)) ++structural;
+            });
+        emptyDocument = structural == entities.GetEntityCount();
+        renderer = dynamic_cast<Render::Renderer3D*>(&m_surface.MutableServices().GetRenderer3D());
+        if (renderer && emptyDocument && !skipScene && !skipComposite && !overlayState.disablePreviewCache &&
+            overlayState.previewEnvironment && !overlayState.skipPreviewSky && overlayState.previewLines.empty() &&
+            overlayState.bones.empty() && overlayState.colliderLines.empty() && m_editor.GetSelectedEntities().empty() &&
+            overlayState.materialColorPreview.expired()) {
+            const auto& s = overlayState;
+            key = EmptyFrame{entities.GetHierarchyVersion(), entities.GetArchetypeVersion(), width, height, static_cast<int>(renderer->GetRendererProfileResolution().effective),
+                s.shadingMode, pose, camera.Distance(), m_surface.RenderPass().Grid().Settings(),
+                s.gridVisible && !s.skipPreviewGrid, s.previewSun, s.skipPreviewPostAa, s.skipPreviewPost,
+                s.previewSunAzimuth, s.previewSunAltitude, s.previewSunEnergy, s.previewAmbientEnergy,
+                s.previewSunColor, s.previewSkyColor, s.previewHorizonColor, s.previewGroundColor};
+        }
+    } else {
+        m_previousCamera.reset();
+    }
+    const bool reuse = key && key == m_emptyFrame && m_emptyTexture != 0;
+    if (!reuse) m_emptyFrame.reset();
+    if (!reuse && !skipScene) m_surface.ApplyPreviewLighting(overlayState, !gameWorkspaceActive);
 
     auto* const capture = m_engine.GetProfilerCapture();
     const auto frame = m_engine.GetFrameStats().frameNumber;
     const ae::integration::EditorMeshLayerResult meshResult = [&] {
         const Core::ScopedDiagnosticSpan scene(capture, Core::DiagnosticCategory::Render,
                                               "Level viewport: scene submission", 0U, frame);
+        if (reuse || skipScene) return ae::integration::EditorMeshLayerResult{};
+        struct PreviewScope {
+            Render::Renderer3D* renderer;
+            ~PreviewScope() { if (renderer) renderer->SetLevelPreviewOptions({}); }
+        } scope{renderer};
+        if (renderer) renderer->SetLevelPreviewOptions(
+            {true, emptyDocument, overlayState.skipPreviewSky, overlayState.skipPreviewPost});
         const auto preview = !gameWorkspaceActive ? overlayState.materialColorPreview.lock() : nullptr;
         return m_surface.RenderSceneMeshLayer(m_interaction.Camera(), width, height, lookThroughCamera,
                                               gameWorkspaceActive ? std::make_optional(uiExtent) : std::nullopt,
@@ -102,12 +168,22 @@ std::uint64_t LevelViewport::Render(const Math::Vector2& availableSize,
     m_interaction.ExportViewForHost(overlayState, width, height, wantOverlay);
     outUsedSize = Math::Vector2{static_cast<float>(width), static_cast<float>(height)};
 
+    const auto result = renderer && meshResult.colorTextureId ? renderer->LastLevelPreview()
+                                                             : Render::Renderer3D::LevelPreviewResult{};
+    if (reuse) {
+        overlayState.reusedPreview = true;
+        overlayState.sceneDepth.reset();
+        overlayState.sceneDepthWidth = overlayState.sceneDepthHeight = 0;
+        m_interaction.ExportGridForHost(m_surface, overlayState, false);
+        return m_emptyTexture;
+    }
     const auto previousFbos = [&] {
         const Core::ScopedDiagnosticSpan overlays(capture, Core::DiagnosticCategory::Render,
                                                  "Level viewport: composite and overlays", 0U, frame);
         // Read Renderer3D depth before opening the overlay pass so a capture
         // does not force a mid-pass store and reload on tile-based GPUs.
-        if (overlayState.hostDrawsGizmos && !lookThroughCamera.has_value()) {
+        if (overlayState.hostDrawsGizmos && !lookThroughCamera.has_value() && !result.empty &&
+            !skipScene && !skipComposite && !(authoring && overlayState.skipPreviewDepth)) {
             const Core::ScopedDiagnosticSpan hostDepth(capture, Core::DiagnosticCategory::Render,
                 "Level viewport: editor depth export (CPU submission)", 0U, frame);
             m_interaction.ExportSceneDepthForHost(m_surface, overlayState, width, height);
@@ -117,12 +193,13 @@ std::uint64_t LevelViewport::Render(const Math::Vector2& availableSize,
         }
 
         const auto previousFbos = m_surface.BeginPass(width, height);
-        const bool neutralMainFallback = !m_surface.HasActiveWorldEnvironment();
-        m_surface.RenderPass().RenderBackground(neutralMainFallback);
-        {
+        if (skipComposite || !result.skyCovers || !m_surface.FullscreenVao()) {
+            m_surface.RenderPass().RenderBackground(!m_surface.HasActiveWorldEnvironment());
+        }
+        if (!skipComposite && meshResult.colorTextureId) {
             const Core::ScopedDiagnosticSpan meshComposite(capture, Core::DiagnosticCategory::Render,
                 "Level viewport: mesh color and depth composite (CPU submission)", 0U, frame);
-            m_surface.BlitMeshLayer(meshResult, m_interaction.Camera(), width, height);
+            m_surface.BlitMeshLayer(meshResult, m_interaction.Camera(), width, height, result.empty);
         }
 
         overlayState.selectionMask.clear();
@@ -131,10 +208,10 @@ std::uint64_t LevelViewport::Render(const Math::Vector2& availableSize,
         overlayState.hoverMaskWidth = overlayState.hoverMaskHeight = 0;
         m_interaction.ExportGridForHost(m_surface, overlayState, false);
 
-        if (!m_interaction.IsPreviewingCamera()) {
+        if (!m_interaction.IsPreviewingCamera() && !(authoring && overlayState.skipPreviewGrid)) {
             m_surface.RenderPass().RenderGrid(m_interaction.Camera(), width, height);
         }
-        if (wantOverlay) {
+        if (wantOverlay && !result.empty && !skipScene && !skipComposite) {
             m_interaction.RenderSelectionOutlineOrMask(m_surface, overlayState, width, height);
         }
         m_surface.RenderPass().RenderOverlay(m_interaction.Camera(), width, height);
@@ -149,6 +226,10 @@ std::uint64_t LevelViewport::Render(const Math::Vector2& availableSize,
     }();
     // Renderer3D already includes the runtime HUD in the scene layer. Drawing it again here
     // duplicates glyphs (at a different scale on Mobile/Compatibility) and covers image widgets.
+    if (key && result.cacheable && resolvedTexture && m_surface.FullscreenVao()) {
+        m_emptyFrame = key;
+        m_emptyTexture = resolvedTexture;
+    }
     return resolvedTexture;
 }
 

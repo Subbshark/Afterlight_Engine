@@ -2072,7 +2072,8 @@ void EditorShell::Frame() {
     }
     const bool profilerShown = IsDockPanelShown(3) &&
                                !m_host.HasOpaqueFullPage() && !m_startupCovered;
-    m_host.BeginGpuTimer(profilerShown);
+    m_displayTiming.Poll(m_viewToolbar.Measuring());
+    m_host.BeginGpuTimer(profilerShown, m_viewToolbar.Measuring());
     if (m_safeFrame) {
         const std::array<float, 4> area = m_editor.SafeAreaInsets();
         if (area != m_safeArea) {
@@ -2173,7 +2174,7 @@ void EditorShell::Frame() {
             renderer.SetMeshUploadBudget(2U);
             m_uploadBudgetSet = true;
         }
-        const Render::Renderer3DFrameDiagnostics frame = renderer.GetLastFrameDiagnostics();
+        const auto frame = renderer.GetLastFrameCounters();
         const std::size_t loading = frame.pendingAssetLoads + frame.primitiveMaterialPending + frame.meshUploadsDeferred;
         if (warm < 0.05) {
             m_renderLoadPeak = 0U;
@@ -2256,9 +2257,21 @@ void EditorShell::Frame() {
             const Math::Vector2 displayExtent{shown.w * dpiScale, shown.h * dpiScale};
             const bool authoring = !state.gameWorkspaceActive &&
                                    m_editor.GetPlayModeState() == EditorPlayModeState::Edit;
-            const float renderScale = ResolveViewportRenderScale(m_editor.GetRendererProfileResolution().effective,
+            const auto profile = m_editor.GetRendererProfileResolution().effective;
+            state.levelAuthoring = authoring;
+            state.reusedPreview = false;
+            float motionScale = 1.0F;
+            if (kViewportHostIsAndroid && authoring && state.adaptivePreview && m_renderLoadDone) {
+                motionScale = m_motionScale.Update(frameStart, state.cameraMoved, m_displayTiming.RefreshHz(), profile);
+            } else {
+                m_motionScale = {};
+            }
+            state.cameraMoved = false;
+            const float idleScale = ResolveViewportRenderScale(profile,
                 authoring && state.trialLowerPreviewResolution, displayExtent, dpiScale,
                 kViewportHostIsAndroid && authoring);
+            const float renderScale = ResolveMotionScale(idleScale, motionScale, dpiScale);
+            state.reducedPreview = renderScale < idleScale;
             state.levelHostPixelOrigin = state.input.imageOrigin;
             state.levelHostPixelExtent = displayExtent;
             const ViewportResizePlan resizePlan = PlanViewportResize(ViewportResizeInput{
@@ -2267,6 +2280,7 @@ void EditorShell::Frame() {
             const float renderW = resizePlan.renderWidth;
             const float renderH = resizePlan.renderHeight;
             Math::Vector2 used{0.0F, 0.0F};
+            const auto levelStart = std::chrono::steady_clock::now();
             const std::uint64_t texture =
                 m_editor.m_viewports.level(Math::Vector2{renderW, renderH}, used, state);
             m_host.ApplyViewCursor(state.input);
@@ -2286,6 +2300,11 @@ void EditorShell::Frame() {
                 views.push_back(view);
                 m_lastView = view;
                 renderedAuthoringView = authoring;
+                if (authoring && m_viewToolbar.Measuring()) {
+                    const double cpuMs = std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - levelStart).count();
+                    m_viewToolbar.RecordLevelWork(used, cpuMs, m_host.GpuFrameMs(), m_displayTiming);
+                }
             } else {
                 // Failed resize/render can retire the old texture. Do not replay its GL
                 // name on the next warm-up frame or while another editor has focus.
@@ -2293,7 +2312,7 @@ void EditorShell::Frame() {
             }
         }
     }
-    m_viewToolbar.ObserveLevelFrame(frameStart, renderedAuthoringView);
+    m_viewToolbar.ObserveLevelFrame(frameStart, renderedAuthoringView, m_renderLoadDone);
     if (!occludedByFullPage) {
         AppendCameraScreen(m_editor, m_details2, m_cameraScreen.get(), views);
         m_host.Render(views);

@@ -390,6 +390,7 @@ GLFWmonitor* glfwGetPrimaryMonitor(void) {
 const GLFWvidmode* glfwGetVideoMode(GLFWmonitor*) {
     g_mode.width = SurfaceWidth();
     g_mode.height = SurfaceHeight();
+    g_mode.refreshRate = AE::Window::ReadAndroidRefreshRate(g_activity);
     return &g_mode;
 }
 
