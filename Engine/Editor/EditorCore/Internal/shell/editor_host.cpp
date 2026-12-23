@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "editor_host.h"
+#include "editor_viewport_resize.h"
 #include "editor_touch_controls.h"
 #include "editor_click_sequence.h"
 #include "editor_ui_scale.h"
@@ -624,7 +625,7 @@ struct EditorHost::GpuTimer final {
     std::size_t next = 0U;   ///< the slot the next frame uses, which is also the oldest one issued
     bool supported = false;
     bool active = false;
-    float lastMs = 0.0F;
+    float lastMs = -1.0F;
 
     template <typename T>
     static bool Load(T& fn, const std::string& name) {
@@ -671,6 +672,7 @@ struct EditorHost::GpuTimer final {
     /// Takes every finished result, oldest first, so lastMs ends on the newest one.
     void Poll() {
 #if defined(__ANDROID__)
+        lastMs = -1.0F;
         GLint disjoint = 0;
         glGetIntegerv(GL_GPU_DISJOINT_EXT, &disjoint);
 #endif
@@ -692,7 +694,7 @@ struct EditorHost::GpuTimer final {
             GLuint64 nanoseconds = 0U;
             getQueryObjectui64v(queries[i], GL_QUERY_RESULT, &nanoseconds);
             pending[i] = false;
-            if (!tainted[i]) {
+            if (!tainted[i] && nanoseconds > 0 && nanoseconds < 1000000000ULL) {
                 lastMs = static_cast<float>(static_cast<double>(nanoseconds) / 1.0e6);
             }
         }
@@ -1568,7 +1570,25 @@ void EditorHost::UpdatePointerKind() {
 #endif
 }
 
+Math::Vector2 EditorHost::PreviewSize(const prism::Rect rect, float dpi, EditorViewportInput* input) {
+    const Math::Vector2 extent{rect.w * dpi, rect.h * dpi};
+    const float scale = PreviewPixelScale(extent, dpi, kViewportHostIsAndroid);
+    const auto plan = PlanViewportResize({rect.w, rect.h, dpi * scale});
+    if (input && scale < 1.0F) MapViewportInputToRenderTarget(*input, extent, plan, scale);
+    return {plan.renderWidth, plan.renderHeight};
+}
+
+bool EditorHost::HasLiveInputOrPreview() const {
+    if (!m_ready || m_livePreview) return true;
+    const auto active = [](const Window& window) {
+        return window.keysDown.any() || std::any_of(window.down.begin(), window.down.end(), [](bool down) { return down; });
+    };
+    const Window* page = VisiblePage();
+    return active(*m_main) || (page && active(*page));
+}
+
 void EditorHost::BeginFrame() {
+    m_livePreview = false;
     if (!m_ready) {
         return;
     }
@@ -1766,17 +1786,19 @@ void EditorHost::Render(const std::span<const ViewImage> views) {
     EndInputFrame(*m_main);
 }
 
-void EditorHost::BeginGpuTimer(const bool requested) {
+void EditorHost::BeginGpuTimer(const bool requested, const bool measuring) {
 #if defined(__ANDROID__)
-    // Some Android GLES stacks report implausible elapsed-query values despite
-    // advertising the extension. Until device validation, don't issue queries
-    // or expose them as GPU frame duration on this platform.
+    // Opt-in diagnostic only. Some mobile drivers advertise broken timers.
     static_cast<void>(requested);
+    const bool enabled = measuring;
 #else
+    static_cast<void>(measuring);
+    const bool enabled = requested;
+#endif
     if (!m_ready) {
         return;
     }
-    if (!requested) {
+    if (!enabled) {
         if (m_gpuTimer != nullptr) {
             m_gpuTimer->Shutdown();
             m_gpuTimer.reset();
@@ -1788,7 +1810,6 @@ void EditorHost::BeginGpuTimer(const bool requested) {
         m_gpuTimer->Initialize();
     }
     m_gpuTimer->Begin();
-#endif
 }
 
 void EditorHost::EndGpuTimer() {

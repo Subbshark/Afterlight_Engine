@@ -646,6 +646,11 @@ public:
     /// the behaviour it had, and nothing is required to opt in.
     virtual void SetPhysicsInterpolationAlpha(float alpha) noexcept = 0;
     [[nodiscard]] virtual Renderer3DFrameDiagnostics GetLastFrameDiagnostics() const noexcept = 0;
+    /// Per-frame counters for continuous sampling. Material cache totals are only
+    /// populated by GetLastFrameDiagnostics() on renderers that compute them on demand.
+    [[nodiscard]] virtual Renderer3DFrameDiagnostics GetLastFrameCounters() const noexcept {
+        return GetLastFrameDiagnostics();
+    }
     /// The scene depth of the last camera frame (see SceneDepthExport). Renderers that keep no depth
     /// target, and test doubles, report none.
     [[nodiscard]] virtual SceneDepthExport GetLastSceneDepth() const noexcept { return {}; }

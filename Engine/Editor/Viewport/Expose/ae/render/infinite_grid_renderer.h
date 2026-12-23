@@ -40,6 +40,7 @@ struct GridFrameParams {
     // for an orbit camera, or roughly the camera's height above the
     // ground for a free-fly one.
     float referenceDistance = 10.f;
+    float worldPerPixel = 0.f;
 };
 
 class InfiniteGridRenderer {
@@ -95,12 +96,16 @@ private:
         GLint fadeEnd = -1;
         GLint opacity = -1;
         GLint gridPlane = -1;
+        GLint gridLod = -1;
     };
 
     void Destroy() noexcept;
 
+    static CachedUniforms FindUniforms(const ShaderProgram& program);
     ShaderProgram program_;
     CachedUniforms uniforms_{};
+    ShaderProgram lineProgram_;
+    CachedUniforms lineUniforms_{};
     GLuint vao_ = 0;
     GLuint vbo_ = 0;
     GridSettings settings_{};

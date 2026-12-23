@@ -1367,6 +1367,10 @@ void EditorMaterialGraphEditor::Frame() {
         return;
     }
     m_host.App().runInWindow(m_window, [this] { m_impl->Refresh(); });
+    m_host.RenderWindowWithViews(m_window, [this](auto&) { RefreshPreview(); });
+}
+
+void EditorMaterialGraphEditor::RefreshPreview() {
     if (m_impl->previewView) {
         // The backdrop follows the setting (and the theme) at once, with no new render: the picture is see-through.
         const EditorExtendedPreferences& preferences = m_editor.m_extendedPreferences;
@@ -1387,13 +1391,16 @@ void EditorMaterialGraphEditor::Frame() {
         if (rect.w >= 8.0F && rect.h >= 8.0F) {
             Impl& impl = *m_impl;
             const float scale = PixelsPerUnit(m_host.CaptureViewInput(m_window, rect).dpiScale);
-            const int width = std::max(8, static_cast<int>(std::floor(rect.w * scale)));
-            const int height = std::max(8, static_cast<int>(std::floor(rect.h * scale)));
+            const auto size = EditorHost::PreviewSize(rect, scale);
+            const int width = std::max(8, static_cast<int>(size.x));
+            const int height = std::max(8, static_cast<int>(size.y));
             const std::size_t codeHash = std::hash<std::string>{}(impl.compiled.ok ? impl.compiled.snippet : std::string()) ^
                                          (static_cast<std::size_t>(impl.graph.settings.blend) << 3U) ^ (impl.graph.settings.unlit ? 0x55U : 0U) ^
                                          std::hash<float>{}(impl.graph.settings.alphaCutoff);
             const float seconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - impl.previewClock).count();
-            const bool clockMoved = impl.UsesTime() && seconds - impl.previewTimeDrawn >= 1.0F / 30.0F;
+            const bool animated = impl.compiled.ok && impl.UsesTime();
+            if (animated) m_host.RequestLivePreview();
+            const bool clockMoved = animated && seconds - impl.previewTimeDrawn >= 1.0F / 30.0F;
             if (codeHash != impl.previewCodeHash || width != impl.previewWidth || height != impl.previewHeight || clockMoved || impl.previewShapeChanged) {
                 MaterialThumbnailRenderer& renderer = m_editor.m_materialThumbnailRenderer;
                 renderer.SetGraphTime(seconds);
@@ -1446,7 +1453,6 @@ void EditorMaterialGraphEditor::Frame() {
             }
         }
     }
-    m_host.RenderWindow(m_window, {});
 }
 
 } // namespace AE::Editor

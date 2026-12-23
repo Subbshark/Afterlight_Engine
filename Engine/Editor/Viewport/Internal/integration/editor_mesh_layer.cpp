@@ -147,7 +147,16 @@ bool EditorMeshLayer::SyncHeadlight(const ae::camera::OrbitCamera& camera) {
     return true;
 }
 
+void EditorMeshLayer::SwapMotionTarget() {
+    std::swap(colorTarget_, inactiveColor_);
+    std::swap(targetWidth_, inactiveWidth_);
+    std::swap(targetHeight_, inactiveHeight_);
+}
+
 EditorMeshLayer::~EditorMeshLayer() {
+    SwapMotionTarget();
+    DestroyTargets();
+    SwapMotionTarget();
     DestroyTargets();
     AE::Scene::IEntityManager& entityManager = services_.GetEntityManager();
     if (cameraEntity_ != AE::Scene::kInvalidEntity) {

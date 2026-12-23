@@ -656,6 +656,8 @@ public:
     /// Draws the private editor overlay. EngineCore invokes this from its post-render callback
     /// before Present(), after the HDR scene has passed through the standard tone-mapping path.
     void RenderOverlay();
+    /// The Android event pump may block briefly between static editing frames.
+    [[nodiscard]] bool CanWaitForEditorInput() const noexcept { return m_canWaitForEditorInput; }
 
     /// The 4 standard transform-tool modes a Viewport overlay toolbar exposes, named generically
     /// (not tied to any specific renderer's own enum) so EditorCore stays engine/viewport-agnostic
@@ -858,6 +860,20 @@ public:
         bool skipPreviewSunShadows = false;
         /// Session-only A/B switch; only the authoring Level viewport consumes it.
         bool trialLowerPreviewResolution = false;
+        // Session-only Level diagnostics. The shell clears authoring before Game/Play.
+        bool levelAuthoring = false;
+        bool adaptivePreview = true;
+        bool reducedPreview = false;
+        bool skipPreviewSky = false;
+        bool skipPreviewGrid = false;
+        bool mobileLineGrid = true;
+        bool skipPreviewScene = false;
+        bool skipPreviewDepth = false;
+        bool skipPreviewComposite = false;
+        bool skipPreviewPost = false;
+        bool disablePreviewCache = false;
+        mutable bool cameraMoved = false;
+        mutable bool reusedPreview = false;
         /// Runtime UI input and layout stay in host pixels, independent of the scene target.
         std::optional<Math::Vector2> levelHostPixelOrigin;
         std::optional<Math::Vector2> levelHostPixelExtent;
@@ -4194,6 +4210,7 @@ private:
     std::filesystem::path m_projectFilePath;
     std::function<std::array<float, 4>()> m_safeAreaCallback;
     std::unique_ptr<EditorShell> m_levelShell;
+    bool m_canWaitForEditorInput = false;
     // UI/render state is isolated per window, matching the dedicated per-window viewports.
     // Level remains the canonical settings-backed state; tool-window state is session-local.
     std::weak_ptr<const Render::MaterialColorPreview> m_materialColorPreview;

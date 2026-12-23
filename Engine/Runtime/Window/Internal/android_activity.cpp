@@ -321,6 +321,39 @@ namespace {
 
 } // namespace
 
+int ReadAndroidRefreshRate(ANativeActivity* const activity) {
+    if (!activity) return 0;
+    const ScopedJniEnv scope(activity->vm);
+    JNIEnv* const env = scope.Env();
+    if (!env) return 0;
+    if (env->PushLocalFrame(8) != JNI_OK) {
+        env->ExceptionClear();
+        return 0;
+    }
+    const auto get = [env](jobject object, const char* method, const char* signature) -> jobject {
+        if (!object || env->ExceptionCheck()) return nullptr;
+        const jclass type = env->GetObjectClass(object);
+        const auto id = type ? env->GetMethodID(type, method, signature) : nullptr;
+        return id ? env->CallObjectMethod(object, id) : nullptr;
+    };
+    // The editor can be hosted by another activity. Use the platform's public
+    // methods, available on the oldest supported release, without a Java shim.
+    const auto manager = get(activity->clazz, "getWindowManager", "()Landroid/view/WindowManager;");
+    const auto display = get(manager, "getDefaultDisplay", "()Landroid/view/Display;");
+    float hz = 0;
+    if (display && !env->ExceptionCheck()) {
+        const auto type = env->GetObjectClass(display);
+        const auto id = type ? env->GetMethodID(type, "getRefreshRate", "()F") : nullptr;
+        if (id) hz = env->CallFloatMethod(display, id);
+    }
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        hz = 0;
+    }
+    env->PopLocalFrame(nullptr);
+    return hz >= 1 && hz <= 1000 ? static_cast<int>(hz + 0.5F) : 0;
+}
+
 AndroidSafeArea ReadAndroidSafeArea(ANativeActivity* const activity) {
     if (activity == nullptr) {
         return {};

@@ -1231,21 +1231,24 @@ void EditorMontageEditor::Render() {
     if (m_window == 0 || m_editor.MontageEditSessionPtr() == nullptr) {
         return;
     }
-    std::vector<EditorHost::ViewImage> views;
+    m_host.RenderWindowWithViews(m_window, [this](auto& views) { CollectPreviewViews(views); });
+}
+
+void EditorMontageEditor::CollectPreviewViews(std::vector<EditorHost::ViewImage>& views) {
     if (m_viewport && m_viewport->visible()) {
         const prism::Rect rect = m_viewport->rect();
         if (rect.w >= 1.0F && rect.h >= 1.0F) {
-            const EditorViewportInput input = m_host.CaptureViewInput(m_window, rect);
+            if (m_editor.MontageEditSessionPtr()->playing) m_host.RequestLivePreview();
+            EditorViewportInput input = m_host.CaptureViewInput(m_window, rect);
             const float dpiScale = PixelsPerUnit(input.dpiScale);
             Math::Vector2 used{0.0F, 0.0F};
             const std::uint64_t texture = m_editor.RenderMontagePreview(
-                Math::Vector2{std::max(1.0F, std::floor(rect.w * dpiScale)), std::max(1.0F, std::floor(rect.h * dpiScale))},
+                EditorHost::PreviewSize(rect, dpiScale, &input),
                 used, input);
             m_host.ApplyViewCursor(m_window, input);
             if (texture != 0U && used.x > 0.0F && used.y > 0.0F) {
-                const float invScale = 1.0F / dpiScale;
                 EditorHost::ViewImage view{};
-                view.rect = prism::Rect{std::floor(rect.x), std::floor(rect.y), used.x * invScale, used.y * invScale};
+                view.rect = prism::Rect{std::floor(rect.x), std::floor(rect.y), rect.w, rect.h};
                 view.texture = static_cast<std::uint32_t>(texture);
                 view.usedWidth = used.x;
                 view.usedHeight = used.y;
@@ -1255,7 +1258,6 @@ void EditorMontageEditor::Render() {
             }
         }
     }
-    m_host.RenderWindow(m_window, views);
 }
 
 } // namespace AE::Editor

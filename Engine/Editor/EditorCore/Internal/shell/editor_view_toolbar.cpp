@@ -3,6 +3,8 @@
 
 #include "application_window_settings.h"
 #include "editor.h"
+#include "engine_services.h"
+#include "i_renderer_3d.h"
 #include "editor_chrome.h"
 
 #include "prism/Application.h"
@@ -242,7 +244,8 @@ void EditorViewToolbar::ShowPreviewSettings(const prism::Rect anchor) {
     auto measure = prism::make<prism::Button>("Measure 8 s", prism::Icon::None, prism::ButtonStyle::Flat);
     measure->onClick = [this] {
         m_sampleProfile = Platform::GetRendererProfileDisplayName(m_editor.GetRendererProfileResolution().effective);
-        m_sampleResult.clear();
+        m_sampleRows.clear();
+        m_work = {};
         m_frameSample.emplace(ViewportFrameSample::Clock::now());
         auto& app = prism::Application::get();
         app.closeAllPopups();
@@ -250,11 +253,24 @@ void EditorViewToolbar::ShowPreviewSettings(const prism::Rect anchor) {
     };
     grid->addRow(profiling, "Level frame rate", measure,
                  "Measures editor frame intervals, including waits. Close the Profiler before comparing runs.");
-    if (!m_sampleResult.empty()) {
-        grid->addRow(profiling, m_sampleProfile, prism::make<prism::Label>(m_sampleResult, prism::FontRole::Small),
-                     "Last sample. 95% of frame intervals were at or below the p95 time. Lower is smoother.");
+    for (const auto& [label, value] : m_sampleRows) {
+        grid->addRow(profiling, label, prism::make<prism::Label>(value, prism::FontRole::Small));
     }
 #if defined(__ANDROID__)
+    const auto toggle = [&](const char* label, bool Editor::ViewportOverlayState::*field) {
+        auto box = prism::make<prism::CheckBox>("", state.*field);
+        box->onChange = [this, field](bool on) { m_editor.m_viewportOverlayState.*field = on; };
+        grid->addRow(profiling, label, box);
+    };
+    toggle("Adaptive motion resolution", &Editor::ViewportOverlayState::adaptivePreview);
+    toggle("Disable idle cache", &Editor::ViewportOverlayState::disablePreviewCache);
+    toggle("Skip sky", &Editor::ViewportOverlayState::skipPreviewSky);
+    toggle("Lightweight grid", &Editor::ViewportOverlayState::mobileLineGrid);
+    toggle("Skip grid", &Editor::ViewportOverlayState::skipPreviewGrid);
+    toggle("Skip scene submission", &Editor::ViewportOverlayState::skipPreviewScene);
+    toggle("Skip host depth", &Editor::ViewportOverlayState::skipPreviewDepth);
+    toggle("Skip scene composite", &Editor::ViewportOverlayState::skipPreviewComposite);
+    toggle("Skip SSAO and bloom", &Editor::ViewportOverlayState::skipPreviewPost);
     const auto previewProfile = m_editor.GetRendererProfileResolution().effective;
     if (previewProfile == Platform::RendererProfile::Mobile ||
         previewProfile == Platform::RendererProfile::Compatibility) {
@@ -302,6 +318,10 @@ void EditorViewToolbar::ShowPreviewSettings(const prism::Rect anchor) {
         s.previewHorizonColor = defaults.previewHorizonColor;
         s.previewGroundColor = defaults.previewGroundColor;
         s.previewAmbientEnergy = defaults.previewAmbientEnergy;
+        s.adaptivePreview = true;
+        s.disablePreviewCache = false;
+        s.skipPreviewSky = s.skipPreviewGrid = s.skipPreviewScene = false;
+        s.skipPreviewDepth = s.skipPreviewComposite = s.skipPreviewPost = false;
         s.skipPreviewPostAa = defaults.skipPreviewPostAa;
         s.trialLowerPreviewResolution = defaults.trialLowerPreviewResolution;
         prism::Application::get().closeAllPopups();
@@ -334,22 +354,73 @@ void EditorViewToolbar::ShowPreviewSettings(const prism::Rect anchor) {
     prism::Application::get().showPopup(panel, options);
 }
 
+void EditorViewToolbar::RecordLevelWork(Math::Vector2 size, double cpuMs, float gpuMs,
+                                        const EditorDisplayTiming& timing) {
+    if (!m_frameSample || !m_frameSample->Started()) return;
+    const auto& state = m_editor.m_viewportOverlayState;
+    ++m_work.frames;
+    m_work.cpu += cpuMs;
+    if (gpuMs > 0) {
+        ++m_work.gpuSamples;
+        m_work.gpu += gpuMs;
+    }
+    m_work.presents += timing.PresentCount();
+    m_work.present += timing.PresentMs();
+    if (state.reusedPreview) ++m_work.reused;
+    m_work.size = size;
+    m_work.hz = timing.RefreshHz();
+}
+
 void EditorViewToolbar::ObserveLevelFrame(const ViewportFrameSample::Clock::time_point frameStart,
-                                          const bool authoring) {
+                                          const bool authoring, const bool ready) {
     if (!m_frameSample) return;
-    if (!authoring || m_sampleProfile != Platform::GetRendererProfileDisplayName(
-                                           m_editor.GetRendererProfileResolution().effective)) {
+    if (!ready || !authoring || m_sampleProfile != Platform::GetRendererProfileDisplayName(
+                                                    m_editor.GetRendererProfileResolution().effective)) {
         m_frameSample.reset();
-        prism::Application::get().notify("Level or renderer changed. Frame measurement cancelled.");
+        prism::Application::get().notify(ready ? "Level or renderer changed. Frame measurement cancelled."
+                                               : "Wait for the Level to finish loading before measuring.");
         return;
     }
     const auto result = m_frameSample->Observe(frameStart);
     if (!result) return;
     m_frameSample.reset();
-    char text[80];
-    std::snprintf(text, sizeof(text), "%.1f FPS   p95 %.1f ms", result->fps, result->p95Milliseconds);
-    m_sampleResult = text;
-    prism::Application::get().notify(m_sampleProfile + "   " + m_sampleResult, prism::ToastLevel::Info, 6500);
+    char text[160];
+    std::snprintf(text, sizeof(text), "%.1f FPS", result->fps);
+    m_sampleRows.emplace_back(m_sampleProfile, text);
+    std::snprintf(text, sizeof(text), "%.1f / %.1f / %.1f", result->p50Milliseconds,
+                  result->p95Milliseconds, result->p99Milliseconds);
+    m_sampleRows.emplace_back("p50/95/99 (ms)", text);
+    if (m_work.frames) {
+        const auto mean = [](double total, unsigned samples) {
+            if (!samples) return std::string("n/a");
+            char value[32];
+            std::snprintf(value, sizeof(value), "%.2f ms", total / samples);
+            return std::string(value);
+        };
+        m_sampleRows.emplace_back("Level CPU", mean(m_work.cpu, m_work.frames));
+        m_sampleRows.emplace_back("Shell GPU (est.)", mean(m_work.gpu, m_work.gpuSamples));
+        m_sampleRows.emplace_back("Present interval", mean(m_work.present, m_work.presents));
+        std::snprintf(text, sizeof(text), "%.0fx%.0f", m_work.size.x, m_work.size.y);
+        std::string target(text);
+        if (m_work.hz > 0) target += " @ " + std::to_string(std::lround(m_work.hz)) + " Hz";
+        m_sampleRows.emplace_back("Last target", target);
+        m_sampleRows.emplace_back("Reused frames", std::to_string(m_work.reused) + " / " + std::to_string(m_work.frames));
+        const auto& state = m_editor.m_viewportOverlayState;
+        const auto d = state.reusedPreview || state.skipPreviewScene ? Render::Renderer3DFrameDiagnostics{}
+            : m_editor.GetActiveServices().GetRenderer3D().GetLastFrameCounters();
+        std::snprintf(text, sizeof(text), "%zu / %zu", d.meshDrawCallsRecorded + d.primitiveDrawCallsRecorded,
+                      d.meshTrianglesRecorded + d.primitiveTrianglesRecorded);
+        m_sampleRows.emplace_back("Last draws / tris", text);
+        std::string passes;
+        if (d.mainPassRecorded) passes += "Main ";
+        if (d.ssaoPassRecorded) passes += "AO ";
+        if (d.bloomPassRecorded) passes += "Bloom ";
+        if (d.toneMappingPassRecorded) passes += "Tone";
+        m_sampleRows.emplace_back("Last scene passes", passes.empty() ? "None" : passes);
+    }
+    std::snprintf(text, sizeof(text), "%.1f FPS  p50/95/99 %.1f/%.1f/%.1f ms", result->fps,
+                  result->p50Milliseconds, result->p95Milliseconds, result->p99Milliseconds);
+    prism::Application::get().notify(m_sampleProfile + "   " + text, prism::ToastLevel::Info, 6500);
 }
 
 void EditorViewToolbar::ShowSnapLevels() {
