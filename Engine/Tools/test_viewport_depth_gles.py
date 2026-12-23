@@ -538,6 +538,71 @@ AeMaterialSurface EvaluateMaterialGraph(vec2 uv, vec3 n, vec3 v, vec3 w, float t
         self.assertIsNotNone(match, name)
         return "#version 300 es\nprecision highp float;\nprecision highp int;\n" + match[1]
 
+    def test_mobile_line_grid_projects_all_planes_on_gles30(self):
+        gl = self.gl
+        header = VIEWPORT.parents[3] / "Editor/Viewport/Internal/mobile_grid_shaders.h"
+        program = self.compile_program(self.editor_shader(header, "kMobileGridVertex"),
+                                       self.editor_shader(header, "kMobileGridFragment"))
+        gl.glUseProgram(program)
+        size = 65
+        fbo, color = UINT(), UINT()
+        gl.glGenFramebuffers(1, c.byref(fbo))
+        gl.glBindFramebuffer(0x8D40, fbo)
+        gl.glGenRenderbuffers(1, c.byref(color))
+        gl.glBindRenderbuffer(0x8D41, color)
+        gl.glRenderbufferStorage(0x8D41, 0x8058, size, size)
+        gl.glFramebufferRenderbuffer(0x8D40, 0x8CE0, 0x8D41, color)
+        depth = UINT()
+        gl.glGenRenderbuffers(1, c.byref(depth))
+        gl.glBindRenderbuffer(0x8D41, depth)
+        gl.glRenderbufferStorage(0x8D41, 0x81A6, size, size)
+        gl.glFramebufferRenderbuffer(0x8D40, 0x8D00, 0x8D41, depth)
+        gl.glEnable(0x0B71)  # GL_DEPTH_TEST
+        self.assertEqual(gl.glCheckFramebufferStatus(0x8D40), 0x8CD5)
+        gl.glViewport(0, 0, size, size)
+        gl.glDisable(0x0BD0)
+
+        def location(name):
+            return gl.glGetUniformLocation(program, name.encode())
+
+        def pixel(x, y):
+            data = (c.c_ubyte * 4)()
+            gl.glReadPixels(x, y, 1, 1, 0x1908, 0x1401, data)
+            self.assertEqual(gl.glGetError(), 0)
+            return data[:]
+
+        colors = ((1, 0, 0), (0, 1, 0), (0, 0, 1))
+        for axis, rgb in zip("XYZ", colors):
+            gl.glUniform3f(location("uAxisColor" + axis), *map(FLOAT, rgb))
+        gl.glUniform3f(location("uThinColor"), FLOAT(0.5), FLOAT(0.5), FLOAT(0.5))
+        gl.glUniform1f(location("uThinIntensity"), FLOAT(0.5))
+        gl.glUniform1f(location("uOpacity"), FLOAT(1))
+        gl.glUniform1f(location("uFadeStart"), FLOAT(10))
+        gl.glUniform1f(location("uFadeEnd"), FLOAT(20))
+        gl.glUniform2f(location("uGridLod"), FLOAT(1), FLOAT(0))
+        for plane, (u, v) in enumerate(((0, 2), (0, 1), (2, 1))):
+            with self.subTest(plane=plane):
+                matrix = [0.0] * 16
+                matrix[u * 4] = matrix[v * 4 + 1] = 0.25
+                matrix[15] = 1.0
+                gl.glUniformMatrix4fv(location("uViewProj"), 1, 0, (FLOAT * 16)(*matrix))
+                gl.glUniform1f(location("uGridPlane"), FLOAT(plane))
+                # The chosen matrix places the grid at window depth 0.5.
+                # A nearer object must hide the grid and both world axes.
+                for clear_depth in (0.25, 1.0):
+                    gl.glDepthMask(1)
+                    gl.glClearDepthf(FLOAT(clear_depth))
+                    gl.glClear(0x4100)
+                    gl.glDepthMask(0)
+                    gl.glDrawArraysInstanced(0x0001, 0, 2, 3 * 2 * 257 + 3)
+                    if clear_depth < 0.5:
+                        for point in ((36, 32), (32, 36), (40, 36)):
+                            self.assertEqual(pixel(*point), [0] * 4)
+                self.assertEqual(pixel(36, 32), [255 * x for x in colors[u]] + [255])
+                self.assertEqual(pixel(32, 36), [255 * x for x in colors[v]] + [255])
+                self.assertEqual(pixel(40, 36), [128] * 4)
+                self.assertEqual(pixel(36, 36), [0] * 4)
+
     def test_empty_scene_blit_keeps_grid_depth_clear(self):
         gl = self.gl
         vertex = self.editor_shader("viewport_surface.h", "kFullscreenTriangleVertexShader")

@@ -444,6 +444,15 @@ void ViewportSurface::ApplyAxisPalette(Editor::Editor& editor,
     }
 }
 
+bool ViewportSurface::UseMobilePreviewPath() const {
+#if defined(__ANDROID__)
+    return m_appliedEffectiveProfile == static_cast<int>(Platform::RendererProfile::Compatibility) ||
+           m_appliedEffectiveProfile == static_cast<int>(Platform::RendererProfile::Mobile);
+#else
+    return false;
+#endif
+}
+
 void ViewportSurface::ApplyGridAppearance(const Editor::Editor& editor,
                                                 const Editor::Editor::ViewportOverlayState& overlayState,
                                                 const bool visible,
@@ -452,6 +461,7 @@ void ViewportSurface::ApplyGridAppearance(const Editor::Editor& editor,
         return;
     }
     m_renderPass->Settings().viewGrid = visible;
+    m_renderPass->Grid().Settings().mobileLines = overlayState.mobileLineGrid && UseMobilePreviewPath();
     m_renderPass->SetGridOpacity(overlayState.gridOpacity);
     m_renderPass->SetGridCellSize(overlayState.gridCellSize);
     const auto& prefs = editor.GetExtendedPreferences();
@@ -515,12 +525,16 @@ bool ViewportSurface::BlitMeshLayer(const ae::integration::EditorMeshLayerResult
     if (meshResult.colorTextureId == 0U || !EnsureMeshBlitResources()) {
         return false;
     }
-    // GL_ALWAYS rather than disabling GL_DEPTH_TEST: OpenGL skips depth writes while depth testing
-    // is disabled regardless of glDepthMask.
     glDisable(GL_SCISSOR_TEST);
     glDisable(GL_CULL_FACE);
-    glEnable(GL_DEPTH_TEST);
-    glDepthFunc(GL_ALWAYS);
+    // BeginPass already cleared depth to the far plane. A verified empty
+    // preview needs only its colour, including when the camera is moving.
+    if (emptyScene) {
+        glDisable(GL_DEPTH_TEST);
+    } else {
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_ALWAYS);
+    }
     glDepthMask(GL_TRUE);
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -581,12 +595,13 @@ bool ViewportSurface::BlitMeshLayer(const ae::integration::EditorMeshLayerResult
     glBindVertexArray(0);
     glActiveTexture(GL_TEXTURE0);
     glDisable(GL_BLEND);
+    if (emptyScene) glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LESS);
     return depthTexture != 0U;
 }
 
 std::uint64_t ViewportSurface::EndPassAndResolve(const int width, const int height,
-                                                const FramebufferBindings previousFbos, const bool skipPostAa, const bool mobileLevel) {
+                                                const FramebufferBindings previousFbos, const bool skipPostAa, const bool authoringPreview) {
     const bool postAa = !skipPostAa && WantsPostAa();
     const auto restoreFramebuffers = [&] {
         if (previousFbos.draw == previousFbos.read) {
@@ -607,6 +622,12 @@ std::uint64_t ViewportSurface::EndPassAndResolve(const int width, const int heig
         glBindFramebuffer(GL_READ_FRAMEBUFFER, m_msaaFbo);
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, m_sceneFbo);
         glBlitFramebuffer(0, 0, width, height, 0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+#if defined(AE_GL_ES)
+        // Only the single-sample texture is used after resolve. The read
+        // framebuffer still names the private multisample renderbuffer.
+        constexpr GLenum color = GL_COLOR_ATTACHMENT0;
+        glInvalidateFramebuffer(GL_READ_FRAMEBUFFER, 1, &color);
+#endif
     }
 
     if (!postAa) {
@@ -634,7 +655,7 @@ std::uint64_t ViewportSurface::EndPassAndResolve(const int width, const int heig
         m_postAaProgram->Use();
         // Keep the original path on small targets where extra branching costs more.
         const bool largePreview = static_cast<std::int64_t>(width) * height > 640 * 360;
-        glUniform1i(m_postAaUniforms.mobileLevel, mobileLevel && largePreview ? 1 : 0);
+        glUniform1i(m_postAaUniforms.mobileLevel, authoringPreview && largePreview && UseMobilePreviewPath() ? 1 : 0);
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, m_sceneColorTexture);
         if (m_postAaUniforms.sceneColor >= 0) {

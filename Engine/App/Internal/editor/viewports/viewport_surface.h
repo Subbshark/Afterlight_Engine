@@ -142,9 +142,10 @@ void main() {
     /// Resolves MSAA if needed; returns the scene texture directly when post processing is off.
     /// Restores both caller framebuffer bindings, even when they refer to different targets.
     [[nodiscard]] std::uint64_t EndPassAndResolve(int width, int height, FramebufferBindings previousFbos,
-                                                  bool skipPostAa = false, bool mobileLevel = false);
+                                                  bool skipPostAa = false, bool authoringPreview = true);
 
 private:
+    [[nodiscard]] bool UseMobilePreviewPath() const;
     [[nodiscard]] bool WantsPostAa() const noexcept { return m_fxaaQuality > 0 || m_casSharpen > 0.001F; }
     [[nodiscard]] bool EnsureGlewInitialized();
     [[nodiscard]] bool EnsureRenderPass();

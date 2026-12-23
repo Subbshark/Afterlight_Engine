@@ -82,6 +82,28 @@ driver waits), and the number of reused frames. The last frame shows target size
 rate when available, mesh and primitive draws, triangles and selected scene passes.
 A reused frame has zero scene draws. The shell still handles UI, camera input and gizmos.
 
+### Android editor power checks
+
+During **Measure**, the editor keeps drawing so the sample measures rendering throughput.
+For an idle power comparison, close the profiler, stop capture and playback, finish imports,
+then leave each window untouched for 10 seconds. After 600 ms without input the Android
+event loop can wait up to 100 ms between redraws. Check frame presentation in a system
+trace and verify that touching a control wakes the editor without waiting for the timeout.
+Repeat in Level, Entity, Material Graph, Montage, VFX, Retarget and a plugin viewport.
+Cover a playing preview with another full page and check that the covered preview stops
+submitting draws. Reopen it and check playback and pointer alignment in both orientations.
+
+Compare the same scene, brightness and refresh rate from a similar starting temperature.
+Record Android thermal status alongside frame times. On devices reporting thermal status,
+the editor limits active editing to 60 FPS at moderate, 30 at severe and 15 at critical
+or above. These are ceilings. Play and the Game workspace use their usual timing.
+Stop testing if the device warns about overheating.
+
+On Compatibility and Mobile, toggle **Lightweight grid** in the Level preview settings.
+Compare orbit time, grid visibility behind geometry, axis colours and snapping at different
+zoom levels. The line grid uses hardware lines, so widths and edge smoothing can differ
+from the analytic grid. Forward+ keeps the analytic grid.
+
 For an Android A/B comparison, switch **Disable idle cache** on in an empty Level.
 Move the camera, change the grid and preview sun, add a cube and undo. Check that every
 change appears immediately. Isolate sky, grid, scene submission, host depth, composite,

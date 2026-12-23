@@ -34,6 +34,7 @@ public:
     bool SaveScreenshot(const std::filesystem::path& path);
 
 private:
+    void RefreshPreview();
     struct Impl;
     struct PendingOpen;
     Editor& m_editor;

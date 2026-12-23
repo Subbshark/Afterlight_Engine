@@ -87,6 +87,7 @@ struct GridSettings {
     float opacity = 1.0f;
 
     GridPlane plane = GridPlane::XZ;
+    bool mobileLines = false;
 };
 
 struct GridLod {

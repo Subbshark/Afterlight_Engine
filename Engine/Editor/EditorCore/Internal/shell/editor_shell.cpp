@@ -2668,12 +2668,10 @@ void EditorShell::AppendCameraScreen(Editor& editor, const EditorDetails& detail
     const float dpiScale = PixelsPerUnit(prism::Application::get().platform().dpiScale());
     Math::Vector2 used{0.0F, 0.0F};
     const std::uint64_t texture = editor.m_viewports.cameraPreview(
-        Math::Vector2{std::max(1.0F, std::floor(rect.w * dpiScale)), std::max(1.0F, std::floor(rect.h * dpiScale))},
-        used, state);
+        EditorHost::PreviewSize(rect, dpiScale), used, state);
     if (texture != 0U && used.x > 0.0F && used.y > 0.0F) {
-        const float invScale = 1.0F / dpiScale;
         EditorHost::ViewImage view{};
-        view.rect = prism::Rect{std::floor(rect.x), std::floor(rect.y), used.x * invScale, used.y * invScale};
+        view.rect = prism::Rect{std::floor(rect.x), std::floor(rect.y), rect.w, rect.h};
         view.texture = static_cast<std::uint32_t>(texture);
         view.usedWidth = used.x;
         view.usedHeight = used.y;
@@ -2754,8 +2752,9 @@ void EditorShell::Frame() {
         const Editor::EntityDocumentScope scope(m_editor);
         m_entityEditor.Refresh();
     }
+    const auto editorLoad = m_editor.GetLoadingState();
     if (m_loadingScreen) {
-        const Editor::EditorLoadingState loading = m_editor.GetLoadingState();
+        const auto& loading = editorLoad;
         if (loading.startup && m_projectName.empty() && m_editor.m_projectFileSnapshotInitialized) {
             // The project's folder: the one that holds its content folder.
             std::error_code error;
@@ -2837,7 +2836,7 @@ void EditorShell::Frame() {
         }
     }
     if (m_loadingScreen && !m_startupCovered) {
-        m_loadingScreen->Sync(m_editor.GetLoadingState(), m_projectName);
+        m_loadingScreen->Sync(editorLoad, m_projectName);
     }
     m_host.BeginFrame();
     if (!LevelPanels().empty()) SyncLevelPanels();
@@ -2962,6 +2961,12 @@ void EditorShell::Frame() {
     m_pluginsWindow.Frame();
     m_packageGameWindow.Frame(m_materialGraphEditor, m_levelBlueprint);
     m_materialGraphEditor.Frame();
+#if defined(__ANDROID__)
+    m_editor.m_canWaitForEditorInput = m_renderLoadDone && !m_startupCovered && !editorLoad.busy &&
+        !m_viewToolbar.Measuring() && !profilerShown && !m_editor.m_profilerCapture.IsActive() &&
+        !m_editor.m_timeline.playing && !m_editor.IsViewportFlying() &&
+        (!renderedAuthoringView || !m_editor.m_viewportOverlayState.cameraMoved) && !m_host.HasLiveInputOrPreview();
+#endif
     if (m_editor.m_commandPalette.open) {
         m_editor.m_commandPalette.open = false;
         ShowCommandPalette();

@@ -3701,7 +3701,13 @@ void EditorEntityEditor::Render() {
         });
         return;
     }
-    std::vector<EditorHost::ViewImage> views;
+    m_host.RenderWindowWithViews(m_window, [this](auto& views) { CollectPreviewViews(views); });
+}
+
+void EditorEntityEditor::CollectPreviewViews(std::vector<EditorHost::ViewImage>& views) {
+    if (m_editor.GetEntitySimulationState() == Editor::EntitySimulationState::Running || m_editor.m_timeline.playing) {
+        m_host.RequestLivePreview();
+    }
     if (m_viewport && m_viewport->visible() && m_editor.m_viewports.entity) {
         const prism::Rect rect = m_viewport->rect();
         if (rect.w >= 1.0F && rect.h >= 1.0F) {
@@ -3782,10 +3788,11 @@ void EditorEntityEditor::Render() {
                 }
             }
             request.stage = m_stageSnapshot;
+            if (request.spinDegreesPerSecond != 0.0F) m_host.RequestLivePreview();
             const float dpiScale = PixelsPerUnit(m_host.App().platform().dpiScale());
             Math::Vector2 used{0.0F, 0.0F};
             const std::uint64_t texture = m_editor.RenderWidgetPreview(
-                request, Math::Vector2{std::max(1.0F, std::floor(rect.w * dpiScale)), std::max(1.0F, std::floor(rect.h * dpiScale))},
+                request, EditorHost::PreviewSize(rect, dpiScale),
                 used);
             if (texture != 0U && used.x > 0.0F && used.y > 0.0F) {
                 EditorHost::ViewImage view{};
@@ -3800,7 +3807,6 @@ void EditorEntityEditor::Render() {
         }
     }
     EditorShell::AppendCameraScreen(m_editor, m_details, m_cameraScreen.get(), views);
-    m_host.RenderWindow(m_window, views);
 }
 
 bool EditorEntityEditor::SaveScreenshot(const std::filesystem::path& path) {

@@ -265,6 +265,7 @@ void EditorViewToolbar::ShowPreviewSettings(const prism::Rect anchor) {
     toggle("Adaptive motion resolution", &Editor::ViewportOverlayState::adaptivePreview);
     toggle("Disable idle cache", &Editor::ViewportOverlayState::disablePreviewCache);
     toggle("Skip sky", &Editor::ViewportOverlayState::skipPreviewSky);
+    toggle("Lightweight grid", &Editor::ViewportOverlayState::mobileLineGrid);
     toggle("Skip grid", &Editor::ViewportOverlayState::skipPreviewGrid);
     toggle("Skip scene submission", &Editor::ViewportOverlayState::skipPreviewScene);
     toggle("Skip host depth", &Editor::ViewportOverlayState::skipPreviewDepth);

@@ -609,7 +609,7 @@ int AE::App::RunEditor(const int argc, char** argv, const EditorPlatform& platfo
                    prism::Application::get().hasBlockingPopup() &&
                    !engine.GetServices().GetWindowManager().IsCloseRequested() &&
                    (!options.frameLimit.has_value() || promptFrames < *options.frameLimit)) {
-                if (platform.beforeFrame && !platform.beforeFrame(engine)) {
+                if (platform.beforeFrame && !platform.beforeFrame(engine, EditorPlatform::FrameMode::Realtime)) {
                     closeRequested = true;
                     break;
                 }
@@ -778,8 +778,13 @@ int AE::App::RunEditor(const int argc, char** argv, const EditorPlatform& platfo
         int framesRun = 0;
         while (!closeRequested && !engine.GetServices().GetWindowManager().IsCloseRequested() &&
                (!options.frameLimit.has_value() || framesRun < *options.frameLimit)) {
-            if (platform.beforeFrame && !platform.beforeFrame(engine)) {
-                break;
+            if (platform.beforeFrame) {
+                using Mode = EditorPlatform::FrameMode;
+                const bool editing = !options.frameLimit && editor.GetPlayModeState() == Editor::EditorPlayModeState::Edit &&
+                                     !editor.IsGameWorkspaceActive();
+                const auto mode = !editing ? Mode::Realtime :
+                                  editor.CanWaitForEditorInput() ? Mode::IdleEligible : Mode::Editing;
+                if (!platform.beforeFrame(engine, mode)) break;
             }
             if (framesRun == kOpenEntityFrame && !options.openEntity.empty() &&
                 !editor.OpenEntityEditor(options.openEntity)) {

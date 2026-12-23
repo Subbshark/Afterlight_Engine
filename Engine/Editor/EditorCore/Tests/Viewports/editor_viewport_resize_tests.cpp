@@ -2,10 +2,39 @@
 
 #include <gtest/gtest.h>
 
+#include "editor_frame_pacing.h"
 #include "editor_viewport_resize.h"
 
 namespace AE::Editor {
 namespace {
+
+TEST(ViewportResizeTest, SupplementaryPreviewsKeepAspectAndRespectInteractionDpi) {
+    EXPECT_FLOAT_EQ(PreviewPixelScale({1920, 1080}, 2.0F, true), 2.0F / 3.0F);
+    EXPECT_FLOAT_EQ(PreviewPixelScale({1080, 1920}, 2.0F, true), 2.0F / 3.0F);
+    EXPECT_FLOAT_EQ(PreviewPixelScale({640, 480}, 1.0F, true), 1.0F);
+    EXPECT_FLOAT_EQ(PreviewPixelScale({3840, 2160}, 2.0F, false), 1.0F);
+    EXPECT_FLOAT_EQ(PreviewPixelScale({3840, 2160}, 0.5F, true), 0.5F);
+}
+
+TEST(EditorFramePacingTest, OnlyPacesEditingAndNeverCatchesUpAfterPause) {
+    using namespace std::chrono_literals;
+    EditorThermalPacing pacing;
+    auto now = EditorThermalPacing::Clock::time_point{} + 1s;
+    for (const int status : {-1, 0, 1}) {
+        EXPECT_EQ(pacing.NextFrame(now, true, status), now);
+        EXPECT_EQ(pacing.NextFrame(now, true, status), now);
+    }
+    for (const int status : {2, 3, 4, 5, 6}) {
+        const auto interval = status == 2 ? 16666666ns : status == 3 ? 33333333ns : 66666666ns;
+        now += 1s;
+        EXPECT_EQ(pacing.NextFrame(now, true, status), now);
+        EXPECT_EQ(pacing.NextFrame(now + 1ms, true, status), now + interval);
+        now += 5s;
+        EXPECT_EQ(pacing.NextFrame(now, true, status), now);
+        EXPECT_EQ(pacing.NextFrame(now + 2ms, true, status), now + interval);
+        EXPECT_EQ(pacing.NextFrame(now + 3ms, false, status), now + 3ms);
+    }
+}
 
 TEST(ViewportResizeTest, MotionScaleRespectsMinimumInteractionDpi) {
     EXPECT_FLOAT_EQ(ResolveMotionScale(0.85F, 0.8F, 2.0F), 0.68F);

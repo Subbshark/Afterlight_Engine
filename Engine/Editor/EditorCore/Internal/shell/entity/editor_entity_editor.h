@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #pragma once
 
+#include "editor_host.h"
+
 #include "editor.h"
 #include "editor_details.h"
 #include "editor_dock_panels.h"
@@ -50,7 +52,6 @@ class Box;
 namespace AE::Editor {
 
 class Editor;
-class EditorHost;
 class DocumentTab;
 class MontageTimeline;
 
@@ -91,6 +92,7 @@ public:
     bool SaveScreenshot(const std::filesystem::path& path);
 
 private:
+    void CollectPreviewViews(std::vector<EditorHost::ViewImage>& views);
     [[nodiscard]] prism::Ref<prism::Widget> Build();
     [[nodiscard]] prism::Ref<prism::Widget> BuildTitleBar();
     [[nodiscard]] prism::Ref<prism::Widget> BuildToolbarRow();

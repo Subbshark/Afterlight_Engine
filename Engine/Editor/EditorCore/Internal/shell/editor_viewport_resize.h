@@ -62,6 +62,15 @@ inline constexpr double kAndroidAuthoringViewportPixelBudget = 1280.0 * 720.0;
     return std::min(requested, std::max(capped, interactionFloor));
 }
 
+/// Asset editors display a native-size UI but only need a bounded scene texture.
+/// Keep the same logical extent when the image is composited back into its panel.
+[[nodiscard]] inline float PreviewPixelScale(const Math::Vector2& extent, float dpi, bool android) noexcept {
+    if (!android || !(dpi > 0.0F) || !(extent.x > 0.0F) || !(extent.y > 0.0F)) return 1.0F;
+    const double pixels = static_cast<double>(extent.x) * extent.y;
+    const float scale = static_cast<float>(std::sqrt(kAndroidAuthoringViewportPixelBudget / pixels));
+    return std::min(1.0F, std::max(0.25F / dpi, scale));
+}
+
 /// Respect the interaction code's minimum DPI even during camera motion.
 [[nodiscard]] inline float ResolveMotionScale(float idleScale, float motionScale, float dpiScale) noexcept {
     if (motionScale >= 1.0F || !(dpiScale > 0.0F)) return idleScale;

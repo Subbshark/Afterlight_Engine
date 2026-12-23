@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "editor_host.h"
+#include "editor_viewport_resize.h"
 #include "editor_touch_controls.h"
 #include "editor_click_sequence.h"
 #include "editor_ui_scale.h"
@@ -1569,7 +1570,25 @@ void EditorHost::UpdatePointerKind() {
 #endif
 }
 
+Math::Vector2 EditorHost::PreviewSize(const prism::Rect rect, float dpi, EditorViewportInput* input) {
+    const Math::Vector2 extent{rect.w * dpi, rect.h * dpi};
+    const float scale = PreviewPixelScale(extent, dpi, kViewportHostIsAndroid);
+    const auto plan = PlanViewportResize({rect.w, rect.h, dpi * scale});
+    if (input && scale < 1.0F) MapViewportInputToRenderTarget(*input, extent, plan, scale);
+    return {plan.renderWidth, plan.renderHeight};
+}
+
+bool EditorHost::HasLiveInputOrPreview() const {
+    if (!m_ready || m_livePreview) return true;
+    const auto active = [](const Window& window) {
+        return window.keysDown.any() || std::any_of(window.down.begin(), window.down.end(), [](bool down) { return down; });
+    };
+    const Window* page = VisiblePage();
+    return active(*m_main) || (page && active(*page));
+}
+
 void EditorHost::BeginFrame() {
+    m_livePreview = false;
     if (!m_ready) {
         return;
     }
