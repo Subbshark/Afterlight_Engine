@@ -349,7 +349,7 @@ prism::Color EditorAssetTable::TintFor(const ItemType type) {
         case ItemType::ParticleSystem: return prism::Color(240, 130, 70);
         case ItemType::Audio: return prism::Color(230, 190, 90);
         case ItemType::Blueprint: return prism::Color(80, 150, 240);
-        case ItemType::LevelBlueprint: return prism::Color(174, 159, 117);
+        case ItemType::LevelBlueprint: return prism::theme().textDim;
         case ItemType::WidgetBlueprint: return prism::Color(70, 190, 140);
         default: return prism::Color(170, 176, 186);
     }
