@@ -14,7 +14,7 @@
 namespace AE::Scene {
 
 /// Purely visual local skeletal rotation smoothing. No translation, scale, root motion or target
-/// direction is changed. Both graph modifiers and routed character animation use this primitive.
+/// direction is changed. Explicit graph modifiers use this primitive.
 inline bool SmoothAnimationRotation(const Math::Quaternion& sampled, Math::Quaternion& history,
     float delta, float strength, float halfLife, float maxDegrees, Math::Quaternion& output) noexcept {
     Math::Quaternion incoming{};
@@ -64,38 +64,5 @@ template<class Bones, class Poses>
     if(parent>=0 || !Math::TryNormalize(out,normalized))return false;
     out=normalized;return true;
 }
-
-struct SocketPoseSmoothingConfig final {
-    bool enabled = false;
-    float strength = .65F;
-    float halfLife = .12F;
-    float maxDegrees = 20.F;
-    std::string_view root;
-    bool componentSpace = false;
-};
-inline bool IsSocketPoseSmoothingConfigValid(SocketPoseSmoothingConfig value) noexcept {
-    return std::isfinite(value.strength) && value.strength >= 0.F && value.strength <= 1.F &&
-        std::isfinite(value.halfLife) && value.halfLife >= 0.F && value.halfLife <= 2.F &&
-        std::isfinite(value.maxDegrees) && value.maxDegrees >= 0.F && value.maxDegrees <= 90.F;
-}
-
-struct SocketPoseSmoothingBone final {
-    std::uint32_t index{};
-    std::string name;
-    Math::Quaternion restRotation{};
-    Math::Quaternion filtered{};
-    bool seen = false;
-    [[nodiscard]] bool operator==(const SocketPoseSmoothingBone&) const = default;
-};
-struct SocketPoseSmoothingHistory final {
-    Entity holder = kInvalidEntity;
-    Entity source = kInvalidEntity;
-    std::string root;
-    std::string skeletonAsset;
-    std::size_t skeletonSize = 0;
-    bool componentSpace = false;
-    std::vector<SocketPoseSmoothingBone> bones;
-    [[nodiscard]] bool operator==(const SocketPoseSmoothingHistory&) const = default;
-};
 
 } // namespace AE::Scene

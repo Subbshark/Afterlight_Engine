@@ -811,7 +811,7 @@ bool Editor::SetSelectedComponentProperty(const TypeMetadataEntry& entry,
         Scene::Entity& selected = holderSlot ? b.holder : b.source;
         Scene::Entity& other = holderSlot ? b.source : b.holder;
         (holderSlot ? b.holderBone : b.sourceBone).clear();
-        if (holderSlot) { b.holderMaskRoot.clear(); b.poseSmoothRoot.clear(); }
+        if (holderSlot) b.holderMaskRoot.clear();
         auto candidates = GetLocalSocketSkeletonCandidates();
         if (selected != Scene::kInvalidEntity &&
             (std::ranges::find(candidates, selected) == candidates.end() || selected == other)) {

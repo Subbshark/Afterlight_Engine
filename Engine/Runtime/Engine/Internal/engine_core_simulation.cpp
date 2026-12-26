@@ -1663,6 +1663,7 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep,
                 const bool posed = Scene::StepSkeletalAnimationGraph(tree,clipFor,
                     poseStep.deltaSeconds,skeleton,traversalMixer,liveOwner,resolvePrimitive);
                 if (posed && !tree.socketTracks.empty()) tree.socketSource = skeletonEntity;
+                if (posed && !tree.adaptivePoseChannels.empty()) tree.adaptivePoseSource = skeletonEntity;
                 if (posed && usingMantle && !v.mantleRoute.empty() && v.mantleRootBone < skeleton.pose.size()) {
                     // The checked capsule route already consumed this channel.
                     skeleton.pose[v.mantleRootBone].position = v.mantleRootRest;
@@ -1777,6 +1778,7 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep,
             const bool posed = Scene::StepControllerAnimationGraph(tree, clipFor, animDeltaSeconds * mixer.speedScale,
                 skeleton, mixer, liveOwner, resolvePrimitive, groundFrame ? &*groundFrame : nullptr, controllerMotion, rigRotation);
             if (posed && !tree.socketTracks.empty()) tree.socketSource = skeletonEntity;
+            if (posed && !tree.adaptivePoseChannels.empty()) tree.adaptivePoseSource = skeletonEntity;
             if (posed && posedSkeletonSet.insert(skeletonEntity).second) {
                 posedSkeletons.push_back(skeletonEntity);
             }

@@ -616,7 +616,6 @@ TEST_F(SceneSerializerTest, LocalSocketBindingRemapsBothSkeletonsAndResetsClock)
     binding.holderBone = "holder_socket"; binding.sourceBone = "source_socket";
     binding.useSourceRestFrame = true;
     binding.holderMaskRoot = "holder_socket";
-    binding.smoothTransferredPose = true; binding.poseSmoothRoot = "holder_socket"; binding.poseSmoothHalfLife = .4F; binding.poseSmoothComponentSpace=true;
     binding.clip = Asset::AssetGuid{42}; binding.speed = 1.25F;
     binding.bound = true; binding.timeSeconds = 5.0;
     entityManager.AddComponent<LocalSocketBinding3DComponent>(owner,binding);
@@ -636,8 +635,6 @@ TEST_F(SceneSerializerTest, LocalSocketBindingRemapsBothSkeletonsAndResetsClock)
     EXPECT_EQ(restored.clip,binding.clip);
     EXPECT_TRUE(restored.useSourceRestFrame);
     EXPECT_EQ(restored.holderMaskRoot, "holder_socket");
-    EXPECT_TRUE(restored.smoothTransferredPose); EXPECT_EQ(restored.poseSmoothRoot, "holder_socket");
-    EXPECT_FLOAT_EQ(restored.poseSmoothHalfLife,.4F); EXPECT_TRUE(restored.poseSmoothComponentSpace);
     EXPECT_FLOAT_EQ(restored.speed,1.25F);
     EXPECT_FALSE(restored.bound);
     EXPECT_DOUBLE_EQ(restored.timeSeconds,0.0);
@@ -1834,17 +1831,29 @@ TEST_F(SceneSerializerTest, Load_ALegacyRawExclusionListIsDroppedRatherThanMisre
     std::filesystem::remove(path);
 }
 
-TEST_F(SceneSerializerTest, SocketGraphSmoothingSettingsRoundTrip) {
+TEST_F(SceneSerializerTest, SocketGraphTransferSettingsRoundTrip) {
     const Entity object=entityManager.CreateEntity();
     AnimationGraphComponent graph;
     AnimationGraphNode node;node.id=3;node.kind=AnimationGraphNodeKind::SocketBinding;node.inputs={2};
-    node.smoothTransferredPose=true;node.poseSmoothRoot="Chest";node.poseSmoothStrength=.4F;node.poseSmoothHalfLife=.2F;node.poseSmoothComponentSpace=true;
     graph.nodes[0].inputs={3};graph.nodes.push_back(node);
     entityManager.AddComponent<AnimationGraphComponent>(object,graph);
     const auto snapshot=serializer.Capture(entityManager,{object},SceneAssetType::Scene);
     ASSERT_TRUE(snapshot.has_value());
+    const auto envelope = Asset::DecodeAeFileEnvelope(snapshot->bytes, "socket transfer");
+    ASSERT_TRUE(envelope.has_value());
+    auto payload = nlohmann::json::parse(std::string(
+        reinterpret_cast<const char*>(envelope->second.data()), envelope->second.size()));
+    auto& savedNode = payload.at("entities").at(0).at("components")
+                             .at("AnimationGraphComponent").at("nodes").back();
+    EXPECT_FALSE(savedNode.contains("poseSmoothing"));
+    // Old projects can still load their socket graph. Retired smoothing data is inert.
+    savedNode["poseSmoothing"] = {{"enabled", true}, {"strength", 1.0}, {"root", "Chest"}};
+    const auto text = payload.dump();
+    const auto* bytes = reinterpret_cast<const std::byte*>(text.data());
+    const SceneSnapshot oldSnapshot{Asset::EncodeAeFileEnvelope(SceneAssetType::Scene,
+        std::vector<std::byte>{bytes, bytes + text.size()}), SceneAssetType::Scene};
     EntityManager fresh{memoryManager.GetDefaultAllocator(),eventSystem};
-    const auto roots=serializer.Restore(fresh,*snapshot);
+    const auto roots=serializer.Restore(fresh,oldSnapshot);
     ASSERT_EQ(roots.size(),1U);
     EXPECT_TRUE(fresh.GetComponent<AnimationGraphComponent>(roots[0]).HasSameSettings(graph));
 }

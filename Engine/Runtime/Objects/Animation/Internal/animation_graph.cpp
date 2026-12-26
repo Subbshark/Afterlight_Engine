@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 
 #include "animation_graph.h"
+#include "adaptive_body_pose.h"
 #include "animation_trajectory_link.h"
 #include "animation_external_node.h"
 
@@ -315,6 +316,8 @@ public:
                 return EvaluateLookAt(node, state, deltaSeconds, weight, phase);
             case Kind::BodyStabilizer:
                 return EvaluateBodyStabilizer(node, state, deltaSeconds, weight, phase);
+            case Kind::AdaptiveBodyStabilizer:
+                return EvaluateAdaptiveBodyStabilizer(node, state, deltaSeconds, weight, phase);
             case Kind::BlendByBool:
                 return EvaluateBlendByBool(node, state, deltaSeconds, weight, phase);
             case Kind::SavePose:
@@ -1621,7 +1624,7 @@ private:
     void SeekSubtree(const std::size_t index, const double seconds) {
         const AnimationGraphNode& node = m_tree.nodes[index];
         AnimationGraphNodeState& state = m_tree.nodeStates[index];
-        if (node.kind == Kind::SocketBinding) state.socketPoseSmoothingHistory = {};
+        if (node.kind == Kind::AdaptiveBodyStabilizer) state.adaptiveInfluence = 0.F;
         if (node.kind == Kind::BodyStabilizer) {
             state.stabilizedBones.clear();
             state.stabilizerSelection.clear();
@@ -2160,6 +2163,132 @@ private:
         }
     }
 
+    /// Dual-input visual pose stage: independently sample the locomotion pose and authored reference.
+    /// The reference contributes no root motion or notifications; unrelated joints keep their incoming
+    /// channels. An optional independent object frame supplies a scene-space animation reference.
+    [[nodiscard]] Result EvaluateAdaptiveBodyStabilizer(const AnimationGraphNode& node, AnimationGraphNodeState& state,
+        float deltaSeconds, float weight, const std::optional<float> phase) {
+        namespace Adaptive = AdaptiveBodyPose;
+        Result base = EvaluateInput(node, 0U, deltaSeconds, weight, phase);
+        // Keep the second input's clock alive with no event ownership.
+        const Result reference = EvaluateInput(node, 1U, deltaSeconds, 0.F, node.sync && !phase ? base.phase : phase);
+        const float alpha = Alpha(node);
+        const auto fail = [&]() -> Result { state.adaptiveInfluence = 0.F; return std::move(base); };
+        if (!node.stabilizerEnabled || !(alpha > 0.F) || !(weight > 0.F) || m_collectSocket ||
+            !m_mixer.animatePosition || !m_mixer.animateRotation || !m_skeleton || !base.pose || !reference.pose ||
+            !std::isfinite(m_skeleton->ragdollWeight) || m_skeleton->ragdollWeight > 0.F ||
+            base.pose->size()!=m_skeleton->bones.size() || reference.pose->size()!=m_skeleton->bones.size() ||
+            !std::isfinite(deltaSeconds) || deltaSeconds < 0.F || deltaSeconds > .25F) return fail();
+
+        const auto& bones=m_skeleton->bones;
+        std::array<std::size_t,Adaptive::Count> indices{};
+        // Exact, unique FPS-V2 names. An explicitly mapped or incompatible different rig must not
+        // silently choose a similarly named joint. Helper joints between mapped nodes are allowed.
+        if (!node.bones.empty() && node.bones.size()!=Adaptive::Count) return fail();
+        for (std::size_t j=0;j<indices.size();++j) {
+            const std::string_view name=node.bones.empty()?Adaptive::kNames[j]:std::string_view(node.bones[j]);
+            std::optional<std::size_t> found;
+            for (std::size_t i=0;i<bones.size();++i) if (bones[i].name==name) {
+                if (found) return fail();
+                found=i;
+            }
+            if (!found || std::find(indices.begin(),indices.begin()+j,*found)!=indices.begin()+j) return fail();
+            indices[j]=*found;
+        }
+        constexpr std::array<std::size_t,Adaptive::Count> namedParent{
+            Adaptive::Hips,Adaptive::Hips,Adaptive::S1,Adaptive::S2,Adaptive::S3,Adaptive::S4,
+            Adaptive::S5,Adaptive::LC,Adaptive::LU,Adaptive::LF,
+            Adaptive::S5,Adaptive::RC,Adaptive::RU,Adaptive::RF,
+            Adaptive::S5,Adaptive::Neck1,Adaptive::Neck2};
+        for (std::size_t j=1;j<indices.size();++j) {
+            auto parent=bones[indices[j]].parentIndex;
+            bool found=false;
+            for (std::size_t n=0;n<bones.size() && parent>=0 && static_cast<std::size_t>(parent)<bones.size();++n) {
+                if (static_cast<std::size_t>(parent)==indices[namedParent[j]]) { found=true; break; }
+                if (std::ranges::find(indices,static_cast<std::size_t>(parent))!=indices.end()) break;
+                parent=bones[static_cast<std::size_t>(parent)].parentIndex;
+            }
+            if (!found) return fail();
+        }
+        for (std::size_t i=0;i<bones.size();++i)
+            if (bones[i].parentIndex>=0 && static_cast<std::size_t>(bones[i].parentIndex)>=i) return fail();
+
+        const auto baseGlobals=Globals(*base.pose), refGlobals=Globals(*reference.pose);
+        Adaptive::Pose baseFrames{}, refFrames{};
+        for (std::size_t j=0;j<indices.size();++j) {
+            const auto i=indices[j];
+            const auto& a=baseGlobals[i]; const auto& b=refGlobals[i];
+            baseFrames[j]={a.position,a.rotation,a.scale};
+            refFrames[j]={b.position,b.rotation,b.scale};
+        }
+        Math::Quaternion rotation{};
+        constexpr float radians=std::numbers::pi_v<float>/180.F;
+        if (!Math::TryMakeEuler(node.rotationDegrees*radians,rotation)) return fail();
+        Adaptive::Frame correction{node.target,rotation};
+        if (node.targetSource==AnimationGraphTargetSource::Object) {
+            const auto frame=std::ranges::find(m_tree.resolvedPoseFrames,node.id,
+                &AnimationGraphComponent::ResolvedPoseFrame::id);
+            if (frame==m_tree.resolvedPoseFrames.end()) return fail();
+            const auto i=BoneIndex(node.targetBone.empty()?std::string(Adaptive::kNames[Adaptive::Head]):node.targetBone);
+            if (!i || *i>=refGlobals.size()) return fail();
+            const auto& authored=refGlobals[*i];
+            const Adaptive::Frame authoredFrame{authored.position,authored.rotation,authored.scale};
+            if (!Adaptive::Rigid(authoredFrame)) return fail();
+            correction=Adaptive::Compose(Adaptive::Compose({frame->position,frame->rotation},correction),
+                                         Adaptive::Inverse(authoredFrame));
+        }
+        const float desired=std::clamp(node.valueY,0.F,1.F);
+        // The authored blend is stateful per node; a zero half-life is immediate.
+        const float mix=node.smoothingSeconds>0.F ?
+            1.F-std::exp2(-deltaSeconds/node.smoothingSeconds) : 1.F;
+        const float influence=state.adaptiveInfluence+(desired-state.adaptiveInfluence)*mix;
+        const auto solved=Adaptive::Solve(baseFrames,refFrames,correction,influence);
+        if (!solved) return fail();
+
+        Channels staged=*base.pose;
+        // Convert solved component frames back to local space in topological order, including
+        // intermediate helper joints. Unsampled bones retain their original local transform.
+        std::vector<GlobalPose> globals(staged.size());
+        for (std::size_t i=0;i<staged.size();++i) {
+            const auto parent=bones[i].parentIndex;
+            const GlobalPose up=parent>=0?globals[static_cast<std::size_t>(parent)]:GlobalPose{};
+            const auto found=std::ranges::find(indices,i);
+            if (found!=indices.end() && found!=indices.begin()) {
+                const std::size_t j=static_cast<std::size_t>(found-indices.begin());
+                const auto& pose=solved->pose[j];
+                Math::Quaternion inverse{}, local{};
+                if (!Math::TryInverse(up.rotation,inverse) ||
+                    !Math::TryNormalize(Math::Multiply(inverse,pose.rotation),local) ||
+                    std::abs(up.scale.x)<1.e-6F || std::abs(up.scale.y)<1.e-6F || std::abs(up.scale.z)<1.e-6F) return fail();
+                const auto delta=Math::RotateVector(inverse,pose.position-up.position);
+                const Math::Vector3 pos{delta.x/up.scale.x,delta.y/up.scale.y,delta.z/up.scale.z};
+                if (!Math::IsFinite(pos)) return fail();
+                auto& old=staged[i];
+                old.position=Lerp(old.position,pos,alpha);
+                old.rotation=Slerp(old.rotation,local,alpha);
+            }
+            const auto& current=staged[i];
+            const auto translated=up.position+Math::RotateVector(up.rotation,up.scale*current.position);
+            globals[i]={translated,Math::Multiply(up.rotation,current.rotation),up.scale*current.scale};
+            if (!Math::IsFinite(globals[i].position) || !Math::IsFinite(globals[i].rotation)) return fail();
+        }
+        state.adaptiveInfluence=influence;
+        const auto output=std::ranges::find(m_tree.nodes,Kind::Output,&AnimationGraphNode::kind);
+        if (m_liveOwner!=kInvalidEntity && output!=m_tree.nodes.end() &&
+            output->inputs.size()==1U && output->inputs.front()==node.id) {
+            m_tree.adaptivePoseNode=node.id;
+            m_tree.adaptivePoseSkeletonAsset=m_skeleton->skeletonAssetPath;
+            for (std::size_t j=1;j<indices.size();++j) {
+                const auto i=indices[j];
+                const auto& joint=staged[i];
+                m_tree.adaptivePoseChannels.push_back({static_cast<std::uint32_t>(i),bones[i].name,bones[i].parentIndex,
+                    joint.position,joint.rotation});
+            }
+        }
+        base.pose=std::move(staged);
+        return base;
+    }
+
     /// Optional proximal correction of an explicitly selected animation input, before unrelated gesture layers.
     [[nodiscard]] Result EvaluateBodyStabilizer(const AnimationGraphNode& node, AnimationGraphNodeState& state,
         float deltaSeconds, float weight, const std::optional<float> phase) {
@@ -2444,6 +2573,10 @@ private:
                                                     const Math::Quaternion* rigRotation = nullptr) {
     tree.socketTracks.clear();
     tree.socketSource = kInvalidEntity;
+    tree.adaptivePoseChannels.clear();
+    tree.adaptivePoseSource=kInvalidEntity;
+    tree.adaptivePoseNode=0U;
+    tree.adaptivePoseSkeletonAsset.clear();
     tree.socketAnimatePosition = false;
     tree.socketAnimateRotation = false;
     tree.socketAnimateScale = false;
@@ -2457,6 +2590,7 @@ private:
         for (auto& state : tree.nodeStates) {
             state.stabilizedBones.clear();
             state.stabilizerSelection.clear();
+            state.adaptiveInfluence=0.F;
         }
         return std::nullopt;
     }
@@ -2483,7 +2617,9 @@ private:
     for (auto& state : tree.nodeStates) if (hostOverride || state.weight <= 0.0F) {
         state.stabilizedBones.clear();
         state.stabilizerSelection.clear();
+        state.adaptiveInfluence=0.F;
     }
+    if (hostOverride || !result.pose) { tree.adaptivePoseChannels.clear(); tree.adaptivePoseNode=0U; }
     if (!hostOverride && skeleton && result.pose && liveOwner != kInvalidEntity) {
         tree.socketTracks = std::move(result.socketTracks);
         tree.socketAnimatePosition = mixer.animatePosition;
@@ -2515,9 +2651,62 @@ void ApplyAnimationGraphObjectDefinition(IEntityManager& entityManager, const En
     }
 }
 
+std::size_t FinalizeAdaptiveAnimationPoses(IEntityManager& entities, const std::vector<Entity>& affectedSkeletons) {
+    struct Claim { const AnimationGraphComponent* graph = nullptr; bool conflict=false; };
+    std::vector<std::pair<Entity,Claim>> claims;
+    for (const Entity target:affectedSkeletons) {
+        if (!entities.IsAlive(target) || !entities.HasComponent<Skeleton3DComponent>(target)) continue;
+        if (std::ranges::find(claims,target,&std::pair<Entity,Claim>::first)==claims.end())
+            claims.push_back({target,{}});
+    }
+    entities.ForEach<AnimationGraphComponent>([&](Entity owner, AnimationGraphComponent& graph) {
+        if (graph.adaptivePoseChannels.empty() || graph.adaptivePoseNode==0U ||
+            graph.hostClip.active || graph.hostClip.playRequested ||
+            (entities.HasComponent<AnimationDriverComponent>(owner) &&
+              !entities.GetComponent<AnimationDriverComponent>(owner).active)) return;
+        auto target=std::ranges::find(claims,graph.adaptivePoseSource,&std::pair<Entity,Claim>::first);
+        if (target==claims.end()) return;
+        const auto output=std::ranges::find(graph.nodes,Kind::Output,&AnimationGraphNode::kind);
+        const auto node=std::ranges::find(graph.nodes,graph.adaptivePoseNode,&AnimationGraphNode::id);
+        if (node==graph.nodes.end() || node->kind!=Kind::AdaptiveBodyStabilizer || !node->stabilizerEnabled ||
+            output==graph.nodes.end() || output->inputs.size()!=1U || output->inputs.front()!=node->id) return;
+        if (!(node->value>0.F) && node->alphaParameter.empty()) return;
+        if (target->second.graph) target->second.conflict=true;
+        else target->second.graph=&graph;
+    });
+    std::size_t applied=0;
+    for (const auto& [target,claim]:claims) {
+        if (!claim.graph || claim.conflict) continue;
+        auto& skeleton=entities.GetComponent<Skeleton3DComponent>(target);
+        const auto& channels=claim.graph->adaptivePoseChannels;
+        if (!skeleton.enabled || skeleton.ragdollWeight!=0.F ||
+            skeleton.skeletonAssetPath!=claim.graph->adaptivePoseSkeletonAsset ||
+            skeleton.pose.size()!=skeleton.bones.size()) continue;
+        bool valid=true;
+        for (const auto& joint:channels) {
+            Math::Quaternion normalized{};
+            if (joint.index>=skeleton.bones.size() || skeleton.bones[joint.index].name!=joint.name ||
+                skeleton.bones[joint.index].parentIndex!=joint.parentIndex || joint.parentIndex<0 ||
+                !Math::IsFinite(joint.position) || !Math::TryNormalize(joint.rotation,normalized)) {valid=false;break;}
+        }
+        if (!valid) continue;
+        for (const auto& joint:channels) {
+            auto& pose=skeleton.pose[joint.index];
+            pose.position=joint.position;
+            static_cast<void>(Math::TryNormalize(joint.rotation,pose.rotation));
+        }
+        ++applied;
+    }
+    return applied;
+}
+
 void ResetAnimationGraph(AnimationGraphComponent& tree) {
     tree.socketTracks.clear();
     tree.socketSource = kInvalidEntity;
+    tree.adaptivePoseChannels.clear();
+    tree.adaptivePoseSource=kInvalidEntity;
+    tree.adaptivePoseNode=0U;
+    tree.adaptivePoseSkeletonAsset.clear();
     tree.nodeStates.assign(tree.nodes.size(), AnimationGraphNodeState{});
     for (std::size_t index = 0U; index < tree.nodes.size(); ++index) {
         tree.nodeStates[index].activeState = tree.nodes[index].entryState;

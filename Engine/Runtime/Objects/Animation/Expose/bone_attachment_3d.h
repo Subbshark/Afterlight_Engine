@@ -7,7 +7,6 @@
 #include <string_view>
 
 #include "entity.h"
-#include "animation_pose_smoothing.h"
 #include "asset_guid.h"
 #include "quaternion.h"
 #include "vector3.h"
@@ -83,13 +82,6 @@ struct LocalSocketBinding3DComponent final {
     /// Only transfer tracks in this holder bone's subtree. Empty means the existing all-matched
     /// behavior. Unknown or ambiguous roots fail closed; source animation is still independent.
     std::string holderMaskRoot;
-    bool smoothTransferredPose = false;
-    float poseSmoothStrength = .65F;
-    float poseSmoothHalfLife = .12F;
-    float poseSmoothMaxDegrees = 20.F;
-    std::string poseSmoothRoot;
-    /// Smooth the selected branch root in skeleton component space after all pose layers.
-    bool poseSmoothComponentSpace = false;
     Asset::AssetGuid clip{};
     bool enabled = true;
     bool autoplay = true;
@@ -105,13 +97,9 @@ struct LocalSocketBinding3DComponent final {
     Asset::AssetGuid runtimeClip{};
     Entity runtimeHolder = kInvalidEntity;
     Entity runtimeSource = kInvalidEntity;
-    SocketPoseSmoothingHistory poseSmoothingHistory;
     [[nodiscard]] bool operator==(const LocalSocketBinding3DComponent& b) const {
         return holder == b.holder && source == b.source && holderBone == b.holderBone &&
-            sourceBone == b.sourceBone && useSourceRestFrame == b.useSourceRestFrame && holderMaskRoot == b.holderMaskRoot && smoothTransferredPose == b.smoothTransferredPose &&
-            poseSmoothStrength == b.poseSmoothStrength && poseSmoothHalfLife == b.poseSmoothHalfLife &&
-            poseSmoothMaxDegrees == b.poseSmoothMaxDegrees && poseSmoothRoot == b.poseSmoothRoot &&
-            poseSmoothComponentSpace == b.poseSmoothComponentSpace && clip == b.clip && enabled == b.enabled && autoplay == b.autoplay &&
+            sourceBone == b.sourceBone && useSourceRestFrame == b.useSourceRestFrame && holderMaskRoot == b.holderMaskRoot && clip == b.clip && enabled == b.enabled && autoplay == b.autoplay &&
             loop == b.loop && speed == b.speed && offsetPosition == b.offsetPosition && offsetRotation == b.offsetRotation;
     }
 };

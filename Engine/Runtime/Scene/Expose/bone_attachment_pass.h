@@ -62,6 +62,7 @@ struct SocketBindingOverlay final {
     std::vector<SkeletonBone> bones;
     std::vector<SkeletonBonePose> base;
     std::vector<SkeletonBonePose> written;
+    bool receivingTransfer = false;
 };
 using SocketBindingPassState = std::vector<SocketBindingOverlay>;
 
@@ -81,18 +82,17 @@ struct SocketBindingRequest final {
     bool position = true;
     bool rotation = true;
     bool scale = true;
-    SocketPoseSmoothingConfig smoothing{};
-    SocketPoseSmoothingHistory* smoothingHistory = nullptr;
 };
 /// Evaluate explicit local clips and align the source socket after shared transfer.
 void SyncLocalSocketBindings(IEntityManager& entities, const ISceneGraph& graph,
     const AnimationClipResolver& clipFor, float delta, bool running,
-    SocketBindingPassState& poses, LocalSocketTransformState& transforms);
+    SocketBindingPassState& poses, LocalSocketTransformState& transforms,
+    const std::function<void(const std::vector<Entity>&)>& finalizePoses = {});
 
 void RestoreSocketBindings(IEntityManager& entities, SocketBindingPassState& state);
 /// Resolve the current explicit BoneAttachment owner, never a world-wide bone-name search.
 [[nodiscard]] std::size_t ApplySocketBindings(IEntityManager& entities, const ISceneGraph& graph,
                                              SocketBindingPassState& state,
-                                             const std::vector<SocketBindingRequest>& local = {}, bool includeGlobal = true, float deltaSeconds = 0.0F);
+                                             const std::vector<SocketBindingRequest>& local = {}, bool includeGlobal = true);
 
 } // namespace AE::Scene

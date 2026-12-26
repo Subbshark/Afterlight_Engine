@@ -106,6 +106,8 @@ enum class AnimationGraphNodeKind : std::uint8_t {
     SocketBinding,
     /// Temporally smooths explicitly selected local bone rotations while retaining the input pose.
     BodyStabilizer,
+    /// Independent base and authored reference poses; component-space character correction.
+    AdaptiveBodyStabilizer,
 };
 
 /// Where a Two Bone IK's effector or a Look At's target comes from.
@@ -150,6 +152,16 @@ struct AnimationSocketTrack final {
     AnimationGraphSlotBone pose;
     float weight = 0.0F;
     [[nodiscard]] bool operator==(const AnimationSocketTrack&) const = default;
+};
+
+/// The terminal adaptive node's selected channels, for the final visual pose stage.
+struct AnimationAdaptivePoseChannel final {
+    std::uint32_t index{};
+    std::string name;
+    std::int32_t parentIndex = -1;
+    Math::Vector3 position{};
+    Math::Quaternion rotation{};
+    [[nodiscard]] bool operator==(const AnimationAdaptivePoseChannel&) const = default;
 };
 
 /// What plays on one slot this step: the montage's pose (one entry per skeleton bone) and weight.
@@ -470,14 +482,6 @@ struct AnimationGraphNode final {
     bool stabilizerArmChain = false;
     /// Left shoulder/end, right shoulder/end. Either pair may be entirely blank.
     std::array<std::string, 4> stabilizerArmBones{};
-    /// SocketBinding: optionally smooth the routed visual pose on the receiving skeleton.
-    bool smoothTransferredPose = false;
-    float poseSmoothStrength = .65F;
-    float poseSmoothHalfLife = .12F;
-    float poseSmoothMaxDegrees = 20.F;
-    std::string poseSmoothRoot;
-    /// Smooth the selected branch root in skeleton component space after all pose layers.
-    bool poseSmoothComponentSpace = false;
     /// TwoBoneIK / ModifyBone / LookAt: a Float parameter for the alpha, instead of `value`.
     std::string alphaParameter;
     /// BlendByBool: seconds to fade back to the second input when the Bool turns false.
@@ -599,7 +603,7 @@ struct AnimationGraphNodeState final {
 
     AnimationLookAtSteeringState lookAtSteering;
     std::vector<AnimationStabilizedBoneState> stabilizedBones;
-    SocketPoseSmoothingHistory socketPoseSmoothingHistory;
+    float adaptiveInfluence = 0.F;
     std::vector<std::string> stabilizerSelection;
     bool stabilizerArmChain = false;
     std::array<std::string, 4> stabilizerArmBones{};
@@ -781,6 +785,12 @@ struct AnimationGraphComponent final {
     AnimationHostClip hostClip;
     // Scene object target samples for this graph step, keyed by node id; never saved.
     std::vector<std::pair<std::uint32_t, Math::Vector3>> resolvedObjectTargets;
+    struct ResolvedPoseFrame final { std::uint32_t id{}; Math::Vector3 position{}; Math::Quaternion rotation{}; [[nodiscard]] bool operator==(const ResolvedPoseFrame&) const = default; };
+    std::vector<ResolvedPoseFrame> resolvedPoseFrames;
+    std::vector<AnimationAdaptivePoseChannel> adaptivePoseChannels;
+    Entity adaptivePoseSource = kInvalidEntity;
+    std::uint32_t adaptivePoseNode = 0U;
+    std::string adaptivePoseSkeletonAsset;
     /// The active Socket Binding's sparse output; runtime only, cleared each evaluation.
     std::vector<AnimationSocketTrack> socketTracks;
     /// Which skeleton the evaluator posed; set by the scene engine, never serialized.
