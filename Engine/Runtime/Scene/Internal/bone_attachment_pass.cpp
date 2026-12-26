@@ -213,17 +213,14 @@ void RestoreSocketBindings(IEntityManager& entities, SocketBindingPassState& sta
 }
 
 std::size_t ApplySocketBindings(IEntityManager& entities, const ISceneGraph& graph, SocketBindingPassState& state,
-                                 const std::vector<SocketBindingRequest>& local, bool includeGlobal, float deltaSeconds) {
+                                 const std::vector<SocketBindingRequest>& local, bool includeGlobal) {
     struct Candidate {
         Entity source; Entity holder; const std::vector<AnimationSocketTrack>* tracks;
         bool position, rotation, scale;
-        SocketPoseSmoothingConfig smoothing{};
-        SocketPoseSmoothingHistory* history = nullptr;
-        std::optional<std::size_t> maskRoot;
     };
     std::vector<Candidate> candidates;
     for (const auto& request : local)
-        candidates.push_back({request.source, request.holder, &request.tracks, request.position, request.rotation, request.scale, request.smoothing, request.smoothingHistory});
+        candidates.push_back({request.source, request.holder, &request.tracks, request.position, request.rotation, request.scale});
     if (includeGlobal) entities.ForEach<AnimationGraphComponent>([&](const Entity graphEntity, AnimationGraphComponent& tree) {
         if (tree.socketTracks.empty() || tree.socketSource == kInvalidEntity ||
             !entities.IsAlive(tree.socketSource) || !entities.HasComponent<Skeleton3DComponent>(tree.socketSource) ||
@@ -265,75 +262,14 @@ std::size_t ApplySocketBindings(IEntityManager& entities, const ISceneGraph& gra
                             ComposeSceneObjectWorldFrame(entities, parent), pos, rotation, scale)) return;
                     }
                 }
-                const auto nodeIndex=static_cast<std::size_t>(socket-tree.nodes.begin());
-                auto* history=nodeIndex<tree.nodeStates.size()?&tree.nodeStates[nodeIndex].socketPoseSmoothingHistory:nullptr;
                 candidates.push_back({tree.socketSource, attachment.skeleton, &tree.socketTracks,
-                    tree.socketAnimatePosition, tree.socketAnimateRotation, tree.socketAnimateScale,
-                    {socket->smoothTransferredPose,socket->poseSmoothStrength,socket->poseSmoothHalfLife,
-                     socket->poseSmoothMaxDegrees,socket->poseSmoothRoot,socket->poseSmoothComponentSpace},history});
+                    tree.socketAnimatePosition, tree.socketAnimateRotation, tree.socketAnimateScale});
                 return;
             }
             if (!entities.HasComponent<HierarchyComponent>(object)) return;
             object = entities.GetComponent<HierarchyComponent>(object).parent;
         }
     });
-    std::unordered_set<SocketPoseSmoothingHistory*> activeHistory;
-    for (auto& candidate : candidates) {
-        auto* hist=candidate.history;
-        if (!hist) continue;
-        const auto& cfg=candidate.smoothing;
-        if (!cfg.enabled || !candidate.rotation || !IsSocketPoseSmoothingConfigValid(cfg) ||
-            cfg.strength<=0.F || cfg.halfLife<=0.F || cfg.maxDegrees<=0.F ||
-            !std::isfinite(deltaSeconds) || deltaSeconds<=0.F || deltaSeconds>.25F ||
-            !entities.HasComponent<Skeleton3DComponent>(candidate.holder)) {
-            *hist={}; candidate.history=nullptr; continue;
-        }
-        const auto& holder=entities.GetComponent<Skeleton3DComponent>(candidate.holder);
-        if (!cfg.root.empty()) {
-            std::size_t matches=0;
-            for(std::size_t i=0;i<holder.bones.size();++i) if(holder.bones[i].name==cfg.root) {
-                candidate.maskRoot=i; ++matches;
-            }
-            if(matches!=1U){*hist={};candidate.history=nullptr;continue;}
-        }
-        if (cfg.componentSpace && !candidate.maskRoot) { *hist={};candidate.history=nullptr;continue; }
-        if(hist->holder!=candidate.holder || hist->source!=candidate.source || hist->root!=cfg.root ||
-           hist->componentSpace!=cfg.componentSpace ||
-           hist->skeletonAsset!=holder.skeletonAssetPath || hist->skeletonSize!=holder.bones.size()) {
-            *hist={};
-            hist->holder=candidate.holder;hist->source=candidate.source;hist->root=cfg.root;
-            hist->skeletonAsset=holder.skeletonAssetPath;hist->skeletonSize=holder.bones.size();hist->componentSpace=cfg.componentSpace;
-        }
-        for(auto& bone:hist->bones)bone.seen=false;
-        activeHistory.insert(hist);
-    }
-    const auto smoothClaim=[&](const Candidate& candidate,const Skeleton3DComponent& holder,std::size_t index,
-                              Math::Quaternion raw) {
-        auto* hist=candidate.history;
-        if(!hist || index>=holder.bones.size() || holder.bones[index].parentIndex<0) return raw;
-        if(candidate.maskRoot) {
-            bool inside=false;auto cursor=index;
-            for(std::size_t depth=0;depth<holder.bones.size()&&cursor<holder.bones.size();++depth) {
-                if(cursor==*candidate.maskRoot){inside=true;break;}
-                const auto parent=holder.bones[cursor].parentIndex;
-                if(parent<0)break;
-                cursor=static_cast<std::size_t>(parent);
-            }
-            if(!inside)return raw;
-        }
-        const auto& bone=holder.bones[index];
-        auto it=std::ranges::find(hist->bones,static_cast<std::uint32_t>(index),&SocketPoseSmoothingBone::index);
-        if(it==hist->bones.end() || it->name!=bone.name || it->restRotation!=bone.localRotation) {
-            SocketPoseSmoothingBone fresh{static_cast<std::uint32_t>(index),bone.name,bone.localRotation,raw,true};
-            if(it==hist->bones.end())hist->bones.push_back(std::move(fresh));else *it=std::move(fresh);
-            return raw;
-        }
-        it->seen=true;
-        Math::Quaternion output=raw;
-        if(SmoothAnimationRotation(raw,it->filtered,deltaSeconds,candidate.smoothing.strength,
-            candidate.smoothing.halfLife,candidate.smoothing.maxDegrees,output))return output;
-        return raw;
-    };
     std::unordered_set<Entity> sources;
     for (const auto& c : candidates) sources.insert(c.source);
     // Resolve all claims before writing. Two props requesting one holder bone both lose that bone,
@@ -374,13 +310,7 @@ std::size_t ApplySocketBindings(IEntityManager& entities, const ISceneGraph& gra
             if (claim.candidate->scale) bone.scale = bone.scale + (track.pose.scale - bone.scale) * w;
             Math::Quaternion rotated{};
             if (claim.candidate->rotation && Math::TrySlerp(bone.rotation, track.pose.rotation, w, rotated)) {
-                // Defer the selected branch root's component-space correction until every raw
-                // overlay is composed. Descendants retain their own independently authored motion.
-                const auto& candidate=*claim.candidate;
-                const bool componentMode=candidate.history && candidate.smoothing.componentSpace;
-                // In branch-root mode only that root is filtered in the second pass. Filtering
-                // every descendant as well obscures authored gestures and accumulates delay.
-                bone.rotation = componentMode?rotated:smoothClaim(candidate,holder,index,rotated);
+                bone.rotation = rotated;
             }
             if (claim.candidate->position || claim.candidate->rotation || claim.candidate->scale) {
                 changed = true;
@@ -388,33 +318,10 @@ std::size_t ApplySocketBindings(IEntityManager& entities, const ISceneGraph& gra
             }
         }
         if (changed) {
-            // Apply component-space branch roots in hierarchy order, independent of hash-map
-            // claim iteration. A root with no winning rotation claim is never modified.
-            for(std::size_t index=0;index<pose.size();++index) {
-                const auto found=byBone.find(index);
-                if(found==byBone.end() || found->second.conflict)continue;
-                const auto& candidate=*found->second.candidate;
-                if(!candidate.history || !candidate.rotation || !candidate.smoothing.componentSpace ||
-                   candidate.maskRoot!=index || holder.bones[index].parentIndex<0)continue;
-                Math::Quaternion parent{}, inverse{}, local{};
-                if(!AnimationParentRotation(holder.bones,pose,index,parent) || !Math::TryInverse(parent,inverse))continue;
-                const auto input=Math::Multiply(parent,pose[index].rotation);
-                const auto filtered=smoothClaim(candidate,holder,index,input);
-                if(Math::TryNormalize(Math::Multiply(inverse,filtered),local))pose[index].rotation=local;
-            }
-            state.push_back({entity, holder.bones, holder.pose, pose});
+            state.push_back({entity, holder.bones, holder.pose, pose,true});
             holder.pose = std::move(pose);
         }
     }
-    // Inactive, conflicted, unbound, or replaced animation tracks never keep stale history.
-    for(auto* hist:activeHistory)std::erase_if(hist->bones,[](const auto& bone){return !bone.seen;});
-    entities.ForEach<AnimationGraphComponent>([&](Entity,AnimationGraphComponent& tree){
-        for(auto& node:tree.nodeStates)if(!activeHistory.contains(&node.socketPoseSmoothingHistory))
-            node.socketPoseSmoothingHistory={};
-    });
-    entities.ForEach<LocalSocketBinding3DComponent>([&](Entity,LocalSocketBinding3DComponent& binding){
-        if(!activeHistory.contains(&binding.poseSmoothingHistory))binding.poseSmoothingHistory={};
-    });
     return applied;
 }
 
@@ -535,7 +442,8 @@ void RestoreLocalSocketTransforms(IEntityManager& entities, LocalSocketTransform
 }
 
 void SyncLocalSocketBindings(IEntityManager& em, const ISceneGraph& graph, const AnimationClipResolver& clipFor,
-    float delta, bool running, SocketBindingPassState& poses, LocalSocketTransformState& transforms) {
+    float delta, bool running, SocketBindingPassState& poses, LocalSocketTransformState& transforms,
+    const std::function<void(const std::vector<Entity>&)>& finalizePoses) {
     struct Pair { Entity owner, source, holder, modelRoot; std::uint32_t from, to; const Asset::AnimationClipAsset* clip; };
     std::vector<Pair> pairs;
     std::unordered_map<Entity, unsigned> claims;
@@ -596,9 +504,6 @@ void SyncLocalSocketBindings(IEntityManager& em, const ISceneGraph& graph, const
             return false;
         };
         const bool samePlayback = b.runtimeClip == b.clip && b.runtimeHolder == p.holder && b.runtimeSource == p.source;
-        if(!samePlayback)b.poseSmoothingHistory={};
-        request.smoothing={b.smoothTransferredPose,b.poseSmoothStrength,b.poseSmoothHalfLife,b.poseSmoothMaxDegrees,b.poseSmoothRoot,b.poseSmoothComponentSpace};
-        request.smoothingHistory=&b.poseSmoothingHistory;
         double nextTime = samePlayback ? b.timeSeconds : 0.0;
         if (p.clip) {
             if (running && std::isfinite(delta) && delta >= 0.F) nextTime += std::min(delta, 0.066F) * b.speed;
@@ -638,7 +543,15 @@ void SyncLocalSocketBindings(IEntityManager& em, const ISceneGraph& graph, const
         active.push_back(p);
     }
     // One conflict-aware overlay pipeline for both local and graph-driven sources.
-    static_cast<void>(ApplySocketBindings(em, graph, poses, requests, running, running ? delta : 0.F));
+    const auto firstTransfer=poses.size();
+    static_cast<void>(ApplySocketBindings(em, graph, poses, requests, running));
+    // Host phase boundary: raw pose transfer is complete; placement must sample the final pose.
+    if (finalizePoses) {
+        std::vector<Entity> affected;
+        for (std::size_t i=firstTransfer;i<poses.size();++i)
+            if (poses[i].receivingTransfer) affected.push_back(poses[i].holder);
+        finalizePoses(affected);
+    }
     for (const auto& p : active) {
         auto& b = em.GetComponent<LocalSocketBinding3DComponent>(p.owner);
         const auto& holder = em.GetComponent<Skeleton3DComponent>(p.holder);

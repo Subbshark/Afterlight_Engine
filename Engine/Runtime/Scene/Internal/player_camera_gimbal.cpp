@@ -57,9 +57,11 @@ bool CameraViewPoint(IEntityManager& entities, const Entity pivot, const float d
 void ResolveAnimationGraphObjectTargets(IEntityManager& entities, const Entity skeleton,
                                        AnimationGraphComponent& graph) {
     graph.resolvedObjectTargets.clear();
+    graph.resolvedPoseFrames.clear();
     if (!Has<TransformComponent>(entities, skeleton)) return;
     for (const auto& node : graph.nodes) {
-        if ((node.kind != AnimationGraphNodeKind::LookAt && node.kind != AnimationGraphNodeKind::TwoBoneIK) ||
+        if ((node.kind != AnimationGraphNodeKind::LookAt && node.kind != AnimationGraphNodeKind::TwoBoneIK &&
+             node.kind != AnimationGraphNodeKind::AdaptiveBodyStabilizer) ||
             node.targetSource != AnimationGraphTargetSource::Object) continue;
         const Entity object = node.externalSceneTarget;
         if (!Has<TransformComponent>(entities, object) || object == skeleton) continue;
@@ -77,8 +79,17 @@ void ResolveAnimationGraphObjectTargets(IEntityManager& entities, const Entity s
         if (!safe || parent != kInvalidEntity) continue;
         const auto target = ComposeSceneObjectWorldFrame(entities, object);
         Math::Vector3 local{};
-        if (ToLocalPoint(entities, skeleton, target.position, local))
+        if (!ToLocalPoint(entities, skeleton, target.position, local)) continue;
+        if (node.kind == AnimationGraphNodeKind::AdaptiveBodyStabilizer) {
+            // Only independent rigid reference frames, never an object attached to this rig.
+            const auto rig = ComposeSceneObjectWorldFrame(entities, skeleton);
+            Math::Quaternion inverse{}, localRotation{};
+            if (Math::TryInverse(rig.rotation, inverse) &&
+                Math::TryNormalize(Math::Multiply(inverse, target.rotation), localRotation))
+                graph.resolvedPoseFrames.push_back({node.id,local,localRotation});
+        } else {
             graph.resolvedObjectTargets.emplace_back(node.id, local);
+        }
     }
 }
 

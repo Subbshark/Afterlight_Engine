@@ -1519,7 +1519,9 @@ void Editor::TickEntitySimulation(const double deltaSeconds, const bool allowInp
             return it->second.TryGet();
         };
         Scene::SyncLocalSocketBindings(entityManager, sceneGraph, resolveClip, dtFloat, true,
-            simulation.socketPoses, simulation.socketTransforms);
+            simulation.socketPoses, simulation.socketTransforms, [&entityManager](const std::vector<Scene::Entity>& affected) {
+                static_cast<void>(Scene::FinalizeAdaptiveAnimationPoses(entityManager,affected));
+            });
         static_cast<void>(Scene::SyncBoneAttachment3DObjects(entityManager, sceneGraph));
         static_cast<void>(Scene::UpdateSpringBoneSimulator3DObjects(entityManager, dtFloat));
         sceneGraph.Update(entityManager);

@@ -118,6 +118,48 @@ TEST_F(BoneAttachmentPassTest, LocalSocketBindingAlignsAndTransfersOnOneClockWit
     EXPECT_TRUE(entityManager.GetComponent<Skeleton3DComponent>(unrelated).pose.empty());
 }
 
+TEST_F(BoneAttachmentPassTest, IndependentPoseFinalizationRunsAfterTransferBeforeAlignment) {
+    const auto scope=entityManager.CreateEntity();
+    sceneGraph.AttachTransform(entityManager,scope,TransformComponent{});
+    const auto holder=MakeSkeleton(scope), source=MakeSkeleton(scope);
+    const auto owner=entityManager.CreateEntity();
+    sceneGraph.AttachTransform(entityManager,owner,TransformComponent{});
+    sceneGraph.SetParent(entityManager,owner,scope);
+    entityManager.GetComponent<Skeleton3DComponent>(holder).bones.push_back({"finger",1,{.1F,0.F,0.F}});
+    LocalSocketBinding3DComponent binding;
+    binding.holder=holder; binding.source=source; binding.holderBone="hand"; binding.sourceBone="root"; binding.clip={42U};
+    entityManager.AddComponent<LocalSocketBinding3DComponent>(owner,binding);
+    Asset::AnimationClipAsset clip;clip.durationSeconds=1.;
+    clip.bones={{"hand",{{0.,{{.9F,0.F,0.F},{},{1.F,1.F,1.F}}}}},
+                {"finger",{{0.,{{.2F,0.F,0.F},{},{1.F,1.F,1.F}}}}}};
+    AnimationGraphComponent graph;
+    AnimationGraphNode adaptive;adaptive.id=3;adaptive.kind=AnimationGraphNodeKind::AdaptiveBodyStabilizer;
+    adaptive.inputs={2,0};adaptive.value=1.F;graph.nodes[0].inputs={3};graph.nodes.push_back(adaptive);
+    graph.adaptivePoseSource=holder;graph.adaptivePoseNode=3;
+    graph.adaptivePoseSkeletonAsset=entityManager.GetComponent<Skeleton3DComponent>(holder).skeletonAssetPath;
+    graph.adaptivePoseChannels={{1U,"hand",0,{.65F,0.F,0.F},{}}};
+    entityManager.AddComponent<AnimationGraphComponent>(holder,graph);
+    auto& skeleton=entityManager.GetComponent<Skeleton3DComponent>(holder);
+    SocketBindingPassState poses;LocalSocketTransformState transforms;
+    const auto resolver=[&](Asset::AssetGuid id){return id==binding.clip?&clip:nullptr;};
+    SyncLocalSocketBindings(entityManager,sceneGraph,resolver,.05F,true,poses,transforms,
+        [&](const std::vector<Entity>& ids) {
+            EXPECT_EQ(ids,std::vector<Entity>{holder});
+            EXPECT_NEAR(skeleton.pose[1].position.x,.9F,kEpsilon);
+            EXPECT_EQ(FinalizeAdaptiveAnimationPoses(entityManager,ids),1U);
+        });
+    ASSERT_TRUE(entityManager.GetComponent<LocalSocketBinding3DComponent>(owner).bound);
+    EXPECT_NEAR(skeleton.pose[1].position.x,.65F,kEpsilon);
+    EXPECT_NEAR(skeleton.pose[2].position.x,.2F,kEpsilon);
+    ObjectWorldFrame socket{},other{};
+    ASSERT_TRUE(TryResolveSkeletonBoneWorldFrame(skeleton,1,ComposeSceneObjectWorldFrame(entityManager,holder),socket));
+    ASSERT_TRUE(TryResolveSkeletonBoneWorldFrame(entityManager.GetComponent<Skeleton3DComponent>(source),0,
+        ComposeSceneObjectWorldFrame(entityManager,source),other));
+    EXPECT_NEAR(socket.position.x,other.position.x,kEpsilon);
+    entityManager.GetComponent<AnimationGraphComponent>(holder).nodes.back().stabilizerEnabled=false;
+    EXPECT_EQ(FinalizeAdaptiveAnimationPoses(entityManager,{holder}),0U);
+}
+
 TEST_F(BoneAttachmentPassTest, LocalSocketBindingRestFramePreservesSourceSocketAnimation) {
     const auto scope = entityManager.CreateEntity();
     sceneGraph.AttachTransform(entityManager, scope, TransformComponent{});
@@ -256,7 +298,7 @@ TEST_F(BoneAttachmentPassTest, LocalSocketBindingMovesIndependentModelBranchAndD
     EXPECT_EQ(ComposeSceneObjectWorldFrame(entityManager,mesh).position,initialMesh);
 }
 
-TEST_F(BoneAttachmentPassTest, LocalSocketSmoothingRespectsMaskAndBypass) {
+TEST_F(BoneAttachmentPassTest, LocalSocketTransfersExactKeyedPoseEveryFrame) {
     const auto scope=entityManager.CreateEntity();
     sceneGraph.AttachTransform(entityManager,scope,TransformComponent{});
     const auto holder=MakeSkeleton(scope), source=MakeSkeleton(scope);
@@ -267,8 +309,7 @@ TEST_F(BoneAttachmentPassTest, LocalSocketSmoothingRespectsMaskAndBypass) {
     target.bones.push_back({"leg",0,{0.F,-1.F,0.F},{},{1.F,1.F,1.F}});
     LocalSocketBinding3DComponent binding;
     binding.holder=holder;binding.source=source;binding.holderBone="hand";binding.sourceBone="root";
-    binding.smoothTransferredPose=true;binding.poseSmoothRoot="hand";binding.poseSmoothStrength=1.F;
-    binding.poseSmoothHalfLife=.2F;binding.clip={42U};
+    binding.clip={42U};
     entityManager.AddComponent<LocalSocketBinding3DComponent>(owner,binding);
     Asset::AnimationClipAsset clip;
     clip.durationSeconds=1.0;
@@ -284,17 +325,15 @@ TEST_F(BoneAttachmentPassTest, LocalSocketSmoothingRespectsMaskAndBypass) {
     RestoreSocketBindings(entityManager,poses);RestoreLocalSocketTransforms(entityManager,transforms);
     SyncLocalSocketBindings(entityManager,sceneGraph,resolver,.05F,true,poses,transforms);
     ASSERT_TRUE(live.bound);
-    EXPECT_LT(std::abs(target.pose[1].rotation.z),std::abs(SampleAnimationTrack(clip.bones[0].samples,live.timeSeconds).rotation.z));
+    EXPECT_NEAR(target.pose[1].rotation.z,SampleAnimationTrack(clip.bones[0].samples,live.timeSeconds).rotation.z,kEpsilon);
     EXPECT_FLOAT_EQ(target.pose[2].position.y,-2.F);
     EXPECT_FLOAT_EQ(target.pose[2].rotation.z,turned.z);
     RestoreSocketBindings(entityManager,poses);RestoreLocalSocketTransforms(entityManager,transforms);
-    live.smoothTransferredPose=false;
     SyncLocalSocketBindings(entityManager,sceneGraph,resolver,.05F,true,poses,transforms);
     EXPECT_NEAR(target.pose[1].rotation.z,SampleAnimationTrack(clip.bones[0].samples,live.timeSeconds).rotation.z,kEpsilon);
-    EXPECT_TRUE(live.poseSmoothingHistory.bones.empty());
 }
 
-TEST_F(BoneAttachmentPassTest, SocketComponentSmoothingReducesInheritedRotationWithoutChangingParent) {
+TEST_F(BoneAttachmentPassTest, SocketPreservesInheritedRotationAndAuthoredDescendantPose) {
     const auto scope=entityManager.CreateEntity();sceneGraph.AttachTransform(entityManager,scope,TransformComponent{});
     const auto holder=MakeSkeleton(scope),source=MakeSkeleton(scope),owner=entityManager.CreateEntity();
     sceneGraph.AttachTransform(entityManager,owner,TransformComponent{});sceneGraph.SetParent(entityManager,owner,scope);
@@ -303,8 +342,7 @@ TEST_F(BoneAttachmentPassTest, SocketComponentSmoothingReducesInheritedRotationW
     target.bones.push_back({"gesture",2,{0.F,.2F,0.F},{},{1.F,1.F,1.F}});
     LocalSocketBinding3DComponent binding;
     binding.holder=holder;binding.source=source;binding.holderBone="chest";binding.sourceBone="root";
-    binding.smoothTransferredPose=true;binding.poseSmoothRoot="chest";binding.poseSmoothComponentSpace=true;
-    binding.poseSmoothStrength=1.F;binding.poseSmoothHalfLife=.2F;binding.poseSmoothMaxDegrees=90.F;binding.clip={42U};
+    binding.clip={42U};
     entityManager.AddComponent<LocalSocketBinding3DComponent>(owner,binding);
     Asset::AnimationClipAsset clip;clip.durationSeconds=1.0;
     const Math::Quaternion gesture{.38268343F,0.F,0.F,.92387953F};
@@ -326,30 +364,29 @@ TEST_F(BoneAttachmentPassTest, SocketComponentSmoothingReducesInheritedRotationW
     EXPECT_NEAR(target.pose[3].rotation.x,SampleAnimationTrack(clip.bones[1].samples,time).rotation.x,kEpsilon);
     ObjectWorldFrame chest{};
     ASSERT_TRUE(TryResolveSkeletonBoneWorldFrame(target,2,ObjectWorldFrame{},chest));
-    EXPECT_LT(std::abs(chest.rotation.y),std::abs(parentTurn.y));
+    EXPECT_NEAR(std::abs(chest.rotation.y),std::abs(parentTurn.y),kEpsilon);
 }
-TEST_F(BoneAttachmentPassTest, GraphSocketSmoothingDoesNotReuseHistoryAfterHolderChanges) {
+TEST_F(BoneAttachmentPassTest, GraphSocketTransfersExactPoseBeforeAndAfterHolderChange) {
     const auto holder=MakeSkeleton(kInvalidEntity), other=MakeSkeleton(kInvalidEntity);
     BoneAttachment3DComponent attachment;attachment.boneName="hand";
     const auto item=MakeAttachment(kInvalidEntity,holder,attachment);
     const auto source=MakeSkeleton(item);
     AnimationGraphComponent tree;
     AnimationGraphNode route;route.id=3;route.kind=AnimationGraphNodeKind::SocketBinding;route.inputs={2};
-    route.smoothTransferredPose=true;route.poseSmoothRoot="hand";route.poseSmoothStrength=1.F;
     tree.nodes[0].inputs={3};tree.nodes.push_back(route);tree.nodeStates.resize(tree.nodes.size());
     tree.socketSource=source;tree.socketAnimateRotation=true;
     tree.socketTracks={{"hand",{{},{},{1.F,1.F,1.F}},1.F}};
     entityManager.AddComponent<AnimationGraphComponent>(source,tree);
     auto& live=entityManager.GetComponent<AnimationGraphComponent>(source);
     SocketBindingPassState poses;
-    ASSERT_EQ(ApplySocketBindings(entityManager,sceneGraph,poses,{},true,.05F),1U);
+    ASSERT_EQ(ApplySocketBindings(entityManager,sceneGraph,poses),1U);
     RestoreSocketBindings(entityManager,poses);
     live.socketTracks[0].pose.rotation={0.F,0.F,.38268343F,.92387953F};
-    ASSERT_EQ(ApplySocketBindings(entityManager,sceneGraph,poses,{},true,.05F),1U);
-    EXPECT_LT(entityManager.GetComponent<Skeleton3DComponent>(holder).pose[1].rotation.z,.38268343F);
+    ASSERT_EQ(ApplySocketBindings(entityManager,sceneGraph,poses),1U);
+    EXPECT_NEAR(entityManager.GetComponent<Skeleton3DComponent>(holder).pose[1].rotation.z,.38268343F,kEpsilon);
     RestoreSocketBindings(entityManager,poses);
     entityManager.GetComponent<BoneAttachment3DComponent>(item).skeleton=other;
-    ASSERT_EQ(ApplySocketBindings(entityManager,sceneGraph,poses,{},true,.05F),1U);
+    ASSERT_EQ(ApplySocketBindings(entityManager,sceneGraph,poses),1U);
     EXPECT_NEAR(entityManager.GetComponent<Skeleton3DComponent>(other).pose[1].rotation.z,.38268343F,kEpsilon);
 }
 

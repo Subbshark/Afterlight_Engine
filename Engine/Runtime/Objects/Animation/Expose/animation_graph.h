@@ -130,6 +130,11 @@ void SmoothBlendPosition(Math::Vector2& value, Math::Vector2& velocity, Math::Ve
 /// Puts every object back to its start: clips at 0, state machines in their entry state.
 void ResetAnimationGraph(AnimationGraphComponent& tree);
 
+/// Finalize terminal adaptive visual poses for explicitly supplied skeletons after other keyed pose
+/// transfers, before dependent objects sample them. Does not evaluate clocks, animation or attachments.
+[[nodiscard]] std::size_t FinalizeAdaptiveAnimationPoses(IEntityManager& entities,
+    const std::vector<Entity>& affectedSkeletons);
+
 /// Sets a parameter by name. Returns false when the tree has none by that name.
 [[nodiscard]] bool SetAnimationGraphParameter(AnimationGraphComponent& tree, std::string_view name, float value);
 

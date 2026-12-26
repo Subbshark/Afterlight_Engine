@@ -641,14 +641,11 @@ void ResolveParallelTargets(std::vector<Key>& keys, Entity Key::*member,
                 {"pitchWeight", object.shoulderPitchWeight}, {"yawLimit", object.shoulderYawLimit},
                 {"pitchLimit", object.shoulderPitchLimit}, {"smoothness", object.shoulderSmoothness}};
         }
-        if (object.kind == AnimationGraphNodeKind::BodyStabilizer) {
+        if (object.kind == AnimationGraphNodeKind::BodyStabilizer || object.kind == AnimationGraphNodeKind::AdaptiveBodyStabilizer) {
             nodes.back()["stabilizerEnabled"] = object.stabilizerEnabled;
             nodes.back()["stabilizerArmChain"] = object.stabilizerArmChain;
             nodes.back()["stabilizerArmBones"] = object.stabilizerArmBones;
         }
-        if (object.kind == AnimationGraphNodeKind::SocketBinding)
-            nodes.back()["poseSmoothing"] = {{"enabled",object.smoothTransferredPose},{"strength",object.poseSmoothStrength},
-                {"halfLife",object.poseSmoothHalfLife},{"maxDegrees",object.poseSmoothMaxDegrees},{"root",object.poseSmoothRoot},{"componentSpace",object.poseSmoothComponentSpace}};
         if (object.kind == AnimationGraphNodeKind::External) {
             // Only External nodes write these, so a graph without one saves exactly the bytes it always did.
             nlohmann::json externalParameters = nlohmann::json::array();
@@ -887,14 +884,6 @@ void ResolveParallelTargets(std::vector<Key>& keys, Entity Key::*member,
             object.stabilizerEnabled = item.value("stabilizerEnabled", true);
             object.stabilizerArmChain = item.value("stabilizerArmChain", false);
             object.stabilizerArmBones = item.value("stabilizerArmBones", std::array<std::string, 4>{});
-            if (const auto smoothing=item.find("poseSmoothing");smoothing!=item.end()&&smoothing->is_object()) {
-                object.smoothTransferredPose=smoothing->value("enabled",false);
-                object.poseSmoothStrength=smoothing->value("strength",.65F);
-                object.poseSmoothHalfLife=smoothing->value("halfLife",.12F);
-                object.poseSmoothMaxDegrees=smoothing->value("maxDegrees",20.F);
-                object.poseSmoothRoot=smoothing->value("root",std::string{});
-                object.poseSmoothComponentSpace=smoothing->value("componentSpace",false);
-            }
             object.alphaParameter = item.value("alphaParameter", std::string{});
             object.poseName = item.value("poseName", std::string{});
             object.fadeBackSeconds = item.value("fadeBackSeconds", 0.2F);
@@ -1533,8 +1522,6 @@ template <typename VectorT>
 [[nodiscard]] nlohmann::json ToJson(const LocalSocketBinding3DComponent& value) {
     return {{"holderBone", value.holderBone}, {"sourceBone", value.sourceBone},
             {"useSourceRestFrame", value.useSourceRestFrame}, {"holderMaskRoot", value.holderMaskRoot}, {"clip", value.clip.value},
-            {"poseSmoothing", {{"enabled",value.smoothTransferredPose},{"strength",value.poseSmoothStrength},
-              {"halfLife",value.poseSmoothHalfLife},{"maxDegrees",value.poseSmoothMaxDegrees},{"root",value.poseSmoothRoot},{"componentSpace",value.poseSmoothComponentSpace}}},
             {"enabled", value.enabled}, {"autoplay", value.autoplay}, {"loop", value.loop},
             {"speed", value.speed}, {"offsetPosition", ToJson(value.offsetPosition)},
             {"offsetRotation", ToJson(value.offsetRotation)}};
@@ -1545,14 +1532,6 @@ template <typename VectorT>
     value.sourceBone = json.value("sourceBone", std::string{});
     value.useSourceRestFrame = json.value("useSourceRestFrame", false);
     value.holderMaskRoot = json.value("holderMaskRoot", std::string{});
-    if (const auto smoothing=json.find("poseSmoothing");smoothing!=json.end()&&smoothing->is_object()) {
-        value.smoothTransferredPose=smoothing->value("enabled",false);
-        value.poseSmoothStrength=smoothing->value("strength",.65F);
-        value.poseSmoothHalfLife=smoothing->value("halfLife",.12F);
-        value.poseSmoothMaxDegrees=smoothing->value("maxDegrees",20.F);
-        value.poseSmoothRoot=smoothing->value("root",std::string{});
-        value.poseSmoothComponentSpace=smoothing->value("componentSpace",false);
-    }
     value.clip = Asset::AssetGuid{json.value("clip", std::uint64_t{0})};
     value.enabled = json.value("enabled", true);
     value.autoplay = json.value("autoplay", true);
@@ -4078,7 +4057,8 @@ void EntityRefsToLocalIds(nlohmann::json& value, const std::unordered_map<Entity
                     const auto& node = graph.nodes[i];
                     if (node.kind != AnimationGraphNodeKind::External &&
                         node.kind != AnimationGraphNodeKind::LookAt &&
-                        node.kind != AnimationGraphNodeKind::TwoBoneIK) {
+                        node.kind != AnimationGraphNodeKind::TwoBoneIK &&
+                        node.kind != AnimationGraphNodeKind::AdaptiveBodyStabilizer) {
                         continue;
                     }
                     if (const auto target = entityToLocalId.find(node.externalSceneTarget); target != entityToLocalId.end()) {
@@ -4670,7 +4650,8 @@ void RollbackRestoredEntities(IEntityManager& entityManager, std::vector<Entity>
                             if (node != graph.nodes.end() &&
                                 (node->kind == AnimationGraphNodeKind::External ||
                                  node->kind == AnimationGraphNodeKind::LookAt ||
-                                 node->kind == AnimationGraphNodeKind::TwoBoneIK)) {
+                                 node->kind == AnimationGraphNodeKind::TwoBoneIK ||
+                                 node->kind == AnimationGraphNodeKind::AdaptiveBodyStabilizer)) {
                                 node->externalSceneTarget = target->second;
                             }
                         }

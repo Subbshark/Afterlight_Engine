@@ -52,8 +52,9 @@ constexpr float kRow = 25.0F;
 [[nodiscard]] std::size_t BodyRows(const Kind kind) noexcept {
     switch (kind) {
         case Kind::Output: return 0U;
-        case Kind::SocketBinding: return 6U;
+        case Kind::SocketBinding: return 0U;
         case Kind::BodyStabilizer: return 6U;
+        case Kind::AdaptiveBodyStabilizer: return 9U;
         case Kind::Slot: return 2U;
         case Kind::StateMachine: return 3U;
         case Kind::BlendSpace1D: return 3U;
@@ -187,6 +188,7 @@ float EditorAnimGraphPanel::BodyHeight(const Node& node, bool* hasSettings) {
         rows += std::clamp(node.bones.size(), std::size_t{1}, std::size_t{9});
     }
     if (node.kind == Kind::BodyStabilizer && node.stabilizerArmChain) rows += 3U;
+    if (node.kind == Kind::AdaptiveBodyStabilizer && node.targetSource == Scene::AnimationGraphTargetSource::Object) rows += 2U;
     if (hasSettings) *hasSettings = rows > (node.kind == Kind::External ? 1U : 0U);
     return rows == 0U ? 0.0F : static_cast<float>(rows) * kRow + 8.0F;
 }
@@ -243,7 +245,8 @@ std::string EditorAnimGraphPanel::Summary(const Node& node) {
             }
             return node.externalType;
         }
-        case Kind::SocketBinding: return node.smoothTransferredPose ? "Current holder · pose smoothing" : "Current holder · exact keyed bones";
+        case Kind::SocketBinding: return "Current holder · exact keyed bones";
+        case Kind::AdaptiveBodyStabilizer: return node.stabilizerEnabled ? "Dual-pose · FPS-V2" : "Bypassed";
         case Kind::BodyStabilizer:
             if (!node.stabilizerEnabled) return "Bypassed";
             if (node.stabilizerArmChain) return "Arm chains";
@@ -571,6 +574,62 @@ prism::Ref<prism::Widget> EditorAnimGraphPanel::BuildBody(const Node& node) {
     };
 
     switch (node.kind) {
+        case Kind::AdaptiveBodyStabilizer: {
+            body->add(Row("Enabled",check("Correct pose",node.stabilizerEnabled,
+                [](Node& n,bool v){n.stabilizerEnabled=v;})));
+            body->add(Row("Weight",valueSlider(0.F,1.F,node.value,node.alphaParameter,false)));
+            body->add(Row("Influence",valueSlider(0.F,1.F,node.valueY,{},true)));
+            body->add(Row("Half-life",number(node.smoothingSeconds,.01F,0.F,2.F," s",
+                [](Node& n,float v){n.smoothingSeconds=v;})));
+            body->add(Row("Sync reference",check("Sync phase",node.sync,[](Node& n,bool v){n.sync=v;})));
+            auto source=prism::make<prism::ComboBox>(std::vector<std::string>{"Fixed frame","Outliner object"},
+                node.targetSource==Scene::AnimationGraphTargetSource::Object?1:0);
+            source->onChange=[this,id](int i){EditNode(id,[i](Node& n){n.targetSource=i==1?Scene::AnimationGraphTargetSource::Object:Scene::AnimationGraphTargetSource::Fixed;});};
+            body->add(Row("Reference",source));
+            if (node.targetSource==Scene::AnimationGraphTargetSource::Object) {
+                body->add(Row("Object",BuildExternalSceneTarget(node,Scene::AnimationExternalPresentation::Target::Transform)));
+                auto ref=prism::make<prism::Button>(node.targetBone.empty()?"AE_Head_CE (auto)":node.targetBone,
+                    prism::Icon::None,prism::ButtonStyle::Default);
+                ref->setTooltip("Bone in the independently sampled reference pose.");
+                std::vector<std::string> names;
+                const auto& em=m_editor.m_services->GetEntityManager();
+                if (m_view.skeleton!=Scene::kInvalidEntity && em.HasComponent<Scene::Skeleton3DComponent>(m_view.skeleton))
+                    for (const auto& bone:em.GetComponent<Scene::Skeleton3DComponent>(m_view.skeleton).bones) names.push_back(bone.name);
+                const auto selected=node.targetBone;
+                std::weak_ptr<prism::Button> weak=ref;
+                ref->onClick=[this,id,names=std::move(names),selected,weak] {
+                    if (auto anchor=weak.lock()) {
+                        auto pick=[this,id](std::string name){EditNode(id,[name=std::move(name)](Node& n){n.targetBone=name;});};
+                        std::vector<prism::MenuItem> items;
+                        items.push_back(prism::MenuItem::Check("AE_Head_CE (auto)",selected.empty(),[pick]{pick({});}));
+                        for (const auto& name:names)
+                            items.push_back(prism::MenuItem::Check(name,name==selected,[pick,name]{pick(name);}));
+                        prism::showSearchMenu(std::move(items),anchor->rect(),prism::PopupPlacement::Below,"Search reference bones...");
+                    }
+                };
+                body->add(Row("Reference bone",ref));
+            }
+            const auto triple=[this,id](Math::Vector3 value,bool angle) {
+                auto row=prism::hbox(2.F);
+                const char* labels[]{"X","Y","Z"};
+                const float values[]{value.x,value.y,value.z};
+                const auto colors=std::array{prism::theme().axisX,prism::theme().axisY,prism::theme().axisZ};
+                for (int axis=0;axis<3;++axis) {
+                    auto field=prism::make<prism::NumberField>(values[axis],angle?1.F:.01F,2);
+                    field->setAxisLabel(labels[axis],colors[axis]);
+                    field->onChange=[this,id,angle,axis](float v){LiveNode(id,[angle,axis,v](Node& n){
+                        auto& q=angle?n.rotationDegrees:n.target;(axis==0?q.x:axis==1?q.y:q.z)=v;});};
+                    field->onCommit=[this](float){CommitLive();};
+                    row->add(field,prism::Slot{1.F});
+                }
+                return row;
+            };
+            body->add(Row("Offset",triple(node.target,false)));
+            body->add(Row("Rotation",triple(node.rotationDegrees,true)));
+            auto frame=prism::make<prism::Label>("Auto-map FPS-V2 rig",prism::FontRole::Small);
+            body->add(Row("Rig",frame));
+            break;
+        }
         case Kind::BodyStabilizer: {
             body->add(Row("Enabled", check("Smooth pose", node.stabilizerEnabled,
                 [](Node& n, bool enabled) { n.stabilizerEnabled = enabled; })));
@@ -643,25 +702,7 @@ prism::Ref<prism::Widget> EditorAnimGraphPanel::BuildBody(const Node& node) {
             body->add(Row("Bones", picker));
             break;
         }
-        case Kind::SocketBinding: {
-            body->add(Row("Smoothing",check("Enabled",node.smoothTransferredPose,
-                [](Node& n,bool v){n.smoothTransferredPose=v;})));
-            body->add(Row("Strength",number(node.poseSmoothStrength,.01F,0.F,1.F,nullptr,
-                [](Node& n,float v){n.poseSmoothStrength=v;})));
-            body->add(Row("Half-life",number(node.poseSmoothHalfLife,.01F,0.F,2.F," s",
-                [](Node& n,float v){n.poseSmoothHalfLife=v;})));
-            body->add(Row("Max angle",number(node.poseSmoothMaxDegrees,1.F,0.F,90.F," deg",
-                [](Node& n,float v){n.poseSmoothMaxDegrees=v;})));
-            auto mask=prism::make<prism::TextInput>(node.poseSmoothRoot,"All transferred bones");
-            mask->setTooltip("Optional exact receiving skeleton bone name. Local mode smooths the branch; component-space mode smooths its root only. Unknown names bypass smoothing.");
-            mask->onCommit=[this,id](const std::string& name){EditNode(id,[&name](Node& n){n.poseSmoothRoot=name;});};
-                        body->add(Row("Mask root",mask));
-            auto component=check("Component space",node.poseSmoothComponentSpace,
-                [](Node& n,bool v){n.poseSmoothComponentSpace=v;});
-            component->setTooltip("Smooth only the selected branch root relative to its skeleton. Descendant animation and locomotion are preserved. Requires a mask root.");
-            body->add(Row("Space",component));
-            break;
-        }
+        case Kind::SocketBinding:
         case Kind::Output: break;
         case Kind::Clip: {
             const std::vector<Asset::AssetGuid> clips = ClipChoices();

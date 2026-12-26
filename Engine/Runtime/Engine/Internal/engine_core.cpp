@@ -1543,7 +1543,9 @@ void EngineCore::Update() {
         Scene::SyncLocalSocketBindings(*m_entityManager, *m_sceneGraph, localClip,
             static_cast<float>(m_timer->GetDeltaTime()) * frameSimScale,
             m_simulationExecutionMode == SimulationExecutionMode::Running,
-            m_socketBindingOverlays, m_localSocketTransforms);
+            m_socketBindingOverlays, m_localSocketTransforms, [this](const std::vector<Scene::Entity>& affected) {
+                static_cast<void>(Scene::FinalizeAdaptiveAnimationPoses(*m_entityManager, affected));
+            });
     }
     SyncBoneAttachment3DObjects();
     if (m_simulationExecutionMode == SimulationExecutionMode::Running) {
