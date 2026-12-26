@@ -175,9 +175,9 @@ bool TryBuildSkinFromMeshJoints(const Asset::MeshAsset& mesh, const Skeleton3DCo
     return true;
 }
 
-bool TryResolveSkeletonBoneWorldFrame(const Skeleton3DComponent& skeleton, const std::uint32_t boneIndex,
+static bool ResolveSkeletonBoneFrame(const Skeleton3DComponent& skeleton, const std::uint32_t boneIndex,
                                          const ObjectWorldFrame& skeletonWorldFrame,
-                                         ObjectWorldFrame& outFrame) noexcept {
+                                         ObjectWorldFrame& outFrame, bool restOnly) noexcept {
     outFrame = ObjectWorldFrame{};
     if (skeleton.bones.empty() || boneIndex >= skeleton.bones.size()) {
         return false;
@@ -215,7 +215,14 @@ bool TryResolveSkeletonBoneWorldFrame(const Skeleton3DComponent& skeleton, const
         Math::Vector3 localPosition{};
         Math::Quaternion localRotation{};
         Math::Vector3 localScale{};
-        GetBoneLocalTRS(skeleton, bone, localPosition, localRotation, localScale);
+        if (restOnly) {
+            const auto& authored = skeleton.bones[bone];
+            localPosition = authored.localPosition;
+            localRotation = authored.localRotation;
+            localScale = authored.localScale;
+        } else {
+            GetBoneLocalTRS(skeleton, bone, localPosition, localRotation, localScale);
+        }
 
         // Scale, then rotate, then translate - the order every TRS compose in this engine uses, so a
         // bone's own scale stretches the bones under it rather than the space it sits in.
@@ -227,6 +234,16 @@ bool TryResolveSkeletonBoneWorldFrame(const Skeleton3DComponent& skeleton, const
                                           outFrame.scale.z * localScale.z};
     }
     return true;
+}
+
+bool TryResolveSkeletonBoneWorldFrame(const Skeleton3DComponent& skeleton, std::uint32_t boneIndex,
+    const ObjectWorldFrame& skeletonWorldFrame, ObjectWorldFrame& outFrame) noexcept {
+    return ResolveSkeletonBoneFrame(skeleton, boneIndex, skeletonWorldFrame, outFrame, false);
+}
+
+bool TryResolveSkeletonBoneRestWorldFrame(const Skeleton3DComponent& skeleton, std::uint32_t boneIndex,
+    const ObjectWorldFrame& skeletonWorldFrame, ObjectWorldFrame& outFrame) noexcept {
+    return ResolveSkeletonBoneFrame(skeleton, boneIndex, skeletonWorldFrame, outFrame, true);
 }
 
 } // namespace AE::Scene

@@ -326,6 +326,7 @@ jobs:
         run: |
           python3 -m unittest discover -s Engine/Build -p 'test_package_engine.py'
           python3 -m unittest discover -s Engine/Build -p 'test_stage_export_template.py'
+          python3 -m unittest discover -s Engine/Build -p 'test_migrate_project_formats.py'
           python3 -m unittest discover -s Engine/Build/ci -p 'test_*.py'
           python3 -m unittest discover -s Engine/Build/ios -p 'test_*.py'
           python3 -m unittest discover -s Engine/Build/android -p 'test_*.py'
@@ -734,12 +735,12 @@ jobs:
           mkdir -p "$RUNNER_TEMP/templates-engine"
           tar -xzf engine-packages/afterlight-engine-*-linux.aepackage -C "$RUNNER_TEMP/templates-engine"
           XDG_DATA_HOME="$RUNNER_TEMP/templates-storage" \
-            "$RUNNER_TEMP/templates-engine/ae_pack" --install-export-templates templates/*.aetemplates
+            "$RUNNER_TEMP/templates-engine/ae_pack" --install-export-templates templates/*.atemp
           find "$RUNNER_TEMP/templates-storage" -type f -name ae_runtime -executable | grep -F /Linux/ae_runtime
-      - name: Upload one directly installable .aetemplates bundle
+      - name: Upload one directly installable .atemp bundle
         uses: actions/upload-artifact@v7
         with:
-          path: templates/*.aetemplates
+          path: templates/*.atemp
           archive: false
           if-no-files-found: error
           retention-days: 14
@@ -915,7 +916,7 @@ jobs:
             --linux dist/afterlight-engine-*-linux.aepackage \
             --windows dist/afterlight-engine-*-windows.aepackage \
             --revision "$GITHUB_SHA" --output dist
-          (cd dist && sha256sum afterlight-export-templates-*.aetemplates > "$(basename afterlight-export-templates-*.aetemplates).sha256")
+          (cd dist && sha256sum afterlight-export-templates-*.atemp > "$(basename afterlight-export-templates-*.atemp).sha256")
       - name: Publish the release
         env:
           GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}

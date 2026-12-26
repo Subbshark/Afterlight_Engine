@@ -77,7 +77,15 @@ void DecomposeMatrix(const std::array<float, 16>& m, GltfJoint& joint) {
 
 std::optional<GltfSkeleton> ParseGltfSkeleton(const std::string_view json, const std::size_t maximumJoints) {
     try {
-        const nlohmann::json document = nlohmann::json::parse(json);
+        return ParseGltfSkeletonDocument(nlohmann::json::parse(json), maximumJoints);
+    } catch (const nlohmann::json::exception&) {
+        return std::nullopt;
+    }
+}
+
+std::optional<GltfSkeleton> ParseGltfSkeletonDocument(const nlohmann::json& document,
+                                                       const std::size_t maximumJoints) {
+    try {
         if (!document.is_object() || !document.contains("skins") || !document.at("skins").is_array() ||
             document.at("skins").empty() || !document.contains("nodes") || !document.at("nodes").is_array()) {
             return std::nullopt;

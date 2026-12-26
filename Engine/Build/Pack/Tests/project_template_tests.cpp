@@ -201,6 +201,15 @@ TEST(ShippedProjectTemplatesTest, EveryShippedTemplateLoads) {
     EXPECT_GE(discovery.templates.size(), 2U);
 }
 
+TEST(ShippedProjectTemplatesTest, FreshProjectsUseTypedLevelWithoutRenamingLegacyProjects) {
+    const auto templates = DiscoverProjectTemplates(::AE::Tests::RepositoryRoot() /
+                                                     "Engine" / "Templates" / "Projects");
+    ASSERT_FALSE(templates.templates.empty());
+    for (const auto& item : templates.templates) {
+        EXPECT_EQ(item.startupScenePath.extension(), ".alevel") << item.displayName;
+    }
+}
+
 TEST_F(ProjectTemplateTest, Create_StampsSelectedRendererProfileIntoProjectManifest) {
     const ProjectTemplate projectTemplate = LoadStarterTemplate();
 

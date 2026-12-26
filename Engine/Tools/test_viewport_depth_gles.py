@@ -189,15 +189,30 @@ AeMaterialSurface EvaluateMaterialGraph(vec2 uv, vec3 n, vec3 v, vec3 w, float t
         source = self.mesh_shader_source()
         texture = self.bind_mesh_triangle()
 
-        def render(profile, specialized, paired=False):
+        def render(profile, variant=None, instanced=False, paired=False):
             defs = {"AE_MOBILE": 1, profile: 1, "AE_EARLY_Z": 1}
-            if specialized:
-                defs["AE_DEFAULT_DIRECTIONAL"] = 1
+            if variant:
+                defs[variant] = 1
                 if paired:
                     defs["AE_SECOND_DIRECTIONAL"] = 1
+            if instanced:
+                defs["AE_INSTANCED_UBO"] = 1
             uniform, samplers = self.use_mesh_program(source, defs, texture)
             for name in ("Albedo", "Normal", "MetallicRoughness", "Occlusion", "Emissive"):
                 gl.glUniform4f(uniform("u" + name + "MapControl"), FLOAT(0), FLOAT(0), FLOAT(1), FLOAT(0))
+            if instanced:
+                matrix = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+                # Only the final model intersects the viewport. An incorrect stride,
+                # instance ID or truncated draw must not pass by rendering slot zero.
+                offscreen = matrix.copy()
+                offscreen[12] = 10
+                block = (FLOAT * 1024)(*(offscreen * 31 + matrix * 33))
+                buffer = UINT()
+                gl.glGenBuffers(1, c.byref(buffer))
+                self.addCleanup(gl.glDeleteBuffers, 1, c.byref(buffer))
+                gl.glBindBuffer(0x8A11, buffer)
+                gl.glBufferData(0x8A11, c.c_ssize_t(c.sizeof(block)), block, 0x88E4)
+                gl.glBindBufferBase(0x8A11, 0, buffer)
             gl.glUniform3f(uniform("uViewPosition"), FLOAT(0), FLOAT(0), FLOAT(2))
             gl.glUniform3f(uniform("uCameraForward"), FLOAT(0), FLOAT(0), FLOAT(-1))
             gl.glUniform3f(uniform("uAlbedoColor"), FLOAT(.64), FLOAT(.67), FLOAT(.7))
@@ -210,10 +225,14 @@ AeMaterialSurface EvaluateMaterialGraph(vec2 uv, vec3 n, vec3 v, vec3 w, float t
             gl.glUniform3f(uniform("uLights[0].color"), FLOAT(1), FLOAT(.98), FLOAT(.94))
             gl.glUniform1f(uniform("uLights[0].intensity"), FLOAT(2.5))
             gl.glUniform1f(uniform("uLights[0].specular"), FLOAT(1))
+            gl.glUniform3f(uniform("uLights[1].direction"), FLOAT(0), FLOAT(0), FLOAT(-1))
+            gl.glUniform3f(uniform("uLights[1].color"), FLOAT(0), FLOAT(.5), FLOAT(.1))
+            gl.glUniform1i(uniform("uLights[1].cullMask"), 1)
+            gl.glUniform1f(uniform("uLights[1].intensity"), FLOAT(1.5))
             pixels = []
             # Retain slot zero when switching the light off. The CPU sends -1 for an empty list.
             cases = ((1, 1, 0, 0), (-1, 1, 0, 0), (1, 2, 0, 0),
-                     (1, 1, 3, 0), (1, 1, 4, 0), (1, 1, 0, 1))
+                     (1, 1, 3, 0), (1, 1, 4, 0), (1, 1, 0, 1), (2, 1, 0, 0))
             if paired:
                 gl.glUniform3f(uniform("uLights[1].direction"), FLOAT(.6), FLOAT(.4), FLOAT(-.8))
                 gl.glUniform3f(uniform("uLights[1].color"), FLOAT(.1), FLOAT(.7), FLOAT(.24))
@@ -226,7 +245,14 @@ AeMaterialSurface EvaluateMaterialGraph(vec2 uv, vec3 n, vec3 v, vec3 w, float t
                 gl.glUniform1i(uniform("uShadingMode"), mode)
                 gl.glUniform1i(uniform("uOrthographic"), ortho)
                 gl.glClear(0x4000)
-                gl.glDrawArrays(4, 0, 3)
+                if instanced:
+                    gl.glDrawArraysInstanced(4, 0, 3, 31)
+                    empty = (c.c_ubyte * 4)()
+                    gl.glReadPixels(0, 0, 1, 1, 0x1908, 0x1401, empty)
+                    self.assertEqual(tuple(empty), (0, 0, 0, 0))
+                    gl.glDrawArraysInstanced(4, 0, 3, 32)
+                else:
+                    gl.glDrawArrays(4, 0, 3)
                 rgba = (c.c_ubyte * 4)()
                 gl.glReadPixels(0, 0, 1, 1, 0x1908, 0x1401, rgba)
                 self.assertEqual(gl.glGetError(), 0)
@@ -235,18 +261,28 @@ AeMaterialSurface EvaluateMaterialGraph(vec2 uv, vec3 n, vec3 v, vec3 w, float t
 
         for profile in ("AE_COMPATIBILITY", "AE_MOBILE_PROFILE"):
             with self.subTest(profile=profile):
-                regular, full_units = render(profile, False)
-                pair, pair_units = render(profile, False, True)
-                fast_pair, fast_units = render(profile, True, True)
+                regular, full_units = render(profile)
+                optimized, reduced_units = render(profile, "AE_DEFAULT_DIRECTIONAL")
+                ambient, ambient_units = render(profile, "AE_PREVIEW_AMBIENT")
+                multi, multi_units = render(profile, "AE_PREVIEW_UNTEXTURED")
+                instances, _ = render(profile, instanced=True)
+                self.assertLess(ambient_units, full_units)
+                self.assertLess(multi_units, full_units)
+                self.assertNotEqual(regular[0], regular[-1])
+                pair, pair_units = render(profile, paired=True)
+                fast_pair, fast_units = render(profile, "AE_DEFAULT_DIRECTIONAL", paired=True)
+                instanced_pair, _ = render(profile, "AE_DEFAULT_DIRECTIONAL", instanced=True, paired=True)
                 self.assertLess(fast_units, pair_units)
                 self.assertNotEqual(pair[0], regular[0])
                 self.assertNotEqual(pair[0], pair[1])
                 self.assertEqual(pair, fast_pair)
-                optimized, reduced_units = render(profile, True)
+                self.assertEqual(pair, instanced_pair)
                 self.assertLess(reduced_units, full_units)
                 self.assertNotEqual(regular[0], regular[1])
                 self.assertEqual(regular[1], regular[2])
-                for observed, expected in zip(optimized, regular):
+                comparisons = [(ambient[1], regular[1]), *zip(optimized[:-1], regular[:-1]),
+                               *zip(multi, regular), *zip(instances, regular)]
+                for observed, expected in comparisons:
                     for channel, reference in zip(observed, expected):
                         self.assertAlmostEqual(channel, reference, delta=1)
 
@@ -497,11 +533,102 @@ AeMaterialSurface EvaluateMaterialGraph(vec2 uv, vec3 n, vec3 v, vec3 w, float t
                 self.assertGreaterEqual(min(receiver), 253, "The empty plane must not occlude itself")
 
     def editor_shader(self, path, name):
-        header = "#version 300 es\nprecision highp float;\nprecision highp int;\n"
         match = re.search(rf'{name} = R"\(#version 330 core\n(.*?)\n\)"',
                           (VIEWPORT / path).read_text(encoding="utf-8"), re.S)
         self.assertIsNotNone(match, name)
-        return header + match[1]
+        return "#version 300 es\nprecision highp float;\nprecision highp int;\n" + match[1]
+
+    def test_mobile_line_grid_projects_all_planes_on_gles30(self):
+        gl = self.gl
+        header = VIEWPORT.parents[3] / "Editor/Viewport/Internal/mobile_grid_shaders.h"
+        program = self.compile_program(self.editor_shader(header, "kMobileGridVertex"),
+                                       self.editor_shader(header, "kMobileGridFragment"))
+        gl.glUseProgram(program)
+        size = 65
+        fbo, color = UINT(), UINT()
+        gl.glGenFramebuffers(1, c.byref(fbo))
+        gl.glBindFramebuffer(0x8D40, fbo)
+        gl.glGenRenderbuffers(1, c.byref(color))
+        gl.glBindRenderbuffer(0x8D41, color)
+        gl.glRenderbufferStorage(0x8D41, 0x8058, size, size)
+        gl.glFramebufferRenderbuffer(0x8D40, 0x8CE0, 0x8D41, color)
+        depth = UINT()
+        gl.glGenRenderbuffers(1, c.byref(depth))
+        gl.glBindRenderbuffer(0x8D41, depth)
+        gl.glRenderbufferStorage(0x8D41, 0x81A6, size, size)
+        gl.glFramebufferRenderbuffer(0x8D40, 0x8D00, 0x8D41, depth)
+        gl.glEnable(0x0B71)  # GL_DEPTH_TEST
+        self.assertEqual(gl.glCheckFramebufferStatus(0x8D40), 0x8CD5)
+        gl.glViewport(0, 0, size, size)
+        gl.glDisable(0x0BD0)
+
+        def location(name):
+            return gl.glGetUniformLocation(program, name.encode())
+
+        def pixel(x, y):
+            data = (c.c_ubyte * 4)()
+            gl.glReadPixels(x, y, 1, 1, 0x1908, 0x1401, data)
+            self.assertEqual(gl.glGetError(), 0)
+            return data[:]
+
+        colors = ((1, 0, 0), (0, 1, 0), (0, 0, 1))
+        for axis, rgb in zip("XYZ", colors):
+            gl.glUniform3f(location("uAxisColor" + axis), *map(FLOAT, rgb))
+        gl.glUniform3f(location("uThinColor"), FLOAT(0.5), FLOAT(0.5), FLOAT(0.5))
+        gl.glUniform1f(location("uThinIntensity"), FLOAT(0.5))
+        gl.glUniform1f(location("uOpacity"), FLOAT(1))
+        gl.glUniform1f(location("uFadeStart"), FLOAT(10))
+        gl.glUniform1f(location("uFadeEnd"), FLOAT(20))
+        gl.glUniform2f(location("uGridLod"), FLOAT(1), FLOAT(0))
+        for plane, (u, v) in enumerate(((0, 2), (0, 1), (2, 1))):
+            with self.subTest(plane=plane):
+                matrix = [0.0] * 16
+                matrix[u * 4] = matrix[v * 4 + 1] = 0.25
+                matrix[15] = 1.0
+                gl.glUniformMatrix4fv(location("uViewProj"), 1, 0, (FLOAT * 16)(*matrix))
+                gl.glUniform1f(location("uGridPlane"), FLOAT(plane))
+                # The chosen matrix places the grid at window depth 0.5.
+                # A nearer object must hide the grid and both world axes.
+                for clear_depth in (0.25, 1.0):
+                    gl.glDepthMask(1)
+                    gl.glClearDepthf(FLOAT(clear_depth))
+                    gl.glClear(0x4100)
+                    gl.glDepthMask(0)
+                    gl.glDrawArraysInstanced(0x0001, 0, 2, 3 * 2 * 257 + 3)
+                    if clear_depth < 0.5:
+                        for point in ((36, 32), (32, 36), (40, 36)):
+                            self.assertEqual(pixel(*point), [0] * 4)
+                self.assertEqual(pixel(36, 32), [255 * x for x in colors[u]] + [255])
+                self.assertEqual(pixel(32, 36), [255 * x for x in colors[v]] + [255])
+                self.assertEqual(pixel(40, 36), [128] * 4)
+                self.assertEqual(pixel(36, 36), [0] * 4)
+
+    def test_empty_scene_blit_keeps_grid_depth_clear(self):
+        gl = self.gl
+        vertex = self.editor_shader("viewport_surface.h", "kFullscreenTriangleVertexShader")
+        fragment = self.editor_shader("viewport_surface.cpp", "kMeshBlitFragmentShader")
+        # Expose the computed fragment depth in alpha on the color-only pbuffer.
+        fragment = fragment.replace("void main()", "void blit()")
+        program = self.compile_program(vertex, fragment + "\nvoid main(){ blit(); FragColor.a = gl_FragDepth; }")
+        gl.glUseProgram(program)
+        uniform = lambda name: gl.glGetUniformLocation(program, name.encode())
+        gl.glUniform2f(uniform("uOutSize"), FLOAT(1), FLOAT(1))
+        gl.glUniform1i(uniform("uDirectSceneDepth"), 1)
+        texture = UINT()
+        gl.glGenTextures(1, c.byref(texture))
+        gl.glBindTexture(0x0DE1, texture)
+        gl.glTexParameteri(0x0DE1, 0x2801, 0x2600)
+        pixel = (c.c_ubyte * 4)(64, 128, 192, 255)
+        gl.glTexImage2D(0x0DE1, 0, 0x8058, 1, 1, 0, 0x1908, 0x1401, pixel)
+        gl.glDisable(0x0BD0)
+        gl.glViewport(0, 0, 1, 1)
+        for mode, depth in ((1, 64), (-1, 255), (0, 0)):
+            with self.subTest(mode=mode):
+                gl.glUniform1i(uniform("uHasDepth"), mode)
+                gl.glDrawArrays(4, 0, 3)
+                gl.glReadPixels(0, 0, 1, 1, 0x1908, 0x1401, pixel)
+                self.assertEqual(list(pixel), [64, 128, 192, depth])
+                self.assertEqual(gl.glGetError(), 0)
 
     def test_level_post_filter_matches_linear_reference(self):
         gl = self.gl

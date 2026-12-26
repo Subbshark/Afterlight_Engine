@@ -46,6 +46,7 @@ EditorIcons::Image EditorIcons::Object(const Scene::Objects::SceneObjectKind kin
         case Kind::AnimationSequencer: return Glyph(prism::Icon::AnimSequencer, size);
         case Kind::MontageSequencer: return Glyph(prism::Icon::MontageSequencer, size);
         case Kind::Skeleton3D: case Kind::Ragdoll3D: return Glyph(prism::Icon::Skeleton, size);
+        case Kind::LocalSocketBinding3D: return Glyph(prism::Icon::LocalSocketBinding, size);
         case Kind::BoneAttachment3D: return Glyph(prism::Icon::BoneAttachment, size);
         case Kind::Character3D: case Kind::Player3D: return Glyph(prism::Icon::PreviewCharacter, size);
         case Kind::WorldEnvironment3D: case Kind::Sky: return Glyph(prism::Icon::Environment, size);

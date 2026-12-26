@@ -11,6 +11,7 @@
 #include <memory>
 #include <nlohmann/json.hpp>
 #include "blueprint_asset.h"
+#include "EditorCore/Blueprint/Nodes/Level/blueprint_level_nodes.h"
 #include "texture_procedural.h"
 
 #include "editor_asset_thumbnail.h"
@@ -277,6 +278,7 @@ prism::Icon EditorAssetTable::IconFor(const ItemType type) {
         case ItemType::PoseTakedown: return prism::Icon::PoseRouter;
         case ItemType::PoseInteraction: return prism::Icon::PoseRouter;
         case ItemType::Blueprint: return prism::Icon::BlueprintClass;
+        case ItemType::LevelBlueprint: return prism::Icon::LevelBlueprint;
         case ItemType::WidgetBlueprint: return prism::Icon::BlueprintClass;
         case ItemType::Audio: return prism::Icon::NodeSound;
         case ItemType::Font: return prism::Icon::NodeText;
@@ -313,6 +315,7 @@ std::pair<std::string, std::string> EditorAssetTable::Describe(const ItemType ty
         case ItemType::PoseTakedown: return {"Legacy Interaction", "LINT"};
         case ItemType::PoseInteraction: return {"Interaction", "INT"};
         case ItemType::Blueprint: return {"Blueprint Class", "BP"};
+        case ItemType::LevelBlueprint: return {"Level Blueprint", "LBP"};
         case ItemType::WidgetBlueprint: return {"Widget Blueprint", "WBP"};
         case ItemType::Audio: return {"Audio", "AUD"};
         case ItemType::Font: return {"Font", "FNT"};
@@ -346,6 +349,7 @@ prism::Color EditorAssetTable::TintFor(const ItemType type) {
         case ItemType::ParticleSystem: return prism::Color(240, 130, 70);
         case ItemType::Audio: return prism::Color(230, 190, 90);
         case ItemType::Blueprint: return prism::Color(80, 150, 240);
+        case ItemType::LevelBlueprint: return prism::theme().textDim;
         case ItemType::WidgetBlueprint: return prism::Color(70, 190, 140);
         default: return prism::Color(170, 176, 186);
     }
@@ -432,7 +436,7 @@ public:
             }
         }
         prism::paintAssetTile(c, r, record, m_selected, m_hot);
-        if (m_type == ItemType::Blueprint || m_type == ItemType::WidgetBlueprint) {
+        if (m_type == ItemType::Blueprint || m_type == ItemType::WidgetBlueprint || m_type == ItemType::LevelBlueprint) {
             // A Blueprint's well is the word, not a glyph.
             const float side = prism::assetTileWellHeight(r);
             const prism::Rect well{std::floor(r.x + (r.w - side) * 0.5F), r.y + 4.0F, side, side};
@@ -2053,7 +2057,7 @@ struct EntityFileObject {
         if (const nlohmann::json* const sc = findComp("ScriptComponent")) {
             const std::string path = sc->value("scriptAssetPath", std::string{});
             std::error_code error;
-            if (path.ends_with(".acpp") && std::filesystem::is_regular_file(projectRoot / path, error)) {
+            if ((path.ends_with(".abp") || path.ends_with(".acpp")) && std::filesystem::is_regular_file(projectRoot / path, error)) {
                 node.graph = path;
             }
         }
@@ -2226,7 +2230,7 @@ void EditorAssetTable::CreateBlueprint() {
             return;
         }
         *made = true;
-        const std::filesystem::path file = Editor::MakeUniqueContentPath(folder, n->text(), ".acpp");
+        const std::filesystem::path file = Editor::MakeUniqueContentPath(folder, n->text(), ".abp");
         m_editor.m_pendingBlueprintCreate =
             Editor::PendingBlueprintCreate{file, state->objects[static_cast<std::size_t>(state->object)].path};
         if (!m_editor.OpenEntityEditor(entities[static_cast<std::size_t>(state->entity)])) {
@@ -2304,7 +2308,7 @@ void EditorAssetTable::CreateParticleSystem() {
     };
 
     auto form = prism::vbox(8.0F);
-    auto intro = prism::make<prism::Label>("Choose a name and starting template for the new VFX asset (.asset).", prism::FontRole::Small);
+    auto intro = prism::make<prism::Label>("Choose a name and starting template for the new VFX asset (.afx).", prism::FontRole::Small);
     intro->setColor(prism::ThemeColor(&prism::Theme::textDim));
     form->add(intro);
     form->add(makeFieldBlock("Asset Name", name));
@@ -2366,6 +2370,16 @@ void EditorAssetTable::OpenBlueprint(const std::filesystem::path& full) {
     const Asset::ProjectFileSnapshot snapshot = m_editor.m_services->GetProjectFileIndex().GetSnapshot();
     const std::filesystem::path relative = full.lexically_relative(snapshot.contentRoot);
     const std::string name = full.filename().string();
+    const auto extension = Asset::NormalizeAssetPathExtension(full);
+    Asset::BlueprintAsset legacyGraph;
+    if (extension == "albp" || (extension == "aebp" && Asset::LoadBlueprintAsset(full, legacyGraph) &&
+                                legacyGraph.parentKind == Asset::kLevelBlueprintKind)) {
+        // Level graphs are edited from their owning level, not from an Entity Script slot.
+        if (onOpenLevelBlueprint && onOpenLevelBlueprint(relative)) return;
+        m_editor.m_contentStatusMessage =
+            "Open the owning level, then use its Level Blueprint menu to edit " + name + ".";
+        return;
+    }
     for (const Asset::ProjectFileEntry& other : snapshot.entries) {
         if (other.kind != Asset::ProjectFileEntryKind::File ||
             !Asset::IsEntityAssetPath(snapshot.contentRoot / other.relativePath)) {
@@ -2503,26 +2517,32 @@ void EditorAssetTable::ShowItemMenu(const std::size_t entryIndex, const prism::V
         add(prism::MenuItem::Item("Create Motion Montage", [this, absolute] { CreateMontageFromClip(absolute); }, "", prism::Icon::AnimMontage),
             allowed);
     }
-    // A montage joins a motion montage library, the way a clip joins an animation library.
+    // Add the whole selected set of Montage assets in one publication, never modify the clips.
     if (type == ItemType::MotionMontage) {
+        auto picked = PickedContent();
+        if (std::ranges::find(picked, entry.relativePath) == picked.end()) picked = {entry.relativePath};
+        std::vector<std::filesystem::path> montages;
+        for (const auto& path : picked) {
+            const auto found = std::ranges::find_if(snapshot.entries, [&](const auto& e) { return e.relativePath == path; });
+            if (found != snapshot.entries.end() && found->kind == Asset::ProjectFileEntryKind::File &&
+                Asset::ExpectedAssetKindForPath(snapshot.contentRoot / path) == Asset::AssetKind::MotionMontage) montages.push_back(snapshot.contentRoot / path);
+        }
         std::vector<prism::MenuItem> libraries;
         for (const Asset::ProjectFileEntry& other : snapshot.entries) {
-            if (other.kind != Asset::ProjectFileEntryKind::File ||
-                m_editor.GetAssetTableEntryType(other) != ItemType::MontageLibrary) {
-                continue;
-            }
+            if (other.kind != Asset::ProjectFileEntryKind::File) continue;
+            const auto ext = Asset::NormalizeAssetPathExtension(other.relativePath);
+            if ((ext != "amlib" && ext != "acast" && ext != "asset") ||
+                Asset::ExpectedAssetKindForPath(snapshot.contentRoot / other.relativePath) != Asset::AssetKind::MontageLibrary) continue;
             const std::filesystem::path library = snapshot.contentRoot / other.relativePath;
             libraries.push_back(prism::MenuItem::Item(other.relativePath.stem().string(),
-                                                      [this, absolute, library] { AddMontageToLibrary(absolute, library); }));
+                [this, montages, library] { AddMontagesToLibrary(montages, library); }));
         }
-        if (!libraries.empty()) {
-            libraries.push_back(prism::MenuItem::Sep());
-        }
-        libraries.push_back(prism::MenuItem::Item("New Motion Montage Library", [this, absolute] {
-            const std::filesystem::path library = absolute.parent_path() / "Motion Montage Library.acast";
-            AddMontageToLibrary(absolute, library);
+        if (!libraries.empty()) libraries.push_back(prism::MenuItem::Sep());
+        libraries.push_back(prism::MenuItem::Item("New Motion Montage Library", [this, absolute, montages] {
+            const std::filesystem::path library = absolute.parent_path() / "Motion Montage Library.amlib";
+            AddMontagesToLibrary(montages, library);
         }, "", prism::Icon::MontageLibrary));
-        add(prism::MenuItem::Sub("Add to Motion Montage Library", std::move(libraries), prism::Icon::MontageLibrary), allowed);
+        add(prism::MenuItem::Sub("Add to Motion Montage Library (" + std::to_string(montages.size()) + ")", std::move(libraries), prism::Icon::MontageLibrary), allowed && !montages.empty());
     }
     if (type == ItemType::MontageLibrary) {
         add(prism::MenuItem::Item("Open Library", [this, entryIndex] { OpenEntry(entryIndex); }, "", prism::Icon::MontageLibrary));
@@ -3090,6 +3110,7 @@ void EditorAssetTable::OpenEntry(const std::size_t entryIndex) {
             }
             break;
         case ItemType::Blueprint:
+        case ItemType::LevelBlueprint:
             OpenBlueprint(full);
             break;
         case ItemType::WidgetBlueprint:
@@ -3142,10 +3163,10 @@ void EditorAssetTable::CreateMontageFromClip(const std::filesystem::path& clipPa
     Asset::MotionMontageAsset montage;
     static_cast<void>(Asset::AddMontageSegment(montage, guid, clip.durationSeconds));
     // AM_<clip>, or AM_<clip>_2 ... beside the clip.
-    std::filesystem::path path = clipPath.parent_path() / ("MM_" + clipPath.stem().string() + ".acast");
+    std::filesystem::path path = clipPath.parent_path() / ("MM_" + clipPath.stem().string() + ".amcast");
     std::error_code error;
     for (int n = 2; std::filesystem::exists(path, error) && n < 1000; ++n) {
-        path = clipPath.parent_path() / ("MM_" + clipPath.stem().string() + "_" + std::to_string(n) + ".acast");
+        path = clipPath.parent_path() / ("MM_" + clipPath.stem().string() + "_" + std::to_string(n) + ".amcast");
     }
     if (!Asset::SaveMotionMontageAsset(montage, path)) {
         m_editor.m_contentStatusMessage = "Could not write " + path.filename().string();
@@ -3157,34 +3178,48 @@ void EditorAssetTable::CreateMontageFromClip(const std::filesystem::path& clipPa
     static_cast<void>(m_editor.OpenMontageEditor(path));
 }
 
-void EditorAssetTable::AddMontageToLibrary(const std::filesystem::path& montagePath, const std::filesystem::path& libraryPath) {
+void EditorAssetTable::AddMontagesToLibrary(const std::vector<std::filesystem::path>& montagePaths,
+                                             const std::filesystem::path& libraryPath) {
+    if (!m_editor.IsAuthoringCommandAllowed() || montagePaths.empty()) return;
     Asset::MontageLibraryAsset library;
     std::error_code error;
     if (std::filesystem::exists(libraryPath, error)) {
         if (!Asset::LoadMontageLibraryAsset(libraryPath, library)) {
-            m_editor.m_contentStatusMessage = "Not an motion montage library: " + libraryPath.filename().string();
+            m_editor.m_contentStatusMessage = "Not a motion montage library: " + libraryPath.filename().string();
             return;
         }
+    } else if (error) {
+        m_editor.m_contentStatusMessage = "Could not inspect library path.";
+        return;
     } else {
         library.libraryId = libraryPath.stem().string();
     }
-    Asset::IAssetDatabase& database = m_editor.m_services->GetAssetDatabase();
-    const Asset::AssetGuid guid = database.Register(montagePath);
-    if (std::ranges::any_of(library.entries, [guid](const Asset::MontageLibraryEntry& e) { return e.montage == guid; })) {
-        m_editor.m_contentStatusMessage = montagePath.stem().string() + " is already in " + libraryPath.stem().string();
+    auto& database = m_editor.m_services->GetAssetDatabase();
+    std::size_t added = 0;
+    for (const auto& montagePath : montagePaths) {
+        if (library.entries.size() >= Asset::kMaximumMontageLibraryEntries) break;
+        Asset::MotionMontageAsset montage;
+        if (!Asset::LoadMotionMontageAsset(montagePath, montage)) continue;
+        const auto guid = database.Register(montagePath);
+        if (guid == Asset::kInvalidAssetGuid || std::ranges::any_of(library.entries,
+            [guid](const Asset::MontageLibraryEntry& e) { return e.montage == guid; })) continue;
+        const auto name = montagePath.stem().string();
+        if (name.empty() || name.size() > Asset::kMaximumMontageLibraryIdentifierBytes) continue;
+        library.entries.push_back({guid, name});
+        ++added;
+    }
+    if (!added) {
+        m_editor.m_contentStatusMessage = "No new valid montages to add.";
         return;
     }
-    Asset::MontageLibraryEntry entry;
-    entry.montage = guid;
-    entry.name = montagePath.stem().string();
-    library.entries.push_back(std::move(entry));
     if (!Asset::SaveMontageLibraryAsset(library, libraryPath)) {
         m_editor.m_contentStatusMessage = "Could not write " + libraryPath.filename().string();
         return;
     }
     static_cast<void>(database.Register(libraryPath));
-    static_cast<void>(m_editor.m_services->GetProjectFileIndex().Refresh(m_editor.m_services->GetAssetDatabase()));
-    m_editor.m_contentStatusMessage = "Added " + montagePath.stem().string() + " to " + libraryPath.stem().string();
+    static_cast<void>(m_editor.m_services->GetProjectFileIndex().Refresh(database));
+    m_editor.m_contentStatusMessage = "Added " + std::to_string(added) + " montages to " + libraryPath.stem().string() +
+        (added < montagePaths.size() ? "; " + std::to_string(montagePaths.size() - added) + " skipped" : "");
 }
 
 void EditorAssetTable::ShowMontageLibrary(const std::filesystem::path& libraryPath) {

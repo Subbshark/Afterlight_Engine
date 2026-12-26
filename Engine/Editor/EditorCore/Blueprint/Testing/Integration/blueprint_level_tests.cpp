@@ -13,6 +13,7 @@
 #include "player_3d.h"
 #include "collider_component.h"
 #include "i_input_system.h"
+#include "i_timer.h"
 #include "scene_root.h"
 #include "name_component.h"
 #include "transform_component.h"
@@ -221,9 +222,21 @@ TEST(LevelBlueprintTest, ExactSwitchKeepsStateAcrossFramesAndTimersFollowPlayLif
         input.SetKeyState(code, down);
         engine.TickFrame();
     };
-    const auto waitTicks = [&](const std::chrono::milliseconds span) {
-        const auto end = std::chrono::steady_clock::now() + span;
-        do { std::this_thread::sleep_for(5ms); engine.TickFrame(); } while (std::chrono::steady_clock::now() < end);
+    // Level timers use simulation time, not wall-clock time. The engine clamps each
+    // frame's delta (e.g. a scheduled-out CI process or slow mobile frame). Wait for
+    // the same accumulated frame time the game sees; the wall clock is a watchdog
+    // only. While paused, the frame clock still advances, but game timers must not.
+    const auto waitTicks = [&](const std::chrono::milliseconds span,
+                               const std::chrono::milliseconds step = 5ms) {
+        const double required = std::chrono::duration<double>(span).count();
+        const auto watchdog = std::chrono::steady_clock::now() + 10s;
+        double advanced = 0.0;
+        do {
+            std::this_thread::sleep_for(step);
+            engine.TickFrame();
+            advanced += engine.GetFrameStats().deltaTimeSeconds;
+        } while (advanced < required && std::chrono::steady_clock::now() < watchdog);
+        return advanced >= required;
     };
     ASSERT_TRUE(engine.SetTransientSimulationSessionActive(true));
     engine.TickFrame();
@@ -231,7 +244,7 @@ TEST(LevelBlueprintTest, ExactSwitchKeepsStateAcrossFramesAndTimersFollowPlayLif
     ASSERT_EQ(Scene::FindFocusedInteractionArea(em), wrongSwitch);
     key(Input::KeyCode::F, true); // same name, but wrong switch and intended switch out of range
     key(Input::KeyCode::F, false);
-    waitTicks(300ms);
+    ASSERT_TRUE(waitTicks(300ms));
     EXPECT_TRUE(em.IsAlive(barricade));
     EXPECT_TRUE(em.IsAlive(canceledTarget));
 
@@ -242,13 +255,13 @@ TEST(LevelBlueprintTest, ExactSwitchKeepsStateAcrossFramesAndTimersFollowPlayLif
     ASSERT_EQ(Scene::FindFocusedInteractionArea(em), rightSwitch);
     key(Input::KeyCode::E, true); // legacy key must not bypass the project remap
     key(Input::KeyCode::E, false);
-    waitTicks(300ms);
+    ASSERT_TRUE(waitTicks(300ms));
     ASSERT_TRUE(em.IsAlive(barricade));
 
     key(Input::KeyCode::F, true);
     ASSERT_TRUE(em.IsAlive(barricade));
     ASSERT_TRUE(engine.SetSimulationExecutionMode(SimulationExecutionMode::Paused));
-    waitTicks(320ms);
+    ASSERT_TRUE(waitTicks(320ms));
     EXPECT_TRUE(em.IsAlive(barricade));
     ASSERT_TRUE(engine.SetSimulationExecutionMode(SimulationExecutionMode::Running));
     engine.TickFrame();
@@ -259,12 +272,18 @@ TEST(LevelBlueprintTest, ExactSwitchKeepsStateAcrossFramesAndTimersFollowPlayLif
     ASSERT_TRUE(engine.SetTransientSimulationSessionActive(false));
     ASSERT_TRUE(engine.SetTransientSimulationSessionActive(true));
     ASSERT_TRUE(engine.SetSimulationExecutionMode(SimulationExecutionMode::Running));
-    waitTicks(300ms); // F stayed held: neither old timer nor a replayed input may destroy it
+    ASSERT_TRUE(waitTicks(300ms)); // F stayed held: neither old timer nor a replayed input may destroy it
     ASSERT_TRUE(em.IsAlive(barricade));
     key(Input::KeyCode::F, false);
     key(Input::KeyCode::F, true);
     ASSERT_TRUE(em.IsAlive(barricade));
-    waitTicks(330ms);
+    // Force a reproducible clamped-frame scenario: 20 ms sleeps with a 10 ms
+    // maximum simulation delta. A 330 ms wall-clock wait would advance only
+    // about 170 ms of game time, less than the authored 250 ms timer.
+    engine.GetServices().GetTimer().SetMaxDeltaTime(0.01);
+    ASSERT_TRUE(waitTicks(100ms, 20ms));
+    EXPECT_TRUE(em.IsAlive(barricade)) << "The level timer fired before 250 ms of game time";
+    ASSERT_TRUE(waitTicks(230ms, 20ms));
     EXPECT_FALSE(em.IsAlive(barricade));
     EXPECT_TRUE(em.IsAlive(canceledTarget));
 }

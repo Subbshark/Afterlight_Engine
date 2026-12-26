@@ -5,6 +5,10 @@
 // callbacks while it runs and gives them back by returning.
 
 #include <android/log.h>
+#include <android/thermal.h>
+#include <dlfcn.h>
+#include <chrono>
+#include <thread>
 #include <android_native_app_glue.h>
 
 #include <array>
@@ -21,6 +25,7 @@
 #include "primary_touch_pointer.h"
 #include "editor.h"
 #include "editor_main.h"
+#include "editor_frame_pacing.h"
 #include "prism/Application.h"
 #include "ae_android_editor_abi.h"
 
@@ -33,6 +38,46 @@ inline constexpr std::string_view kShadersDirectory = "shaders";
 inline constexpr std::string_view kShaderCacheDirectory = "shader_cache";
 /// Process exit code when the editor cannot start on this activity.
 inline constexpr int kEditorStartFailedExitCode = 1;
+
+// The thermal service is optional on API 28/29. Resolve all three functions
+// together and keep the manager alive only while the Hub is hosting the editor.
+class EditorThermalMonitor final {
+public:
+    EditorThermalMonitor() {
+        if (!library) return;
+        auto acquire = reinterpret_cast<AThermalManager* (*)()>(dlsym(library, "AThermal_acquireManager"));
+        status = reinterpret_cast<AThermalStatus (*)(AThermalManager*)>(dlsym(library, "AThermal_getCurrentThermalStatus"));
+        release = reinterpret_cast<void (*)(AThermalManager*)>(dlsym(library, "AThermal_releaseManager"));
+        if (acquire && status && release) manager = acquire();
+    }
+    EditorThermalMonitor(const EditorThermalMonitor&) = delete;
+    EditorThermalMonitor& operator=(const EditorThermalMonitor&) = delete;
+    ~EditorThermalMonitor() {
+        if (manager) release(manager);
+        if (library) dlclose(library);
+    }
+
+    void Pace(bool editing) {
+        if (!manager) return;
+        const auto now = Clock::now();
+        if (now >= nextPoll) {
+            thermal = status(manager);
+            nextPoll = now + std::chrono::seconds(2);
+        }
+        const auto deadline = pacing.NextFrame(now, editing, thermal);
+        if (deadline > now) std::this_thread::sleep_until(deadline);
+    }
+
+private:
+    using Clock = std::chrono::steady_clock;
+    void* library = dlopen("libandroid.so", RTLD_NOW | RTLD_LOCAL);
+    AThermalManager* manager = nullptr;
+    AThermalStatus (*status)(AThermalManager*) = nullptr;
+    void (*release)(AThermalManager*) = nullptr;
+    AThermalStatus thermal = ATHERMAL_STATUS_NONE;
+    Clock::time_point nextPoll{};
+    AE::Editor::EditorThermalPacing pacing;
+};
 
 } // namespace
 
@@ -92,7 +137,10 @@ extern "C" __attribute__((visibility("default"))) int AeEditorRun(android_app* c
     };
     std::optional<PlayInput> playInput;
     const AE::Input::IMobileInputSystem* playSink = nullptr;
-    platform.beforeFrame = [&activity, &playInput, &playSink](AE::Core::EngineCore& core) {
+    EditorThermalMonitor monitor;
+    using Mode = AE::App::EditorPlatform::FrameMode;
+    platform.beforeFrame = [&activity, &playInput, &playSink, &monitor](AE::Core::EngineCore& core, Mode mode) {
+        monitor.Pace(mode != Mode::Realtime);
         auto& services = core.GetServices();
         auto& sink = services.GetMobileInputSystem();
         auto& gestures = services.GetMobileGestureSystem();
@@ -110,7 +158,8 @@ extern "C" __attribute__((visibility("default"))) int AeEditorRun(android_app* c
             }
         };
         if (!AE::Window::AndroidGlfwPlayTouchActive() && activity.playTouchOwned) activity.playTouchEvent(nullptr);
-        const bool running = AE::AndroidHost::BeforeFrame(activity, core, kEditorRenderedMarker);
+        const bool running = AE::AndroidHost::BeforeFrame(activity, core, kEditorRenderedMarker,
+            mode == Mode::IdleEligible ? AE::Editor::kEditorIdleWaitMs : 0);
         activity.playTouchEvent = {};
         core.SetUiTouchFrame(AE::Window::AndroidGlfwPlayTouchActive() ? input.pointer.NextFrame() : std::nullopt);
         return running;
@@ -119,7 +168,7 @@ extern "C" __attribute__((visibility("default"))) int AeEditorRun(android_app* c
     // Import opens Android's own file manager directly (multi-select files and whole folders).
     static const std::vector<std::string> kImportExtensions{
         ".fbx", ".gltf", ".glb", ".obj", ".asset", ".aentity", ".aent", ".apfb", ".aeprefab", ".arig", ".acast", ".astd", ".aorm",
-        ".ashd", ".acpp", ".png", ".jpg", ".jpeg", ".tga", ".bmp", ".hdr", ".wav", ".ogg", ".mp3",
+        ".ashd", ".acpp", ".amodel", ".atext", ".audio", ".alib", ".amcast", ".amlib", ".afx", ".awg", ".abp", ".albp", ".alevel", ".afont", ".png", ".jpg", ".jpeg", ".tga", ".bmp", ".hdr", ".wav", ".ogg", ".mp3", ".flac", ".ttf", ".otf",
         ".glsl", ".vert", ".frag", ".comp"};
     AE::Editor::SetSystemImportFilesPicker(
         [&activity](std::function<void(const std::vector<std::filesystem::path>&)> onPicked) {

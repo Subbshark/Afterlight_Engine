@@ -16,6 +16,7 @@
 
 #include "i_project_file_index.h"
 #include "retarget_humanoid.h"
+#include "retarget_brain.h"
 
 #include "prism/Cards.h"
 #include "prism/Application.h"
@@ -144,6 +145,24 @@ void EditorRetargetWindow::Sync() {
 prism::Ref<prism::Widget> EditorRetargetWindow::Build() {
     auto window = prism::vbox();
     window->add(BuildTitleBar());
+    auto profiles = prism::hbox(4.F);
+    profiles->setPadding(prism::Margin(8.F,4.F,8.F,4.F));
+    m_originalProfile = prism::make<prism::Button>("Original Animation", prism::Icon::Skeleton, prism::ButtonStyle::Primary);
+    m_fpsProfile = prism::make<prism::Button>("Full Body FPS", prism::Icon::Skeleton, prism::ButtonStyle::Toolbar);
+    const auto choose = [this](const bool fps) {
+        if (!m_editor.m_retargetWindow) return;
+        auto& state = *m_editor.m_retargetWindow;
+        if (state.job.valid() || state.planRequest || state.importRequest || state.discoveryRequest ||
+            !state.pendingFolderImports.empty() || state.fullBodyFps == fps) return;
+        state.fullBodyFps = fps;
+        if (fps) Retarget::WarmFullBodyFpsRigBrain();
+        state.planStale = true;
+    };
+    m_originalProfile->onClick = [choose] { choose(false); };
+    m_fpsProfile->onClick = [choose] { choose(true); };
+    profiles->add(m_originalProfile, Centre());
+    profiles->add(m_fpsProfile, Centre());
+    window->add(profiles);
 
     // Left: the animations, and the character's bones the humanoid has no place for.
     m_animations = prism::make<prism::TableView>();
@@ -246,7 +265,8 @@ prism::Ref<prism::Widget> EditorRetargetWindow::Build() {
             return {};
         }
         const RetargetJointRow& joint = plan.joints[index];
-        const Retarget::HumanoidReference& reference = Retarget::GetHumanoidReference();
+        const Retarget::HumanoidReference& reference = plan.fullBodyFps
+            ? Retarget::GetFullBodyFpsReference() : Retarget::GetHumanoidReference();
         if (col == 0) {
             // One column, all names lined up (no hierarchy indent).
             return reference.skeleton.bones[static_cast<std::size_t>(joint.referenceBone)].name;
@@ -414,7 +434,8 @@ void EditorRetargetWindow::RebuildRows() {
         return;
     }
     const RetargetPlan& plan = m_editor.m_retargetWindow->plan;
-    const Retarget::HumanoidReference& reference = Retarget::GetHumanoidReference();
+    const Retarget::HumanoidReference& reference = plan.fullBodyFps
+            ? Retarget::GetFullBodyFpsReference() : Retarget::GetHumanoidReference();
     const std::string filter = m_filter ? Lower(m_filter->text()) : std::string{};
     const bool problemsOnly = m_problemsOnly && m_problemsOnly->checked();
     for (std::size_t index = 0U; index < plan.joints.size(); ++index) {
@@ -445,6 +466,12 @@ void EditorRetargetWindow::Refresh() {
     const bool discovering = window.discoveryRequest != 0U;
     const bool scanning = window.planRequest != 0U;
     const bool busy = running || importing || discovering || scanning;
+    if (m_originalProfile && m_fpsProfile) {
+        m_originalProfile->setStyle(window.fullBodyFps ? prism::ButtonStyle::Toolbar : prism::ButtonStyle::Primary);
+        m_fpsProfile->setStyle(window.fullBodyFps ? prism::ButtonStyle::Primary : prism::ButtonStyle::Toolbar);
+        m_originalProfile->setEnabled(!busy);
+        m_fpsProfile->setEnabled(!busy);
+    }
 
     // The character picker follows the project's rigged characters.
     const std::vector<std::filesystem::path>& candidates = window.candidateCache;
@@ -501,7 +528,7 @@ void EditorRetargetWindow::Refresh() {
         RebuildSource(true);
     }
     if (m_generate) {
-        m_generate->setEnabled(!busy && plan.CanGenerate() && m_editor.IsAuthoringCommandAllowed());
+        m_generate->setEnabled(!busy && !window.planStale && plan.fullBodyFps == window.fullBodyFps && plan.CanGenerate() && m_editor.IsAuthoringCommandAllowed());
         const bool animOnlyOrDone = plan.modelReadable && (plan.model.empty() || plan.CharacterDone());
         const std::string label = animOnlyOrDone
                                       ? (plan.ReadyAnimations() > 0U ? "Retarget Animations" : "Already Retargeted")
@@ -586,7 +613,8 @@ void EditorRetargetWindow::RebuildSource(const bool refit) {
     }
     const RetargetWindowState& window = *m_editor.m_retargetWindow;
     const RetargetPlan& plan = window.plan;
-    const Retarget::HumanoidReference& reference = Retarget::GetHumanoidReference();
+    const Retarget::HumanoidReference& reference = plan.fullBodyFps
+            ? Retarget::GetFullBodyFpsReference() : Retarget::GetHumanoidReference();
     m_shownSourceMode = m_sourceMode ? m_sourceMode->selected() : 0;
     m_sourceReference.clear();
     const auto detailOf = [&plan](const std::size_t ref) -> std::string {
@@ -765,21 +793,23 @@ void EditorRetargetWindow::Render() {
     if (m_window == 0 || !m_editor.m_retargetWindow.has_value()) {
         return;
     }
-    std::vector<EditorHost::ViewImage> views;
+    m_host.RenderWindowWithViews(m_window, [this](auto& views) { CollectPreviewViews(views); });
+}
+
+void EditorRetargetWindow::CollectPreviewViews(std::vector<EditorHost::ViewImage>& views) {
     if (m_viewport && m_viewport->visible()) {
         const prism::Rect rect = m_viewport->rect();
         if (rect.w >= 1.0F && rect.h >= 1.0F) {
-            const EditorViewportInput input = m_host.CaptureViewInput(m_window, rect);
+            EditorViewportInput input = m_host.CaptureViewInput(m_window, rect);
             const float dpiScale = PixelsPerUnit(input.dpiScale);
             Math::Vector2 used{0.0F, 0.0F};
             const std::uint64_t texture = m_editor.RenderRetargetPreview(
-                Math::Vector2{std::max(1.0F, std::floor(rect.w * dpiScale)), std::max(1.0F, std::floor(rect.h * dpiScale))},
+                EditorHost::PreviewSize(rect, dpiScale, &input),
                 used, input);
             m_host.ApplyViewCursor(m_window, input);
             if (texture != 0U && used.x > 0.0F && used.y > 0.0F) {
-                const float invScale = 1.0F / dpiScale;
                 EditorHost::ViewImage view{};
-                view.rect = prism::Rect{std::floor(rect.x), std::floor(rect.y), used.x * invScale, used.y * invScale};
+                view.rect = prism::Rect{std::floor(rect.x), std::floor(rect.y), rect.w, rect.h};
                 view.texture = static_cast<std::uint32_t>(texture);
                 view.usedWidth = used.x;
                 view.usedHeight = used.y;
@@ -789,7 +819,6 @@ void EditorRetargetWindow::Render() {
             }
         }
     }
-    m_host.RenderWindow(m_window, views);
 }
 
 } // namespace AE::Editor

@@ -1,0 +1,15 @@
+{
+  "id": "ae.virtualinput",
+  "displayName": "Virtual Input",
+  "version": "0.1.0",
+  "description": "Author mobile joysticks, action buttons and touch camera regions in Widget Designer.",
+  "category": "Input",
+  "libraries": {
+    "windows": "VirtualInputLibrary.dll",
+    "linux": "libVirtualInputLibrary.so",
+    "android": "libVirtualInputLibrary.so"
+  },
+  "editorOnly": false,
+  "experimental": true,
+  "enabledByDefault": false
+}

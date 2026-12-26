@@ -77,6 +77,7 @@ enum class SceneObjectKind : std::uint8_t {
     /// Articulated passive/active physics ragdoll driving a Skeleton3D. Appended so no existing
     /// kind's value moves.
     Ragdoll3D,
+    LocalSocketBinding3D,
 };
 
 struct SceneObjectDescriptor final {

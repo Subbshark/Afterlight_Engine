@@ -33,9 +33,9 @@ constexpr std::array<Group, 12> kGroups{{
       Kind::Ragdoll3D},
      7},
     {"Animation",
-     {Kind::Skeleton3D, Kind::AnimationSequencer, Kind::AnimationGraph, Kind::MontageSequencer, Kind::BoneAttachment3D,
+     {Kind::Skeleton3D, Kind::AnimationSequencer, Kind::AnimationGraph, Kind::MontageSequencer, Kind::BoneAttachment3D, Kind::LocalSocketBinding3D,
       Kind::TwoBoneIK3D},
-     6},
+     7},
     {"Gameplay", {Kind::SpawnPoint3D, Kind::InteractionArea3D, Kind::Hitbox3D, Kind::Hurtbox3D, Kind::Projectile3D}, 5},
     {"Navigation", {Kind::NavMeshVolume3D, Kind::NavSeeker3D}, 2},
     {"Audio & VFX", {Kind::AudioSource3D, Kind::ParticleEmitter3D}, 2},
@@ -98,6 +98,8 @@ bool IsObjectOfferedForRoot(const Kind kind, const EntityRoot root) noexcept {
         case Kind::Player3D:
             return false;
         // A character's own: its rig, its ragdoll, its animation brain, its navigation and its camera arm.
+        case Kind::LocalSocketBinding3D:
+            return true;
         case Kind::Skeleton3D:
         case Kind::TwoBoneIK3D:
         case Kind::BoneAttachment3D:
@@ -146,6 +148,7 @@ prism::Icon ObjectKindGlyph(const Kind kind) noexcept {
         case Kind::AnimationSequencer: return prism::Icon::AnimSequencer;
         case Kind::AnimationGraph: return prism::Icon::AnimGraph;
         case Kind::MontageSequencer: return prism::Icon::MontageSequencer;
+        case Kind::LocalSocketBinding3D: return prism::Icon::LocalSocketBinding;
         case Kind::BoneAttachment3D: return prism::Icon::BoneAttachment;
         case Kind::TwoBoneIK3D: return prism::Icon::TwoBoneIK;
         default: return prism::Icon::None;

@@ -35,7 +35,7 @@ the typed confirmation, and approval in the `stable-release` environment.
 ## Export templates
 
 **Unified export templates bundle** uploads one installable
-`afterlight-export-templates-<version>.aetemplates` directly, without a second
+`afterlight-export-templates-<version>.atemp` directly, without a second
 GitHub ZIP wrapper. It contains Windows, Linux and Android templates only.
 The development release carries the same bundle format with a checksum.
 Use **File → Package Game → Install Export Templates…** in a matching engine.

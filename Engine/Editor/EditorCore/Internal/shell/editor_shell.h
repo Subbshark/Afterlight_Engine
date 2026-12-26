@@ -26,6 +26,8 @@
 #include "editor_plugins_window.h"
 #include "editor_package_game_window.h"
 #include "editor_view_toolbar.h"
+#include "editor_viewport_resize.h"
+#include "editor_display_timing.h"
 #include "editor_viewport_gizmos.h"
 #include "editor_tooling_services.h"
 
@@ -223,6 +225,8 @@ private:
     std::vector<std::string> m_renderLoadNames;
     std::vector<EditorHost::ViewImage> m_frameViews;
     EditorHost::ViewImage m_lastView{};
+    ViewportMotionScale m_motionScale;
+    EditorDisplayTiming m_displayTiming;
 
     // Widgets the frame updates.
     std::shared_ptr<prism::Border> m_safeFrame;

@@ -62,7 +62,8 @@ inline constexpr std::string_view kShadersDirectoryName = "shaders";
 /// The level the editor opens when neither --scene nor the project's startup scene names one,
 /// relative to the content root.
 inline constexpr std::string_view kDefaultViewportFolder = "Viewport";
-inline constexpr std::string_view kDefaultViewportSceneFile = "Viewport.aescene";
+inline constexpr std::string_view kDefaultViewportSceneFile = "Viewport.alevel";
+inline constexpr std::string_view kLegacyViewportSceneFile = "Viewport.aescene";
 
 [[nodiscard]] std::filesystem::path EditorExecutableDirectory(const char* const argv0) {
 #if !defined(__ANDROID__)
@@ -102,7 +103,7 @@ struct EditorLaunchOptions final {
     bool printVersion = false;
     /// Set when the command line cannot be acted on; the editor reports it and exits.
     std::optional<std::string> error;
-    /// Empty means the project's default Viewport: Content/Viewport/Viewport.aescene.
+    /// Empty means the project's default Viewport: Content/Viewport/Viewport.alevel.
     std::filesystem::path scenePath;
     std::optional<int> frameLimit;
     std::optional<std::uint32_t> glMajor;
@@ -127,6 +128,7 @@ struct EditorLaunchOptions final {
     /// panels and the viewport gizmos have content.
     bool prismDemoObject = false;
     int prismDemoGrid = 0;
+    int prismDemoCubes = 0;
     bool prismDemoGizmos = false;
 };
 
@@ -171,6 +173,15 @@ struct EditorLaunchOptions final {
         if (argument == "--prism-demo-gizmos") {
             options.prismDemoObject = true;
             options.prismDemoGizmos = true;
+            continue;
+        }
+        if (argument == "--prism-demo-cubes") {
+            const std::string_view count = index + 1 < argc ? argv[++index] : "";
+            if (count != "100" && count != "1000") {
+                options.error = "--prism-demo-cubes requires 100 or 1000";
+                return options;
+            }
+            options.prismDemoCubes = count == "100" ? 100 : 1000;
             continue;
         }
         if (argument == "--prism-demo-grid" && index + 1 < argc) {
@@ -493,13 +504,19 @@ int AE::App::RunEditor(const int argc, char** argv, const EditorPlatform& platfo
             }
         }
 
-        // The level is a Viewport asset in the Asset Table: Content/Viewport/Viewport.aescene
-        // unless --scene or the project's startup scene names another. Outside a project, a level
-        // saved at the old working-directory default moves there once.
+        // The level is a Viewport asset in the Asset Table. New defaults use .alevel.
+        // A preexisting default keeps its old path unless it is explicitly upgraded.
         bool createDefaultViewport = false;
         if (options.scenePath.empty()) {
-            options.scenePath = engine.GetServices().GetProjectFileIndex().GetSnapshot().contentRoot /
-                                kDefaultViewportFolder / kDefaultViewportSceneFile;
+            const auto viewportRoot = engine.GetServices().GetProjectFileIndex().GetContentRoot() /
+                                      kDefaultViewportFolder;
+            options.scenePath = viewportRoot / kDefaultViewportSceneFile;
+            std::error_code error;
+            const auto legacy = viewportRoot / kLegacyViewportSceneFile;
+            if (!std::filesystem::exists(options.scenePath, error) && !error &&
+                std::filesystem::is_regular_file(legacy, error)) {
+                options.scenePath = legacy;
+            }
         }
         if (!sceneNamedOnCommandLine) {
             std::error_code error;
@@ -599,7 +616,7 @@ int AE::App::RunEditor(const int argc, char** argv, const EditorPlatform& platfo
                    prism::Application::get().hasBlockingPopup() &&
                    !engine.GetServices().GetWindowManager().IsCloseRequested() &&
                    (!options.frameLimit.has_value() || promptFrames < *options.frameLimit)) {
-                if (platform.beforeFrame && !platform.beforeFrame(engine)) {
+                if (platform.beforeFrame && !platform.beforeFrame(engine, EditorPlatform::FrameMode::Realtime)) {
                     closeRequested = true;
                     break;
                 }
@@ -637,6 +654,23 @@ int AE::App::RunEditor(const int argc, char** argv, const EditorPlatform& platfo
                 AE_WARNING("ae_editor: could not remove the consumed starter scene from {}",
                             project->projectRoot.string());
             }
+        }
+        if (options.prismDemoCubes > 0) {
+            // Generate a reproducible workload without raising the starter-file object limit.
+            auto& entities = engine.GetServices().GetEntityManager();
+            const auto parent = editor.GetDocumentViewport();
+            for (int i = 0; i < options.prismDemoCubes; ++i) {
+                const auto box = editor.CreateDocumentSceneObject(AE::Scene::Objects::SceneObjectKind::BoxMesh3D, parent);
+                if (box == AE::Scene::kInvalidEntity || !entities.HasComponent<AE::Scene::TransformComponent>(box)) {
+                    AE_WARNING("Viewport benchmark stopped after {} cubes", i);
+                    break;
+                }
+                auto& transform = entities.GetComponent<AE::Scene::TransformComponent>(box);
+                transform.localPosition = AE::Math::Vector3{(static_cast<float>(i % 10) - 4.5F) * 0.35F,
+                    static_cast<float>(i / 100) * 0.35F + 0.125F, (static_cast<float>((i / 10) % 10) - 4.5F) * 0.35F};
+                transform.localScale = AE::Math::Vector3{0.25F, 0.25F, 0.25F};
+            }
+            editor.ClearSelection();
         }
         if (options.prismDemoObject) {
             static_cast<void>(editor.CreateDocumentSceneObject(AE::Scene::Objects::SceneObjectKind::Folder));
@@ -751,8 +785,13 @@ int AE::App::RunEditor(const int argc, char** argv, const EditorPlatform& platfo
         int framesRun = 0;
         while (!closeRequested && !engine.GetServices().GetWindowManager().IsCloseRequested() &&
                (!options.frameLimit.has_value() || framesRun < *options.frameLimit)) {
-            if (platform.beforeFrame && !platform.beforeFrame(engine)) {
-                break;
+            if (platform.beforeFrame) {
+                using Mode = EditorPlatform::FrameMode;
+                const bool editing = !options.frameLimit && editor.GetPlayModeState() == Editor::EditorPlayModeState::Edit &&
+                                     !editor.IsGameWorkspaceActive();
+                const auto mode = !editing ? Mode::Realtime :
+                                  editor.CanWaitForEditorInput() ? Mode::IdleEligible : Mode::Editing;
+                if (!platform.beforeFrame(engine, mode)) break;
             }
             if (framesRun == kOpenEntityFrame && !options.openEntity.empty() &&
                 !editor.OpenEntityEditor(options.openEntity)) {

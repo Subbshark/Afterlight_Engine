@@ -7,6 +7,8 @@
 #include <string_view>
 
 #include "entity.h"
+#include "animation_pose_smoothing.h"
+#include "asset_guid.h"
 #include "quaternion.h"
 #include "vector3.h"
 #include "object_3d_common.h"
@@ -67,6 +69,53 @@ struct BoneAttachment3DComponent final {
                enabled == other.enabled;
     }
 };
+
+/// Explicit, entity-local pair of independently authored skeletons. No global bone search.
+/// References are serialized as document-local IDs; neither skeleton is copied or modified.
+struct LocalSocketBinding3DComponent final {
+    Entity holder = kInvalidEntity;
+    Entity source = kInvalidEntity;
+    std::string holderBone;
+    std::string sourceBone;
+    /// Align the authored reference socket rather than its live pose. This preserves independent
+    /// animation on the source socket/root instead of canceling it through the model transform.
+    bool useSourceRestFrame = false;
+    /// Only transfer tracks in this holder bone's subtree. Empty means the existing all-matched
+    /// behavior. Unknown or ambiguous roots fail closed; source animation is still independent.
+    std::string holderMaskRoot;
+    bool smoothTransferredPose = false;
+    float poseSmoothStrength = .65F;
+    float poseSmoothHalfLife = .12F;
+    float poseSmoothMaxDegrees = 20.F;
+    std::string poseSmoothRoot;
+    /// Smooth the selected branch root in skeleton component space after all pose layers.
+    bool poseSmoothComponentSpace = false;
+    Asset::AssetGuid clip{};
+    bool enabled = true;
+    bool autoplay = true;
+    bool loop = true;
+    float speed = 1.0F;
+    Math::Vector3 offsetPosition{};
+    Math::Quaternion offsetRotation{};
+
+    // Playback/diagnostics are transient and are reset on scene reconstruction.
+    double timeSeconds = 0.0;
+    bool bound = false;
+    std::uint32_t matchedTracks = 0U;
+    Asset::AssetGuid runtimeClip{};
+    Entity runtimeHolder = kInvalidEntity;
+    Entity runtimeSource = kInvalidEntity;
+    SocketPoseSmoothingHistory poseSmoothingHistory;
+    [[nodiscard]] bool operator==(const LocalSocketBinding3DComponent& b) const {
+        return holder == b.holder && source == b.source && holderBone == b.holderBone &&
+            sourceBone == b.sourceBone && useSourceRestFrame == b.useSourceRestFrame && holderMaskRoot == b.holderMaskRoot && smoothTransferredPose == b.smoothTransferredPose &&
+            poseSmoothStrength == b.poseSmoothStrength && poseSmoothHalfLife == b.poseSmoothHalfLife &&
+            poseSmoothMaxDegrees == b.poseSmoothMaxDegrees && poseSmoothRoot == b.poseSmoothRoot &&
+            poseSmoothComponentSpace == b.poseSmoothComponentSpace && clip == b.clip && enabled == b.enabled && autoplay == b.autoplay &&
+            loop == b.loop && speed == b.speed && offsetPosition == b.offsetPosition && offsetRotation == b.offsetRotation;
+    }
+};
+[[nodiscard]] bool IsLocalSocketBinding3DComponentValid(const LocalSocketBinding3DComponent& value) noexcept;
 
 [[nodiscard]] bool IsBoneAttachment3DObjectComponentValid(const BoneAttachment3DComponent& value) noexcept;
 

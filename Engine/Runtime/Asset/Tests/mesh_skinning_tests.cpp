@@ -418,14 +418,26 @@ TEST(MeshSkinningTest, StaticMeshBytes_AreUnchangedByTheSkinningSection) {
 }
 
 TEST(MeshSkinningTest, Load_RejectsStructurallyInvalidSkinningDataWithoutTouchingTheOutput) {
-    // Save bypasses validation by design (it serializes what it is given), so a hand-built bad
-    // file is reachable - and the loader is where it must be caught.
-    MeshAsset bad = MakeSkinnedMesh();
+    const auto path = ::AE::Tests::MakeTestCaseDirectory("bad_skinning") / "bad.amodel";
+    MeshAsset mesh = MakeSkinnedMesh();
+    MeshAsset bad = mesh;
     bad.skinningInfluences[0].joints[0] = 7U; // no such joint
+    ASSERT_FALSE(SaveMeshAsset(bad, path));
+    EXPECT_FALSE(std::filesystem::exists(path));
 
-    const std::filesystem::path path =
-        ::AE::Tests::ScratchRoot() / "ae_bad_skinning.aemodel";
-    ASSERT_TRUE(SaveMeshAsset(bad, path));
+    // Construct a corrupted but checksum-valid envelope without asking the writer
+    // to serialize structurally invalid skinning.
+    ASSERT_TRUE(SaveMeshAsset(mesh, path));
+    auto envelope = ReadAeFile(path);
+    ASSERT_TRUE(envelope);
+    auto& payload = envelope->second;
+    constexpr std::size_t word = 4U;
+    const auto influenceOffset = word * (1U + mesh.vertices.size() * 8U +
+        1U + mesh.indices.size() + 6U + 1U + mesh.joints.size() * 17U);
+    ASSERT_GT(payload.size(), influenceOffset + word);
+    ASSERT_EQ(payload[influenceOffset], static_cast<std::byte>(mesh.skinningInfluences[0].joints[0] & 0xffU));
+    payload[influenceOffset] = std::byte{7U};
+    ASSERT_TRUE(WriteAeFile(path, AssetKind::Mesh, payload));
 
     MeshAsset loaded;
     loaded.vertices.resize(1U);

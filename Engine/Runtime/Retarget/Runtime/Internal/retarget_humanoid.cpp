@@ -22,6 +22,7 @@ namespace AE::Retarget {
 namespace {
 
 #include "humanoid_reference_json.inc"
+#include "fps_humanoid_reference_json.inc"
 
 constexpr const char* kFormat = "ae-humanoid-v1";
 /// A-pose: how far below level the arms hang.
@@ -414,6 +415,16 @@ const HumanoidReference& GetHumanoidReference() {
                                     ae_retarget_humanoid_json.size()};
         std::optional<HumanoidReference> parsed = ParseHumanoidReference(text);
         return parsed.has_value() ? std::move(*parsed) : HumanoidReference{};
+    }();
+    return reference;
+}
+
+const HumanoidReference& GetFullBodyFpsReference() {
+    static const HumanoidReference reference = [] {
+        const std::string_view text{reinterpret_cast<const char*>(ae_retarget_fps_json.data()),
+                                    ae_retarget_fps_json.size()};
+        auto parsed = ParseHumanoidReference(text);
+        return parsed ? std::move(*parsed) : HumanoidReference{};
     }();
     return reference;
 }

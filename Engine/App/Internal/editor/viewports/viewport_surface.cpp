@@ -43,8 +43,9 @@ void main() {
     }
     float coverageAlpha = meshColor.a >= 0.74 ? 1.0 : smoothstep(0.01, 0.74, meshColor.a);
     FragColor = vec4(meshColor.rgb, coverageAlpha);
-    if (uHasDepth == 0) {
-        gl_FragDepth = 0.0;
+    if (uHasDepth <= 0) {
+        // A verified empty scene contains only sky. Keep the grid visible.
+        gl_FragDepth = uHasDepth < 0 ? 1.0 : 0.0;
         return;
     }
     if (uPerspectiveOrbitDepth) {
@@ -257,7 +258,32 @@ void main() {
 ViewportSurface::ViewportSurface(Core::EngineServices& services)
     : m_services(services), m_entityManager(services.GetEntityManager()), m_meshLayer(services) {}
 
+void ViewportSurface::SwapTargets() {
+    auto& t = m_inactiveTargets;
+    std::swap(m_msaaFbo, t.msaaFbo);
+    std::swap(m_msaaColorRb, t.msaaColor);
+    std::swap(m_msaaDepthRb, t.msaaDepth);
+    std::swap(m_sceneFbo, t.sceneFbo);
+    std::swap(m_sceneColorTexture, t.sceneColor);
+    std::swap(m_sceneDepthRb, t.sceneDepth);
+    std::swap(m_resolveFbo, t.resolveFbo);
+    std::swap(m_resolveColorTexture, t.resolveColor);
+    std::swap(m_framebufferWidth, t.width);
+    std::swap(m_framebufferHeight, t.height);
+    std::swap(m_allocatedMsaaSamples, t.samples);
+}
+
+void ViewportSurface::UseMotionTargets(bool reduced) {
+    if (reduced != m_motionTargets) {
+        SwapTargets();
+        m_meshLayer.SwapMotionTarget();
+        m_motionTargets = reduced;
+    }
+}
+
 ViewportSurface::~ViewportSurface() {
+    DestroyFramebuffers();
+    SwapTargets();
     DestroyFramebuffers();
     if (m_meshBlitVao != 0U) {
         glDeleteVertexArrays(1, &m_meshBlitVao);
@@ -418,6 +444,15 @@ void ViewportSurface::ApplyAxisPalette(Editor::Editor& editor,
     }
 }
 
+bool ViewportSurface::UseMobilePreviewPath() const {
+#if defined(__ANDROID__)
+    return m_appliedEffectiveProfile == static_cast<int>(Platform::RendererProfile::Compatibility) ||
+           m_appliedEffectiveProfile == static_cast<int>(Platform::RendererProfile::Mobile);
+#else
+    return false;
+#endif
+}
+
 void ViewportSurface::ApplyGridAppearance(const Editor::Editor& editor,
                                                 const Editor::Editor::ViewportOverlayState& overlayState,
                                                 const bool visible,
@@ -426,6 +461,7 @@ void ViewportSurface::ApplyGridAppearance(const Editor::Editor& editor,
         return;
     }
     m_renderPass->Settings().viewGrid = visible;
+    m_renderPass->Grid().Settings().mobileLines = overlayState.mobileLineGrid && UseMobilePreviewPath();
     m_renderPass->SetGridOpacity(overlayState.gridOpacity);
     m_renderPass->SetGridCellSize(overlayState.gridCellSize);
     const auto& prefs = editor.GetExtendedPreferences();
@@ -484,16 +520,21 @@ bool ViewportSurface::BlitMeshLayer(const ae::integration::EditorMeshLayerResult
                                           const ae::camera::OrbitCamera& camera,
                                           const int width,
                                           const int height,
-                                          const bool mobileLevel) {
+                                          const bool mobileLevel,
+                                          const bool emptyScene) {
     if (meshResult.colorTextureId == 0U || !EnsureMeshBlitResources()) {
         return false;
     }
-    // GL_ALWAYS rather than disabling GL_DEPTH_TEST: OpenGL skips depth writes while depth testing
-    // is disabled regardless of glDepthMask.
     glDisable(GL_SCISSOR_TEST);
     glDisable(GL_CULL_FACE);
-    glEnable(GL_DEPTH_TEST);
-    glDepthFunc(GL_ALWAYS);
+    // BeginPass already cleared depth to the far plane. A verified empty
+    // preview needs only its colour, including when the camera is moving.
+    if (emptyScene) {
+        glDisable(GL_DEPTH_TEST);
+    } else {
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_ALWAYS);
+    }
     glDepthMask(GL_TRUE);
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -504,13 +545,16 @@ bool ViewportSurface::BlitMeshLayer(const ae::integration::EditorMeshLayerResult
         glUniform1i(m_meshBlitUniforms.meshColor, 0);
     }
 
-    const Render::SceneDepthExport depth = m_services.GetRenderer3D().GetLastSceneDepth();
+    const auto depth = emptyScene ? Render::SceneDepthExport{} : m_services.GetRenderer3D().GetLastSceneDepth();
     auto* const glDevice = dynamic_cast<Render::GlRenderDevice*>(&m_services.GetRenderDevice());
     const GLuint depthTexture =
         depth.valid && glDevice != nullptr ? static_cast<GLuint>(glDevice->GetNativeTextureId(depth.depthTexture))
                                            : 0U;
     if (m_meshBlitUniforms.hasDepth >= 0) {
-        glUniform1i(m_meshBlitUniforms.hasDepth, depthTexture != 0U ? 1 : 0);
+        glUniform1i(m_meshBlitUniforms.hasDepth, emptyScene ? -1 : (depthTexture != 0U ? 1 : 0));
+    }
+    if (m_meshBlitUniforms.sceneDepth >= 0) {
+        glUniform1i(m_meshBlitUniforms.sceneDepth, depthTexture != 0U ? 1 : 0);
     }
     if (m_meshBlitUniforms.directSceneDepth >= 0) {
         glUniform1i(m_meshBlitUniforms.directSceneDepth, m_lastRenderUsedLookThroughCamera ? 1 : 0);
@@ -527,9 +571,6 @@ bool ViewportSurface::BlitMeshLayer(const ae::integration::EditorMeshLayerResult
     if (depthTexture != 0U) {
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, depthTexture);
-        if (m_meshBlitUniforms.sceneDepth >= 0) {
-            glUniform1i(m_meshBlitUniforms.sceneDepth, 1);
-        }
         if (!perspectiveOrbit && m_meshBlitUniforms.sceneInvViewProj >= 0) {
             std::array<float, 16> invColMajor{};
             for (std::size_t r = 0U; r < 4U; ++r) {
@@ -554,12 +595,13 @@ bool ViewportSurface::BlitMeshLayer(const ae::integration::EditorMeshLayerResult
     glBindVertexArray(0);
     glActiveTexture(GL_TEXTURE0);
     glDisable(GL_BLEND);
+    if (emptyScene) glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LESS);
     return depthTexture != 0U;
 }
 
 std::uint64_t ViewportSurface::EndPassAndResolve(const int width, const int height,
-                                                const FramebufferBindings previousFbos, const bool skipPostAa, const bool mobileLevel) {
+                                                const FramebufferBindings previousFbos, const bool skipPostAa, const bool authoringPreview) {
     const bool postAa = !skipPostAa && WantsPostAa();
     const auto restoreFramebuffers = [&] {
         if (previousFbos.draw == previousFbos.read) {
@@ -580,6 +622,12 @@ std::uint64_t ViewportSurface::EndPassAndResolve(const int width, const int heig
         glBindFramebuffer(GL_READ_FRAMEBUFFER, m_msaaFbo);
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, m_sceneFbo);
         glBlitFramebuffer(0, 0, width, height, 0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+#if defined(AE_GL_ES)
+        // Only the single-sample texture is used after resolve. The read
+        // framebuffer still names the private multisample renderbuffer.
+        constexpr GLenum color = GL_COLOR_ATTACHMENT0;
+        glInvalidateFramebuffer(GL_READ_FRAMEBUFFER, 1, &color);
+#endif
     }
 
     if (!postAa) {
@@ -607,7 +655,7 @@ std::uint64_t ViewportSurface::EndPassAndResolve(const int width, const int heig
         m_postAaProgram->Use();
         // Keep the original path on small targets where extra branching costs more.
         const bool largePreview = static_cast<std::int64_t>(width) * height > 640 * 360;
-        glUniform1i(m_postAaUniforms.mobileLevel, mobileLevel && largePreview ? 1 : 0);
+        glUniform1i(m_postAaUniforms.mobileLevel, authoringPreview && largePreview && UseMobilePreviewPath() ? 1 : 0);
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, m_sceneColorTexture);
         if (m_postAaUniforms.sceneColor >= 0) {

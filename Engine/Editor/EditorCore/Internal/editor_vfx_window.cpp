@@ -847,9 +847,9 @@ std::filesystem::path Editor::CreateParticleSystemAsset(const std::filesystem::p
     }
     std::error_code error;
     std::filesystem::create_directories(target, error);
-    std::filesystem::path path = target / (stem + ".asset");
+    std::filesystem::path path = target / (stem + ".afx");
     for (int n = 1; std::filesystem::exists(path, error) && n < 10000; ++n) {
-        path = target / (stem + "_" + std::to_string(n) + ".asset");
+        path = target / (stem + "_" + std::to_string(n) + ".afx");
     }
     if (!Asset::SaveParticleSystemAsset(VFX::CreateParticleTemplate(kind), path)) {
         return {};
@@ -881,7 +881,7 @@ ThumbnailTexture Editor::GetVfxThumbnail(const std::filesystem::path& relativePa
 
     m_vfxThumbnailCache.emplace(cacheKey, 0U);
     const auto extension = LowerExtension(relativePath);
-    if (extension != ".asset" && extension != ".aefx" && extension != ".avfx") {
+    if (extension != ".asset" && extension != ".afx" && extension != ".aefx" && extension != ".avfx") {
         return {};
     }
     if (m_vfxThumbnailSession == 0U) {

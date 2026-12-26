@@ -284,13 +284,13 @@ TEST(ContentCatalogueEditorTest, LibraryAssetCreatesAnEmptyAnimationLibrary) {
         editor.Init();
         const auto created = editor.CreateContentCatalogueItem("animation-library", content);
         ASSERT_TRUE(created.has_value());
-        EXPECT_EQ(*created, content / "Animation Library.asset");
+        EXPECT_EQ(*created, content / "Animation Library.alib");
         Asset::AnimationLibraryAsset library;
         EXPECT_TRUE(Asset::LoadAnimationLibraryAsset(*created, library));
         EXPECT_TRUE(library.entries.empty());
         const auto second = editor.CreateContentCatalogueItem("animation-library", content);
         ASSERT_TRUE(second.has_value());
-        EXPECT_EQ(*second, content / "Animation Library 2.asset");
+        EXPECT_EQ(*second, content / "Animation Library 2.alib");
         editor.Shutdown();
     }
     engine.Shutdown();
@@ -457,8 +457,8 @@ TEST(ContentCatalogueEditorTest, EntityEditorEditsTheAssetAloneAndGivesTheSceneB
         const Scene::Entity preservedRoot = editor.GetEntityEditorRoot();
         std::ifstream originalAsset(*created, std::ios::binary);
         ASSERT_TRUE(originalAsset.is_open());
-        const std::string originalAssetBytes(
-            std::istreambuf_iterator<char>(originalAsset), std::istreambuf_iterator<char>());
+        const std::string originalAssetBytes{
+            std::istreambuf_iterator<char>(originalAsset), std::istreambuf_iterator<char>()};
         ASSERT_FALSE(originalAssetBytes.empty());
         {
             std::ofstream malformedAsset(*created, std::ios::binary | std::ios::trunc);
@@ -993,7 +993,7 @@ TEST(ContentCatalogueEditorTest, FolderAutoDetectAnimationLibraryIncludesOnlyDir
 
         const auto created = editor.CreateAnimationLibraryFromFolder("Locomotion");
         ASSERT_TRUE(created.has_value());
-        EXPECT_EQ(created->filename().string(), "Locomotion.asset");
+        EXPECT_EQ(created->filename().string(), "Locomotion.alib");
         EXPECT_TRUE(editor.IsAnimationLibraryWindowOpen());
         EXPECT_TRUE(editor.IsAnimationLibraryAddQueueActive());
 
@@ -1011,10 +1011,10 @@ TEST(ContentCatalogueEditorTest, FolderAutoDetectAnimationLibraryIncludesOnlyDir
         EXPECT_EQ(loaded.entries[1].name, "Run");
         EXPECT_EQ(loaded.entries[2].name, "Walk");
 
-        // Creating another library on the same folder picks a collision-free name ("Locomotion 2.asset").
+        // Creating another library on the same folder picks a collision-free name ("Locomotion 2.alib").
         const auto second = editor.CreateAnimationLibraryFromFolder("Locomotion");
         ASSERT_TRUE(second.has_value());
-        EXPECT_EQ(second->filename().string(), "Locomotion 2.asset");
+        EXPECT_EQ(second->filename().string(), "Locomotion 2.alib");
         while (editor.PollAnimationLibraryAddQueue(1U, 1.0)) {
         }
 

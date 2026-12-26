@@ -285,7 +285,7 @@ void StagePlugins(const fs::path& source, const fs::path& resources, const fs::p
         }
         fs::path descriptor;
         for (const auto& entry : fs::directory_iterator(it->path())) {
-            if (entry.path().extension() != ".plugin") continue;
+            if ((entry.path().extension() != ".aplug" && entry.path().extension() != ".plugin")) continue;
             if (!descriptor.empty()) throw std::runtime_error("A native plugin must have exactly one descriptor per folder.");
             descriptor = entry.path();
         }

@@ -273,7 +273,49 @@ prism::Rect WidgetDesignerView::Viewport() const {
     return prism::Rect{r.x, r.y + 18.0F, r.w, std::max(0.0F, r.h - 18.0F)};
 }
 
+bool WidgetDesignerView::SetPhonePreview(const WidgetPhonePreview preset) {
+    if (m_phonePreview == preset || m_dragging || m_resizeCorner >= 0 || m_marquee || m_panning || m_dropHot ||
+        (preset != WidgetPhonePreview::Off && FindWidgetPhonePreset(preset) == nullptr)) {
+        return false;
+    }
+    m_phonePreview = preset;
+    m_phoneView.Fit();
+    m_hover = Scene::kInvalidEntity;
+    m_hoverCorner = -1;
+    setTooltip(preset == WidgetPhonePreview::Off ? "Designer: click a widget to select it, drag it to move it"
+                                                : "Mobile Preview: read-only framing. Press Esc to return to editing.");
+    invalidate();
+    if (onPhonePreviewChanged) onPhonePreviewChanged();
+    return true;
+}
+
+void WidgetDesignerView::SetPhoneGuide(const bool enabled) {
+    if (m_phoneGuide != enabled) {
+        m_phoneGuide = enabled;
+        invalidate();
+    }
+}
+
+prism::Vec2 WidgetDesignerView::ViewSize() const {
+    if (const auto* preset = FindWidgetPhonePreset(m_phonePreview)) return preset->size;
+    return {m_designW, m_designH};
+}
+
+WidgetCanvasView& WidgetDesignerView::ActiveView() noexcept {
+    return m_phonePreview == WidgetPhonePreview::Off ? m_view : m_phoneView;
+}
+
+const WidgetCanvasView& WidgetDesignerView::ActiveView() const noexcept {
+    return m_phonePreview == WidgetPhonePreview::Off ? m_view : m_phoneView;
+}
+
+prism::Rect WidgetDesignerView::PhoneFrame() const {
+    const auto phone = ViewSize();
+    return m_phoneView.Canvas(Viewport(), phone.x, phone.y);
+}
+
 float WidgetDesignerView::Scale() const {
+    if (m_phonePreview != WidgetPhonePreview::Off) return ProjectWidgetOntoPhone(PhoneFrame(), {m_designW, m_designH}).scale;
     return m_view.Zoom(Viewport(), m_designW, m_designH);
 }
 
@@ -282,16 +324,17 @@ float WidgetDesignerView::Zoom() const {
 }
 
 prism::Rect WidgetDesignerView::CanvasRect() const {
+    if (m_phonePreview != WidgetPhonePreview::Off) return ProjectWidgetOntoPhone(PhoneFrame(), {m_designW, m_designH}).canvas;
     return m_view.Canvas(Viewport(), m_designW, m_designH);
 }
 
 void WidgetDesignerView::FitCanvas() {
-    m_view.Fit();
+    ActiveView().Fit();
     invalidate();
 }
 
 void WidgetDesignerView::ActualSizeCanvas() {
-    m_view.ActualSize();
+    ActiveView().ActualSize();
     invalidate();
 }
 
@@ -377,19 +420,36 @@ void WidgetDesignerView::paint(prism::Canvas& c) {
     const float s = Scale();
     // Everything below is cut to the view: zoomed in, the canvas is bigger than it.
     const prism::Rect view = Viewport();
+    const auto* phone = FindWidgetPhonePreset(m_phonePreview);
+    const prism::Rect frame = phone ? PhoneFrame() : canvas;
     c.pushClip(view);
-    c.shadow(canvas, 2.0F, 10, prism::Color(0, 0, 0, 120));
-    c.fillRect(canvas, prism::Color(46, 52, 62));
-    c.gradientV(canvas, prism::Color(54, 62, 76), prism::Color(36, 40, 48));
-    c.strokeRect(canvas, prism::Color(90, 96, 108));
+    if (phone) {
+        c.shadow(frame, 3.0F, 10, t.shadow);
+        c.fillRect(frame, t.popup);
+        c.fillRect(canvas, t.panel);
+        c.strokeRect(canvas, t.borderSoft);
+        c.strokeRect(frame, t.frameActive);
+    } else {
+        c.shadow(canvas, 2.0F, 10, prism::Color(0, 0, 0, 120));
+        c.fillRect(canvas, prism::Color(46, 52, 62));
+        c.gradientV(canvas, prism::Color(54, 62, 76), prism::Color(36, 40, 48));
+        c.strokeRect(canvas, prism::Color(90, 96, 108));
+    }
     c.popClip();
     // The readout is pinned to the top of the view, so it stays where it can be read when zoomed.
-    c.textIn(*t.small, prism::Rect{r.x + 6.0F, r.y + 1.0F, r.w - 12.0F, 16.0F},
-             std::to_string(static_cast<int>(m_designW)) + " x " + std::to_string(static_cast<int>(m_designH)) + "   (" +
-                 std::to_string(static_cast<int>(std::lround(s * 100.0F))) + "%" + (m_view.IsFit() ? ", fit" : "") +
-                 ")   wheel: zoom   middle button: pan   F: fit   1: 100%   G: grid" + (m_grid > 0.0F ? " (on)" : "") +
-                 "   Alt: no snap",
-             t.textDim, prism::HAlign::Left, false);
+    if (phone) {
+        c.textIn(*t.small, prism::Rect{r.x + 6.0F, r.y + 1.0F, std::max(0.0F, r.w - 12.0F), 16.0F},
+                 std::string("Preview only  |  ") + phone->label + "  " + std::to_string(static_cast<int>(phone->size.x)) + " x " +
+                     std::to_string(static_cast<int>(phone->size.y)) + "   |   Esc: edit   F: fit",
+                 t.textBright, prism::HAlign::Left, true);
+    } else {
+        c.textIn(*t.small, prism::Rect{r.x + 6.0F, r.y + 1.0F, r.w - 12.0F, 16.0F},
+                 std::to_string(static_cast<int>(m_designW)) + " x " + std::to_string(static_cast<int>(m_designH)) + "   (" +
+                     std::to_string(static_cast<int>(std::lround(s * 100.0F))) + "%" + (m_view.IsFit() ? ", fit" : "") +
+                     ")   wheel: zoom   middle button: pan   F: fit   1: 100%   G: grid" + (m_grid > 0.0F ? " (on)" : "") +
+                     "   Alt: no snap",
+                 t.textDim, prism::HAlign::Left, false);
+    }
 
     // The canvas cut to the view.
     const float clipX0 = std::max(canvas.x, view.x);
@@ -526,6 +586,51 @@ void WidgetDesignerView::paint(prism::Canvas& c) {
                     c.fillRect(v, prism::Color(200, 200, 210, 30));
                 }
                 break;
+            case Kind::VirtualJoystick:
+            case Kind::VirtualButton:
+            case Kind::TouchLookRegion: {
+                if (!item.virtualAvailable) {
+                    c.strokeRect(v, t.textDim);
+                    c.textIn(*t.small, v, "Virtual Input inactive", t.textDim, prism::HAlign::Center);
+                    break;
+                }
+                if (item.kind == Kind::TouchLookRegion) {
+                    if (!phone) {
+                        c.strokeRect(v, t.borderStrong);
+                        c.textIn(*t.small, v.inflated(-5.0F), "TOUCH LOOK", t.textDim, prism::HAlign::Left);
+                    }
+                    break;
+                }
+                const bool joystick = item.kind == Kind::VirtualJoystick;
+                const bool isPressed = m_previewState == PreviewState::Pressed;
+                const auto& art = isPressed && item.pressedPicture ? item.pressedPicture : item.picture;
+                if (!joystick && item.virtualShape == Scene::VirtualButtonShape::CustomImage && art) {
+                    c.blitBlend(art->argb.data(), art->width, art->height, art->width, v);
+                } else {
+                    const bool round = joystick || item.virtualShape == Scene::VirtualButtonShape::Circle;
+                    const float dimension = std::min(v.w, v.h);
+                    const float radius = dimension * 0.5F;
+                    const auto neutral = [](prism::Color swatch, const std::uint8_t alpha) {
+                        const auto gray = static_cast<std::uint8_t>((static_cast<unsigned int>(swatch.r) + swatch.g + swatch.b) / 3U);
+                        swatch.r = swatch.g = swatch.b = gray;
+                        return swatch.withAlpha(alpha);
+                    };
+                    const auto rim = neutral(t.textDim, 185U);
+                    const auto fill = neutral(joystick ? t.control : (isPressed ? t.textDim : t.controlPress), 220U);
+                    if (round) {
+                        c.fillCircle(v.center(), radius, fill);
+                        c.strokeCircle(v.center(), radius, rim);
+                        if (joystick) c.fillCircle(v.center(), dimension * 0.20F, neutral(t.textDim, 225U));
+                    } else {
+                        c.fillRoundRect(v, dimension * 0.21F, fill);
+                        c.strokeRoundRect(v, dimension * 0.21F, rim);
+                    }
+                }
+                if (!item.text.empty()) c.textIn(FontAt(std::min(v.w, v.h) * 0.18F, false), v, item.text, t.textBright, prism::HAlign::Center);
+                break;
+            }
+            case Kind::FullRect: // Palette action, not a placed widget.
+                break;
             case Kind::View3D: {
                 if (item.entity == m_livePreview) {
                     // The live picture is drawn under the Designer: leave its place open, and name it.
@@ -585,6 +690,25 @@ void WidgetDesignerView::paint(prism::Canvas& c) {
         }
     }
     c.popClip();
+
+    if (phone) {
+        if (m_phoneGuide) {
+            // Use phone points, not design points; the overlay belongs to the device frame.
+            const prism::Rect safe = SafeZoneRect(phone->guide, phone->size.x, phone->size.y);
+            const float x = frame.w / phone->size.x;
+            const float y = frame.h / phone->size.y;
+            const prism::Rect inner{frame.x + safe.x * x, frame.y + safe.y * y, safe.w * x, safe.h * y};
+            c.pushClip(view);
+            const prism::Color shade = t.shadow.withAlpha(156);
+            c.fillRect({frame.x, frame.y, frame.w, inner.y - frame.y}, shade);
+            c.fillRect({frame.x, inner.bottom(), frame.w, std::max(0.0F, frame.bottom() - inner.bottom())}, shade);
+            c.fillRect({frame.x, inner.y, inner.x - frame.x, inner.h}, shade);
+            c.fillRect({inner.right(), inner.y, std::max(0.0F, frame.right() - inner.right()), inner.h}, shade);
+            c.strokeRect(inner, t.textDim);
+            c.popClip();
+        }
+        return; // No editing overlays or handles on a read-only phone frame.
+    }
 
     // A picture being dragged in: where its widget would land.
     if (m_dropHot) {
@@ -738,6 +862,7 @@ bool WidgetDesignerView::onMouseDown(const prism::MouseEvent& e) {
         m_panLast = e.pos;
         return true;
     }
+    if (m_phonePreview != WidgetPhonePreview::Off) return true;
     if (m_simulating) {
         if (e.button != prism::MouseButton::Left) return true;
         m_simulationPress = m_hover = SimulatedButtonAt(e.pos);
@@ -848,11 +973,13 @@ bool WidgetDesignerView::onMouseMove(const prism::MouseEvent& e) {
         return true;
     }
     if (m_panning) {
-        m_view.PanBy(Viewport(), m_designW, m_designH, e.pos - m_panLast);
+        const auto size = ViewSize();
+        ActiveView().PanBy(Viewport(), size.x, size.y, e.pos - m_panLast);
         m_panLast = e.pos;
         invalidate();
         return true;
     }
+    if (m_phonePreview != WidgetPhonePreview::Off) return false;
     if (m_marquee) {
         m_marqueeNow = m_view.ToDesign(Viewport(), m_designW, m_designH, e.pos);
         invalidate();
@@ -1068,7 +1195,7 @@ bool WidgetDesignerView::IsDroppableImage(const std::string_view contentPath) {
     std::string extension = std::filesystem::path(std::string(contentPath)).extension().string();
     std::transform(extension.begin(), extension.end(), extension.begin(),
                    [](const unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
-    return extension == ".aetex" || extension == ".png" || extension == ".jpg" || extension == ".jpeg" || extension == ".bmp" ||
+    return extension == ".aetex" || extension == ".atext" || extension == ".png" || extension == ".jpg" || extension == ".jpeg" || extension == ".bmp" ||
            extension == ".tga";
 }
 
@@ -1078,7 +1205,7 @@ bool WidgetDesignerView::onDragEnter(const prism::DragDropEvent& e) {
 }
 
 bool WidgetDesignerView::onDragOver(const prism::DragDropEvent& e) {
-    if (m_simulating) return false;
+    if (m_simulating || m_phonePreview != WidgetPhonePreview::Off) return false;
     const std::string* path = e.operation && e.operation->tag() == "ae.content" ? e.operation->getPayload<std::string>() : nullptr;
     const std::string* widget = e.operation && e.operation->tag() == "ae.widget" ? e.operation->getPayload<std::string>() : nullptr;
     const bool accepts = (path != nullptr && IsDroppableImage(*path)) || (widget != nullptr && !widget->empty());
@@ -1127,17 +1254,21 @@ bool WidgetDesignerView::onDrop(const prism::DragDropEvent& e) {
 }
 
 bool WidgetDesignerView::onMouseWheel(const prism::MouseEvent& e) {
-    if (e.wheel.y == 0.0F) {
+    if (!std::isfinite(e.wheel.y) || e.wheel.y == 0.0F) {
         return false;
     }
     const prism::Rect viewport = Viewport();
+    const auto size = ViewSize();
     if ((e.mods & prism::ModShift) != 0U || (e.mods & prism::ModCtrl) != 0U) {
         // Shift: sideways; Ctrl: up and down. A notch moves 60 window pixels.
         const float step = e.wheel.y * 60.0F;
-        m_view.PanBy(viewport, m_designW, m_designH,
-                     (e.mods & prism::ModShift) != 0U ? prism::Vec2{step, 0.0F} : prism::Vec2{0.0F, step});
+        ActiveView().PanBy(viewport, size.x, size.y,
+                           (e.mods & prism::ModShift) != 0U ? prism::Vec2{step, 0.0F} : prism::Vec2{0.0F, step});
     } else {
-        m_view.ZoomAround(viewport, m_designW, m_designH, e.pos, std::pow(1.15F, std::clamp(e.wheel.y, -8.0F, 8.0F)));
+        const float factor = m_phonePreview == WidgetPhonePreview::Off
+            ? std::pow(1.15F, std::clamp(e.wheel.y, -8.0F, 8.0F))
+            : std::pow(1.06F, std::clamp(e.wheel.y, -12.0F, 12.0F));
+        ActiveView().ZoomAround(viewport, size.x, size.y, e.pos, factor);
     }
     invalidate();
     return true;
@@ -1156,7 +1287,8 @@ bool WidgetDesignerView::onKeyDown(const prism::KeyEvent& e) {
         ActualSizeCanvas();
         return true;
     }
-    if (e.key == prism::Key::G) {
+    if (e.key == prism::Key::Escape && m_phonePreview != WidgetPhonePreview::Off) return SetPhonePreview(WidgetPhonePreview::Off);
+    if (e.key == prism::Key::G && m_phonePreview == WidgetPhonePreview::Off) {
         SetGridSize(m_grid > 0.0F ? 0.0F : 8.0F);
         return true;
     }

@@ -11,6 +11,7 @@ public:
                                     MobileGestureRecognizerConfig config = {}) noexcept;
 
     void Update(float frameDeltaSeconds) override;
+    void UpdateExcluding(float frameDeltaSeconds, std::span<const std::uint64_t> contacts) override;
     [[nodiscard]] MobileGestureReport GetLastReport() const noexcept override;
     void Reset() noexcept override;
 

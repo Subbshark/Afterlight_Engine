@@ -158,6 +158,17 @@ TEST(AnimationGraphEditingTest, EditingValuesAndApplyingUndoDoNotRewindTheLiveSk
     EXPECT_TRUE(live.firedEvents.empty()) << "Undo must not replay a clip event";
 }
 
+TEST(AnimationGraphEditingTest, BodyStabilizerHasOnePoseInputAndConnectableOutput) {
+    Scene::AnimationGraphComponent graph;
+    const auto id=AddAnimationGraphNode(graph.nodes,Kind::BodyStabilizer,{});
+    ASSERT_NE(id,0U);
+    ASSERT_TRUE(ConnectAnimationGraphNodes(graph.nodes,id,0U,2U));
+    ASSERT_TRUE(ConnectAnimationGraphNodes(graph.nodes,1U,0U,id));
+    EXPECT_EQ(graph.nodes.back().inputs.size(),1U);
+    EXPECT_FLOAT_EQ(graph.nodes.back().smoothingSeconds,.12F);
+    EXPECT_TRUE(Scene::IsAnimationGraphComponentValid(graph));
+}
+
 TEST(AnimationGraphEditingTest, LookAtAimEditsAndGraphLayoutKeepClocks) {
     Scene::AnimationGraphComponent before;
     const std::uint32_t lookAt = AddAnimationGraphNode(before.nodes, Kind::LookAt, {});

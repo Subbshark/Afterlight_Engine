@@ -153,7 +153,7 @@ void CopyRuntimePlugins(const fs::path& source, const fs::path& target, const st
         if (!entry.is_directory() || entry.is_symlink()) continue;
         for (const auto& file : fs::directory_iterator(entry.path())) {
             CheckStop(stop);
-            if (file.path().extension() != ".plugin" || !file.is_regular_file()) continue;
+            if ((file.path().extension() != ".aplug" && file.path().extension() != ".plugin") || !file.is_regular_file()) continue;
             if (file.is_symlink() || file.file_size() > 256 * 1024) {
                 throw std::runtime_error("Invalid plugin descriptor: " + file.path().string());
             }

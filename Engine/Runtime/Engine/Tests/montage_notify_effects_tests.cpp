@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "montage_notify_effects.h"
+#include "motion_montage_editing.h"
 
 namespace AE::Core::Tests {
 namespace {
@@ -58,6 +59,36 @@ struct FakeHost final {
 }
 [[nodiscard]] MontageEvent End(const std::int32_t state, const MontageNotifyAction& action) {
     return MontageEvent{MontageEvent::Kind::NotifyEnd, "s", action, state};
+}
+
+TEST(MontageNotifyEffectsTest, SelectedMontageFromLargeLibraryKeepsNativeSoundAndEffectTimeline) {
+    Scene::MontageSequencerComponent sequencer;
+    for (std::uint64_t i = 1; i <= 64; ++i) ASSERT_TRUE(sequencer.AddMontage(Asset::AssetGuid{i}));
+    const auto selected = sequencer.library.back();
+    ASSERT_EQ(selected, Asset::AssetGuid{64});
+    Asset::MotionMontageAsset montage;
+    Asset::AddMontageSegment(montage, Asset::AssetGuid{500}, 1.0);
+    montage.blendInSeconds = 0.0;
+    montage.blendOutSeconds = 0.0;
+    const auto sound = Asset::AddMontageNotify(montage, "step", 0.2, 0);
+    montage.notifies[sound].action.kind = Asset::MontageNotifyKind::Sound;
+    montage.notifies[sound].action.asset = "Sounds/Step.audio";
+    const auto state = Asset::AddMontageNotifyState(montage, "trail", 0.3, 0.7, 0);
+    montage.notifyStates[state].action = Effect("Effects/Glow.afx");
+    ASSERT_TRUE(Scene::StartMontage(montage, sequencer.playback));
+    sequencer.playing = selected;
+    MontageNotifyEffects effects;
+    FakeHost host;
+    for (int frame = 0; frame < 12; ++frame) {
+        std::vector<MontageEvent> events;
+        Scene::StepMontage(montage, sequencer.playback, 0.1, events);
+        effects.Run(kPlayer, events, host.Host());
+    }
+    EXPECT_EQ(host.sounds, std::vector<std::string>{"Sounds/Step.audio"});
+    EXPECT_EQ(host.started, std::vector<std::string>{"Effects/Glow.afx"});
+    EXPECT_EQ(host.stopped, std::vector<std::int64_t>{100});
+    EXPECT_EQ(effects.HeldCount(kPlayer), 0U);
+    EXPECT_FALSE(sequencer.IsPlaying());
 }
 
 TEST(MontageNotifyEffectsTest, AnInstantNotifyActsOnceAndAnEventDoesNothing) {

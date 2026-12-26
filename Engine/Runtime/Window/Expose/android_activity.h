@@ -33,6 +33,9 @@ struct AndroidStoragePaths final {
     std::string appExternalDocuments;
 };
 
+/// Active Android display frequency in Hz, or zero when unavailable.
+[[nodiscard]] int ReadAndroidRefreshRate(ANativeActivity* activity);
+
 /// Reads the safe area the activity last reported. All zero when the activity is not a AfterlightEngine
 /// activity or Java cannot be reached. Call it from the app thread when the window or its layout
 /// changes, not every frame: it attaches the thread to Java for the read.

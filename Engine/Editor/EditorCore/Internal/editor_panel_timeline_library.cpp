@@ -853,7 +853,7 @@ void Editor::BrowseAnimationTimeline(const Scene::Entity player, const Animation
     switch (what) {
         case AnimationTimelineBrowse::AddClip:
             request.title = "Add Animation";
-            request.extensions = {".acast"};
+            request.extensions = {".acast", ".asset"};
             request.requiredAssetKind = Asset::AssetKind::Animation;
             request.onPick = [this, player](const std::filesystem::path& path) {
                 RequestAddClipToAnimationSequencer(player, path);
@@ -861,7 +861,7 @@ void Editor::BrowseAnimationTimeline(const Scene::Entity player, const Animation
             break;
         case AnimationTimelineBrowse::ImportLibrary:
             request.title = "Import Library";
-            request.extensions = {".asset", ".acast"};
+            request.extensions = {".alib", ".asset", ".acast"};
             request.requiredAssetKind = Asset::AssetKind::AnimationLibrary;
             request.onPick = [this, player](const std::filesystem::path& path) {
                 RequestImportAnimationLibraryIntoSequencer(player, path);
@@ -869,7 +869,7 @@ void Editor::BrowseAnimationTimeline(const Scene::Entity player, const Animation
             break;
         case AnimationTimelineBrowse::LinkLibrary:
             request.title = "Link Library";
-            request.extensions = {".asset", ".acast"};
+            request.extensions = {".alib", ".asset", ".acast"};
             request.requiredAssetKind = Asset::AssetKind::AnimationLibrary;
             request.onPick = [this, player](const std::filesystem::path& path) {
                 RequestLinkAnimationLibraryToSequencer(player, path);
@@ -881,7 +881,7 @@ void Editor::BrowseAnimationTimeline(const Scene::Entity player, const Animation
                                           : std::string{"Animation"};
             request.mode = FilePickerMode::Save;
             request.title = "Export Library";
-            request.extensions = {".asset"};
+            request.extensions = {".alib"};
             request.saveName = SafeLibraryStem(owner) + " Library";
             request.onPick = [this, player](const std::filesystem::path& path) {
                 static_cast<void>(ExportAnimationSequencerToLibrary(player, path));

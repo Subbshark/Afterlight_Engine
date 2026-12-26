@@ -33,7 +33,7 @@ ma_encoding_format NativeFormat(const EncodedAudioFormat format) noexcept {
 bool ImportEncoded(const std::filesystem::path &source, const std::filesystem::path &destination,
                       const EncodedAudioFormat format) {
     try {
-        if (destination.extension() != ".aeaudio")
+        if (destination.extension() != ".audio" && destination.extension() != ".aeaudio")
             return false;
         std::ifstream input(source, std::ios::binary | std::ios::ate);
         if (!input)

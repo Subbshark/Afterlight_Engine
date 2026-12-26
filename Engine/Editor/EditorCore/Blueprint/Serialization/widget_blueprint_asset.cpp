@@ -41,7 +41,7 @@ constexpr const char* kGraphKey = "widgetGraph";
 } // namespace
 
 bool IsWidgetBlueprintPath(const std::string_view path) noexcept {
-    return path.ends_with(kWidgetBlueprintExtension);
+    return path.ends_with(kWidgetBlueprintExtension) || path.ends_with(".acpp");
 }
 
 std::optional<BlueprintAsset> ReadWidgetBlueprintGraph(const std::vector<std::byte>& file) {

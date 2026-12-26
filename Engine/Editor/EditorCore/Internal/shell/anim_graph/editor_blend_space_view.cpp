@@ -16,6 +16,7 @@
 #include "editor_asset_table.h"
 #include "i_asset_database.h"
 #include "i_project_file_index.h"
+#include "asset_type_registry.h"
 
 #include <algorithm>
 #include <cmath>
@@ -529,7 +530,13 @@ void BlendSpaceView::onMouseLeave() {
 
 bool BlendSpaceView::onDragOver(const prism::DragDropEvent& e) {
     const std::string* path = e.operation && e.operation->tag() == EditorAssetTable::kDragTag ? e.operation->getPayload<std::string>() : nullptr;
-    const bool accepts = path != nullptr && std::filesystem::path{*path}.extension() == ".aeanim" && Plot().inflated(6.0F).contains(e.pos);
+    bool accepts = false;
+    if (path != nullptr && Plot().inflated(6.0F).contains(e.pos)) {
+        const auto root = m_panel.m_editor.m_services->GetProjectFileIndex().GetContentRoot();
+        const auto relative = std::filesystem::path{*path}.lexically_normal();
+        accepts = !relative.empty() && !relative.has_root_path() && *relative.begin() != ".." &&
+            Asset::ExpectedAssetKindForPath(root / relative) == Asset::AssetKind::Animation;
+    }
     m_mouse = e.pos;
     if (accepts != m_dropHot) {
         m_dropHot = accepts;
@@ -553,6 +560,7 @@ bool BlendSpaceView::onDrop(const prism::DragDropEvent& e) {
     const std::filesystem::path relative{*e.operation->getPayload<std::string>()};
     const Asset::ProjectFileSnapshot snapshot = m_panel.m_editor.m_services->GetProjectFileIndex().GetSnapshot();
     const Asset::AssetGuid clip = m_panel.m_editor.m_services->GetAssetDatabase().Register(snapshot.contentRoot / relative);
+    if (clip == Asset::kInvalidAssetGuid) return false;
     AddPoint(ToSpace(*space, e.pos, (e.mods & prism::ModShift) == 0U), clip);
     return true;
 }

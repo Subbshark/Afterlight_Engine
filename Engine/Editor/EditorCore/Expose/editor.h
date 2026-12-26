@@ -52,6 +52,7 @@
 #include "animation_library_asset.h"
 #include "motion_montage_asset.h"
 #include "montage_notify_effects.h"
+#include "editor_montage_preview_audio.h"
 #include "effect_attachments.h"
 #include "montage_sequencer_component.h"
 #include "shader_asset.h"
@@ -365,6 +366,7 @@ struct RetargetWindowState final {
     /// The character: a content-relative model source (its imported model is conformed) or a `.asset`.
     std::filesystem::path target;
     RetargetPlan plan;
+    bool fullBodyFps = false;
     bool planStale = true;
     /// Counts plans made, so a window showing one knows when it changed.
     std::size_t planSerial = 0U;
@@ -632,6 +634,9 @@ public:
     /// Captures the complete editable document into an in-memory scene envelope and enters the
     /// transient Play sandbox. Returns false without document mutation when capture or Core control fails.
     [[nodiscard]] bool EnterPlayMode();
+    /// Session-only widget fixture for Play. No level or project settings are changed.
+    void SetPlayHudWidget(std::filesystem::path widget) { m_playHudWidget = std::move(widget); }
+    [[nodiscard]] const std::filesystem::path& PlayHudWidget() const noexcept { return m_playHudWidget; }
     [[nodiscard]] bool PausePlayMode();
     [[nodiscard]] bool ResumePlayMode();
     [[nodiscard]] bool StepPlayMode();
@@ -656,6 +661,8 @@ public:
     /// Draws the private editor overlay. EngineCore invokes this from its post-render callback
     /// before Present(), after the HDR scene has passed through the standard tone-mapping path.
     void RenderOverlay();
+    /// The Android event pump may block briefly between static editing frames.
+    [[nodiscard]] bool CanWaitForEditorInput() const noexcept { return m_canWaitForEditorInput; }
 
     /// The 4 standard transform-tool modes a Viewport overlay toolbar exposes, named generically
     /// (not tied to any specific renderer's own enum) so EditorCore stays engine/viewport-agnostic
@@ -858,6 +865,20 @@ public:
         bool skipPreviewSunShadows = false;
         /// Session-only A/B switch; only the authoring Level viewport consumes it.
         bool trialLowerPreviewResolution = false;
+        // Session-only Level diagnostics. The shell clears authoring before Game/Play.
+        bool levelAuthoring = false;
+        bool adaptivePreview = true;
+        bool reducedPreview = false;
+        bool skipPreviewSky = false;
+        bool skipPreviewGrid = false;
+        bool mobileLineGrid = true;
+        bool skipPreviewScene = false;
+        bool skipPreviewDepth = false;
+        bool skipPreviewComposite = false;
+        bool skipPreviewPost = false;
+        bool disablePreviewCache = false;
+        mutable bool cameraMoved = false;
+        mutable bool reusedPreview = false;
         /// Runtime UI input and layout stay in host pixels, independent of the scene target.
         std::optional<Math::Vector2> levelHostPixelOrigin;
         std::optional<Math::Vector2> levelHostPixelExtent;
@@ -1212,6 +1233,7 @@ public:
         VFX::VfxWorld previewVfx;
         Core::EffectAttachments previewVfxAttachments;
         Core::MontageNotifyEffects previewNotifyEffects;
+        MontagePreviewAudio previewAudio;
         Render::VfxDrawList previewVfxDrawList;
         float previewVfxDrainSeconds = 0.0F;
         void ResetNotifyPreview() {
@@ -1244,7 +1266,7 @@ public:
     /// Puts the preview on the entity asset `guid` (invalid: the skeleton of the first clip).
     void SetMontagePreviewEntity(Asset::AssetGuid guid);
     /// Play from `section` (empty: the playhead's section), pause, or stop back at the start.
-    void PlayMontagePreview(std::string_view section = {});
+    void PlayMontagePreview(std::string_view section = {}, bool preserveAudioTail = false);
     void PauseMontagePreview();
     void StopMontagePreview();
     void SetMontagePlayhead(double time);
@@ -1829,6 +1851,8 @@ public:
     /// nothing an author could act on). Shared by the single-reference picker and the
     /// reference-list drawer, so both offer exactly the same choices in the same order.
     [[nodiscard]] std::vector<Scene::Entity> GetEntityReferenceCandidates();
+    /// Skeletons within the local binding's owning entity subtree, in outliner order.
+    [[nodiscard]] std::vector<Scene::Entity> GetLocalSocketSkeletonCandidates();
 
     /// The document's single scene-root entity (the top of the hierarchy), or invalid when the
     /// document somehow has none. Structural only by design: name + identity transform.
@@ -2435,6 +2459,11 @@ private:
 
     /// A file's primary presentation type. Registry correlation is deliberately a separate badge:
     /// one registered `.asset` row therefore remains Mesh + Registered, never an ambiguous tag.
+    enum class AssetTableItemType;
+    // Cache a type, not decoded geometry, and invalidate on project index refresh.
+    mutable std::uint64_t m_assetTableMeshTypeGeneration = 0;
+    mutable std::filesystem::path m_assetTableMeshTypeRoot;
+    mutable std::unordered_map<std::filesystem::path, AssetTableItemType> m_assetTableMeshTypes;
     enum class AssetTableItemType {
         Folder,
         Scene,
@@ -2476,6 +2505,7 @@ private:
         Blueprint,
         /// A Widget Blueprint (`.acpp`): UI widgets and their graph, edited in the Widget Editor.
         WidgetBlueprint,
+        LevelBlueprint,
         Audio,
         Font,
         /// A Particle System (`.asset`): opens in the VFX / Particle Graph Editor.
@@ -2932,6 +2962,8 @@ private:
     /// cook step does not accept: publishing on pick is what makes what the picker writes and what
     /// the project can ship the same thing.
     [[nodiscard]] Asset::AssetGuid PublishTextureSource(const std::filesystem::path& absolutePath);
+    [[nodiscard]] static std::filesystem::path PublishTypedMediaSource(
+        Core::EngineServices& services, const std::filesystem::path& source);
     /// The source image a texture is made from: itself when it is one, else the image of the same name
     /// beside a `.asset` (where publishing puts it). Empty when there is none.
     [[nodiscard]] static std::filesystem::path FindTextureSource(const std::filesystem::path& texturePath);
@@ -4194,6 +4226,7 @@ private:
     std::filesystem::path m_projectFilePath;
     std::function<std::array<float, 4>()> m_safeAreaCallback;
     std::unique_ptr<EditorShell> m_levelShell;
+    bool m_canWaitForEditorInput = false;
     // UI/render state is isolated per window, matching the dedicated per-window viewports.
     // Level remains the canonical settings-backed state; tool-window state is session-local.
     std::weak_ptr<const Render::MaterialColorPreview> m_materialColorPreview;
@@ -4201,6 +4234,7 @@ private:
     ViewportOverlayState m_entityViewportOverlayState;
     ViewportOverlayState m_retargetViewportOverlayState;
     Scene::Entity m_previewCamera = Scene::kInvalidEntity;
+    std::filesystem::path m_playHudWidget;
     bool m_sceneDirty = false;
     bool m_primaryPointerToolActive = false;
     bool m_uiInitialized = false;

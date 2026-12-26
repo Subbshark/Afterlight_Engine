@@ -294,7 +294,7 @@ def system_link_flags(libraries, platform: str) -> list[str]:
 
 def plugin_manifest(folder: Path) -> Path | None:
     """Returns the single canonical descriptor in a plugin folder."""
-    descriptors = sorted(folder.glob("*.plugin"))
+    descriptors = sorted([*folder.glob("*.aplug"), *folder.glob("*.plugin")])
     return descriptors[0] if descriptors else None
 
 
@@ -677,6 +677,11 @@ class EngineBuilder:
         retarget_src = self.repo_root / "Engine" / "Runtime" / "Retarget" / "Runtime" / "Data" / "humanoid_reference.json"
         if retarget_src.exists() and needs_regen(retarget_inc, [retarget_src, embed_script]):
             subprocess.run([sys.executable, str(embed_script), str(retarget_src), str(retarget_inc), "ae_retarget_humanoid_json"], check=True)
+
+        fps_inc = retarget_gen / "fps_humanoid_reference_json.inc"
+        fps_src = self.repo_root / "Engine" / "Runtime" / "Retarget" / "Runtime" / "Data" / "fps_humanoid_reference.json"
+        if fps_src.exists() and needs_regen(fps_inc, [fps_src, embed_script]):
+            subprocess.run([sys.executable, str(embed_script), str(fps_src), str(fps_inc), "ae_retarget_fps_json"], check=True)
 
         # 2. UI runtime font
         ui_gen = gen_dir / "UI"
@@ -1657,6 +1662,11 @@ class EngineBuilder:
                             print(stdout, flush=True)
                         if stderr:
                             print(stderr, flush=True)
+                        # Do not let the thread pool continue compiling the remaining build
+                        # after reporting a fatal error; queued work otherwise competes with the
+                        # next build and can overwrite objects in the same output directory.
+                        for pending in futures:
+                            pending.cancel()
                         break
                     else:
                         print(f"{status} Compiling {mod_name} :: {src.name}", flush=True)

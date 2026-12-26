@@ -137,7 +137,8 @@ public class CoreTestsModule : ModuleRules
             // CPU camera math only. The rest of the viewport requires a live GL context.
             "../Editor/Viewport/Internal/camera",
             "../Editor/Viewport/Tests",
-            "../Editor/EditorCore/Tests/Viewports"
+            "../Editor/EditorCore/Tests/Viewports",
+            "../Editor/EditorCore/Tests/Montage"
             // Note: ../Editor/EditorCore/Tests root is intentionally excluded here, matching
             // the pre-relocation ExcludedFiles entry for Test/Editor/.
         });

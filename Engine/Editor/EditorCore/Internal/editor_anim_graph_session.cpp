@@ -24,6 +24,7 @@
 #include "animation_clip_asset.h"
 #include "animation_driver_component.h"
 #include "animation_graph.h"
+#include "player_camera_gimbal.h"
 #include "animation_graph_component.h"
 #include "animation_library_asset.h"
 #include "animation_sequencer_component.h"
@@ -432,6 +433,7 @@ void Editor::StepAnimationGraphPreview(const double deltaSeconds) {
         return Scene::ResolveAnimationSceneGripTarget(entityManager, target, prop, preferMesh,
             m_services->GetAssetManager(), m_services->GetAssetDatabase());
     };
+    Scene::ResolveAnimationGraphObjectTargets(entityManager, resolved.skeleton, live);
     if (frame > 0.0F) {
         static_cast<void>(Scene::StepSkeletalAnimationGraphPreview(
             live, clipFor, frame * driver.speedScale, skeleton, mixer, resolvePrimitive));

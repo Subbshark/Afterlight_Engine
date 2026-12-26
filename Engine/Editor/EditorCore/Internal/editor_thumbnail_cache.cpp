@@ -121,6 +121,7 @@ Editor::AssetTableItemType Editor::ClassifyAssetTableEntry(
     });
     if (extension == ".aebundle") return AssetTableItemType::Bundle;
     if (extension == ".aesave") return AssetTableItemType::Save;
+    if (extension == ".amodel" || extension == ".aemodel" || extension == ".amdl") return AssetTableItemType::Mesh;
     if (extension == ".arig") return AssetTableItemType::Rig;
     if (extension == ".acast") return AssetTableItemType::Animation;
     if (extension == ".astd") return AssetTableItemType::Material;
@@ -128,7 +129,9 @@ Editor::AssetTableItemType Editor::ClassifyAssetTableEntry(
         extension == ".bmp" || extension == ".tga") return AssetTableItemType::Texture;
     if (extension == ".ashd" || extension == ".glsl" || extension == ".vert" || extension == ".frag")
         return AssetTableItemType::Shader;
-    if (extension == ".acpp") return AssetTableItemType::Blueprint;
+    if (extension == ".albp") return AssetTableItemType::LevelBlueprint;
+    if (extension == ".acpp" || extension == ".abp" || extension == ".awg")
+        return AssetTableItemType::Blueprint;
     if (IsModelSourcePath(entry.relativePath)) return AssetTableItemType::Mesh;
     if (extension == ".wav" || extension == ".ogg" || extension == ".mp3" || extension == ".flac")
         return AssetTableItemType::Audio;
@@ -141,7 +144,23 @@ Editor::AssetTableItemType Editor::GetAssetTableEntryType(
     const AssetTableItemType extensionType = ClassifyAssetTableEntry(entry);
     if (entry.kind != Asset::ProjectFileEntryKind::File) return extensionType;
     const Asset::ProjectFileSnapshot snapshot = m_services->GetProjectFileIndex().GetSnapshot();
-    const auto kind = Asset::ExpectedAssetKindForPath(snapshot.contentRoot / entry.relativePath);
+    const auto absolute = snapshot.contentRoot / entry.relativePath;
+    const auto kind = Asset::ExpectedAssetKindForPath(absolute);
+    const auto meshType = [this, &snapshot](const std::filesystem::path& path) {
+        if (m_assetTableMeshTypeGeneration != snapshot.refreshGeneration ||
+            m_assetTableMeshTypeRoot != snapshot.contentRoot) {
+            m_assetTableMeshTypes.clear();
+            m_assetTableMeshTypeRoot = snapshot.contentRoot;
+            m_assetTableMeshTypeGeneration = snapshot.refreshGeneration;
+        }
+        if (auto it = m_assetTableMeshTypes.find(path); it != m_assetTableMeshTypes.end()) return it->second;
+        Asset::MeshAsset mesh;
+        // A failed decode must not claim the asset is an ordinary static mesh.
+        const auto type = !Asset::LoadMeshAsset(path, mesh) ? AssetTableItemType::File
+                        : mesh.IsSkinned() ? AssetTableItemType::Model : AssetTableItemType::Mesh;
+        m_assetTableMeshTypes.emplace(path, type);
+        return type;
+    };
     if (kind.has_value()) {
         switch (*kind) {
             case Asset::AssetKind::Scene: return AssetTableItemType::Scene;
@@ -149,7 +168,7 @@ Editor::AssetTableItemType Editor::GetAssetTableEntryType(
                 return extensionType == AssetTableItemType::Blueprint
                     ? AssetTableItemType::WidgetBlueprint : AssetTableItemType::Prefab;
             case Asset::AssetKind::Bundle: return AssetTableItemType::Bundle;
-            case Asset::AssetKind::Mesh: return AssetTableItemType::Mesh;
+            case Asset::AssetKind::Mesh: return meshType(absolute);
             case Asset::AssetKind::Texture: return AssetTableItemType::Texture;
             case Asset::AssetKind::Shader: return AssetTableItemType::Shader;
             case Asset::AssetKind::Material: return AssetTableItemType::Material;
@@ -166,7 +185,8 @@ Editor::AssetTableItemType Editor::GetAssetTableEntryType(
             case Asset::AssetKind::PoseTakedown: return AssetTableItemType::PoseTakedown;
             case Asset::AssetKind::PoseInteraction: return AssetTableItemType::PoseInteraction;
             case Asset::AssetKind::ParticleSystem: return AssetTableItemType::ParticleSystem;
-            case Asset::AssetKind::Blueprint: return AssetTableItemType::Blueprint;
+            case Asset::AssetKind::Blueprint: return extensionType == AssetTableItemType::LevelBlueprint
+                ? AssetTableItemType::LevelBlueprint : AssetTableItemType::Blueprint;
             case Asset::AssetKind::Audio: return AssetTableItemType::Audio;
             case Asset::AssetKind::Font: return AssetTableItemType::Font;
             case Asset::AssetKind::PoseSchema: return AssetTableItemType::PoseSchema;
@@ -174,10 +194,18 @@ Editor::AssetTableItemType Editor::GetAssetTableEntryType(
             case Asset::AssetKind::DataTable: return AssetTableItemType::File;
         }
     }
+    const auto ext = Asset::NormalizeAssetPathExtension(entry.relativePath);
+    if (ext == "amodel" || ext == "aemodel" || ext == "amdl") {
+        // A bad typed model is not static merely because its file ends in a model suffix.
+        return meshType(absolute);
+    }
     if (!IsModelSourcePath(entry.relativePath)) return extensionType;
     const EditorModelSourceInfo* const source = FindModelSourceInfo(entry.relativePath);
     if (source == nullptr) return extensionType;
     if (source->animationOnly) return AssetTableItemType::Animation;
+    const auto imported = GetImportedModelPath(entry.relativePath);
+    std::error_code error;
+    if (std::filesystem::is_regular_file(imported, error)) return meshType(imported);
     if (source->rigged) return AssetTableItemType::Model;
     return extensionType;
 }
@@ -194,9 +222,9 @@ const char* Editor::GetAssetTableItemTypeLabel(const AssetTableItemType type) no
         case AssetTableItemType::Bundle:
             return "Bundle";
         case AssetTableItemType::Mesh:
-            return "Mesh";
+            return "Static Mesh";
         case AssetTableItemType::Model:
-            return "Model";
+            return "Skeletal Mesh";
         case AssetTableItemType::Rig:
             return "Rig";
         case AssetTableItemType::Texture:
@@ -235,6 +263,8 @@ const char* Editor::GetAssetTableItemTypeLabel(const AssetTableItemType type) no
             return "Motion Montage Library";
         case AssetTableItemType::Blueprint:
             return "Blueprint";
+        case AssetTableItemType::LevelBlueprint:
+            return "Level Blueprint";
         case AssetTableItemType::WidgetBlueprint:
             return "Widget Blueprint";
         case AssetTableItemType::Audio:

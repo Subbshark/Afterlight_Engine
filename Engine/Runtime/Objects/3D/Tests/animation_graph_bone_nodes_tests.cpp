@@ -129,6 +129,109 @@ protected:
 
 } // namespace
 
+TEST_F(AnimationGraphBoneNodesTest, SocketBindingPublishesOnlyActualKeyedTracksIncludingExternalNames) {
+    auto graph = Chain(Node(2U, Kind::SocketBinding, {3U}));
+    clip.bones.erase(clip.bones.begin(), clip.bones.begin() + 2);  // Hand only.
+    Asset::AnimationAssetBoneTrack extra = clip.bones.front();
+    extra.bone = "PropReceiver";
+    extra.samples[0].pose.position.x = 0.F;
+    extra.samples[1].pose.position.x = 2.F;
+    clip.bones.push_back(extra);
+    AnimationDriverComponent mixer;
+    mixer.animateScale = false;
+    ASSERT_TRUE(IsAnimationGraphComponentValid(graph));
+    ASSERT_TRUE(StepSkeletalAnimationGraph(graph, clipFor, .25F, skeleton, mixer, Entity{10U,1U}));
+    ASSERT_EQ(graph.socketTracks.size(), 2U);
+    EXPECT_EQ(graph.socketTracks[0].bone, "Hand");
+    EXPECT_EQ(graph.socketTracks[1].bone, "PropReceiver");
+    EXPECT_NEAR(graph.socketTracks[1].pose.position.x, .5F, 1.e-4F);
+    EXPECT_FALSE(graph.socketAnimateScale);
+    ASSERT_TRUE(StepSkeletalAnimationGraphPreview(graph, clipFor, .1F, skeleton, mixer));
+    EXPECT_TRUE(graph.socketTracks.empty());
+}
+
+TEST_F(AnimationGraphBoneNodesTest, SocketBindingRejectsNestedOrDuplicateNodes) {
+    auto graph = Chain(Node(2U, Kind::SocketBinding, {3U}));
+    ASSERT_TRUE(IsAnimationGraphComponentValid(graph));
+    graph.nodes[0].inputs = {4U};
+    graph.nodes.push_back(Node(4U, Kind::TimeScale, {2U}));
+    EXPECT_FALSE(IsAnimationGraphComponentValid(graph));
+    graph.nodes[0].inputs = {2U};
+    graph.nodes.back() = Node(4U, Kind::SocketBinding, {0U});
+    EXPECT_FALSE(IsAnimationGraphComponentValid(graph));
+}
+
+TEST_F(AnimationGraphBoneNodesTest, SocketBindingSparseBlendNeverClaimsUnkeyedBones) {
+    clip.bones.erase(clip.bones.begin(), clip.bones.begin() + 2);
+    auto second = clip;
+    second.bones[0].bone = "PropReceiver";
+    auto graph = Chain(Node(2U, Kind::SocketBinding, {4U}));
+    auto blend = Node(4U, Kind::Blend2, {3U, 5U});
+    blend.value = .25F;
+    auto other = Node(5U, Kind::Clip, {});
+    other.clip = Asset::AssetGuid{8U};
+    graph.nodes.push_back(blend);
+    graph.nodes.push_back(other);
+    const AnimationClipResolver resolver = [&](const Asset::AssetGuid guid) {
+        return guid.value == 7U ? &clip : guid.value == 8U ? &second : nullptr;
+    };
+    ASSERT_TRUE(StepSkeletalAnimationGraph(graph, resolver, .1F, skeleton, {}, Entity{10U,1U}));
+    ASSERT_EQ(graph.socketTracks.size(), 2U);
+    EXPECT_FLOAT_EQ(graph.socketTracks[0].weight, .75F);
+    EXPECT_FLOAT_EQ(graph.socketTracks[1].weight, .25F);
+    graph.nodes[3].value = 0.F;
+    ASSERT_TRUE(StepSkeletalAnimationGraph(graph, resolver, .1F, skeleton, {}, Entity{10U,1U}));
+    ASSERT_EQ(graph.socketTracks.size(), 1U);
+    EXPECT_EQ(graph.socketTracks[0].bone, "Hand");
+}
+
+TEST_F(AnimationGraphBoneNodesTest, SocketBindingSlotUsesProvenanceAndDoesNotTakeUnkeyedTracks) {
+    clip.bones.erase(clip.bones.begin(), clip.bones.begin() + 2);
+    auto graph = Chain(Node(2U, Kind::SocketBinding, {4U}));
+    auto slot = Node(4U, Kind::Slot, {3U});
+    slot.parameter = "DefaultSlot";
+    graph.nodes.push_back(slot);
+    AnimationGraphSlotPose montage;
+    montage.slot = "DefaultSlot";
+    montage.weight = .5F;
+    montage.bones.resize(skeleton.bones.size());
+    montage.socketTrackProvenance = true;
+    montage.socketTracks = {{"OtherHand", {{4.F,0.F,0.F}, {}, {1.F,1.F,1.F}}, 1.F}};
+    graph.slotPoses = {montage};
+    ASSERT_TRUE(StepSkeletalAnimationGraph(graph, clipFor, .1F, skeleton, {}, Entity{10U,1U}));
+    ASSERT_EQ(graph.socketTracks.size(), 2U);
+    EXPECT_EQ(graph.socketTracks[0].bone, "Hand");
+    EXPECT_FLOAT_EQ(graph.socketTracks[0].weight, 1.F);
+    EXPECT_EQ(graph.socketTracks[1].bone, "OtherHand");
+    EXPECT_FLOAT_EQ(graph.socketTracks[1].weight, .5F);
+    graph.slotPoses[0].socketTrackProvenance = false;
+    ASSERT_TRUE(StepSkeletalAnimationGraph(graph, clipFor, .1F, skeleton, {}, Entity{10U,1U}));
+    EXPECT_TRUE(graph.socketTracks.empty());
+}
+
+TEST_F(AnimationGraphBoneNodesTest, SocketBindingLayerMaskRejectsUnrelatedTracks) {
+    clip.bones.erase(clip.bones.begin(), clip.bones.begin() + 2);
+    auto second = RestClip(skeleton);
+    second.bones[0].bone = "OtherHand";
+    auto graph = Chain(Node(2U, Kind::SocketBinding, {4U}));
+    auto layer = Node(4U, Kind::LayeredBlend, {3U, 5U});
+    layer.bones = {"OtherHand"};
+    layer.value = .5F;
+    auto other = Node(5U, Kind::Clip, {});
+    other.clip = Asset::AssetGuid{8U};
+    graph.nodes.push_back(layer);
+    graph.nodes.push_back(other);
+    const AnimationClipResolver resolver = [&](const Asset::AssetGuid guid) {
+        return guid.value == 7U ? &clip : guid.value == 8U ? &second : nullptr;
+    };
+    ASSERT_TRUE(StepSkeletalAnimationGraph(graph, resolver, .1F, skeleton, {}, Entity{10U,1U}));
+    ASSERT_EQ(graph.socketTracks.size(), 2U);
+    EXPECT_EQ(graph.socketTracks[0].bone, "Hand");
+    EXPECT_FLOAT_EQ(graph.socketTracks[0].weight, 1.F);
+    EXPECT_EQ(graph.socketTracks[1].bone, "OtherHand");
+    EXPECT_FLOAT_EQ(graph.socketTracks[1].weight, .5F);
+}
+
 TEST_F(AnimationGraphBoneNodesTest, ProceduralIKAndLookAtDoNotRequireAClip) {
     auto ik = Node(2U, Kind::TwoBoneIK, {0U});
     ik.bones = {"Shoulder", "Elbow", "Hand"};
@@ -362,6 +465,62 @@ TEST_F(AnimationGraphBoneNodesTest, LookAtSharesYawButLeavesTheBodyPivotAndFeetA
         }
         EXPECT_NEAR(yaw(global), std::clamp(degrees, -120.0F, 120.0F), 0.01F);
     }
+}
+
+TEST_F(AnimationGraphBoneNodesTest, ShoulderFollowIsAdditiveBoundedAndKeepsTheBaseAnimationPlaying) {
+    SkeletonBone root, hips, chest, head, left, right, finger, foot;
+    root.name="Root"; hips.name="Hips"; chest.name="Chest"; head.name="Head";
+    left.name="Left"; right.name="Right"; finger.name="Finger"; foot.name="Foot";
+    hips.parentIndex=0; chest.parentIndex=1; head.parentIndex=2; left.parentIndex=2;
+    right.parentIndex=2; finger.parentIndex=4; foot.parentIndex=1;
+    chest.localPosition={0.F,1.F,0.F}; head.localPosition={0.F,1.F,0.F};
+    left.localPosition={-0.5F,0.5F,0.F}; right.localPosition={0.5F,0.5F,0.F};
+    foot.localPosition={0.F,-1.F,0.F};
+    skeleton.bones={root,hips,chest,head,left,right,finger,foot};
+    clip=RestClip(skeleton);
+    clip.bones[6].samples[1].pose.position={0.5F,0.F,0.F};
+    AnimationGraphNode look=Node(2U,Kind::LookAt,{3U});
+    look.bones={"Head","Chest"}; look.value=1.F;
+    look.target={5.F,5.F,5.F}; look.shoulderBones={"Left","Right"};
+    look.shoulderYawWeight=1.F; look.shoulderPitchWeight=1.F;
+    look.shoulderYawLimit=20.F; look.shoulderPitchLimit=25.F;
+    look.shoulderSmoothness=0.F;
+    auto disabled=Chain(look);
+    ASSERT_TRUE(Step(disabled,0.1F));
+    const auto base=skeleton.pose;
+    look.shoulderFollow=true;
+    auto enabled=Chain(look);
+    ASSERT_TRUE(Step(enabled,0.1F));
+    EXPECT_EQ(skeleton.pose[3].rotation,base[3].rotation);
+    EXPECT_EQ(skeleton.pose[7].rotation,base[7].rotation);
+    EXPECT_EQ(skeleton.pose[6].position,base[6].position);
+    EXPECT_EQ(skeleton.pose[4].position,base[4].position);
+    EXPECT_NE(skeleton.pose[4].rotation,base[4].rotation);
+    EXPECT_NE(skeleton.pose[5].rotation,base[5].rotation);
+    constexpr float rad=0.017453292519943295F;
+    const auto& angles=enabled.nodeStates[1].shoulderFollowAngles[0];
+    EXPECT_GT(angles.x,0.F); EXPECT_LE(angles.x,20.F*rad+1e-5F);
+    EXPECT_GT(angles.y,0.F); EXPECT_LE(angles.y,25.F*rad+1e-5F);
+    ASSERT_TRUE(Step(enabled,0.1F));
+    EXPECT_GT(skeleton.pose[6].position.x,base[6].position.x);
+    // Independent axis and bounded, time-based blending toward the latest visual pose.
+    look.shoulderFollowYaw=false;
+    look.shoulderSmoothness=0.2F;
+    auto smooth=Chain(look);
+    ASSERT_TRUE(Step(smooth,0.05F));
+    const float first=smooth.nodeStates[1].shoulderFollowAngles[0].y;
+    EXPECT_FLOAT_EQ(smooth.nodeStates[1].shoulderFollowAngles[0].x,0.F);
+    EXPECT_GT(first,0.F); EXPECT_LT(first,25.F*rad);
+    ASSERT_TRUE(Step(smooth,0.05F));
+    EXPECT_GT(smooth.nodeStates[1].shoulderFollowAngles[0].y,first);
+    smooth.nodes[1].target={0.F,2.F,5.F};
+    for (int i=0;i<30;++i) ASSERT_TRUE(Step(smooth,0.05F));
+    EXPECT_NEAR(smooth.nodeStates[1].shoulderFollowAngles[0].y,0.F,0.001F);
+    look.shoulderBones={"Hips","Head"};
+    auto invalid=Chain(look);
+    ASSERT_TRUE(Step(invalid,0.1F));
+    EXPECT_EQ(invalid.nodeStates[1].shoulderFollowAngles[0],Math::Vector2{});
+    EXPECT_EQ(invalid.nodeStates[1].shoulderFollowAngles[1],Math::Vector2{});
 }
 
 TEST_F(AnimationGraphBoneNodesTest, LookAtSpineDoesNotTurnItsOwnTarget) {

@@ -205,7 +205,7 @@ constexpr std::string_view kAnimationSchemaV1 = "ae-animation-v1";
 bool IsAnimationClipAssetValid(const AnimationClipAsset& clip) noexcept {
     if (clip.clipId.empty() || clip.clipId.size() > kMaximumAnimationAssetIdentifierBytes ||
         !std::isfinite(clip.durationSeconds) || clip.durationSeconds <= 0.0 ||
-        clip.events.size() > kMaximumAnimationAssetEvents || clip.bones.size() > kMaximumAnimationAssetBones ||
+        clip.events.size() > kMaximumAnimationAssetEvents || clip.bones.size() > kMaximumAnimationAssetBoneTracks ||
         !AreSamplesValid(clip.samples, clip.durationSeconds) || !IsRestValid(clip.rest) ||
         !AreMorphTracksValid(clip.morphWeights, clip.durationSeconds)) {
         return false;
@@ -500,7 +500,7 @@ struct AnimationClipSummarySax final : nlohmann::json_sax<Json> {
                 topArrayLimit = kMaximumAnimationAssetBones;
             } else if (topKey == "bones") {
                 topArrayCount = &boneTrackCount;
-                topArrayLimit = kMaximumAnimationAssetBones;
+                topArrayLimit = kMaximumAnimationAssetBoneTracks;
             } else if (topKey == "objects") {
                 topArrayCount = &objectTrackCount;
                 topArrayLimit = kMaximumAnimationAssetBones;
@@ -619,7 +619,7 @@ bool ParseAnimationClipPayload(const std::vector<std::byte>& payload, AnimationC
         }
         if (document.contains("bones")) {
             const Json& bones = document.at("bones");
-            if (!bones.is_array() || bones.size() > kMaximumAnimationAssetBones) {
+            if (!bones.is_array() || bones.size() > kMaximumAnimationAssetBoneTracks) {
                 return false;
             }
             candidate.bones.reserve(bones.size());

@@ -417,7 +417,7 @@ TEST(GltfImporterTest, Import_GlbWithBakedMaterial_PublishesMaterialAndTextureAs
     const std::filesystem::path sourcePath = "ae_gltf_importer_tests_material.glb";
     const std::filesystem::path destinationPath = "ae_gltf_importer_tests_material.asset";
     const std::filesystem::path materialPath = "ae_gltf_importer_tests_material.Brick.astd";
-    const std::filesystem::path texturePath = "ae_gltf_importer_tests_material.brick.asset";
+    const std::filesystem::path texturePath = "ae_gltf_importer_tests_material.brick.atext";
     RemoveFiles({sourcePath, destinationPath, materialPath, texturePath});
 
     const std::vector<std::byte> png = AE::Tests::MakePngTwoByOneRgba8();
@@ -495,7 +495,7 @@ TEST(GltfImporterTest, Import_MaterialSamplingExternalPng_ImportsThatTextureToo)
     const std::filesystem::path textureSourcePath = "ae_gltf_importer_tests_paint.png";
     const std::filesystem::path destinationPath = "ae_gltf_importer_tests_external_texture.asset";
     const std::filesystem::path materialPath = "ae_gltf_importer_tests_external_texture.Paint.astd";
-    const std::filesystem::path texturePath = "ae_gltf_importer_tests_paint.asset";
+    const std::filesystem::path texturePath = "ae_gltf_importer_tests_paint.atext";
     RemoveFiles({sourcePath, bufferPath, textureSourcePath, destinationPath, materialPath, texturePath});
 
     const std::vector<std::byte> png = AE::Tests::MakePngTwoByOneRgba8();

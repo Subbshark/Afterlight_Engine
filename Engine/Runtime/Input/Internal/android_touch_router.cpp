@@ -44,6 +44,7 @@ void AndroidTouchRouter::Cancel() {
         m_sink.SetTouchState(slot, false, 0U, {}, 0.0F);
         m_contacts[slot] = Contact{};
     }
+    m_sink.DiscardPendingTouchTaps();
 }
 void CancelAndroidInput(AndroidTouchRouter& router, IMobileGestureSystem& gestures) {
     router.Cancel();
