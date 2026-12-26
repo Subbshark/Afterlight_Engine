@@ -62,7 +62,8 @@ inline constexpr std::string_view kShadersDirectoryName = "shaders";
 /// The level the editor opens when neither --scene nor the project's startup scene names one,
 /// relative to the content root.
 inline constexpr std::string_view kDefaultViewportFolder = "Viewport";
-inline constexpr std::string_view kDefaultViewportSceneFile = "Viewport.aescene";
+inline constexpr std::string_view kDefaultViewportSceneFile = "Viewport.alevel";
+inline constexpr std::string_view kLegacyViewportSceneFile = "Viewport.aescene";
 
 [[nodiscard]] std::filesystem::path EditorExecutableDirectory(const char* const argv0) {
 #if !defined(__ANDROID__)
@@ -102,7 +103,7 @@ struct EditorLaunchOptions final {
     bool printVersion = false;
     /// Set when the command line cannot be acted on; the editor reports it and exits.
     std::optional<std::string> error;
-    /// Empty means the project's default Viewport: Content/Viewport/Viewport.aescene.
+    /// Empty means the project's default Viewport: Content/Viewport/Viewport.alevel.
     std::filesystem::path scenePath;
     std::optional<int> frameLimit;
     std::optional<std::uint32_t> glMajor;
@@ -503,13 +504,19 @@ int AE::App::RunEditor(const int argc, char** argv, const EditorPlatform& platfo
             }
         }
 
-        // The level is a Viewport asset in the Asset Table: Content/Viewport/Viewport.aescene
-        // unless --scene or the project's startup scene names another. Outside a project, a level
-        // saved at the old working-directory default moves there once.
+        // The level is a Viewport asset in the Asset Table. New defaults use .alevel.
+        // A preexisting default keeps its old path unless it is explicitly upgraded.
         bool createDefaultViewport = false;
         if (options.scenePath.empty()) {
-            options.scenePath = engine.GetServices().GetProjectFileIndex().GetSnapshot().contentRoot /
-                                kDefaultViewportFolder / kDefaultViewportSceneFile;
+            const auto viewportRoot = engine.GetServices().GetProjectFileIndex().GetContentRoot() /
+                                      kDefaultViewportFolder;
+            options.scenePath = viewportRoot / kDefaultViewportSceneFile;
+            std::error_code error;
+            const auto legacy = viewportRoot / kLegacyViewportSceneFile;
+            if (!std::filesystem::exists(options.scenePath, error) && !error &&
+                std::filesystem::is_regular_file(legacy, error)) {
+                options.scenePath = legacy;
+            }
         }
         if (!sceneNamedOnCommandLine) {
             std::error_code error;

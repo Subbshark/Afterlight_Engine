@@ -7,6 +7,9 @@
 #include <nlohmann/json.hpp>
 #include "Support/test_scratch.h"
 #include "asset_database.h"
+#include "mesh_asset.h"
+#include "model_animations.h"
+#include "animation_clip_asset.h"
 #include "texture_asset.h"
 #include "texture_compression.h"
 #include "ae_file_envelope.h"
@@ -64,6 +67,53 @@ TEST_F(AssetCookerTest, CopiedAuthoringCatalogCooksWithOriginalProjectStillAvail
     ASSERT_TRUE(shipped.RootPaths(output));
     EXPECT_EQ(shipped.Resolve(guid), std::filesystem::canonical(output / "content/hero.asset"));
     EXPECT_TRUE(std::filesystem::is_regular_file(root / "content/hero.asset"));
+}
+
+TEST_F(AssetCookerTest, RegisteredDerivedModelAndNamedTakeSurviveSourceRemoval) {
+    const auto model = std::filesystem::path("DerivedData/Imported/Hero.fbx.amodel");
+    std::filesystem::create_directories((root / model).parent_path());
+    Asset::MeshAsset mesh;
+    mesh.vertices.resize(3);
+    mesh.vertices[1].position.x = 1.F;
+    mesh.vertices[2].position.y = 1.F;
+    mesh.indices = {0U, 1U, 2U};
+    mesh.localBounds.max = {1.F, 1.F, 0.F};
+    ASSERT_TRUE(Asset::SaveMeshAsset(mesh, root / model));
+    Asset::AnimationClipAsset clip;
+    clip.clipId = "Walk";
+    clip.durationSeconds = 1.0;
+    clip.samples = {Asset::AnimationAssetSample{0.0, Asset::AnimationAssetPose{}}};
+    ASSERT_TRUE(Asset::SaveModelAnimations(root / model, {clip}));
+    Asset::AssetDatabase authoring;
+    ASSERT_TRUE(authoring.Load(root / ".aeassetdb"));
+    const auto modelGuid = authoring.Register(model);
+    const auto takeGuid = authoring.Register(model.generic_string() + "#Walk");
+    ASSERT_NE(modelGuid, Asset::kInvalidAssetGuid);
+    ASSERT_NE(takeGuid, Asset::kInvalidAssetGuid);
+    ASSERT_TRUE(authoring.Save(root / ".aeassetdb"));
+    const auto cooked = CookProjectAssets(root / "game.aeproject", output, CookTarget::Linux);
+    ASSERT_TRUE(cooked.success) << cooked.message;
+    std::filesystem::remove_all(root);
+    Asset::AssetDatabase shipped;
+    ASSERT_TRUE(shipped.Load(output / ".aeassetdb"));
+    ASSERT_TRUE(shipped.RootPaths(output));
+    Asset::MeshAsset reloaded;
+    ASSERT_TRUE(Asset::LoadMeshAsset(shipped.Resolve(modelGuid), reloaded));
+    Asset::AnimationClipAsset reopened;
+    ASSERT_TRUE(Asset::LoadAnimationClipAsset(shipped.Resolve(takeGuid), reopened));
+    EXPECT_EQ(reopened.clipId, "Walk");
+}
+TEST_F(AssetCookerTest, RegisteredNativeFileOutsideContentAndImportedIsRejected) {
+    const auto untrusted = std::filesystem::path("DerivedData/Import/not-a-runtime-cache.atext");
+    std::filesystem::create_directories((root / untrusted).parent_path());
+    std::filesystem::copy_file(root / "content/hero.asset", root / untrusted);
+    Asset::AssetDatabase authoring;
+    ASSERT_TRUE(authoring.Load(root / ".aeassetdb"));
+    ASSERT_NE(authoring.Register(untrusted), Asset::kInvalidAssetGuid);
+    ASSERT_TRUE(authoring.Save(root / ".aeassetdb"));
+    const auto cooked = CookProjectAssets(root / "game.aeproject", output, CookTarget::Linux);
+    EXPECT_FALSE(cooked.success);
+    EXPECT_FALSE(std::filesystem::exists(output));
 }
 
 TEST_F(AssetCookerTest, AndroidProfileBoundsTexturesPreservesGuidAndRelocatesWithoutSources) {

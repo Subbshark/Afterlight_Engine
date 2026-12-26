@@ -66,7 +66,7 @@ void WriteBytes(const std::filesystem::path& path, const std::vector<std::byte>&
 
 TEST(PngImporterTest, Import_DecodesPngToTextureEnvelopeAndRegistersGuid) {
     const std::filesystem::path sourcePath = "ae_png_importer_source.png";
-    const std::filesystem::path destinationPath = "ae_png_importer_destination.asset";
+    const std::filesystem::path destinationPath = "ae_png_importer_destination.atext";
     std::filesystem::remove(sourcePath);
     std::filesystem::remove(destinationPath);
     WriteBytes(sourcePath, MakePngTwoByOneRgba8());
@@ -96,7 +96,7 @@ TEST(PngImporterTest, Import_DecodesPngToTextureEnvelopeAndRegistersGuid) {
 
 TEST(PngImporterTest, Import_TextureSettingsOverrideSrgbColorDefault) {
     const std::filesystem::path sourcePath = "ae_png_importer_settings_source.png";
-    const std::filesystem::path destinationPath = "ae_png_importer_settings_destination.asset";
+    const std::filesystem::path destinationPath = "ae_png_importer_settings_destination.atext";
     std::filesystem::remove(sourcePath);
     std::filesystem::remove(destinationPath);
     WriteBytes(sourcePath, MakePngTwoByOneRgba8());
@@ -125,7 +125,7 @@ TEST(PngImporterTest, Import_TextureSettingsOverrideSrgbColorDefault) {
 #if defined(AE_HAS_BASIS_ENCODER) && AE_HAS_BASIS_ENCODER
 TEST(PngImporterTest, Import_CompressesDecodedMipChainToPortableBasisKtx2) {
     const std::filesystem::path sourcePath = "ae_png_importer_compressed_source.png";
-    const std::filesystem::path destinationPath = "ae_png_importer_compressed_destination.asset";
+    const std::filesystem::path destinationPath = "ae_png_importer_compressed_destination.atext";
     std::filesystem::remove(sourcePath);
     std::filesystem::remove(destinationPath);
     WriteBytes(sourcePath, MakePngTwoByOneRgba8());
@@ -160,7 +160,7 @@ TEST(PngImporterTest, Import_CompressesDecodedMipChainToPortableBasisKtx2) {
 TEST(PngImporterTest, RefusesToReplaceDifferentKindAtCanonicalPath) {
     const auto directory = ::AE::Tests::MakeTestCaseDirectory("shared-stem");
     const auto source = directory / "shared.png";
-    const auto destination = directory / "shared.asset";
+    const auto destination = directory / "shared.atext";
     WriteBytes(source, MakePngTwoByOneRgba8());
     const std::vector<std::byte> original{std::byte{1U}, std::byte{2U}};
     ASSERT_TRUE(WriteAeFile(destination, AssetKind::Blob, original));

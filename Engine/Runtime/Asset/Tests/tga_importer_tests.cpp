@@ -42,7 +42,7 @@ void WriteBytes(const std::filesystem::path& path, const std::vector<std::byte>&
 
 TEST(TgaImporterTest, Import_DecodesTgaToTextureEnvelopeAndRegistersGuid) {
     const std::filesystem::path sourcePath = "ae_tga_importer_source.tga";
-    const std::filesystem::path destinationPath = "ae_tga_importer_destination.asset";
+    const std::filesystem::path destinationPath = "ae_tga_importer_destination.atext";
     std::filesystem::remove(sourcePath);
     std::filesystem::remove(destinationPath);
     WriteBytes(sourcePath, MakeTga24OneByOne());

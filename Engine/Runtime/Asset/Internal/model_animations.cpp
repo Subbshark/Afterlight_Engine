@@ -296,11 +296,13 @@ bool SplitEmbeddedClipPath(const std::filesystem::path& path, std::filesystem::p
         return false;
     }
     const std::string file = text.substr(0U, hash);
-    constexpr std::string_view kModelExtension = ".asset";
-    if (file.size() <= kModelExtension.size() || !file.ends_with(kModelExtension)) {
+    const auto pathOfModel = std::filesystem::path{
+        std::u8string_view{reinterpret_cast<const char8_t*>(file.data()), file.size()}};
+    const auto suffix = pathOfModel.extension();
+    if (suffix != ".asset" && suffix != ".amodel") {
         return false;
     }
-    outModel = std::filesystem::path{std::u8string_view{reinterpret_cast<const char8_t*>(file.data()), file.size()}};
+    outModel = pathOfModel;
     outTake = text.substr(hash + 1U);
     return true;
 }

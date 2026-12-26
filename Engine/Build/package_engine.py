@@ -307,7 +307,7 @@ def stage_files(bin_dir: Path, target: str, stems: tuple[str, ...], directories:
 
 def plugin_manifests(root: Path) -> list[Path]:
     """Returns canonical plugin descriptors."""
-    return sorted(root.rglob("*.plugin"))
+    return sorted([*root.rglob("*.aplug"), *root.rglob("*.plugin")])
 
 
 def stage_plugins(bin_dir: Path, stage: Path, android_abi: str | None = None) -> None:

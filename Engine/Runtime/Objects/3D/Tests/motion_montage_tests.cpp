@@ -44,6 +44,29 @@ using Kind = MontageEvent::Kind;
 
 } // namespace
 
+TEST(MotionMontageTest, SocketTrackSamplesTheActualActiveSegmentIncludingUnmatchedSourceBone) {
+    const auto montage = MakeCombo();
+    Asset::AnimationClipAsset clip;
+    clip.durationSeconds = 1.;
+    Asset::AnimationAssetSample from, to;
+    from.pose.position = {2.F,0.F,0.F};
+    to = from;
+    to.timeSeconds = 1.;
+    to.pose.position.x = 6.F;
+    clip.bones = {{"holderJoint", {from, to}}};
+    Skeleton3DComponent prop;
+    prop.bones = {SkeletonBone{"propRoot", -1, {}, {}, {1.F,1.F,1.F}}};
+    const AnimationClipResolver clips = [&](const Asset::AssetGuid id) {
+        return id.value == 2U ? &clip : nullptr;
+    };
+    EXPECT_FALSE(SampleMontageSocketTracks(montage, .5, clips, prop).has_value());
+    const auto tracks = SampleMontageSocketTracks(montage, 1.25, clips, prop);
+    ASSERT_TRUE(tracks.has_value());
+    ASSERT_EQ(tracks->size(), 1U);
+    EXPECT_EQ(tracks->front().bone, "holderJoint");
+    EXPECT_FLOAT_EQ(tracks->front().pose.position.x, 3.F);
+}
+
 TEST(MotionMontageTest, PlaysThroughSectionsAndEnds) {
     const Asset::MotionMontageAsset montage = MakeCombo();
     MontagePlayback playback;

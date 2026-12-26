@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "import_helpers.h"
+#include "asset_type_registry.h"
 
 #include "bmp_metadata.h"
 #include "jpeg_metadata.h"
@@ -169,13 +170,10 @@ constexpr std::string_view kBmpSignature{"BM", 2U};
             return kInvalidAssetGuid;
         }
 
-        std::filesystem::path texturePath =
-            destinationPath.parent_path() / (std::string(textureStem) + ".asset");
-        // A model and a texture can now share the same extension. Reserve the model's filename
-        // before either exists, including case-only aliases on case-insensitive platforms.
-        if (ToLower(texturePath.filename().string()) == ToLower(destinationPath.filename().string())) {
-            texturePath = destinationPath.parent_path() / (std::string(textureStem) + ".texture.asset");
-        }
+        const auto extension = CanonicalAssetExtensionForKind(AssetKind::Texture);
+        if (!extension) return kInvalidAssetGuid;
+        const auto texturePath = destinationPath.parent_path() /
+            (std::string(textureStem) + "." + std::string(*extension));
         if (!CanPublishNativeImport(texturePath, AssetKind::Texture, options.importerName)) {
             return kInvalidAssetGuid;
         }

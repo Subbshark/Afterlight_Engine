@@ -15,7 +15,7 @@ struct EnvelopeExtensionEntry final {
     bool cookableContent;
 };
 
-constexpr std::array<EnvelopeExtensionEntry, 9> kEnvelopeExtensionTable{{
+constexpr std::array<EnvelopeExtensionEntry, 23> kEnvelopeExtensionTable{{
     {"aentity", AssetKind::Prefab, AssetImportSourceKind::PrefabEnvelope, true},
     {"aeprefab", AssetKind::Prefab, AssetImportSourceKind::PrefabEnvelope, true},
     {"aent", AssetKind::Prefab, AssetImportSourceKind::PrefabEnvelope, true},
@@ -25,10 +25,25 @@ constexpr std::array<EnvelopeExtensionEntry, 9> kEnvelopeExtensionTable{{
     {"aorm", AssetKind::Texture, AssetImportSourceKind::TextureEnvelope, true},
     {"ashd", AssetKind::Shader, AssetImportSourceKind::ShaderEnvelope, true},
     {"acpp", AssetKind::Blueprint, AssetImportSourceKind::BlueprintEnvelope, true},
+    {"amodel", AssetKind::Mesh, AssetImportSourceKind::MeshEnvelope, true},
+    {"atext", AssetKind::Texture, AssetImportSourceKind::TextureEnvelope, true},
+    {"audio", AssetKind::Audio, AssetImportSourceKind::AudioEnvelope, true},
+    {"alib", AssetKind::AnimationLibrary, AssetImportSourceKind::GenericAssetEnvelope, true},
+    {"amcast", AssetKind::MotionMontage, AssetImportSourceKind::GenericAssetEnvelope, true},
+    {"amlib", AssetKind::MontageLibrary, AssetImportSourceKind::GenericAssetEnvelope, true},
+    {"afx", AssetKind::ParticleSystem, AssetImportSourceKind::GenericAssetEnvelope, true},
+    {"awg", AssetKind::Prefab, AssetImportSourceKind::PrefabEnvelope, true},
+    {"abp", AssetKind::Blueprint, AssetImportSourceKind::BlueprintEnvelope, true},
+    {"albp", AssetKind::Blueprint, AssetImportSourceKind::BlueprintEnvelope, true},
+    {"afont", AssetKind::Font, AssetImportSourceKind::GenericAssetEnvelope, true},
+    {"alevel", AssetKind::Scene, AssetImportSourceKind::SceneEnvelope, true},
+    {"aescene", AssetKind::Scene, AssetImportSourceKind::SceneEnvelope, true},
+    {"aebp", AssetKind::Blueprint, AssetImportSourceKind::BlueprintEnvelope, true},
 }};
 
-constexpr std::array<std::string_view, 11> kBuiltInGenericEnvelopeExtensions{{
+constexpr std::array<std::string_view, 25> kBuiltInGenericEnvelopeExtensions{{
     "asset", "aentity", "aeprefab", "aent", "apfb", "arig", "acast", "astd", "aorm", "ashd", "acpp",
+    "amodel", "atext", "audio", "alib", "amcast", "amlib", "afx", "awg", "abp", "albp", "alevel", "afont", "aescene", "aebp",
 }};
 
 constexpr std::array<std::string_view, 5> kCookableRuntimeTextExtensions{{
@@ -53,25 +68,25 @@ constexpr std::array<std::string_view, 5> kCookableRuntimeTextExtensions{{
 
 std::optional<std::string_view> CanonicalAssetExtensionForKind(const AssetKind kind) noexcept {
     switch (kind) {
+        case AssetKind::Mesh: return "amodel";
         case AssetKind::Skeleton: return "arig";
-        case AssetKind::Animation:
-        case AssetKind::MotionMontage:
-        case AssetKind::MontageLibrary: return "acast";
+        case AssetKind::Animation: return "acast";
+        case AssetKind::MotionMontage: return "amcast";
+        case AssetKind::MontageLibrary: return "amlib";
+        case AssetKind::AnimationLibrary: return "alib";
         case AssetKind::Material: return "astd";
-        case AssetKind::Texture: return "asset";
+        case AssetKind::Texture: return "atext";
         case AssetKind::Shader: return "ashd";
-        case AssetKind::Blueprint: return "acpp";
+        case AssetKind::Blueprint: return "abp";
         case AssetKind::Bundle:
         case AssetKind::Save: return std::nullopt;
         case AssetKind::Prefab: return kEntityAssetExtension.substr(1U);
-        case AssetKind::Scene:
+        case AssetKind::Scene: return "alevel";
+        case AssetKind::Audio: return "audio";
+        case AssetKind::Font: return "afont";
+        case AssetKind::ParticleSystem: return "afx";
         case AssetKind::Blob:
-        case AssetKind::Mesh:
         case AssetKind::DataTable:
-        case AssetKind::Audio:
-        case AssetKind::AnimationLibrary:
-        case AssetKind::Font:
-        case AssetKind::ParticleSystem:
         case AssetKind::PoseDatabase:
         case AssetKind::PoseRouter:
         case AssetKind::PoseTraversal:
@@ -93,8 +108,9 @@ std::optional<std::string_view> CanonicalAssetExtensionForExtension(const std::s
     if (normalized == "ashd") return "ashd";
     if (normalized == "acpp") return "acpp";
     if (const auto* entry = FindEnvelopeExtensionEntry(normalized); entry != nullptr && entry->assetKind == AssetKind::Prefab) {
-        return kEntityAssetExtension.substr(1U);
+        return normalized == "awg" ? entry->normalizedExtension : kEntityAssetExtension.substr(1U);
     }
+    if (const auto* entry = FindEnvelopeExtensionEntry(normalized)) return entry->normalizedExtension;
     return std::nullopt;
 }
 
@@ -138,10 +154,17 @@ std::optional<AssetKind> ExpectedAssetKindForPath(const std::filesystem::path& p
     const AssetKind actualKind = header->assetType;
     if (extension == "asset" || extension == "acast") {
         // Keep existing project library paths usable without renaming them or changing their GUIDs.
-        // Only the AnimationLibrary kind has this read compatibility; new libraries use .asset.
-        if (extension == "acast" && actualKind == AssetKind::AnimationLibrary) return actualKind;
-        // Older entity prefabs shared .asset; do not relabel other .asset payloads.
-        if (extension == "asset" && actualKind == AssetKind::Prefab) return actualKind;
+        // Older clips, montages and libraries may have shared the same extension.
+        if (extension == "acast" && (actualKind == AssetKind::AnimationLibrary ||
+                                     actualKind == AssetKind::MotionMontage ||
+                                     actualKind == AssetKind::MontageLibrary)) return actualKind;
+        // .asset is the generic interchange envelope. Older external content packs use it
+        // even for clips, rigs and materials; the header decides the kind, and the typed
+        // loader still validates its payload. Save files/bundles are not project assets.
+        if (extension == "asset") {
+            return CanonicalAssetExtensionForKind(actualKind).has_value()
+                ? std::optional<AssetKind>{actualKind} : std::nullopt;
+        }
         const auto canonicalExtension = CanonicalAssetExtensionForKind(actualKind);
         if (!canonicalExtension.has_value() || *canonicalExtension != extension) return std::nullopt;
         return actualKind;
@@ -157,7 +180,7 @@ std::optional<AssetKind> ExpectedAssetKindForPath(const std::filesystem::path& p
 
 bool IsEntityAssetPath(const std::filesystem::path& path) {
     const std::string extension = NormalizeAssetPathExtension(path);
-    if (extension != "asset" && ExpectedAssetKindForExtension(extension) != AssetKind::Prefab) return false;
+    if (extension == "awg" || (extension != "asset" && ExpectedAssetKindForExtension(extension) != AssetKind::Prefab)) return false;
     return ExpectedAssetKindForPath(path) == AssetKind::Prefab;
 }
 

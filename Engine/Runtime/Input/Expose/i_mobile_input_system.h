@@ -157,6 +157,9 @@ struct MobileInputSnapshot final {
     std::array<TouchPointState, kMaximumTouchCount> touches{};
     Math::Vector3 gyroscopeRotationRate{};
     std::uint64_t frameNumber = 0U;
+    /// Bounded, begin-position pulses for contacts that began and ended before a frame committed.
+    /// These are never reported as held touches or fed to the normal gesture recognizer.
+    std::array<TouchPointState, kMaximumTouchCount> completedTaps{};
 
     [[nodiscard]] bool operator==(const MobileInputSnapshot&) const noexcept = default;
 };
@@ -170,6 +173,7 @@ public:
 
     virtual void SetTouchState(std::size_t touchSlot, bool active, std::uint64_t identifier,
                                   Math::Vector2 position, float pressure) = 0;
+    virtual void DiscardPendingTouchTaps() {}
     virtual void SetGyroscopeRotationRate(Math::Vector3 rotationRate) = 0;
     virtual void Update() = 0;
 

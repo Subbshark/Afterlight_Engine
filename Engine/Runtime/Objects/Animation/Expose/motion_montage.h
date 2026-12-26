@@ -56,6 +56,11 @@ void StepMontage(const Asset::MotionMontageAsset& montage, MontagePlayback& play
                                                               const AnimationClipResolver& clipFor,
                                                               const Skeleton3DComponent& skeleton);
 
+/// Sparse keyed socket tracks at the same segment/time as PoseMontage, including target-only names.
+[[nodiscard]] std::optional<std::vector<AnimationSocketTrack>> SampleMontageSocketTracks(
+    const Asset::MotionMontageAsset& montage, double time, const AnimationClipResolver& clipFor,
+    const Skeleton3DComponent& skeleton);
+
 /// Blends `target` (one pose per bone) over what `skeleton` holds now (its pose, else its rest).
 bool BlendBonePoses(Skeleton3DComponent& skeleton, const std::vector<SkeletonBonePose>& target, float weight);
 

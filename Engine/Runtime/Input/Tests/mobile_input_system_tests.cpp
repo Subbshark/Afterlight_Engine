@@ -9,6 +9,28 @@
 namespace AE::Input::Tests {
 namespace {
 
+TEST(MobileInputSystem, PreservesBetweenFrameTapAtItsStartAndCancelsPendingPulses) {
+    MobileInputSystem input;
+    input.SetTouchState(0, true, 42, {25.0F, 52.0F}, 0.85F);
+    input.SetTouchState(0, true, 42, {26.0F, 52.0F}, 0.82F);
+    input.SetTouchState(0, false, 0, {}, 0.0F);
+    input.Update();
+    const auto frame = input.GetSnapshot();
+    EXPECT_FALSE(frame.touches[0].active);
+    ASSERT_TRUE(frame.completedTaps[0].active);
+    EXPECT_EQ(frame.completedTaps[0].identifier, 42U);
+    EXPECT_EQ(frame.completedTaps[0].position, (Math::Vector2{25.0F, 52.0F}));
+    input.Update();
+    EXPECT_FALSE(input.GetSnapshot().completedTaps[0].active);
+
+    input.SetTouchState(0, true, 43, {30.0F, 60.0F}, 1.0F);
+    input.SetTouchState(0, false, 0, {}, 0.0F);
+    input.DiscardPendingTouchTaps();
+    input.Update();
+    EXPECT_FALSE(input.GetSnapshot().completedTaps[0].active);
+}
+
+
 constexpr float kEpsilon = 1e-5F;
 
 TEST(MobileInputSystemTest, EvaluateMobileInputPolicy_ClassifiesAvailability) {

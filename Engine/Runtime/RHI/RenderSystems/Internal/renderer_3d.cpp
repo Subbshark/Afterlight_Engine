@@ -403,6 +403,7 @@ Renderer3D::Renderer3D(IRenderDevice& renderDevice, IRenderSystem& renderSystem,
         VertexAttribute{"POSITION", VertexAttributeFormat::Float2, offsetof(UIVertex, x)},
         VertexAttribute{"TEXCOORD", VertexAttributeFormat::Float2, offsetof(UIVertex, u)},
         VertexAttribute{"COLOR", VertexAttributeFormat::Float4, offsetof(UIVertex, red)},
+        VertexAttribute{"TEXCOORD1", VertexAttributeFormat::Float3, offsetof(UIVertex, roundedShape)},
     };
     uiOverlayProgramDesc.vertexStride = static_cast<std::uint32_t>(sizeof(UIVertex));
     uiOverlayProgramDesc.depthTestEnabled = false;

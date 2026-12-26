@@ -168,7 +168,7 @@ extern "C" __attribute__((visibility("default"))) int AeEditorRun(android_app* c
     // Import opens Android's own file manager directly (multi-select files and whole folders).
     static const std::vector<std::string> kImportExtensions{
         ".fbx", ".gltf", ".glb", ".obj", ".asset", ".aentity", ".aent", ".apfb", ".aeprefab", ".arig", ".acast", ".astd", ".aorm",
-        ".ashd", ".acpp", ".png", ".jpg", ".jpeg", ".tga", ".bmp", ".hdr", ".wav", ".ogg", ".mp3",
+        ".ashd", ".acpp", ".amodel", ".atext", ".audio", ".alib", ".amcast", ".amlib", ".afx", ".awg", ".abp", ".albp", ".alevel", ".afont", ".png", ".jpg", ".jpeg", ".tga", ".bmp", ".hdr", ".wav", ".ogg", ".mp3", ".flac", ".ttf", ".otf",
         ".glsl", ".vert", ".frag", ".comp"};
     AE::Editor::SetSystemImportFilesPicker(
         [&activity](std::function<void(const std::vector<std::filesystem::path>&)> onPicked) {

@@ -126,7 +126,7 @@ void Read(Work& work, const fs::path& path, const std::shared_ptr<const LD::Snap
     std::uint64_t bytes = 0;
     const auto header = stream ? Asset::ReadAeFileHeader(stream, bytes) : std::nullopt;
     if (!header || header->assetType != Asset::AssetKind::Scene) {
-        work.error = "Not a supported .aescene Level.";
+        work.error = "Not a supported Level asset.";
         return;
     }
     if (bytes > kMaxBytes) {
@@ -203,7 +203,7 @@ AeResult Choose(const AeHost* host) try {
     Publish();
     Editor::FilePickerRequest request;
     request.title = "Choose older saved Level";
-    request.extensions = {".aescene"};
+    request.extensions = {".alevel", ".asset", ".aescene"};
     // Scenes are not ordinary registered asset suffixes. The worker verifies the envelope
     // kind after the user picks a file, without making directory browsing read any scene bytes.
     const auto root = editor->GetActiveServices().GetProjectFileIndex().GetSnapshot().contentRoot;

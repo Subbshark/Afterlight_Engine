@@ -28,7 +28,7 @@ void PrintUsage() {
                  "--output <new-game-folder> [--startup-level <relative-scene>] [--application-id <id>]\n"
                  "       ae_pack --macos-app --project <path-to.aeproject> --template <matching-Mac-template> "
                  "--output <new-game.app> [--startup-level <relative-scene>] (native development preview)\n"
-                 "       ae_pack --install-export-templates <afterlight.aetemplates>\n";
+                 "       ae_pack --install-export-templates <afterlight.atemp>\n";
 }
 
 } // namespace

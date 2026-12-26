@@ -3,6 +3,7 @@
 
 #include "input_system.h"
 
+#include <array>
 #include <cmath>
 #include <limits>
 #include <utility>
@@ -24,6 +25,62 @@ protected:
     Events::EventSystem eventSystem;
     InputSystem inputSystem{eventSystem};
 };
+
+TEST_F(InputSystemTest, VirtualJumpUsesNamedActionAndNeverReleasesHeldSpace) {
+    inputSystem.RegisterAction(InputAction{"Jump", InputActionType::Button, {KeyBinding(KeyCode::Space)}, {}});
+    const std::array virtualJump{VirtualActionValue{"Jump", InputActionType::Button, 1.0F}};
+    inputSystem.SetVirtualActionFrame(virtualJump);
+    inputSystem.Update();
+    EXPECT_TRUE(inputSystem.IsActionTriggered("Jump"));
+    EXPECT_TRUE(inputSystem.IsActionHeld("Jump"));
+    EXPECT_FALSE(inputSystem.IsKeyDown(KeyCode::Space));
+    inputSystem.SetKeyState(KeyCode::Space, true);
+    inputSystem.Update();
+    EXPECT_TRUE(inputSystem.IsActionHeld("Jump"));
+    EXPECT_FALSE(inputSystem.IsActionReleased("Jump"));
+    EXPECT_FALSE(inputSystem.IsActionTriggered("Jump"));
+    inputSystem.SetKeyState(KeyCode::Space, false);
+    inputSystem.Update();
+    EXPECT_TRUE(inputSystem.IsActionReleased("Jump"));
+}
+
+TEST_F(InputSystemTest, VirtualButtonPulseKeepsBothEdgesWithoutSticking) {
+    inputSystem.RegisterAction(InputAction{"Jump", InputActionType::Button, {KeyBinding(KeyCode::Space)}, {}});
+    const std::array tap{VirtualActionValue{"Jump", InputActionType::Button, 1.0F, true}};
+    inputSystem.SetVirtualActionFrame(tap, {12.0F, -3.0F});
+    inputSystem.Update();
+    EXPECT_TRUE(inputSystem.IsActionTriggered("Jump"));
+    EXPECT_TRUE(inputSystem.IsActionReleased("Jump"));
+    EXPECT_FALSE(inputSystem.IsActionHeld("Jump"));
+    EXPECT_FALSE(inputSystem.IsKeyDown(KeyCode::Space));
+    EXPECT_EQ(inputSystem.GetTouchLookDelta(), (Math::Vector2{12.0F, -3.0F}));
+    inputSystem.Update();
+    EXPECT_FALSE(inputSystem.IsActionTriggered("Jump"));
+    EXPECT_FALSE(inputSystem.IsActionReleased("Jump"));
+    EXPECT_EQ(inputSystem.GetTouchLookDelta(), Math::Vector2{});
+}
+
+TEST_F(InputSystemTest, VirtualAxisRespectsBoundsActionTypeAndContext) {
+    InputAction movement{"MoveHorizontal", InputActionType::Axis1D, {KeyBinding(KeyCode::D)}, {KeyBinding(KeyCode::A)}};
+    movement.context = "Gameplay";
+    inputSystem.RegisterAction(std::move(movement));
+    const std::array values{VirtualActionValue{"MoveHorizontal", InputActionType::Axis1D, 0.72F},
+                            VirtualActionValue{"MoveHorizontal", InputActionType::Axis1D, 0.80F},
+                            VirtualActionValue{"NotAnAction", InputActionType::Button, 1.0F}};
+    inputSystem.SetVirtualActionFrame(values);
+    inputSystem.Update();
+    EXPECT_FLOAT_EQ(inputSystem.GetAxisValue("MoveHorizontal"), 1.0F);
+    EXPECT_FALSE(inputSystem.HasAction("NotAnAction"));
+    inputSystem.SetContextEnabled("Gameplay", false);
+    inputSystem.SetVirtualActionFrame(values);
+    inputSystem.Update();
+    EXPECT_FLOAT_EQ(inputSystem.GetAxisValue("MoveHorizontal"), 0.0F);
+    inputSystem.SetContextEnabled("Gameplay", true);
+    const std::array wrongType{VirtualActionValue{"MoveHorizontal", InputActionType::Button, 1.0F}};
+    inputSystem.SetVirtualActionFrame(wrongType);
+    inputSystem.Update();
+    EXPECT_FLOAT_EQ(inputSystem.GetAxisValue("MoveHorizontal"), 0.0F);
+}
 
 TEST_F(InputSystemTest, SetKeyState_IsKeyDown_RoundTrips) {
     EXPECT_FALSE(inputSystem.IsKeyDown(KeyCode::A));

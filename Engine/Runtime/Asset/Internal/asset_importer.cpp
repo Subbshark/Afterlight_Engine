@@ -276,8 +276,19 @@ AssetGuid AssetImporter::Import(const std::filesystem::path& sourcePath,
     DatabaseAwareImportFunc databaseAwareImportFunc;
     const std::string key = NormalizeExtension(sourcePath.extension().string());
     const std::string destinationExtension = NormalizeAssetPathExtension(destinationPath);
-    const bool prefabSource = ExpectedAssetKindForExtension(key) == AssetKind::Prefab;
-    const bool prefabDestination = ExpectedAssetKindForExtension(destinationExtension) == AssetKind::Prefab;
+    const bool sourceWidget = key == "awg" ||
+        (key == "acpp" && ExpectedAssetKindForPath(sourcePath) == AssetKind::Prefab);
+    const bool widgetDestination = destinationExtension == "awg" ||
+        (destinationExtension == "acpp" && sourceWidget);
+    if ((sourceWidget || widgetDestination) &&
+        (!sourceWidget || !widgetDestination || ExpectedAssetKindForPath(sourcePath) != AssetKind::Prefab)) {
+        AE_ERROR("AssetImporter: widget imports must preserve the widget document (source {})",
+                 sourcePath.string());
+        return kInvalidAssetGuid;
+    }
+    const bool prefabSource = !sourceWidget && ExpectedAssetKindForExtension(key) == AssetKind::Prefab;
+    const bool prefabDestination = !widgetDestination &&
+        ExpectedAssetKindForExtension(destinationExtension) == AssetKind::Prefab;
     if ((prefabSource || prefabDestination) &&
         (!IsEntityAssetPath(sourcePath) || (destinationExtension != "asset" && !prefabDestination))) {
         AE_ERROR("AssetImporter: entity imports must copy a Prefab envelope into an entity path (source {})",

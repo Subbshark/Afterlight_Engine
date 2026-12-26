@@ -13,6 +13,7 @@
 #include "i_entity_manager.h"
 #include "ui_draw_batch.h"
 #include "ui_font_atlas.h"
+#include "ui_virtual_contacts.h"
 
 namespace AE::UI {
 
@@ -79,6 +80,14 @@ public:
                  const UITextLocalization& localization = {},
                  std::optional<Input::TouchPointerFrame> touchPointer = std::nullopt);
 
+    /// Resolved touch contacts feed named input before it commits its frame snapshot.
+    /// Native motion is mapped into the same authored rectangle space as paint.
+    [[nodiscard]] Math::Vector2 RouteVirtualControls(Scene::IEntityManager& entities, Input::IInputSystem& input,
+        const Input::MobileInputSnapshot& now, const Input::MobileInputSnapshot& before, bool enabled, bool active);
+    [[nodiscard]] Math::Vector2 GetTouchLookDelta() const noexcept { return m_touchLook; }
+    [[nodiscard]] bool IsVirtualContactClaimed(std::uint64_t id) const noexcept;
+    void ResetVirtualContacts() noexcept;
+
     [[nodiscard]] const UIDrawBatch& GetDrawBatch() const noexcept { return m_drawBatch; }
     [[nodiscard]] const UIFontAtlas& GetFontAtlas() const noexcept { return m_fontAtlas; }
 
@@ -106,6 +115,14 @@ public:
     }
 
 private:
+    VirtualContacts m_virtualContacts;
+    std::vector<VirtualContactTarget> m_touchTargets;
+    std::array<VirtualContactOutput, Input::kMaximumTouchCount> m_virtualVisuals{};
+    std::size_t m_virtualVisualCount = 0U;
+    Math::Vector2 m_touchLook{};
+    UICoordinateTransform m_virtualTransform{};
+    Math::Vector2 m_virtualViewport{};
+    bool m_virtualEnabled = false;
     UIFontAtlas m_fontAtlas;
     UIDrawBatch m_drawBatch;
     Scene::Entity m_focusedEntity = Scene::kInvalidEntity;

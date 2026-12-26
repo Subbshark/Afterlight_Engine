@@ -221,7 +221,7 @@ struct EditorAccess final {
         using Type = Editor::AssetTableItemType;
         std::vector<std::string> labels;
         for (const Type type : {Type::Folder, Type::Scene, Type::Prefab, Type::Entity, Type::Bundle, Type::Mesh, Type::Model,
-                                Type::Texture, Type::Shader, Type::Material, Type::Save, Type::Animation, Type::Script, Type::Audio,
+                                Type::Texture, Type::Shader, Type::Material, Type::Save, Type::Animation, Type::Blueprint, Type::Audio,
                                 Type::Font, Type::File}) {
             labels.emplace_back(Editor::GetAssetTableItemTypeLabel(type));
         }
@@ -302,7 +302,7 @@ struct EditorAccess final {
     }
     [[nodiscard]] static std::uintptr_t GetTextureThumbnail(Editor& editor,
                                                                 const std::filesystem::path& relativePath) {
-        return editor.GetTextureThumbnail(relativePath).id;
+        return reinterpret_cast<std::uintptr_t>(editor.GetTextureThumbnail(relativePath).pixels.get());
     }
     [[nodiscard]] static std::size_t GetTextureThumbnailCacheSize(const Editor& editor) noexcept {
         return editor.m_textureThumbnailCache.size();
@@ -859,6 +859,20 @@ TEST(EditorTest, AssetTableWorkflow_UsesPrimaryExtensionTagAndIndependentRegiste
     const std::filesystem::path scratch = ::AE::Tests::MakeTestCaseDirectory("asset_table_animation_filters");
     const std::filesystem::path content = scratch / "Content";
     ASSERT_TRUE(std::filesystem::create_directories(content / "Animations"));
+    ASSERT_TRUE(std::filesystem::create_directories(content / "Characters"));
+    Asset::MeshAsset mesh;
+    mesh.vertices.resize(3);
+    mesh.vertices[1].position.x = 1.F;
+    mesh.vertices[2].position.y = 1.F;
+    mesh.localBounds.max = {1.F, 1.F, 0.F};
+    mesh.indices = {0U, 1U, 2U};
+    ASSERT_TRUE(Asset::SaveMeshAsset(mesh, content / "Characters" / "Static.amodel"));
+    mesh.joints.resize(1);
+    mesh.joints[0].name = "Root";
+    mesh.skinningInfluences.resize(3);
+    for (auto& influence : mesh.skinningInfluences) influence.weights[0] = 1.F;
+    ASSERT_TRUE(Asset::SaveMeshAsset(mesh, content / "Characters" / "Hero.amodel"));
+    ASSERT_TRUE(Asset::SaveMeshAsset(mesh, content / "Characters" / "Legacy.asset"));
 
     Asset::AnimationClipAsset clip;
     clip.clipId = "Walk";
@@ -884,7 +898,7 @@ TEST(EditorTest, AssetTableWorkflow_UsesPrimaryExtensionTagAndIndependentRegiste
     {
         Editor editor(engine.GetServices(), scratch / "asset_table_tags.aescene");
         Asset::ProjectFileEntry registeredMesh;
-        registeredMesh.relativePath = "Characters/Hero.AEMODEL";
+        registeredMesh.relativePath = "Characters/Hero.amodel";
         registeredMesh.kind = Asset::ProjectFileEntryKind::File;
         registeredMesh.registeredAssetGuid = Asset::AssetGuid{42U};
 
@@ -909,7 +923,14 @@ TEST(EditorTest, AssetTableWorkflow_UsesPrimaryExtensionTagAndIndependentRegiste
         EXPECT_EQ(EditorAccess::GetAssetTableEntryTypeLabel(editor, animationLibrary), "Animation Library");
 
         // A registered file keeps its semantic extension tag; registration remains an independent badge/focus.
-        EXPECT_EQ(EditorAccess::GetAssetTableItemTypeLabel(registeredMesh), "Mesh");
+        EXPECT_EQ(EditorAccess::GetAssetTableItemTypeLabel(registeredMesh), "Static Mesh");
+        EXPECT_EQ(EditorAccess::GetAssetTableEntryTypeLabel(editor, registeredMesh), "Skeletal Mesh");
+        auto legacyMesh = registeredMesh;
+        legacyMesh.relativePath = "Characters/Legacy.asset";
+        EXPECT_EQ(EditorAccess::GetAssetTableEntryTypeLabel(editor, legacyMesh), "Skeletal Mesh");
+        auto staticMesh = registeredMesh;
+        staticMesh.relativePath = "Characters/Static.amodel";
+        EXPECT_EQ(EditorAccess::GetAssetTableEntryTypeLabel(editor, staticMesh), "Static Mesh");
         EXPECT_EQ(EditorAccess::GetAssetTableItemTypeLabel(ordinaryFile), "File");
         EXPECT_EQ(EditorAccess::GetAssetTableItemTypeLabel(directory), "Folder");
 

@@ -478,6 +478,21 @@ EditorShell::EditorShell(Editor& editor)
       m_packageGameWindow(editor, m_host), m_montageEditor(editor, m_host), m_materialGraphEditor(editor, m_host), m_vfxEditor(editor, m_host), m_retargetEditor(editor, m_host), m_animationLibraryEditor(editor, m_host), m_assetTable(editor), m_details2(editor), m_dockPanels(editor),
       m_viewToolbar(editor), m_levelBlueprint(editor) {
     m_assetTable.onLevelOpened = [this] { ShowLevelViewport(); };
+    m_assetTable.onOpenLevelBlueprint = [this](const std::filesystem::path& relative) {
+        if (m_editor.GetPlayModeState() != EditorPlayModeState::Edit) return false;
+        const auto root = m_editor.GetDocumentSceneRoot();
+        const auto& em = m_editor.m_services->GetEntityManager();
+        if (!em.IsAlive(root) || !em.HasComponent<Scene::LevelBlueprintComponent>(root)) return false;
+        const auto& level = em.GetComponent<Scene::LevelBlueprintComponent>(root);
+        for (std::size_t i = 0; i < level.GraphCount(); ++i) {
+            const std::filesystem::path graph = level.ContentPath(i);
+            if (!graph.empty() && graph.lexically_normal() == relative.lexically_normal()) {
+                ShowLevelBlueprint(i);
+                return m_shownLevelBlueprint == i;
+            }
+        }
+        return false;
+    };
     m_entityEditor.onBrowse = [this](const std::filesystem::path& path) {
         ShowDockPanel(0);
         m_assetTable.RevealFile(path);
@@ -1654,7 +1669,7 @@ void EditorShell::PromptLevelBlueprint(const std::optional<std::size_t> rename) 
         if (total >= Scene::kMaximumLevelBlueprints || folder->selected() < 0 ||
             static_cast<std::size_t>(folder->selected()) >= paths.size()) return;
         const auto relative = paths[static_cast<std::size_t>(folder->selected())] /
-                              (label + ".aebp");
+                              (label + ".albp");
         const auto absolute = EditorBlueprintPanel::ResolveLevelContentFile(content, relative);
         std::error_code ec;
         if (absolute.empty() || std::filesystem::exists(absolute, ec) || ec) {

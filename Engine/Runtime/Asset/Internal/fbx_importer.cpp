@@ -20,7 +20,6 @@
 
 #include "material_asset.h"
 #include "mesh_asset.h"
-#include "skeleton_asset.h"
 #include "fbx_mesh_converter.h"
 #include "logging_macros.h"
 
@@ -133,8 +132,8 @@ void PublishTextureSlot(const std::filesystem::path& destinationPath, const std:
                                       const std::filesystem::path& destinationPath,
                                       IAssetDatabase& assetDatabase,
                                       const AssetImportSettings& settings) {
-    if (destinationPath.extension() != ".asset") {
-        AE_ERROR("FbxImporter: destination \"{}\" must use the .asset extension",
+    if (destinationPath.extension() != ".asset" && destinationPath.extension() != ".amodel") {
+        AE_ERROR("FbxImporter: destination \"{}\" must use the .amodel or .asset extension",
                   destinationPath.string());
         return false;
     }
@@ -241,58 +240,23 @@ void PublishTextureSlot(const std::filesystem::path& destinationPath, const std:
         }
     }
 
+    if (bundle.skeleton && mesh.IsSkinned() && !TrySetMeshAuthoredJointRest(mesh, *bundle.skeleton)) {
+        AE_WARNING("FbxImporter: authored rest transforms do not match the skin in \"{}\"; retaining bind pose",
+                   sourcePath.string());
+    }
+
     if (!Detail::PublishAssetAtomically(
             destinationPath, kFbxImporterName, kFbxTemporarySuffix,
             [&mesh](const std::filesystem::path& temporaryPath) { return SaveMeshAsset(mesh, temporaryPath); })) {
         return false;
     }
 
-    // A rigged model also publishes its rig as its own `.arig` beside it - the standard split of a
-    // Skeletal Mesh from its Skeleton, and for the same reason: one rig is shared by every clip
-    // made for it and by every mesh skinned to it, instead of each consumer re-parsing the model
-    // (a 30 MB FBX) to rediscover bones that were already read once here.
-    //
-    // Only a model that actually has a skin gets one: a static mesh has no rig to share, and a file
-    // that is bones-only is an animation, which the editor imports down a different path.
-    //
-    // Failure here does not fail the import. The mesh is already on disk and is what the scene
-    // draws; losing the shared skeleton costs a re-read, not the character.
-    if (mesh.IsSkinned() && !mesh.joints.empty()) {
-        // Read the rig back with the same cap, and the same truncating policy, the mesh was
-        // converted with: that is what makes the two bone walks agree on which bones exist. A
-        // `.arig` holding bones the mesh dropped would be a rig whose tracks point at nothing.
-        static_assert(kMaximumSkeletonAssetJoints >= kMaximumAnimationAssetBones,
-                      "a published rig must be able to hold every bone a mesh can hold");
-        const std::optional<GltfSkeleton>& skeleton = bundle.skeleton;
-        if (skeleton.has_value() && bundle.droppedBones > 0U) {
-            AE_WARNING("FbxImporter: \"{}\" holds {} bones over the {} cap; the published .arig keeps the {} "
-                        "the model kept",
-                        sourcePath.string(), kMaximumAnimationAssetBones + bundle.droppedBones,
-                        kMaximumAnimationAssetBones, skeleton->joints.size());
-        }
-        if (skeleton.has_value() && skeleton->joints.size() == mesh.joints.size()) {
-            const std::filesystem::path skeletonPath = directory / (modelStem + (".arig"));
-            const SkeletonAsset asset = MakeSkeletonAsset(*skeleton, modelStem);
-            if (Detail::PublishAssetAtomically(
-                    skeletonPath, kFbxImporterName, kFbxTemporarySuffix,
-                    [&asset](const std::filesystem::path& temporaryPath) {
-                        return SaveSkeletonAsset(asset, temporaryPath);
-                    })) {
-                if (assetDatabase.Register(skeletonPath) == kInvalidAssetGuid) {
-                    AE_WARNING("FbxImporter: asset database rejected skeleton \"{}\"; the model keeps its own "
-                                "joints and nothing else can share the rig",
-                                skeletonPath.string());
-                }
-            }
-        } else if (!skeleton.has_value()) {
-            AE_WARNING("FbxImporter: \"{}\" holds a skin whose bones could not be read back; no .arig is "
-                        "published, so nothing else can share the rig",
-                        destinationPath.string());
-        } else {
-            AE_WARNING("FbxImporter: the rig read back for \"{}\" has {} bones but the model holds {} joints; "
-                        "no .arig is published",
-                        destinationPath.string(), skeleton->joints.size(), mesh.joints.size());
-        }
+    // The mesh already owns its skinning and named joints. Do not create or overwrite a
+    // separate skeleton here: existing .arig references remain untouched, and Retarget
+    // can read the embedded rig when no explicitly authored sibling exists.
+    if (mesh.IsSkinned() && bundle.droppedBones > 0U) {
+        AE_WARNING("FbxImporter: \"{}\" dropped {} bones beyond the supported limit",
+                   sourcePath.string(), bundle.droppedBones);
     }
 
     // A file with several mesh nodes (a body and its joints, a head and its eyes) also publishes each one as
@@ -312,6 +276,9 @@ void PublishTextureSlot(const std::filesystem::path& destinationPath, const std:
         for (std::size_t partIndex = 0U; partIndex < parts.size(); ++partIndex) {
             FbxMeshPart& part = parts[partIndex];
             MeshAsset partMesh = std::move(part.mesh);
+            if (bundle.skeleton && partMesh.IsSkinned()) {
+                static_cast<void>(TrySetMeshAuthoredJointRest(partMesh, *bundle.skeleton));
+            }
             if (!part.surfaces.empty() && !mesh.materialGuids.empty()) {
                 partMesh.materialGuids = mesh.materialGuids;
                 for (const FbxSurfaceRange& range : part.surfaces) {
@@ -342,7 +309,7 @@ void PublishTextureSlot(const std::filesystem::path& destinationPath, const std:
                                                ? partStem
                                                : partStem + "_" + std::to_string(partIndex);
             usedPartStems.push_back(uniqueStem);
-            const std::filesystem::path partPath = directory / (modelStem + ".part-" + uniqueStem + (destinationPath.extension() == ".asset" ? ".asset" : ".asset"));
+            const std::filesystem::path partPath = directory / (modelStem + ".part-" + uniqueStem + destinationPath.extension().string());
             if (!Detail::PublishAssetAtomically(
                     partPath, kFbxImporterName, kFbxTemporarySuffix,
                     [&partMesh](const std::filesystem::path& temporaryPath) { return SaveMeshAsset(partMesh, temporaryPath); }) ||

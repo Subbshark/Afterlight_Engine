@@ -44,6 +44,11 @@ bool IsPlayer3DObjectComponentValid(const PlayerComponent& value) noexcept {
         value.cameraYawLimitDegrees > 180.0F || !std::isfinite(value.cameraYawDegrees)) {
         return false;
     }
+    if (!std::isfinite(value.cameraLookDistance) || value.cameraLookDistance < 0.01F ||
+        value.cameraLookDistance > 10000.0F || !std::isfinite(value.cameraGimbalHalfLife) ||
+        value.cameraGimbalHalfLife < 0.0F || value.cameraGimbalHalfLife > 1.0F) {
+        return false;
+    }
     if (value.minPitchDegrees > value.maxPitchDegrees) {
         return false;
     }

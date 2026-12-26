@@ -438,7 +438,7 @@ TEST_F(PluginManagerTest, ANewPluginStartsAsAFolderWithAManifestThatDiscoveryRea
     const PluginManager::CreateResult made = PluginManager::CreateSkeleton(root / "project", "My Tool", "Input", "Does a thing.");
     ASSERT_TRUE(made.created) << made.message;
     EXPECT_EQ(made.id, "local.my-tool");
-    EXPECT_TRUE(std::filesystem::is_regular_file(made.directory / "my-tool.plugin"));
+    EXPECT_TRUE(std::filesystem::is_regular_file(made.directory / "my-tool.aplug"));
     PluginManager manager;
     manager.Discover(root / "project", "project", PluginManager::CurrentPlatform());
     const PluginInfo* info = manager.Find("local.my-tool");

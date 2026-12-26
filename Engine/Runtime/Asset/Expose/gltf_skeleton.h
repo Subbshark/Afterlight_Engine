@@ -10,6 +10,8 @@
 #include <string_view>
 #include <vector>
 
+#include <nlohmann/json_fwd.hpp>
+
 #include "quaternion.h"
 #include "vector3.h"
 
@@ -43,6 +45,8 @@ struct GltfSkeleton final {
 /// `matrix`) are used, so no binary buffer is needed. Returns std::nullopt for malformed JSON, a
 /// file with no skin, a joint list over `maximumJoints`, or a joint referencing a missing object.
 [[nodiscard]] std::optional<GltfSkeleton> ParseGltfSkeleton(std::string_view json, std::size_t maximumJoints);
+[[nodiscard]] std::optional<GltfSkeleton> ParseGltfSkeletonDocument(
+    const nlohmann::json& document, std::size_t maximumJoints);
 
 /// Reads the skeleton from a .gltf or .glb file. For a .glb only the header and JSON chunk are
 /// read, never the binary payload.

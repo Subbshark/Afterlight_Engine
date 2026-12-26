@@ -18,6 +18,9 @@ void RegisterInputBlueprintNodes(std::vector<Asset::BlueprintNodeType>& out) {
            {"input.axis({0}, {1})"}, "move stick");
     b.Pure("input_axis_value", "Get Axis Value", "Input", {Pin{"Action", T::String, "MoveForward"}}, {Pin{"Value", T::Float, ""}},
            {"input.axis_value({0})"}, "move stick wasd forward right axis1d", "An Axis action from the Input Map (MoveForward, MoveHorizontal, LookHorizontal ...): -1 to 1");
+    b.Pure("input_touch_look_delta", "Get Touch Look Delta", "Input", {}, {Pin{"Yaw", T::Float, ""}, Pin{"Pitch", T::Float, ""}},
+           {"input.touch_look_delta().x", "input.touch_look_delta().y"}, "mobile touch turn camera",
+           "Relative movement from a Touch Look Region set to Blueprint Only; zero when idle");
     b.Pure("input_mouse_delta", "Get Mouse Delta", "Input", {}, {Pin{"X", T::Float, ""}, Pin{"Y", T::Float, ""}},
            {"input.mouse_delta().x", "input.mouse_delta().y"}, "look turn camera mouse", "How far the mouse moved this frame, in pixels");
 }

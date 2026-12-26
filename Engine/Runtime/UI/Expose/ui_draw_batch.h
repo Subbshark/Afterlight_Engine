@@ -23,6 +23,8 @@ enum class UIDrawItemKind : std::uint8_t {
     Glyph,
     /// A 3D View's picture: the renderer's own capture for `viewKey` (UIView3DComponent).
     View3D,
+    /// Anti-aliased procedural fill. UVs carry centered shape coordinates rather than texture UVs.
+    RoundedRect,
 };
 
 /// One screen-space quad with a top-left origin. UIRuntime transforms authored window-coordinate
@@ -41,6 +43,8 @@ struct UIQuad final {
     Asset::AssetGuid imageAssetGuid{};
     /// View3D: which 3D View's capture (its widget, packed).
     std::uint64_t viewKey = 0U;
+    /// RoundedRect: half width, half height and corner radius in the same units as its UVs.
+    Math::Vector3 roundedShape{};
 };
 
 /// The CPU-side output of one UIRuntime::Tick() call - a flat, ordered list of quads ready

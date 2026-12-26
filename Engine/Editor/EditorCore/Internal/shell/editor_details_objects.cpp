@@ -6,6 +6,7 @@
 #include "editor.h"
 
 #include "bone_attachment_3d.h"
+#include "two_bone_ik_3d.h"
 #include "camera_component.h"
 #include "collider_fit.h"
 #include "name_component.h"
@@ -18,6 +19,8 @@
 #include "prism/EngineView.h"
 #include "prism/Layouts.h"
 #include "prism/Menu.h"
+#include "prism/SearchMenu.h"
+#include "prism/TextInput.h"
 #include "prism/Theme.h"
 #include "prism/Views.h"
 
@@ -664,6 +667,13 @@ void EditorDetails::AddSkeletonBones(const int category, const void* instance) {
         }
     }
     tree->refresh();
+    auto search = prism::make<prism::TextInput>("");
+    search->setPlaceholder("Search bones...");
+    std::weak_ptr<prism::TreeView> weakTree = tree;
+    search->onChanged = [weakTree](const std::string& query) {
+        if (auto view = weakTree.lock()) view->setFilter(query);
+    };
+    m_grid->addRow(category, "Search", search);
     auto box = prism::make<prism::SizeBox>();
     box->setHeightOverride(std::min(240.0F, 22.0F * static_cast<float>(bones.size()) + 10.0F));
     box->setContent(tree);
@@ -699,7 +709,6 @@ void EditorDetails::AddSkeletonBones(const int category, const void* instance) {
 
 void EditorDetails::AddBonePicker(const int category, const Entry& entry, const Property& property,
                                              const void* instance, const bool writable) {
-    const auto* attachment = static_cast<const Scene::BoneAttachment3DComponent*>(instance);
     auto button = prism::make<prism::Button>("Empty", prism::Icon::None, prism::ButtonStyle::Default);
     button->setTooltip(property.tooltip);
     std::weak_ptr<prism::Button> weak = button;
@@ -721,10 +730,27 @@ void EditorDetails::AddBonePicker(const int category, const Entry& entry, const 
     button->onClick = [this, e, p, weak] {
         const Scene::IEntityManager& em = m_editor.m_services->GetEntityManager();
         const Scene::Entity selected = m_editor.GetSelectedEntity();
-        if (!em.HasComponent<Scene::BoneAttachment3DComponent>(selected)) {
-            return;
-        }
-        const Scene::Entity skeletonEntity = em.GetComponent<Scene::BoneAttachment3DComponent>(selected).skeleton;
+        Scene::Entity skeletonEntity = Scene::kInvalidEntity;
+        if (e->typeIndex == std::type_index(typeid(Scene::LocalSocketBinding3DComponent)) && em.HasComponent<Scene::LocalSocketBinding3DComponent>(selected)) {
+            const auto& binding = em.GetComponent<Scene::LocalSocketBinding3DComponent>(selected);
+            const bool holder = p->customDrawerId == "local-socket-holder";
+            skeletonEntity = holder ? binding.holder : binding.source;
+            const Scene::Entity other = holder ? binding.source : binding.holder;
+            if (skeletonEntity == Scene::kInvalidEntity && other != Scene::kInvalidEntity) {
+                std::vector<Scene::Entity> candidates;
+                for (auto candidate : m_editor.GetLocalSocketSkeletonCandidates())
+                    if (candidate != other && em.HasComponent<Scene::Skeleton3DComponent>(candidate)) candidates.push_back(candidate);
+                if (candidates.size() == 1U) skeletonEntity = candidates.front();
+            }
+        } else if (e->typeIndex == std::type_index(typeid(Scene::BoneAttachment3DComponent)) && em.HasComponent<Scene::BoneAttachment3DComponent>(selected)) {
+            skeletonEntity = em.GetComponent<Scene::BoneAttachment3DComponent>(selected).skeleton;
+        } else if (e->typeIndex == std::type_index(typeid(Scene::TwoBoneIK3DComponent)) &&
+                   em.HasComponent<Scene::TwoBoneIK3DComponent>(selected)) {
+            skeletonEntity = em.GetComponent<Scene::TwoBoneIK3DComponent>(selected).skeleton;
+        } else if (e->typeIndex == std::type_index(typeid(Scene::Ragdoll3DComponent)) &&
+                   em.HasComponent<Scene::Ragdoll3DComponent>(selected)) {
+            skeletonEntity = em.GetComponent<Scene::Ragdoll3DComponent>(selected).skeleton;
+        } else return;
         std::vector<prism::MenuItem> items;
         items.push_back(prism::MenuItem::Item("Empty", [this, e, p] {
             const std::string none;
@@ -746,21 +772,17 @@ void EditorDetails::AddBonePicker(const int category, const Entry& entry, const 
             }
             if (bones.empty()) {
                 items.push_back(prism::MenuItem::Item("The skeleton has no bones", {}).disabled());
-            } else if (bones.size() <= 24U) {
-                for (prism::MenuItem& item : bones) {
-                    items.push_back(std::move(item));
-                }
             } else {
-                items.push_back(prism::MenuItem::Sub("Bones (" + std::to_string(bones.size()) + ")", std::move(bones)));
+                for (prism::MenuItem& item : bones) items.push_back(std::move(item));
             }
         }
         if (auto b = weak.lock()) {
-            prism::showMenu(std::move(items), b->rect(), prism::PopupPlacement::Below);
+            prism::showSearchMenu(std::move(items), b->rect(), prism::PopupPlacement::Below, "Search bones...");
         }
     };
     button->setEnabled(writable);
     row->editor = button.get();
-    row->sync(attachment);
+    row->sync(instance);
     m_rows.push_back(row);
     m_grid->addRow(category, property.displayName.empty() ? property.name : property.displayName, button, property.tooltip);
 }

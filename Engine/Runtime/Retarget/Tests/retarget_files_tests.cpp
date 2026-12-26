@@ -44,6 +44,54 @@ struct FilesFixture {
     }
 };
 
+TEST(RetargetFilesTest, FullBodyFpsRigBrainHasItsOwnClasses) {
+    RigBrainConfig small;
+    small.rigs = 8U;
+    small.epochs = 1U;
+    small.hidden = 16U;
+    RigBrain brain;
+    brain.Train(GetFullBodyFpsReference(), {}, small);
+    EXPECT_TRUE(brain.IsTrained());
+    EXPECT_EQ(brain.ClassCount(), 159U);
+    const TPoseRig rig;
+    EXPECT_EQ(brain.Predict(rig.skeleton, GetFullBodyFpsReference()).size(), rig.skeleton.bones.size());
+}
+
+TEST(RetargetFilesTest, FullBodyFpsAddsReferenceWithoutChangingAnimationOrCreatingSidecar) {
+    FilesFixture fixture;
+    const auto& reference = GetFullBodyFpsReference();
+    ASSERT_EQ(reference.skeleton.bones.size(), 158U);
+    ASSERT_GE(FindBone(reference.skeleton, "AES_CameraFps_CE"), 0);
+    ASSERT_GE(FindBone(reference.skeleton, "AES_Gimbal_CE"), 0);
+    EXPECT_LT(FindBone(reference.skeleton, "AES_CameraTps_CE"), 0);
+    EXPECT_LT(FindBone(reference.skeleton, "AES_CameraBody_CE"), 0);
+
+    const std::string originalAnimation = ReadAll(fixture.request.animations.front());
+    const auto before = ReadAll(fixture.request.model);
+    fixture.request.fullBodyFps = true;
+    fixture.request.useBrain = false;
+    EXPECT_FALSE(RetargetFiles(fixture.request, reference).ok);
+    EXPECT_EQ(ReadAll(fixture.request.model), before);
+    const auto animation = fixture.request.animations.front();
+    fixture.request.animations.clear();
+    const auto result = RetargetFiles(fixture.request, reference);
+    ASSERT_TRUE(result.ok) << result.error;
+    ASSERT_EQ(result.files.size(), 1U);
+    Asset::MeshAsset model;
+    ASSERT_TRUE(Asset::LoadMeshAsset(fixture.request.model, model));
+    ASSERT_TRUE(Asset::IsMeshSkinningDataValid(model));
+    EXPECT_EQ(model.authoredJointRest.size(), model.joints.size());
+    for (const auto& bone : reference.skeleton.bones) {
+        EXPECT_TRUE(std::ranges::any_of(model.joints, [&bone](const auto& joint) {
+            return joint.name == bone.name;
+        })) << bone.name;
+    }
+    auto sidecar = fixture.request.model;
+    sidecar.replace_extension(".arig");
+    EXPECT_FALSE(fs::exists(sidecar));
+    EXPECT_EQ(ReadAll(animation), originalAnimation);
+}
+
 TEST(RetargetFilesTest, RetargetFiles_ConformsTheModelAndEveryAnimationInPlace) {
     FilesFixture fixture;
     std::vector<std::string> steps;

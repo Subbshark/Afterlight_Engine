@@ -35,6 +35,8 @@
 #include "ui_scroll.h"
 #include "ui_tween.h"
 
+#include <tuple>
+
 namespace AE::UI {
 
 namespace {
@@ -139,6 +141,25 @@ void AppendImageQuads(const Scene::UIImageComponent& image, const float alpha,
             quads.push_back(cell);
         }
     }
+}
+
+/// Emit one procedural quad per fill. A one-target-pixel skirt allows coverage on either
+/// side of the shape edge. Scroll clipping remaps the local coordinates without moving the edge.
+void AppendVirtualShape(std::vector<UIQuad>& quads, const Math::Rect& rect, const float radius,
+                        const float gray, const float alpha, const Math::Vector2& skirt) {
+    if (rect.size.x <= 0.0F || rect.size.y <= 0.0F || alpha <= 0.0F) return;
+    const Math::Vector2 half = rect.size * 0.5F;
+    UIQuad quad{};
+    quad.kind = UIDrawItemKind::RoundedRect;
+    quad.rect = {rect.position - skirt, rect.size + skirt * 2.0F};
+    quad.u0 = -half.x - skirt.x;
+    quad.v0 = -half.y - skirt.y;
+    quad.u1 = -quad.u0;
+    quad.v1 = -quad.v0;
+    quad.roundedShape = {half.x, half.y, std::clamp(radius, 0.0F, std::min(half.x, half.y))};
+    quad.color = {gray, gray, gray};
+    quad.alpha = alpha;
+    quads.push_back(quad);
 }
 
 /// The rect a tooltip watches: the entity's first rect widget in button/slider/checkbox/image/
@@ -348,6 +369,98 @@ void UIRuntime::SetDeltaTime(const float deltaTime) noexcept {
     m_deltaTime = deltaTime;
 }
 
+void UIRuntime::ResetVirtualContacts() noexcept {
+    m_virtualContacts.Reset();
+    m_virtualVisualCount = 0U;
+    m_touchLook = {};
+}
+
+bool UIRuntime::IsVirtualContactClaimed(const std::uint64_t id) const noexcept {
+    const auto active = std::span(m_virtualVisuals).first(m_virtualVisualCount);
+    return id != 0U && std::ranges::find(active, id, &VirtualContactOutput::contact) != active.end();
+}
+
+Math::Vector2 UIRuntime::RouteVirtualControls(Scene::IEntityManager& entities, Input::IInputSystem& input,
+    const Input::MobileInputSnapshot& now, const Input::MobileInputSnapshot& before,
+    const bool enabled, const bool active) {
+    m_virtualEnabled = enabled;
+    m_virtualVisualCount = 0U;
+    m_touchLook = {};
+    if (!enabled || !active || (!std::ranges::any_of(now.touches, &Input::TouchPointState::active) &&
+                                 !std::ranges::any_of(now.completedTaps, &Input::TouchPointState::active))) {
+        ResetVirtualContacts();
+        input.SetVirtualActionFrame({}, {});
+        return {};
+    }
+
+    if (m_virtualTransform != m_coordinateTransform || m_virtualViewport != m_viewportSize) {
+        ResetVirtualContacts();
+        m_virtualTransform = m_coordinateTransform;
+        m_virtualViewport = m_viewportSize;
+    }
+    ResolveUIAnchors(entities, m_viewportSize);
+    LayoutUIContainers(entities, m_fontAtlas);
+    m_touchTargets.clear();
+    const Math::Rect viewport{{0.0F, 0.0F}, m_viewportSize};
+    entities.ForEach<Scene::UIVirtualControlComponent>([&](const Scene::Entity entity, const Scene::UIVirtualControlComponent& control) {
+        if (!control.enabled || !ShouldDrawUiWidget(entities, entity) || !entities.HasComponent<Scene::UIImageComponent>(entity)) return;
+        const auto ancestry = ResolveCanvasAncestry(entities, entity);
+        if (!ancestry.hasCanvas) return;
+        const auto& image = entities.GetComponent<Scene::UIImageComponent>(entity);
+        if (control.kind != Scene::VirtualControlKind::LookRegion && TweenedAlpha(entities, entity, image.alpha) <= 0.0F) return;
+        const auto clip = ScrollClipOf(entities, entity);
+        m_touchTargets.push_back({entity, control.kind, control.shape, image.rect,
+            clip ? Math::Intersection(*clip, viewport) : viewport, control.deadzone, control.lookSensitivity,
+            control.invertX, control.invertY, control.blueprintOnly});
+    });
+    const auto front = [&](const VirtualContactTarget& target) {
+        const auto a = ResolveCanvasAncestry(entities, target.entity);
+        return std::tuple(a.sortOrder, a.canvas.index, a.canvas.generation, target.entity.index, target.entity.generation);
+    };
+    std::ranges::sort(m_touchTargets, [&](const auto& lhs, const auto& rhs) { return front(lhs) > front(rhs); });
+
+    // Touch backends submit the same coordinate convention as the pointer, not normalized widget UVs.
+    const auto project = [&](Input::MobileInputSnapshot sample) {
+        const auto& t = m_coordinateTransform;
+        const auto convert = [&](auto& contacts) {
+            for (auto& point : contacts) {
+                if (!point.active) continue;
+                point.position = {
+                    (point.position.x * t.inputScaleX - t.inputOffsetX - t.offsetX) / t.scaleX,
+                    (point.position.y * t.inputScaleY - t.inputOffsetY - t.offsetY) / t.scaleY,
+                };
+            }
+        };
+        convert(sample.touches);
+        convert(sample.completedTaps);
+        return sample;
+    };
+    const auto outputs = m_virtualContacts.Update(m_touchTargets, project(now), project(before), true);
+    std::ranges::copy(outputs, m_virtualVisuals.begin());
+    m_virtualVisualCount = outputs.size();
+    std::array<Input::VirtualActionValue, Input::kMaximumTouchCount * 2U> actions{};
+    std::size_t actionCount = 0U;
+    Math::Vector2 camera{};
+    for (const auto& output : outputs) {
+        const auto& control = entities.GetComponent<Scene::UIVirtualControlComponent>(output.entity);
+        switch (control.kind) {
+        case Scene::VirtualControlKind::Joystick:
+            actions[actionCount++] = {control.action, Input::InputActionType::Axis1D, output.axes.x};
+            actions[actionCount++] = {control.verticalAction, Input::InputActionType::Axis1D, output.axes.y};
+            break;
+        case Scene::VirtualControlKind::Button:
+            actions[actionCount++] = {control.action, Input::InputActionType::Button, 1.0F, output.pulse};
+            break;
+        case Scene::VirtualControlKind::LookRegion:
+            if (output.blueprintOnly) m_touchLook = m_touchLook + output.look;
+            else camera = camera + output.look;
+            break;
+        }
+    }
+    input.SetVirtualActionFrame(std::span(actions).first(actionCount), m_touchLook);
+    return camera;
+}
+
 void UIRuntime::Tick(Scene::IEntityManager& entityManager, const Input::IInputSystem& inputSystem,
                            const UITextLocalization& localization,
                            const std::optional<Input::TouchPointerFrame> touchPointer) {
@@ -513,12 +626,74 @@ void UIRuntime::Tick(Scene::IEntityManager& entityManager, const Input::IInputSy
     std::vector<RankedWidget> ranked;
 
     entityManager.ForEach<Scene::UIImageComponent>(
-        [&entityManager, &ranked](const Scene::Entity entity, const Scene::UIImageComponent& image) {
+        [this, &entityManager, &ranked](const Scene::Entity entity, const Scene::UIImageComponent& image) {
             if (!ShouldDrawUiWidget(entityManager, entity)) {
                 return;
             }
             std::vector<UIQuad> quads;
-            AppendImageQuads(image, TweenedAlpha(entityManager, entity, image.alpha), quads);
+            const float alpha = TweenedAlpha(entityManager, entity, image.alpha);
+            if (!entityManager.HasComponent<Scene::UIVirtualControlComponent>(entity)) {
+                AppendImageQuads(image, alpha, quads);
+                RankWidget(entity, ResolveCanvasAncestry(entityManager, entity), 0, std::move(quads), ranked);
+                return;
+            }
+            const auto& control = entityManager.GetComponent<Scene::UIVirtualControlComponent>(entity);
+            if (!m_virtualEnabled || !control.enabled || control.kind == Scene::VirtualControlKind::LookRegion) return;
+            const auto outputs = std::span(m_virtualVisuals).first(m_virtualVisualCount);
+            const auto state = std::ranges::find(outputs, entity, &VirtualContactOutput::entity);
+            const bool held = state != outputs.end();
+            const bool joystick = control.kind == Scene::VirtualControlKind::Joystick;
+            const float size = std::min(image.rect.size.x, image.rect.size.y);
+            if (!std::isfinite(size) || size <= 0.0F) return;
+            const auto centre = image.rect.position + image.rect.size * 0.5F;
+            if (!joystick && control.shape == Scene::VirtualButtonShape::CustomImage &&
+                (control.normalImage != Asset::kInvalidAssetGuid ||
+                 (held && control.pressedImage != Asset::kInvalidAssetGuid))) {
+                UIQuad texture;
+                texture.rect = image.rect;
+                texture.kind = UIDrawItemKind::Image;
+                const bool heldArt = held && control.pressedImage != Asset::kInvalidAssetGuid;
+                texture.imageAssetGuid = heldArt ? control.pressedImage : control.normalImage;
+                const float tint = held && !heldArt ? 0.72F : 1.0F;
+                texture.color = {tint, tint, tint};
+                texture.alpha = alpha;
+                quads.push_back(texture);
+            } else {
+                const bool circle = joystick || control.shape == Scene::VirtualButtonShape::Circle;
+                Math::Rect bounds = image.rect;
+                if (circle) bounds = {{centre.x - size * 0.5F, centre.y - size * 0.5F}, {size, size}};
+                const float radius = circle ? size * 0.5F : size * 0.21F;
+                const float edge = std::min(size * 0.043F, 4.0F);
+                const Math::Vector2 skirt{1.0F / std::max(m_coordinateTransform.scaleX, 0.001F),
+                                          1.0F / std::max(m_coordinateTransform.scaleY, 0.001F)};
+                AppendVirtualShape(quads, bounds, radius, 0.49F, alpha * 0.75F, skirt);
+                AppendVirtualShape(quads, {bounds.position + Math::Vector2{edge, edge},
+                    bounds.size - Math::Vector2{edge * 2.0F, edge * 2.0F}}, std::max(0.0F, radius - edge),
+                    joystick ? 0.20F : (held ? 0.64F : 0.35F), alpha * 0.87F, skirt);
+                if (joystick) {
+                    const float thumb = size * 0.40F;
+                    const auto axes = held ? state->axes : Math::Vector2{};
+                    const Math::Vector2 offset{(control.invertX ? -axes.x : axes.x) * size * 0.25F,
+                                               (control.invertY ? axes.y : -axes.y) * size * 0.25F};
+                    AppendVirtualShape(quads, {centre + offset - Math::Vector2{thumb * 0.5F, thumb * 0.5F}, {thumb, thumb}},
+                                       thumb * 0.5F, held ? 0.69F : 0.49F, alpha * 0.92F, skirt);
+                }
+            }
+            if (!joystick && control.showActionLabel && !control.action.empty()) {
+                std::vector<UIGlyphQuad> glyphs;
+                const float font = std::clamp(size * 0.18F, 6.0F, 30.0F);
+                float penX = centre.x - m_fontAtlas.MeasureTextWidth(control.action, font) * 0.5F;
+                float penY = centre.y + font * 0.30F;
+                m_fontAtlas.AppendTextQuads(control.action, penX, penY, font, glyphs);
+                for (const auto& g : glyphs) {
+                    UIQuad quad;
+                    quad.rect = {{g.x0, g.y0}, {g.x1 - g.x0, g.y1 - g.y0}};
+                    quad.kind = UIDrawItemKind::Glyph;
+                    quad.alpha = alpha;
+                    quad.u0 = g.u0; quad.v0 = g.v0; quad.u1 = g.u1; quad.v1 = g.v1;
+                    if (ClipQuad(quad, image.rect)) quads.push_back(quad);
+                }
+            }
             RankWidget(entity, ResolveCanvasAncestry(entityManager, entity), 0, std::move(quads), ranked);
         });
 

@@ -291,7 +291,7 @@ TEST(BlueprintNodesUnitTest, PerCategoryNodeModulesRegisterUniqueCompleteCatalog
         {"Transform", &Nodes::RegisterTransformBlueprintNodes, 19U},
         {"Physics", &Nodes::RegisterPhysicsBlueprintNodes, 6U},
         {"Ragdoll", &Nodes::RegisterRagdollBlueprintNodes, 21U},
-        {"Input", &Nodes::RegisterInputBlueprintNodes, 6U},
+        {"Input", &Nodes::RegisterInputBlueprintNodes, 7U},
         {"Character", &Nodes::RegisterCharacterBlueprintNodes, 8U},
         {"Rendering", &Nodes::RegisterRenderingBlueprintNodes, 21U},
         {"Audio", &Nodes::RegisterAudioBlueprintNodes, 7U},
@@ -312,7 +312,7 @@ TEST(BlueprintNodesUnitTest, PerCategoryNodeModulesRegisterUniqueCompleteCatalog
         EXPECT_EQ(local.size(), mod.expectedCount) << mod.label;
         categorySum += local.size();
     }
-    EXPECT_EQ(categorySum, 365U);
+    EXPECT_EQ(categorySum, 366U);
 
     const auto& all = Asset::GetBlueprintNodeTypes();
     EXPECT_GT(all.size(), categorySum);
@@ -324,6 +324,9 @@ TEST(BlueprintNodesUnitTest, PerCategoryNodeModulesRegisterUniqueCompleteCatalog
         EXPECT_TRUE(uniqueKeys.insert(type.key).second) << "Duplicate Blueprint node key: " << type.key;
         EXPECT_EQ(Asset::FindBlueprintNodeType(type.key), &type) << type.key;
     }
+    const auto* touchLook = Asset::FindBlueprintNodeType("input_touch_look_delta");
+    ASSERT_NE(touchLook, nullptr);
+    EXPECT_EQ(touchLook->category, "Input");
     EXPECT_EQ(Asset::FindBlueprintNodeType("definitely_not_a_registered_node_key"), nullptr);
 }
 

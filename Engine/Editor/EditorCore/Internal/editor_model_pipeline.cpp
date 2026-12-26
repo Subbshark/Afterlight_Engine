@@ -126,7 +126,13 @@ std::filesystem::path Editor::GetImportedModelPath(const std::filesystem::path& 
     const std::filesystem::path cacheRoot = m_services->GetDerivedArtifactCache().GetCacheRoot();
     std::filesystem::path importedRoot = cacheRoot.has_filename() ? cacheRoot.parent_path() : cacheRoot.parent_path().parent_path();
     importedRoot /= "Imported";
-    return (importedRoot / relativeSource).concat(".asset").lexically_normal();
+    auto stem = (importedRoot / relativeSource).lexically_normal();
+    auto legacy = stem;
+    legacy += ".asset";
+    // Existing model references are path/GUID based: keep importing in place.
+    std::error_code error;
+    if (std::filesystem::is_regular_file(legacy, error)) return legacy;
+    return stem.concat(".amodel");
 }
 
 namespace {
@@ -831,6 +837,34 @@ Asset::IAssetImportQueue& Editor::ActiveModelImportQueue() const noexcept {
     return m_services->GetAssetImportQueue();
 }
 
+std::filesystem::path Editor::PublishTypedMediaSource(
+    Core::EngineServices& services, const std::filesystem::path& source) {
+    auto& importer = services.GetAssetImporter();
+    const auto classification = importer.ClassifySource(source);
+    const bool sound = classification.kind == Asset::AssetImportSourceKind::RawAudio;
+    const bool font = classification.kind == Asset::AssetImportSourceKind::RawFont;
+    if ((!sound && !font) || !classification.importerRegistered) return {};
+    std::error_code error;
+    const auto absoluteSource = std::filesystem::canonical(source, error);
+    if (error) return {};
+    const auto content = std::filesystem::canonical(services.GetProjectFileIndex().GetContentRoot(), error);
+    if (error) return {};
+    const auto relative = absoluteSource.lexically_relative(content);
+    if (relative.empty() || relative.has_root_path() || *relative.begin() == "..") return {};
+
+    // Preserve imported source files. Include the source suffix in the native filename so
+    // adjacent Click.wav and Click.ogg cannot overwrite each other's imported asset.
+    auto published = absoluteSource;
+    published += sound ? ".audio" : ".afont";
+    const auto type = sound ? Asset::AssetKind::Audio : Asset::AssetKind::Font;
+    if (std::filesystem::exists(published, error)) {
+        // Reuse an existing typed asset rather than overwriting someone else's asset on pick.
+        return Asset::ExpectedAssetKindForPath(published) == type ? published : std::filesystem::path{};
+    }
+    return importer.Import(absoluteSource, published, services.GetAssetDatabase()) != Asset::kInvalidAssetGuid
+        ? published : std::filesystem::path{};
+}
+
 void Editor::EnsureBackgroundModelImportWorker() {
     if (m_bgImportWorker.joinable()) {
         return;
@@ -916,8 +950,13 @@ void Editor::EnsureBackgroundModelImportWorker() {
             };
             if (hasCopy) {
                 bool copied = false;
+                std::filesystem::path published;
                 try {
                     copied = CopyFileAtomically(copyTask.source, copyTask.destination);
+                    if (copied) {
+                        Core::EngineServices* const services = m_levelServices != nullptr ? m_levelServices : m_services;
+                        published = PublishTypedMediaSource(*services, copyTask.destination);
+                    }
                 } catch (const std::exception& e) {
                     AE_WARNING("Editor: background asset copy failed: {}", e.what());
                 } catch (...) {
@@ -926,6 +965,7 @@ void Editor::EnsureBackgroundModelImportWorker() {
                 std::lock_guard<std::mutex> lock(m_bgImportMutex);
                 if (copied) {
                     m_bgCompletedCopies.push_back(copyTask.destination);
+                    if (!published.empty()) m_bgCompletedCopies.push_back(std::move(published));
                 }
                 ++m_bgCopyBatchDone;
             } else if (hasProbe) {

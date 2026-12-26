@@ -338,6 +338,7 @@ struct UIVertex {
     float green = 1.0F;
     float blue = 1.0F;
     float alpha = 1.0F;
+    Math::Vector3 roundedShape{};
 };
 
 /// Why a material's graph could not be applied. Kept as stable strings because they are logged and
@@ -6792,7 +6793,7 @@ struct Renderer3D::Impl {
             const float x1 = quad.rect.position.x + quad.rect.size.x;
             const float y1 = quad.rect.position.y + quad.rect.size.y;
             const auto makeVertex = [&quad](const float x, const float y, const float u, const float v) {
-                return UIVertex{x, y, u, v, quad.color.x, quad.color.y, quad.color.z, quad.alpha};
+                return UIVertex{x, y, u, v, quad.color.x, quad.color.y, quad.color.z, quad.alpha, quad.roundedShape};
             };
             uiVertexStaging.push_back(makeVertex(x0, y0, quad.u0, quad.v0));
             uiVertexStaging.push_back(makeVertex(x1, y0, quad.u1, quad.v0));
@@ -6844,6 +6845,7 @@ struct Renderer3D::Impl {
             TextureHandle texture = kInvalidTextureHandle;
             switch (quad.kind) {
             case UI::UIDrawItemKind::SolidColor:
+            case UI::UIDrawItemKind::RoundedRect:
                 texture = fallbackWhiteTexture;
                 break;
             case UI::UIDrawItemKind::Image: {

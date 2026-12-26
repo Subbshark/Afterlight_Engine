@@ -59,10 +59,22 @@ bool RegisterRuntimePluginServices(Plugins::PluginServiceRegistry& registry) {
         registry.Unregister(AE_SERVICE_GRAPH);
         return false;
     }
+    if (!registry.Register(AE_SERVICE_VIRTUAL_INPUT, VirtualInputServiceTable(), AE_CAPABILITY_VIRTUAL_INPUT)) {
+        registry.Unregister(AE_SERVICE_RAGDOLL);
+        registry.Unregister(AE_SERVICE_COMMANDS);
+        registry.Unregister(AE_SERVICE_UPDATE);
+        registry.Unregister(AE_SERVICE_CHARACTER);
+        registry.Unregister(AE_SERVICE_PHYSICS);
+        registry.Unregister(AE_SERVICE_PROJECT);
+        registry.Unregister(AE_SERVICE_ANIMATION);
+        registry.Unregister(AE_SERVICE_GRAPH);
+        return false;
+    }
     return true;
 }
 
 void UnregisterRuntimePluginServices(Plugins::PluginServiceRegistry& registry) {
+    registry.Unregister(AE_SERVICE_VIRTUAL_INPUT);
     registry.Unregister(AE_SERVICE_RAGDOLL);
     registry.Unregister(AE_SERVICE_COMMANDS);
     registry.Unregister(AE_SERVICE_UPDATE);

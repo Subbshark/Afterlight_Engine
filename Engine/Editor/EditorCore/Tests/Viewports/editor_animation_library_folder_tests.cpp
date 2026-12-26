@@ -45,7 +45,7 @@ TEST(AnimationLibraryFolderTest, NewlyOpenedLibraryKeepsItsFirstQueuedClips) {
         ASSERT_TRUE(services.GetProjectFileIndex().Refresh(services.GetAssetDatabase()));
         const auto path = editor.CreateAnimationLibraryFromFolder("Walks");
         ASSERT_TRUE(path);
-        EXPECT_EQ(*path, folder / "Walks.asset");
+        EXPECT_EQ(*path, folder / "Walks.alib");
         EXPECT_TRUE(editor.IsAnimationLibraryWindowOpen());
         ASSERT_TRUE(editor.IsAnimationLibraryAddQueueActive());
         EXPECT_FALSE(editor.PollAnimationLibraryAddQueue(1U, 1.0));

@@ -796,7 +796,7 @@ void Editor::TickRetargetWindow() {
         window.planStale = true;
     }
     // The Rig Brain finished training: plan again with it.
-    if (!window.plan.usedBrain && window.plan.modelReadable && Retarget::IsDefaultRigBrainReady() &&
+    if (!window.plan.usedBrain && window.plan.modelReadable && (window.fullBodyFps ? Retarget::IsFullBodyFpsRigBrainReady() : Retarget::IsDefaultRigBrainReady()) &&
         window.planRequest == 0U) {
         window.planStale = true;
     }
@@ -837,7 +837,7 @@ void Editor::TickRetargetWindow() {
         const auto payload = std::make_shared<PlanPayload>();
         window.planRequest = m_loadingManager->Submit(
             window.planSession, 45,
-            [payload, modelFile, animCopy = std::move(animCopy), progress = window.planProgress](
+            [payload, modelFile, animCopy = std::move(animCopy), progress = window.planProgress, fullBodyFps = window.fullBodyFps](
                 const EditorLoadCancellation& cancellation, const EditorLoadProgressReporter& reporter) {
                 reporter.Report(EditorLoadStage::Reading, 0.05F, "Preparing Retarget plan");
                 payload->plan = PlanRetarget(
@@ -853,7 +853,7 @@ void Editor::TickRetargetWindow() {
                             0.1F + 0.8F * static_cast<float>(done) / static_cast<float>(total);
                         reporter.Report(EditorLoadStage::Processing, fraction, what);
                     },
-                    [&cancellation]() { return cancellation.IsCancellationRequested(); });
+                    [&cancellation]() { return cancellation.IsCancellationRequested(); }, fullBodyFps);
                 if (cancellation.IsCancellationRequested()) {
                     return;
                 }
@@ -876,7 +876,7 @@ void Editor::TickRetargetWindow() {
                     return;
                 }
                 payload->plan.alreadyRetargeted =
-                    !current.target.empty() && IsRetargetedModelCurrent(current.target);
+                    !current.fullBodyFps && !current.target.empty() && IsRetargetedModelCurrent(current.target);
                 current.plan = std::move(payload->plan);
                 ++current.planSerial;
                 current.status.clear();
@@ -915,11 +915,12 @@ bool Editor::StartRetarget() {
     const RetargetPlan& plan = window.plan;
     if (window.job.valid() || window.planRequest != 0U || window.discoveryRequest != 0U ||
         window.importRequest != 0U || !window.pendingFolderImports.empty() ||
-        !plan.CanGenerate() || !IsAuthoringCommandAllowed()) {
+        plan.fullBodyFps != window.fullBodyFps || window.planStale || !plan.CanGenerate() || !IsAuthoringCommandAllowed()) {
         return false;
     }
     const Asset::ProjectFileSnapshot project = m_services->GetProjectFileIndex().GetSnapshot();
     Retarget::RetargetFilesRequest request;
+    request.fullBodyFps = window.fullBodyFps;
     // A character done already is left alone: only the animations (including embedded takes!) are conformed.
     request.model = plan.CharacterDone() ? std::filesystem::path{} : plan.model;
     std::unordered_set<std::string> seen;
@@ -930,15 +931,17 @@ bool Editor::StartRetarget() {
         }
     };
     // Plan animations already include both explicit window.animations and all embedded takes of plan.model.
-    for (const RetargetAnimationRow& row : plan.animations) {
-        pushAnim(row.file);
-    }
-    for (const std::filesystem::path& path : window.animations) {
-        pushAnim(path);
-    }
-    if (!plan.model.empty()) {
-        for (const Asset::ModelAnimationEntry& take : Asset::ListModelAnimations(plan.model)) {
-            pushAnim(Asset::MakeEmbeddedClipPath(plan.model, take.name));
+    if (!request.fullBodyFps) {
+        for (const RetargetAnimationRow& row : plan.animations) {
+            pushAnim(row.file);
+        }
+        for (const std::filesystem::path& path : window.animations) {
+            pushAnim(path);
+        }
+        if (!plan.model.empty()) {
+            for (const Asset::ModelAnimationEntry& take : Asset::ListModelAnimations(plan.model)) {
+                pushAnim(Asset::MakeEmbeddedClipPath(plan.model, take.name));
+            }
         }
     }
     request.backupRoot = project.contentRoot.parent_path() / ".retarget-backup";
@@ -948,7 +951,7 @@ bool Editor::StartRetarget() {
     window.progress->done = 0U;
     window.progress->total = (request.model.empty() ? 0U : 1U) + request.animations.size();
     window.job = std::async(std::launch::async, [request, progress = window.progress]() {
-        return Retarget::RetargetFiles(request, Retarget::GetHumanoidReference(),
+        return Retarget::RetargetFiles(request, request.fullBodyFps ? Retarget::GetFullBodyFpsReference() : Retarget::GetHumanoidReference(),
                                           [&progress](const std::size_t done, const std::size_t total, const std::string& what) {
                                               progress->done = done;
                                               progress->total = total;

@@ -31,9 +31,10 @@ namespace {
 /// One listed widget: its icon and name; a press and a pull drags it out, a click adds it.
 class PaletteRow final : public prism::Widget {
 public:
-    PaletteRow(WidgetPalettePanel& owner, std::string id, std::string label, const WidgetKind kind)
-        : m_owner(owner), m_id(std::move(id)), m_label(std::move(label)), m_kind(kind) {
-        setTooltip("Click to add " + m_label + "; drag it onto the Designer to place it");
+    PaletteRow(WidgetPalettePanel& owner, std::string id, std::string label, const WidgetKind kind, const bool draggable)
+        : m_owner(owner), m_id(std::move(id)), m_label(std::move(label)), m_kind(kind), m_draggable(draggable) {
+        setTooltip(draggable ? "Click to add " + m_label + "; drag it onto the Designer to place it"
+                             : "Apply " + m_label + " to the selected widget");
     }
     prism::Vec2 measure(prism::Vec2) override { return m_desired = constrain(prism::Vec2{160.0F, 26.0F}); }
     void paint(prism::Canvas& c) override {
@@ -58,7 +59,7 @@ public:
     bool onMouseMove(const prism::MouseEvent& e) override {
         if (m_pressed && (e.pos - m_press).length() > 6.0F) {
             m_pressed = false;
-            m_owner.BeginDrag(m_id);
+            if (m_draggable) m_owner.BeginDrag(m_id);
             return true;
         }
         if (!m_hot) {
@@ -87,6 +88,7 @@ private:
     std::string m_id;
     std::string m_label;
     WidgetKind m_kind;
+    bool m_draggable;
     bool m_hot = false;
     bool m_pressed = false;
     prism::Vec2 m_press{};
@@ -155,14 +157,14 @@ void WidgetPalettePanel::Rebuild() {
             header->setPadding(prism::Margin(4.0F, 6.0F, 4.0F, 2.0F));
             m_list->add(header);
         }
-        m_list->add(prism::make<PaletteRow>(*this, entry.id, entry.label, entry.kind));
+        m_list->add(prism::make<PaletteRow>(*this, entry.id, entry.label, entry.kind, entry.draggable));
     }
     relayout();
 }
 
 bool WidgetPalettePanel::Create(const std::string_view id, const std::optional<Math::Vector2>& at) {
     for (const WidgetPaletteEntry& entry : m_entries) {
-        if (entry.id == id && entry.create) {
+        if (entry.id == id && entry.create && (!at || entry.draggable)) {
             entry.create(at);
             return true;
         }
@@ -175,7 +177,7 @@ void WidgetPalettePanel::BeginDrag(const std::string_view id) {
         return;
     }
     for (const WidgetPaletteEntry& entry : m_entries) {
-        if (entry.id != id) {
+        if (entry.id != id || !entry.draggable) {
             continue;
         }
         auto op = std::make_shared<prism::DragDropOperation>(kWidgetPaletteDragTag);

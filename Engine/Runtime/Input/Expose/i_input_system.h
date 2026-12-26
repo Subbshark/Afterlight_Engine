@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <span>
 #include <string_view>
 
 #include "input_action.h"
@@ -11,6 +12,14 @@
 #include "vector2.h"
 
 namespace AE::Input {
+
+/// Named virtual device contribution for one frame; never presses a physical key.
+struct VirtualActionValue {
+    std::string_view name;
+    InputActionType type = InputActionType::Button;
+    float value = 0.0F;
+    bool pulse = false; // button press and release in a single input frame
+};
 
 /// IInputSystem is the spec's `InputSystem` (Part 7.7): abstract keyboard/mouse input plus
 /// a named action-mapping layer (`InputAction`/`InputBinding`). The legacy action layer remains
@@ -56,6 +65,13 @@ public:
     /// absolute threshold this frame. Must be called exactly once per frame,
     /// from the main thread, before anything reads this frame's input state.
     virtual void Update() = 0;
+
+    /// Main-thread only. Supply before Update; a frame without a submission is neutral.
+    virtual void SetVirtualActionFrame(std::span<const VirtualActionValue> values, Math::Vector2 touchLook = {}) {
+        static_cast<void>(values);
+        static_cast<void>(touchLook);
+    }
+    [[nodiscard]] virtual Math::Vector2 GetTouchLookDelta() const noexcept { return {}; }
 
     // --- Raw device-state queries. ---
     [[nodiscard]] virtual bool IsKeyDown(KeyCode key) const = 0;

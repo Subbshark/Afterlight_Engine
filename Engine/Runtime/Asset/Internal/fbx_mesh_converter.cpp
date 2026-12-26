@@ -310,8 +310,11 @@ static bool ConvertFbxMeshFromScene(const ufbx_scene* const scene, MeshAsset& ou
         if (scene->skin_deformers.count > 0U) {
             bones = CollectFbxBones(*scene, maximumJoints, FbxBoneOverflow::Truncate, &droppedBones);
         }
-        // A skin that binds no bone at all still imports, as a static mesh.
         const bool skinned = bones.has_value() && !bones->empty();
+        if (scene->skin_deformers.count > 0U && !skinned) {
+            AE_ERROR("FbxMeshConverter: the source has a skin but no usable joints");
+            return false;
+        }
         if (skinned) {
             if (droppedBones > 0U) {
                 AE_WARNING("FbxMeshConverter: the rig holds {} bones, over the {} bone limit; the mesh keeps "

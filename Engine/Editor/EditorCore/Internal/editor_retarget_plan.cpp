@@ -57,10 +57,17 @@ std::array<float, 3> GetRetargetStatusColour(const Retarget::JointStatus status)
 RetargetPlan PlanRetarget(const std::filesystem::path& modelFile,
                                 const std::span<const std::filesystem::path> animations,
                                 const RetargetPlanProgress& progress,
-                                const std::function<bool()>& cancellationRequested) {
+                                const std::function<bool()>& cancellationRequested, const bool fullBodyFps) {
     RetargetPlan plan;
     plan.model = modelFile;
-    const Retarget::HumanoidReference& reference = Retarget::GetHumanoidReference();
+    plan.fullBodyFps = fullBodyFps;
+    const Retarget::HumanoidReference& reference = fullBodyFps
+        ? Retarget::GetFullBodyFpsReference() : Retarget::GetHumanoidReference();
+    if (fullBodyFps && (modelFile.empty() || reference.skeleton.bones.empty() ||
+                        !Asset::ListModelAnimations(modelFile).empty())) {
+        plan.modelError = "Full Body FPS requires an animation-free model.";
+        return plan;
+    }
     const auto cancelled = [&cancellationRequested]() noexcept {
         return cancellationRequested && cancellationRequested();
     };
@@ -103,10 +110,10 @@ RetargetPlan PlanRetarget(const std::filesystem::path& modelFile,
             allAnimations.push_back(path);
         }
     };
-    for (const std::filesystem::path& file : animations) {
+    if (!fullBodyFps) for (const std::filesystem::path& file : animations) {
         addAnimationOnce(file);
     }
-    if (!modelFile.empty()) {
+    if (!fullBodyFps && !modelFile.empty()) {
         std::vector<std::pair<std::string, Asset::AnimationClipSummary>> embedded;
         if (Asset::InspectModelAnimationsSummary(modelFile, embedded)) {
             const std::string key = modelFile.lexically_normal().generic_string();
@@ -192,17 +199,21 @@ RetargetPlan PlanRetarget(const std::filesystem::path& modelFile,
     if (resolvedRig.has_value()) {
         const Retarget::RetargetSkeleton& rig = *resolvedRig;
         // Names first, and the Rig Brain once it is trained (it trains in the background).
-        const Retarget::HumanoidMatch match = Retarget::IsDefaultRigBrainReady()
-                                                     ? Retarget::MatchHumanoidWithBrain(rig, reference, Retarget::GetDefaultRigBrain())
-                                                     : Retarget::MatchHumanoid(rig, reference);
-        plan.usedBrain = Retarget::IsDefaultRigBrainReady();
+        plan.usedBrain = fullBodyFps ? Retarget::IsFullBodyFpsRigBrainReady() : Retarget::IsDefaultRigBrainReady();
+        const Retarget::HumanoidMatch match = plan.usedBrain
+            ? Retarget::MatchHumanoidWithBrain(rig, reference,
+                fullBodyFps ? Retarget::GetFullBodyFpsRigBrain() : Retarget::GetDefaultRigBrain())
+            : Retarget::MatchHumanoid(rig, reference);
         std::vector<std::string> names;
         names.reserve(rig.bones.size());
         for (const Retarget::RetargetBone& bone : rig.bones) {
             names.push_back(bone.name);
         }
         plan.modelReadable = true;
-        plan.modelAlreadyConformed = !modelFile.empty() && Retarget::AreHumanoidNames(names, reference);
+        plan.modelAlreadyConformed = !modelFile.empty() && (fullBodyFps ?
+            std::ranges::all_of(reference.skeleton.bones, [&names](const auto& bone) {
+                return std::ranges::find(names, bone.name) != names.end();
+            }) : Retarget::AreHumanoidNames(names, reference));
         plan.heightScale = match.heightScale;
         plan.counts = match.counts;
         std::vector<std::int32_t> depth(reference.skeleton.bones.size(), 0);
@@ -217,7 +228,7 @@ RetargetPlan PlanRetarget(const std::filesystem::path& modelFile,
             row.optional = reference.info[ref].optional;
             row.byBrain = match.joints[ref].byBrain;
             row.confidence = match.joints[ref].confidence;
-            if (row.status == Retarget::JointStatus::Missing && !row.optional) {
+            if (row.status == Retarget::JointStatus::Missing && (!row.optional || fullBodyFps)) {
                 ++plan.missingCore;
             }
             if (match.joints[ref].bone >= 0) {
@@ -233,16 +244,17 @@ RetargetPlan PlanRetarget(const std::filesystem::path& modelFile,
         // What Generate will add: helpers it lacks, and body bones only when it lacks many.
         const Retarget::BodyBoneCount body = Retarget::CountBodyBones(match, reference);
         plan.bonesToAdd = body.missingHelpers + (Retarget::IsRigVeryLacking(match, reference) ? body.missing : 0U);
+        if (fullBodyFps) plan.bonesToAdd = plan.Count(Retarget::JointStatus::Missing);
         plan.renameOnly = plan.bonesToAdd == 0U;
         const bool lacking = Retarget::IsRigVeryLacking(match, reference);
         for (RetargetJointRow& row : plan.joints) {
-            if (row.status != Retarget::JointStatus::Missing || row.optional || row.referenceBone < 0) {
+            if (row.status != Retarget::JointStatus::Missing || (row.optional && !fullBodyFps) || row.referenceBone < 0) {
                 continue;
             }
             const Retarget::HumanoidBoneKind kind = reference.info[static_cast<std::size_t>(row.referenceBone)].kind;
             const bool helper = kind == Retarget::HumanoidBoneKind::Root || kind == Retarget::HumanoidBoneKind::IK ||
                                 kind == Retarget::HumanoidBoneKind::Socket;
-            row.willMake = helper || lacking;
+            row.willMake = fullBodyFps || helper || lacking;
         }
     }
 
