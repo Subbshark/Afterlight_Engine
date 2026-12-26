@@ -28,6 +28,7 @@
 #include "prism/Theme.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
