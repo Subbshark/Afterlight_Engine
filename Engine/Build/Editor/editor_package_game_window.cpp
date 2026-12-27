@@ -265,7 +265,7 @@ struct EditorPackageGameWindow::Session final : std::enable_shared_from_this<Ses
         auto targetHeader = prism::hbox(8.F);
         targetHeader->add(Heading("Target platform"), stretch);
         installTemplates->onClick = [this] { ChooseTemplates(); };
-        installTemplates->setTooltip("Install a matching .aetemplates bundle for all available targets.");
+        installTemplates->setTooltip("Install a matching .atemp or .aetemplates bundle for all available targets.");
         targetHeader->add(installTemplates);
         platforms->add(targetHeader);
         templateStatus->setVisible(false);
@@ -363,7 +363,7 @@ struct EditorPackageGameWindow::Session final : std::enable_shared_from_this<Ses
     void ChooseTemplates() {
         FilePickerRequest request;
         request.title = "Install Export Templates";
-        request.extensions = {".aetemplates"};
+        request.extensions = {".atemp", ".aetemplates"};
         const auto downloads = Platform::ResolveUserDownloadsDirectory();
         if (downloads.success) request.startDirectory = downloads.directory;
         request.onPick = [weak = weak_from_this()](const fs::path& chosen) {

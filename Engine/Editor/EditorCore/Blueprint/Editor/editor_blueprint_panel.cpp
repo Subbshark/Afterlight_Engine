@@ -631,7 +631,7 @@ std::string EditorBlueprintPanel::ProjectPath(const std::filesystem::path& absol
 
 std::filesystem::path EditorBlueprintPanel::ResolveLevelContentFile(const std::filesystem::path& content,
                                                                     const std::filesystem::path& relative) {
-    if (content.empty() || relative.empty() || relative.has_root_path() || relative.extension() != ".aebp") return {};
+    if (content.empty() || relative.empty() || relative.has_root_path() || (relative.extension() != ".aebp" && relative.extension() != ".albp")) return {};
     for (const auto& part : relative) {
         if (part.empty() || part == "." || part == "..") return {};
     }

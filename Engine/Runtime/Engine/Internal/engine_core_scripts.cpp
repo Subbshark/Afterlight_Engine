@@ -11,6 +11,7 @@
 
 
 #include "engine_core.h"
+#include "screen_space_canvas_fit.h"
 
 #include "blueprint_asset.h"
 #include "blueprint_graph_lowering.h"
@@ -267,12 +268,13 @@ namespace AE::Core {
 
 using namespace Internal;
 
-void EngineCore::SyncUIRuntime() {
+void EngineCore::UpdateUICoordinateTransform() {
     if (m_inputSystem == nullptr) {
         return;
     }
 
     UI::UICoordinateTransform uiTransform;
+    Math::Vector2 canvasPresentationSize{};
     std::uint32_t anchorFramebufferWidth = 0U;
     std::uint32_t anchorFramebufferHeight = 0U;
     float anchorContentScaleX = 1.0F;
@@ -329,6 +331,14 @@ void EngineCore::SyncUIRuntime() {
                 projectionWidth = renderSize.width;
                 projectionHeight = renderSize.height;
             }
+
+            const auto canvasWidth = outputRegion.has_value()
+                                         ? static_cast<float>(outputRegion->size.x)
+                                         : static_cast<float>(framebufferWidth);
+            const auto canvasHeight = outputRegion.has_value()
+                                          ? static_cast<float>(outputRegion->size.y)
+                                          : static_cast<float>(framebufferHeight);
+            canvasPresentationSize = Math::Vector2{canvasWidth / contentScaleX, canvasHeight / contentScaleY};
 
             if (projectionWidth > 0U && projectionHeight > 0U) {
                 const float projectionScaleX = outputRegion.has_value()
@@ -428,22 +438,17 @@ void EngineCore::SyncUIRuntime() {
     // shown on - the editor's view, the window, a phone - whole and centred, so what the Designer
     // showed is what any player sees.
     if (const std::optional<Math::Vector2> reference = ScaledCanvasReference()) {
-        Math::Vector2 target{0.0F, 0.0F};
-        if (m_uiViewportSize.has_value()) {
-            target = *m_uiViewportSize;
-        } else if (m_windowManager != nullptr) {
-            float contentX = 1.0F;
-            float contentY = 1.0F;
-            m_windowManager->GetContentScale(contentX, contentY);
-            target = Math::Vector2{static_cast<float>(m_windowManager->GetWidth()) / std::max(contentX, 0.01F),
-                                      static_cast<float>(m_windowManager->GetHeight()) / std::max(contentY, 0.01F)};
-        }
-        if (target.x > 0.0F && target.y > 0.0F && reference->x > 0.0F && reference->y > 0.0F) {
-            const float fit = std::min(target.x / reference->x, target.y / reference->y);
-            uiTransform.scaleX = fit;
-            uiTransform.scaleY = fit;
-            uiTransform.offsetX = (target.x - reference->x * fit) * 0.5F;
-            uiTransform.offsetY = (target.y - reference->y * fit) * 0.5F;
+        // The floating Play viewport explicitly supplies its UI projection extent to Renderer3D.
+        // Otherwise use the real presentation area, which may be larger than the scene target.
+        const Math::Vector2 area = m_uiViewportSize.value_or(canvasPresentationSize);
+        const float toTargetX = m_uiViewportSize.has_value() ? 1.0F : uiTransform.inputScaleX;
+        const float toTargetY = m_uiViewportSize.has_value() ? 1.0F : uiTransform.inputScaleY;
+        if (const auto fit = UI::ComputeScreenSpaceCanvasFit(
+                area.x, area.y, reference->x, reference->y, toTargetX, toTargetY)) {
+            uiTransform.scaleX = fit->scaleX;
+            uiTransform.scaleY = fit->scaleY;
+            uiTransform.offsetX = fit->offsetX;
+            uiTransform.offsetY = fit->offsetY;
             m_uiRuntime.SetViewportSize(*reference);
         }
     }
@@ -458,6 +463,11 @@ void EngineCore::SyncUIRuntime() {
         }
     }
     m_uiRuntime.SetCoordinateTransform(uiTransform);
+}
+
+void EngineCore::SyncUIRuntime() {
+    if (m_inputSystem == nullptr) return;
+    UpdateUICoordinateTransform();
 
     // Whether a text is translated is its resolved Auto Translate mode, asked of the scene graph so
     // a label with no component of its own follows the menu it sits in. An entity the scene graph
@@ -797,7 +807,7 @@ std::optional<EngineCore::ScriptFile> EngineCore::LoadScriptFile(const std::stri
     }
     const std::string stem = std::filesystem::path(path).stem().string();
     const bool canonical = path.ends_with(".acpp");
-    if (canonical || path.ends_with(".aebp")) {
+    if (canonical || path.ends_with(".aebp") || path.ends_with(".abp")) {
         // Class and Widget Blueprints share .acpp. The class decoder only accepts the Blueprint
         // envelope; fall through on canonical files so the widget decoder can recognize its Prefab.
         std::optional<Asset::BlueprintAsset> blueprint = Asset::DecodeBlueprintAsset(*bytes);
@@ -1723,7 +1733,7 @@ Scene::Entity EngineCore::CreateWidget(const std::string& path) {
     }
     const std::vector<Scene::Entity> roots =
         m_sceneSerializer->Restore(*m_entityManager, Scene::SceneSnapshot{std::move(*bytes), Scene::SceneAssetType::Prefab});
-    if (roots.size() != 1U) {
+    if (roots.size() != 1U || !m_entityManager->HasComponent<Scene::CanvasComponent>(roots.front())) {
         std::vector<Scene::Entity> toDestroy = roots;
         for (std::size_t idx = 0U; idx < toDestroy.size(); ++idx) {
             for (const Scene::Entity child : m_sceneGraph->GetChildren(*m_entityManager, toDestroy[idx])) {

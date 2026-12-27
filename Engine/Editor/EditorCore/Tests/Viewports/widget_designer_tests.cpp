@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <string>
 #include <utility>
@@ -11,6 +12,7 @@
 
 #include "editor_widget_canvas_view.h"
 #include "editor_widget_designer.h"
+#include "editor_widget_mobile_preview.h"
 
 namespace AE::Editor {
 namespace {
@@ -160,6 +162,104 @@ struct DesignerFixture {
         return designer.onMouseWheel(e);
     }
 };
+
+TEST(WidgetPhonePreviewTest, FitsWideAuthoredCanvasInsidePortraitWithoutStretching) {
+    const auto result = ProjectWidgetOntoPhone({40.0F, 30.0F, 360.0F, 780.0F}, {1920.0F, 1080.0F});
+    EXPECT_NEAR(result.scale, 0.1875F, 0.0001F);
+    EXPECT_FLOAT_EQ(result.canvas.x, 40.0F);
+    EXPECT_FLOAT_EQ(result.canvas.w, 360.0F);
+    EXPECT_FLOAT_EQ(result.canvas.h, 202.5F);
+    EXPECT_FLOAT_EQ(result.canvas.center().y, 420.0F);
+    const auto fitPortrait = ProjectWidgetOntoPhone({25.0F, 90.0F, 780.0F, 360.0F}, {1080.0F, 2340.0F});
+    EXPECT_FLOAT_EQ(fitPortrait.canvas.center().x, 415.0F);
+    EXPECT_FLOAT_EQ(fitPortrait.canvas.y, 90.0F);
+    EXPECT_NEAR(fitPortrait.canvas.h, 360.0F, 0.001F);
+    EXPECT_NEAR(fitPortrait.canvas.w / fitPortrait.canvas.h, 1080.0F / 2340.0F, 0.0001F);
+}
+
+TEST(WidgetPhonePreviewTest, ProfilesUseTheirOwnApproximateSafeAreaAndRejectEmptyFrames) {
+    EXPECT_EQ(FindWidgetPhonePreset(WidgetPhonePreview::Off), nullptr);
+    EXPECT_TRUE(ProjectWidgetOntoPhone({}, {1920.0F, 1080.0F}).canvas.empty());
+    EXPECT_TRUE(ProjectWidgetOntoPhone({0.0F, 0.0F, 780.0F, 360.0F},
+                 {std::numeric_limits<float>::infinity(), 1080.0F}).canvas.empty());
+    for (const auto& preset : kWidgetPhonePresets) {
+        const auto safe = SafeZoneRect(preset.guide, preset.size.x, preset.size.y);
+        EXPECT_GT(safe.w, 0.0F);
+        EXPECT_GT(safe.h, 0.0F);
+        EXPECT_LT(safe.bottom(), preset.size.y);
+        if (preset.id == WidgetPhonePreview::Landscape) EXPECT_GT(safe.x, 0.0F);
+        else EXPECT_GT(safe.y, 0.0F);
+    }
+}
+
+TEST(WidgetPhonePreviewTest, EscRestoresAuthoringZoomAndWidgetGeometry) {
+    DesignerFixture f;
+    f.designer.SetSelected(f.button);
+    f.Wheel(prism::Vec2{400.0F, 250.0F}, 1.0F);
+    f.Wheel(prism::Vec2{400.0F, 250.0F}, 1.0F, prism::ModShift);
+    const auto designView = f.designer.ViewRectOf(f.button);
+    const float authorZoom = f.designer.Zoom();
+    const auto authored = f.designer.Items().front().rect;
+    int changes = 0;
+    f.designer.onPhonePreviewChanged = [&] { ++changes; };
+    ASSERT_TRUE(f.designer.SetPhonePreview(WidgetPhonePreview::Tall));
+    EXPECT_FALSE(f.designer.SetPhonePreview(WidgetPhonePreview::Tall));
+    const auto tallView = f.designer.ViewRectOf(f.button);
+    EXPECT_LT(tallView.w, designView.w);
+    EXPECT_TRUE(f.Wheel(tallView.center(), 0.5F));
+    EXPECT_GT(f.designer.ViewRectOf(f.button).w, tallView.w);
+    f.designer.SetPhoneGuide(false);
+    EXPECT_FALSE(f.designer.PhoneGuide());
+    EXPECT_EQ(f.designer.Selection().front(), f.button);
+    ASSERT_TRUE(f.designer.SetPhonePreview(WidgetPhonePreview::Landscape));
+    EXPECT_FALSE(f.designer.PhoneGuide());
+    EXPECT_FLOAT_EQ(f.designer.Width(), kDesignW);
+    EXPECT_FLOAT_EQ(f.designer.Height(), kDesignH);
+    prism::KeyEvent esc{};
+    esc.key = prism::Key::Escape;
+    ASSERT_TRUE(f.designer.onKeyDown(esc));
+    EXPECT_EQ(f.designer.PhonePreview(), WidgetPhonePreview::Off);
+    EXPECT_FLOAT_EQ(f.designer.Zoom(), authorZoom);
+    const auto restored = f.designer.ViewRectOf(f.button);
+    EXPECT_FLOAT_EQ(restored.x, designView.x);
+    EXPECT_FLOAT_EQ(restored.y, designView.y);
+    EXPECT_FLOAT_EQ(restored.w, designView.w);
+    EXPECT_FLOAT_EQ(restored.h, designView.h);
+    EXPECT_FLOAT_EQ(f.designer.Items().front().rect.x, authored.x);
+    EXPECT_FLOAT_EQ(f.designer.Items().front().rect.y, authored.y);
+    EXPECT_EQ(changes, 3);
+}
+
+TEST(WidgetPhonePreviewTest, CanvasDoesNotSelectMoveResizeOrAcceptDropsInPreview) {
+    DesignerFixture f;
+    f.designer.SetSelected(f.button);
+    int edited = 0;
+    f.designer.onMoved = [&](Scene::Entity, float, float, bool) { ++edited; };
+    f.designer.onResized = [&](Scene::Entity, prism::Rect, bool) { ++edited; };
+    f.designer.onContextMenu = [&](prism::Vec2) { ++edited; };
+    f.designer.onPaletteDropped = [&](const std::string&, prism::Vec2) { ++edited; };
+    ASSERT_TRUE(f.designer.SetPhonePreview(WidgetPhonePreview::Compact));
+    auto to = f.designer.ViewRectOf(f.button);
+    prism::MouseEvent e{};
+    e.button = prism::MouseButton::Left;
+    e.pos = to.pos();
+    f.designer.onMouseDown(e);
+    e.pos = e.pos + prism::Vec2{100.0F, 80.0F};
+    f.designer.onMouseMove(e);
+    f.designer.onMouseUp(e);
+    f.Click(to.center());
+    e.button = prism::MouseButton::Right;
+    f.designer.onMouseDown(e);
+    auto op = std::make_shared<prism::DragDropOperation>("ae.widget");
+    op->setPayload(std::string("Button"));
+    prism::DragDropEvent drop{to.center(), op};
+    EXPECT_FALSE(f.designer.onDragEnter(drop));
+    EXPECT_FALSE(f.designer.onDrop(drop));
+    EXPECT_EQ(f.picked, Scene::kInvalidEntity);
+    EXPECT_EQ(edited, 0);
+    ASSERT_EQ(f.designer.Selection().size(), 1U);
+    EXPECT_EQ(f.designer.Selection().front(), f.button);
+}
 
 TEST(WidgetDesignerViewTest, WheelZoomsAroundTheCursorAndKeepsThePointUnderIt) {
     DesignerFixture f;

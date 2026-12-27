@@ -6,6 +6,7 @@
 #include "asset_type_registry.h"
 
 #include <algorithm>
+#include <array>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -25,6 +26,11 @@
 #include "hierarchy_component.h"
 #include "mesh_component.h"
 #include "prefab_instance_component.h"
+#include "name_component.h"
+#include "animation_graph_component.h"
+#include "player_3d.h"
+#include "player_camera_gimbal.h"
+#include "scene_world_frame.h"
 #include "rigid_3d_component.h"
 #include "transform_component.h"
 #include "world_transform_component.h"
@@ -491,6 +497,67 @@ TEST_F(PrefabSystemTest, SaveThenInstantiate_ProducesEntityWithSameComponentValu
     EXPECT_EQ(entityManager.GetComponent<PrefabInstanceComponent>(instance).instanceRevision, *expectedRevision);
 
     std::filesystem::remove(prefabPath);
+}
+
+TEST_F(PrefabSystemTest, PlayerLookTargetIsScopedToEachInstantiatedEntity) {
+    const auto object = [&](const Entity parent, const char* name) {
+        const auto entity = entityManager.CreateEntity();
+        sceneGraph.AttachTransform(entityManager, entity, {});
+        entityManager.AddComponent<NameComponent>(entity, NameComponent{name});
+        if (parent != kInvalidEntity) sceneGraph.SetParent(entityManager, entity, parent);
+        return entity;
+    };
+    const Entity player = object(kInvalidEntity, "Player");
+    const Entity pivot = object(player, "CameraPivot");
+    const Entity target = object(player, "LookTarget");
+    const Entity anchor = object(player, "GimbalAnchor");
+    PlayerComponent authored;
+    authored.cameraRoot = pivot;
+    authored.cameraLookTarget = target;
+    authored.cameraGimbalAnchor = anchor;
+    entityManager.AddComponent<PlayerComponent>(player, authored);
+    AnimationGraphComponent graph;
+    graph.nodes[1].kind = AnimationGraphNodeKind::LookAt;
+    graph.nodes[1].inputs = {0U};
+    graph.nodes[1].bones = {"head"};
+    graph.nodes[1].targetSource = AnimationGraphTargetSource::Object;
+    graph.nodes[1].externalSceneTarget = target;
+    entityManager.AddComponent<AnimationGraphComponent>(player, graph);
+
+    const std::filesystem::path path = "ae_prefab_player_look_target.aentity";
+    std::filesystem::remove(path);
+    const auto guid = prefabSystem.SavePrefab(entityManager, assetDatabase, player, path);
+    ASSERT_NE(guid, Asset::kInvalidAssetGuid);
+    const Entity level = object(kInvalidEntity, "LevelRoot");
+    const Entity a = prefabSystem.Instantiate(entityManager, sceneGraph, assetDatabase, guid, level);
+    const Entity b = prefabSystem.Instantiate(entityManager, sceneGraph, assetDatabase, guid, level);
+    ASSERT_NE(a, kInvalidEntity);
+    ASSERT_NE(b, kInvalidEntity);
+    ASSERT_NE(a, b);
+    const auto& settingsA = entityManager.GetComponent<PlayerComponent>(a);
+    const auto& settingsB = entityManager.GetComponent<PlayerComponent>(b);
+    for (const auto [owner, camera, marker, socket] : {
+            std::array{a, settingsA.cameraRoot, settingsA.cameraLookTarget, settingsA.cameraGimbalAnchor},
+            std::array{b, settingsB.cameraRoot, settingsB.cameraLookTarget, settingsB.cameraGimbalAnchor}}) {
+        for (const Entity child : {camera, marker, socket}) {
+            ASSERT_TRUE(entityManager.IsAlive(child));
+            EXPECT_EQ(entityManager.GetComponent<HierarchyComponent>(child).parent, owner);
+        }
+        EXPECT_EQ(entityManager.GetComponent<NameComponent>(marker).name, "LookTarget");
+    }
+    EXPECT_NE(settingsA.cameraLookTarget, settingsB.cameraLookTarget);
+    EXPECT_EQ(entityManager.GetComponent<AnimationGraphComponent>(a).nodes[1].externalSceneTarget,
+              settingsA.cameraLookTarget);
+    EXPECT_EQ(entityManager.GetComponent<AnimationGraphComponent>(b).nodes[1].externalSceneTarget,
+              settingsB.cameraLookTarget);
+    TransformComponent pose{};
+    pose.localPosition.x = 9.F;
+    sceneGraph.SetLocalTransform(entityManager, a, pose);
+    UpdatePlayerCameraGimbal(entityManager, sceneGraph, a, 0.016F);
+    EXPECT_FLOAT_EQ(ComposeSceneObjectWorldFrame(entityManager, settingsA.cameraLookTarget).position.x, 9.F);
+    EXPECT_FLOAT_EQ(ComposeSceneObjectWorldFrame(entityManager, settingsA.cameraLookTarget).position.z, -12.F);
+    EXPECT_FLOAT_EQ(ComposeSceneObjectWorldFrame(entityManager, settingsB.cameraLookTarget).position.z, 0.F);
+    std::filesystem::remove(path);
 }
 
 TEST_F(PrefabSystemTest, TypedAssetCanBeSavedAndReopenedWithoutClobberingOtherKinds) {

@@ -72,7 +72,7 @@ TEST(ObjImporterTest, Import_ObjWithMtl_PublishesItsMaterialsAndTextures) {
     const std::filesystem::path destinationPath = "ae_obj_importer_tests_material.asset";
     const std::filesystem::path greenPath = "ae_obj_importer_tests_material.GreenPaint.astd";
     const std::filesystem::path redPath = "ae_obj_importer_tests_material.RedPaint.astd";
-    const std::filesystem::path texturePath = "ae_obj_importer_tests_material.texture.asset";
+    const std::filesystem::path texturePath = "ae_obj_importer_tests_material.atext";
     for (const auto& path : {sourcePath, libraryPath, textureSourcePath, destinationPath, greenPath, redPath,
                              texturePath}) {
         std::filesystem::remove(path);

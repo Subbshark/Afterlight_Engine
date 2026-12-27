@@ -62,6 +62,8 @@ struct HumanoidReference final {
 /// The reference shipped with the engine (built from the source rig by the reference tool and
 /// embedded at build time). Parsed on first use.
 [[nodiscard]] const HumanoidReference& GetHumanoidReference();
+/// Separate full-body FPS model reference, with camera and rig helpers but no TPS camera.
+[[nodiscard]] const HumanoidReference& GetFullBodyFpsReference();
 
 /// Makes the reference from a source rig in any pose: every bone renamed to the humanoid's own
 /// names (same structure), the pose straightened to the A-pose (the elbows keep the way the source

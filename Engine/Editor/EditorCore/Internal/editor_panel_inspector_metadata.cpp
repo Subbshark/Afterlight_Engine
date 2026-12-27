@@ -125,16 +125,18 @@ Asset::AssetGuid Editor::PublishTextureSource(const std::filesystem::path& absol
     std::string extension = absolutePath.extension().string();
     std::transform(extension.begin(), extension.end(), extension.begin(),
                    [](const unsigned char character) { return static_cast<char>(std::tolower(character)); });
-    if (extension == ".asset" && Asset::ExpectedAssetKindForPath(absolutePath) == Asset::AssetKind::Texture) {
+    if (Asset::ExpectedAssetKindForPath(absolutePath) == Asset::AssetKind::Texture) {
         return database.Register(absolutePath);
     }
     // The published form of this source, beside it - where the model importers publish a model's
     // textures too, and where the picker already looks for it when deciding which row to offer.
     const std::filesystem::path publishedPath =
-        absolutePath.parent_path() / (absolutePath.stem().string() + ".asset");
+        absolutePath.parent_path() / (absolutePath.stem().string() + ".atext");
     if (std::filesystem::is_regular_file(publishedPath, error)) {
         return database.Register(publishedPath);
     }
+    const auto legacy = absolutePath.parent_path() / (absolutePath.stem().string() + ".asset");
+    if (Asset::ExpectedAssetKindForPath(legacy) == Asset::AssetKind::Texture) return database.Register(legacy);
     const Asset::AssetGuid imported = m_services->GetAssetImporter().Import(
         absolutePath, publishedPath, database, LoadTextureImportSettings(absolutePath));
     if (imported == Asset::kInvalidAssetGuid) {
@@ -245,7 +247,11 @@ bool Editor::ReimportTexture(const std::filesystem::path& source, const Asset::T
     if (!Asset::SaveImportSidecar(sidecar, sidecarPath)) {
         return false;
     }
-    const std::filesystem::path publishedPath = source.parent_path() / (source.stem().string() + ".aetex");
+    auto publishedPath = source.parent_path() / (source.stem().string() + ".atext");
+    const auto legacy = source.parent_path() / (source.stem().string() + ".asset");
+    const auto previous = source.parent_path() / (source.stem().string() + ".aetex");
+    if (std::filesystem::is_regular_file(previous, error)) publishedPath = previous;
+    if (Asset::ExpectedAssetKindForPath(legacy) == Asset::AssetKind::Texture) publishedPath = legacy;
     Asset::IAssetDatabase& database = m_services->GetAssetDatabase();
     const Asset::AssetGuid imported = m_services->GetAssetImporter().Import(source, publishedPath, database, settings);
     if (imported == Asset::kInvalidAssetGuid) {
@@ -266,7 +272,7 @@ Asset::AssetGuid Editor::PublishModelSource(const std::filesystem::path& absolut
     std::string extension = absolutePath.extension().string();
     std::transform(extension.begin(), extension.end(), extension.begin(),
                    [](const unsigned char character) { return static_cast<char>(std::tolower(character)); });
-    if (extension == ".aemodel" || extension == ".amdl") {
+    if (extension == ".amodel" || extension == ".aemodel" || extension == ".amdl") {
         static_cast<void>(RegisterImportedModelArtifacts(absolutePath));
         return database.Register(absolutePath);
     }
@@ -792,6 +798,30 @@ bool Editor::SetSelectedComponentProperty(const TypeMetadataEntry& entry,
         attachment.resolvedBoneIndex = Scene::kInvalidSkeletonBoneIndex;
         attachment.bound = false;
     }
+    if (entry.typeIndex == std::type_index(typeid(Scene::TwoBoneIK3DComponent))) {
+        auto& ik = *static_cast<Scene::TwoBoneIK3DComponent*>(instance);
+        if (property.name == "rootBoneName") ik.rootBoneIndex = Scene::kInvalidSkeletonBoneIndex;
+        if (property.name == "middleBoneName") ik.middleBoneIndex = Scene::kInvalidSkeletonBoneIndex;
+        if (property.name == "endBoneName") ik.endBoneIndex = Scene::kInvalidSkeletonBoneIndex;
+    }
+    const bool localSocket = entry.typeIndex == std::type_index(typeid(Scene::LocalSocketBinding3DComponent));
+    if (localSocket && (property.name == "holder" || property.name == "source")) {
+        auto& b = *static_cast<Scene::LocalSocketBinding3DComponent*>(instance);
+        const bool holderSlot = property.name == "holder";
+        Scene::Entity& selected = holderSlot ? b.holder : b.source;
+        Scene::Entity& other = holderSlot ? b.source : b.holder;
+        (holderSlot ? b.holderBone : b.sourceBone).clear();
+        if (holderSlot) b.holderMaskRoot.clear();
+        auto candidates = GetLocalSocketSkeletonCandidates();
+        if (selected != Scene::kInvalidEntity &&
+            (std::ranges::find(candidates, selected) == candidates.end() || selected == other)) {
+            *static_cast<Scene::LocalSocketBinding3DComponent*>(instance) =
+                *static_cast<const Scene::LocalSocketBinding3DComponent*>(before.Get());
+            return false;
+        }
+        if (selected != Scene::kInvalidEntity && other == Scene::kInvalidEntity && candidates.size() == 2U)
+            other = candidates[0] == selected ? candidates[1] : candidates[0];
+    }
     // A collider that has just been switched to Capsule inherits a Box's numbers, and the fields'
     // own defaults (height 1.0, radius 0.5) make the two caps meet exactly: no barrel, so the
     // author picks Capsule and is shown a sphere. The fit runs here rather than on every height
@@ -834,6 +864,8 @@ bool Editor::SetSelectedComponentProperty(const TypeMetadataEntry& entry,
     const bool unchanged = pickedAttachmentBone
         ? *static_cast<const Scene::BoneAttachment3DComponent*>(before.Get()) ==
               *static_cast<const Scene::BoneAttachment3DComponent*>(instance)
+        : localSocket ? *static_cast<const Scene::LocalSocketBinding3DComponent*>(before.Get()) ==
+              *static_cast<const Scene::LocalSocketBinding3DComponent*>(instance)
         : property.areEqual != nullptr && property.areEqual(before.Get(), instance);
     if (unchanged) {
         if (pickedAttachmentBone) {
@@ -1021,6 +1053,25 @@ std::vector<Scene::Entity> Editor::GetEntityReferenceCandidates() {
         }
         candidates.push_back(candidate);
     }
+    return candidates;
+}
+
+std::vector<Scene::Entity> Editor::GetLocalSocketSkeletonCandidates() {
+    const auto& em = m_services->GetEntityManager();
+    if (!em.IsAlive(m_selectedEntity) || !em.HasComponent<Scene::HierarchyComponent>(m_selectedEntity)) return {};
+    const auto scope = em.GetComponent<Scene::HierarchyComponent>(m_selectedEntity).parent;
+    if (!em.IsAlive(scope)) return {};
+    auto candidates = GetEntityReferenceCandidates();
+    std::erase_if(candidates, [&](Scene::Entity candidate) {
+        if (!em.HasComponent<Scene::Skeleton3DComponent>(candidate)) return true;
+        auto cursor = candidate;
+        for (int depth=0; depth<128 && em.IsAlive(cursor); ++depth) {
+            if (cursor == scope) return false;
+            if (!em.HasComponent<Scene::HierarchyComponent>(cursor)) break;
+            cursor = em.GetComponent<Scene::HierarchyComponent>(cursor).parent;
+        }
+        return true;
+    });
     return candidates;
 }
 

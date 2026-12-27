@@ -330,7 +330,7 @@ bool Editor::SetSelectedMeshSource(const Asset::AssetGuid model,
             const Asset::ProjectFileSnapshot project = m_services->GetProjectFileIndex().GetSnapshot();
             std::filesystem::path resolvedModel = m_services->GetAssetDatabase().Resolve(model);
             std::error_code ec;
-            if (resolvedModel.extension() != ".aemodel" || !std::filesystem::is_regular_file(resolvedModel, ec)) {
+            if ((resolvedModel.extension() != ".aemodel" && resolvedModel.extension() != ".amodel" && resolvedModel.extension() != ".asset") || !std::filesystem::is_regular_file(resolvedModel, ec)) {
                 const std::filesystem::path rel = resolvedModel.lexically_relative(project.contentRoot);
                 if (!rel.empty() && *rel.begin() != "..") {
                     const std::filesystem::path imported = GetImportedModelPath(rel);
@@ -354,7 +354,7 @@ bool Editor::SetSelectedMeshSource(const Asset::AssetGuid model,
                         cacheRoot.has_filename() ? cacheRoot.parent_path() : cacheRoot.parent_path().parent_path();
                     importedRoot /= "Imported";
                     const std::filesystem::path relToImported = resolvedModel.lexically_relative(importedRoot);
-                    if (!relToImported.empty() && *relToImported.begin() != ".." && relToImported.extension() == ".aemodel") {
+                    if (!relToImported.empty() && *relToImported.begin() != ".." && (relToImported.extension() == ".aemodel" || relToImported.extension() == ".amodel" || relToImported.extension() == ".asset")) {
                         std::filesystem::path sourceRel = relToImported;
                         sourceRel.replace_extension();
                         skelAssetPath = sourceRel.generic_string();

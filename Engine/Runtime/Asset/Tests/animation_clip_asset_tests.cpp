@@ -374,6 +374,26 @@ TEST(AnimationClipAssetTest, InspectSummaryMatchesFullLoadAcrossSchemasAndStates
     EXPECT_FALSE(InspectAnimationClipFileSummary(dir / "missing.acast").valid);
 }
 
+TEST(AnimationClipAssetTest, CompositeClipCanStoreTwoIndependentRigsWithoutRaisingJointLimit) {
+    AnimationClipAsset clip;
+    clip.clipId = "composite";
+    clip.durationSeconds = 1.0;
+    for (std::size_t i = 0; i < 271; ++i) {
+        AnimationAssetBoneTrack track;
+        track.bone = "track_" + std::to_string(i);
+        track.samples = {{0.0, {{}, {}, {1.F,1.F,1.F}}}};
+        clip.bones.push_back(track);
+    }
+    ASSERT_TRUE(IsAnimationClipAssetValid(clip));
+    std::vector<std::byte> payload;
+    ASSERT_TRUE(SerializeAnimationClipPayload(clip, payload));
+    AnimationClipAsset restored;
+    ASSERT_TRUE(ParseAnimationClipPayload(payload, restored));
+    EXPECT_EQ(restored.bones, clip.bones);
+    EXPECT_EQ(kMaximumAnimationAssetBones, 256U);
+    EXPECT_EQ(kMaximumAnimationAssetBoneTracks, 512U);
+}
+
 TEST(AnimationClipAssetTest, InspectSummaryBoundsOnlyTheTopLevelTrackEntries) {
     const auto inspect = [](const std::string& json) {
         return InspectAnimationClipSummary(std::as_bytes(std::span{json.data(), json.size()}));
@@ -385,7 +405,7 @@ TEST(AnimationClipAssetTest, InspectSummaryBoundsOnlyTheTopLevelTrackEntries) {
     EXPECT_EQ(one.objectSampleCount, 0U);
     EXPECT_FALSE(inspect(prefix + "[[0]]}").valid);
     std::string tooMany = prefix + "{}";
-    for (std::size_t i = 0U; i < kMaximumAnimationAssetBones; ++i) tooMany += ",{}";
+    for (std::size_t i = 0U; i < kMaximumAnimationAssetBoneTracks; ++i) tooMany += ",{}";
     EXPECT_FALSE(inspect(tooMany + "]}").valid);
 }
 

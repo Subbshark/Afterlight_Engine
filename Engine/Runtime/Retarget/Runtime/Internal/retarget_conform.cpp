@@ -648,8 +648,13 @@ bool ConformMesh(Asset::MeshAsset& mesh, const ConformedRig& conformed, std::str
             vertex.tangent = Math::Normalize(tangent);
         }
     }
-    const std::vector<WorldTransform> world = ComputeWorldTransforms(keepRest ? conformed.restSkeleton : conformed.skeleton);
+    const RetargetSkeleton& bindRest = keepRest ? conformed.restSkeleton : conformed.skeleton;
+    const std::vector<WorldTransform> world = ComputeWorldTransforms(bindRest);
     result.joints.clear();
+    // Native .amodel owns its rest skeleton. Do not retain the old joint-order array
+    // when conforming has renamed, reordered or inserted bones.
+    result.authoredJointRest.clear();
+    result.authoredJointRest.reserve(bindRest.bones.size());
     for (std::size_t index = 0U; index < conformed.skeleton.bones.size(); ++index) {
         const RetargetBone& bone = conformed.skeleton.bones[index];
         Asset::MeshJoint joint;
@@ -659,6 +664,9 @@ bool ConformMesh(Asset::MeshAsset& mesh, const ConformedRig& conformed, std::str
         joint.inverseBindMatrix = Math::Matrix4x4::ComposeTrs(-Math::RotateVector(inverse, world[index].position), inverse,
                                                                     Math::Vector3{1.0F, 1.0F, 1.0F});
         result.joints.push_back(std::move(joint));
+        const auto& rest = bindRest.bones[index];
+        result.authoredJointRest.push_back(Asset::MeshJointRest{
+            rest.position, rest.rotation, Math::Vector3{rest.scale, rest.scale, rest.scale}});
     }
     if (!result.vertices.empty()) {
         Math::Vector3 low = result.vertices.front().position;

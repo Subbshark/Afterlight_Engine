@@ -3,6 +3,7 @@
 
 #include "canvas_component.h"
 #include "i_entity_manager.h"
+#include "ui_virtual_control_component.h"
 #include "ui_button_component.h"
 #include "ui_checkbox_component.h"
 #include "ui_dropdown_component.h"
@@ -37,6 +38,9 @@ struct Ink {
 constexpr Ink kWhite{0.93F, 0.95F, 0.98F, 1.0F};
 constexpr Ink kDim{0.62F, 0.66F, 0.72F, 1.0F};
 constexpr Ink kDark{0.13F, 0.14F, 0.17F, 1.0F};
+constexpr Ink kVirtualDark{0.16F, 0.16F, 0.16F, 1.0F};
+constexpr Ink kVirtualMid{0.64F, 0.64F, 0.64F, 1.0F};
+constexpr Ink kVirtualLight{0.94F, 0.94F, 0.94F, 1.0F};
 constexpr Ink kBlue{0.24F, 0.52F, 0.96F, 1.0F};
 constexpr Ink kGreen{0.34F, 0.78F, 0.45F, 1.0F};
 constexpr Ink kTeal{0.20F, 0.76F, 0.74F, 1.0F};
@@ -224,6 +228,30 @@ void Paint(IconPainter& p, const WidgetKind kind) {
             p.Frame(1.2F, 1.2F, 13.6F, 13.6F, 3.0F, 2.4F, kGold);
             p.RoundRect(4.6F, 4.6F, 6.8F, 6.8F, 1.0F, Ink{0.82F, 0.66F, 0.40F, 0.35F});
             break;
+        case WidgetKind::VirtualJoystick:
+            p.Circle(8.0F, 10.5F, 5.2F, kVirtualMid);
+            p.Circle(8.0F, 10.5F, 4.0F, kVirtualDark);
+            p.Line(8.0F, 10.5F, 10.6F, 4.8F, 1.8F, kVirtualLight);
+            p.Circle(10.6F, 4.8F, 2.8F, kVirtualLight);
+            break;
+        case WidgetKind::VirtualButton:
+            p.RoundRect(2.0F, 4.8F, 12.0F, 8.8F, 2.6F, kVirtualMid);
+            p.RoundRect(3.2F, 3.2F, 9.6F, 8.2F, 2.2F, kVirtualLight);
+            p.RoundRect(5.0F, 5.5F, 6.0F, 1.2F, 0.6F, kVirtualDark);
+            break;
+        case WidgetKind::TouchLookRegion:
+            p.Line(2, 3, 2, 6, 1.1F, kVirtualMid); p.Line(2, 3, 5, 3, 1.1F, kVirtualMid);
+            p.Line(14, 13, 14, 10, 1.1F, kVirtualMid); p.Line(14, 13, 11, 13, 1.1F, kVirtualMid);
+            p.Line(4, 10, 12, 6, 1.3F, kVirtualLight);
+            p.Line(12, 6, 9, 5, 1.3F, kVirtualLight); p.Line(12, 6, 11, 9, 1.3F, kVirtualLight);
+            break;
+        case WidgetKind::FullRect:
+            p.RoundRect(2.2F, 2.2F, 11.6F, 11.6F, 1.4F, kVirtualMid);
+            p.RoundRect(3.5F, 3.5F, 9.0F, 9.0F, 0.6F, kVirtualDark);
+            p.Line(4.6F, 11.4F, 11.4F, 4.6F, 1.3F, kVirtualLight);
+            p.Line(4.6F, 11.4F, 7.7F, 11.4F, 1.2F, kVirtualLight); p.Line(4.6F, 11.4F, 4.6F, 8.3F, 1.2F, kVirtualLight);
+            p.Line(11.4F, 4.6F, 8.3F, 4.6F, 1.2F, kVirtualLight); p.Line(11.4F, 4.6F, 11.4F, 7.7F, 1.2F, kVirtualLight);
+            break;
         case WidgetKind::View3D: {
             // A cube in the round, an orbit around it.
             const Ink top{0.55F, 0.80F, 1.0F, 1.0F};
@@ -274,6 +302,10 @@ const char* WidgetKindLabel(const WidgetKind kind) noexcept {
         case WidgetKind::Border: return "Border";
         case WidgetKind::Spacer: return "Spacer";
         case WidgetKind::View3D: return "3D View";
+        case WidgetKind::VirtualJoystick: return "Virtual Joystick";
+        case WidgetKind::VirtualButton: return "Virtual Button";
+        case WidgetKind::TouchLookRegion: return "Touch Look Region";
+        case WidgetKind::FullRect: return "Full Rect";
     }
     return "Widget";
 }
@@ -282,6 +314,13 @@ std::optional<WidgetKind> ClassifyWidget(const Scene::IEntityManager& constEm, c
     auto& em = const_cast<Scene::IEntityManager&>(constEm);
     if (!em.IsAlive(entity)) {
         return std::nullopt;
+    }
+    if (em.HasComponent<Scene::UIVirtualControlComponent>(entity) && em.HasComponent<Scene::UIImageComponent>(entity)) {
+        switch (em.GetComponent<Scene::UIVirtualControlComponent>(entity).kind) {
+            case Scene::VirtualControlKind::Joystick: return WidgetKind::VirtualJoystick;
+            case Scene::VirtualControlKind::Button: return WidgetKind::VirtualButton;
+            case Scene::VirtualControlKind::LookRegion: return WidgetKind::TouchLookRegion;
+        }
     }
     if (em.HasComponent<Scene::UIView3DComponent>(entity)) {
         return WidgetKind::View3D;

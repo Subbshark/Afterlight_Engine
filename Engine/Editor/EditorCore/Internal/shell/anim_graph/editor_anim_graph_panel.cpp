@@ -51,18 +51,18 @@ namespace {
 using Kind = Scene::AnimationGraphNodeKind;
 
 bool IsPoseSetting(const Scene::AnimationGraphNode& node) {
-    if (node.kind == Kind::TwoBoneIK || node.kind == Kind::ModifyBone || node.kind == Kind::LookAt) return true;
+    if (node.kind == Kind::TwoBoneIK || node.kind == Kind::ModifyBone || node.kind == Kind::LookAt || (node.kind == Kind::BodyStabilizer || node.kind == Kind::AdaptiveBodyStabilizer)) return true;
     if (node.kind != Kind::External) return false;
     const auto type = Scene::AnimationExternalNodes().Find(node.externalType);
     return type && type->IsPoseModifier();
 }
 
 // Keep legacy bone ops loadable and editable, but lead new authoring to Look At.
-constexpr std::array<Kind, 16> kAddableKinds{Kind::Clip,       Kind::Blend2,      Kind::BlendSpace1D, Kind::BlendSpace2D,
+constexpr std::array<Kind, 18> kAddableKinds{Kind::Clip,       Kind::Blend2,      Kind::BlendSpace1D, Kind::BlendSpace2D,
                                                 Kind::Select,     Kind::BlendByBool, Kind::Additive,     Kind::LayeredBlend,
                                                 Kind::OneShot,    Kind::TimeScale,   Kind::TimeSeek,     Kind::StateMachine,
                                                 Kind::Slot,       Kind::LookAt,
-                                                Kind::SavePose,   Kind::UsePose};
+                                                Kind::SavePose,   Kind::UsePose, Kind::SocketBinding, Kind::AdaptiveBodyStabilizer};
 
 /// The registered External node types whose settings the type describes, by name.
 [[nodiscard]] std::vector<std::string> ExternalNodeTypesWithFields() {
@@ -381,6 +381,9 @@ prism::BlueprintNode EditorAnimGraphPanel::MakeNode(const Node& node) const {
         case Kind::TwoBoneIK: n.icon = prism::Icon::TwoBoneIK; break;
         case Kind::ModifyBone: n.icon = prism::Icon::ModifyBone; break;
         case Kind::LookAt: n.icon = prism::Icon::LookAt; break;
+        case Kind::SocketBinding: n.icon = prism::Icon::BoneAttachment; break;
+        case Kind::AdaptiveBodyStabilizer:
+        case Kind::BodyStabilizer: n.icon = prism::Icon::NodeFilter; break;
         case Kind::BlendByBool: n.icon = prism::Icon::BlendByBool; break;
         case Kind::SavePose:
         case Kind::UsePose: n.icon = prism::Icon::AnimClipNode; break;
@@ -429,7 +432,7 @@ std::vector<prism::BlueprintNodeSpec> EditorAnimGraphPanel::NodeLibrary() const 
         prism::BlueprintNodeSpec spec;
         spec.category = kind == Kind::StateMachine                                                ? "State Machines"
                         : kind == Kind::Clip || kind == Kind::Slot                                   ? "Sources"
-                        : kind == Kind::TwoBoneIK || kind == Kind::ModifyBone || kind == Kind::LookAt ? "Bones"
+                        : kind == Kind::TwoBoneIK || kind == Kind::ModifyBone || kind == Kind::LookAt || kind == Kind::SocketBinding || kind == Kind::BodyStabilizer || kind == Kind::AdaptiveBodyStabilizer ? "Bones"
                                                                                                       : "Blends";
         spec.name = AnimationGraphKindLabel(kind);
         spec.keywords = AnimationGraphKindHelp(kind);

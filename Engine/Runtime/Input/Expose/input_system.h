@@ -52,6 +52,8 @@ public:
     void SetMousePosition(Math::Vector2 position) override;
     void SetMouseScrollDelta(float delta) override;
     void Update() override;
+    void SetVirtualActionFrame(std::span<const VirtualActionValue> values, Math::Vector2 touchLook = {}) override;
+    [[nodiscard]] Math::Vector2 GetTouchLookDelta() const noexcept override { return m_currentTouchLook; }
 
     [[nodiscard]] bool IsKeyDown(KeyCode key) const override;
     [[nodiscard]] bool WasKeyPressedThisFrame(KeyCode key) const override;
@@ -125,6 +127,20 @@ private:
     Math::Vector2 m_previousMousePosition{};
     Math::Vector2 m_mouseDelta{};
     float m_mouseScrollDelta = 0.0F;
+
+    struct StoredVirtualValue {
+        std::string name;
+        InputActionType type = InputActionType::Button;
+        float value = 0.0F;
+        bool pulse = false;
+    };
+    [[nodiscard]] bool HasVirtualPulse(const InputAction& action) const noexcept;
+    [[nodiscard]] float VirtualValueFor(const InputAction& action, bool previous) const noexcept;
+    Math::Vector2 m_pendingTouchLook{};
+    Math::Vector2 m_currentTouchLook{};
+    std::vector<StoredVirtualValue> m_pendingVirtual;
+    std::vector<StoredVirtualValue> m_currentVirtual;
+    std::vector<StoredVirtualValue> m_previousVirtual;
 
     std::unordered_map<std::string, InputAction> m_actions;
     std::unordered_set<std::string> m_disabledContexts;

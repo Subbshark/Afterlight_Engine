@@ -77,6 +77,28 @@ namespace {
     return Asset::ReadFbxSkeleton(std::as_bytes(std::span<const char>(bytes)), maximumBones, Asset::FbxBoneOverflow::Truncate);
 }
 
+[[nodiscard]] std::optional<Asset::GltfSkeleton> ReadEmbeddedJointRest(
+    const Asset::MeshAsset& mesh, const std::size_t maximumBones) {
+    if (mesh.authoredJointRest.empty() || mesh.authoredJointRest.size() != mesh.joints.size() ||
+        mesh.joints.size() > maximumBones) return std::nullopt;
+    Asset::GltfSkeleton result;
+    result.skinCount = 1U;
+    result.joints.reserve(mesh.joints.size());
+    for (std::size_t i = 0; i < mesh.joints.size(); ++i) {
+        const auto& joint = mesh.joints[i];
+        const auto& rest = mesh.authoredJointRest[i];
+        Asset::GltfJoint converted;
+        converted.name = joint.name;
+        converted.parentIndex = joint.parentIndex == Asset::kInvalidJointParent
+            ? -1 : static_cast<std::int32_t>(joint.parentIndex);
+        converted.translation = rest.position;
+        converted.rotation = rest.rotation;
+        converted.scale = rest.scale;
+        result.joints.push_back(std::move(converted));
+    }
+    return result;
+}
+
 /// Reads the imported model and its sibling skeleton without touching Editor-owned caches or services.
 /// Safe for an EditorLoadingManager worker: all paths and output are owned by the request.
 [[nodiscard]] std::optional<Asset::GltfSkeleton> ReadImportedModelSkeleton(
@@ -120,6 +142,7 @@ namespace {
     }
 
     if (hasMesh && !mesh.joints.empty()) {
+        if (auto rest = ReadEmbeddedJointRest(mesh, maximumBones)) return rest;
         if (const std::optional<Retarget::RetargetSkeleton> rig = Retarget::RigFromMesh(mesh);
             rig.has_value() && !rig->bones.empty() && rig->bones.size() <= maximumBones) {
             Asset::GltfSkeleton result;
@@ -213,6 +236,7 @@ std::optional<Asset::GltfSkeleton> Editor::ReadSkeletonForModelFile(
     }
 
     if (meshPtr != nullptr && !meshPtr->joints.empty()) {
+        if (auto rest = ReadEmbeddedJointRest(*meshPtr, maximumBones)) return rest;
         if (const std::optional<Retarget::RetargetSkeleton> rig = Retarget::RigFromMesh(*meshPtr);
             rig.has_value() && !rig->bones.empty() && rig->bones.size() <= maximumBones) {
             Asset::GltfSkeleton skeleton;
@@ -240,7 +264,7 @@ std::optional<Asset::GltfSkeleton> Editor::ReadSkeletonForSource(const std::file
     // their humanoid A-pose rig whether referenced by source (.fbx/.glb) or directly by .asset.
     std::string ext = relativeSource.extension().string();
     std::ranges::transform(ext, ext.begin(), [](const unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    if (ext == ".asset" && Asset::ExpectedAssetKindForPath(relativeSource.is_absolute() ? relativeSource : (m_services->GetProjectFileIndex().GetSnapshot().contentRoot / relativeSource)) == Asset::AssetKind::Mesh) {
+    if ((ext == ".asset" || ext == ".amodel") && Asset::ExpectedAssetKindForPath(relativeSource.is_absolute() ? relativeSource : (m_services->GetProjectFileIndex().GetSnapshot().contentRoot / relativeSource)) == Asset::AssetKind::Mesh) {
         const std::filesystem::path modelPath =
             relativeSource.is_absolute()
                 ? relativeSource
@@ -438,7 +462,7 @@ Scene::Entity Editor::PlaceModelSource(const std::filesystem::path& relativeSour
                     obj.mesh = entry.value("mesh", false);
                     const std::string part = entry.value("part", std::string{});
                     if (!part.empty()) {
-                        obj.partPath = importedModel.parent_path() / (importedModel.stem().string() + ".part-" + part + ".asset");
+                        obj.partPath = importedModel.parent_path() / (importedModel.stem().string() + ".part-" + part + importedModel.extension().string());
                         usable = usable && std::filesystem::is_regular_file(obj.partPath, error);
                     }
                     usable = usable && !obj.name.empty() && obj.parent < static_cast<std::int32_t>(modelObjects.size());

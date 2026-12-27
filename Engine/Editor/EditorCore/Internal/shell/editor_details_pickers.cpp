@@ -70,7 +70,7 @@ EditorDetails::PickerSpec EditorDetails::PickerSpecFor(const std::vector<std::st
     };
     if (has(".mesh")) {
         spec.title = "Mesh";
-        spec.listed = {".asset", ".glb", ".gltf", ".fbx", ".obj"};
+        spec.listed = {".amodel", ".asset", ".glb", ".gltf", ".fbx", ".obj"};
         spec.loadable = spec.listed;
         spec.assetKinds = {Asset::AssetKind::Mesh};
     } else if (has(".material")) {
@@ -82,7 +82,7 @@ EditorDetails::PickerSpec EditorDetails::PickerSpecFor(const std::vector<std::st
         spec.newMaterial = true;
     } else if (has(".texture")) {
         spec.title = "Texture";
-        spec.listed = {".asset", ".aorm", ".png", ".jpg", ".jpeg", ".bmp", ".tga"};
+        spec.listed = {".atext", ".asset", ".aorm", ".png", ".jpg", ".jpeg", ".bmp", ".tga"};
         spec.loadable = spec.listed;
         spec.assetKinds = {Asset::AssetKind::Texture};
     } else if (has(".animation")) {
@@ -92,22 +92,22 @@ EditorDetails::PickerSpec EditorDetails::PickerSpecFor(const std::vector<std::st
         spec.assetKinds = {Asset::AssetKind::Animation};
     } else if (has(".animation-library")) {
         spec.title = "Animation Library";
-        spec.listed = {".asset", ".acast"};
+        spec.listed = {".alib", ".asset", ".acast"};
         spec.loadable = spec.listed;
         spec.assetKinds = {Asset::AssetKind::AnimationLibrary};
     } else if (has(".montage-library")) {
         spec.title = "Motion Montage Library";
-        spec.listed = {".acast"};
+        spec.listed = {".amlib", ".acast"};
         spec.loadable = spec.listed;
         spec.assetKinds = {Asset::AssetKind::MontageLibrary};
     } else if (has(".motion-montage")) {
         spec.title = "Motion Montage";
-        spec.listed = {".acast"};
+        spec.listed = {".amcast", ".acast"};
         spec.loadable = spec.listed;
         spec.assetKinds = {Asset::AssetKind::MotionMontage};
     } else if (has(".audio")) {
         spec.title = "Sound";
-        spec.listed = {".asset", ".wav", ".ogg", ".mp3", ".flac"};
+        spec.listed = {".audio", ".asset", ".wav", ".ogg", ".mp3", ".flac"};
         spec.loadable = spec.listed;
         spec.assetKinds = {Asset::AssetKind::Audio};
     } else if (has(".entity")) {
@@ -117,7 +117,7 @@ EditorDetails::PickerSpec EditorDetails::PickerSpecFor(const std::vector<std::st
         spec.assetKinds = {Asset::AssetKind::Prefab};
     } else if (has(".blueprint")) {
         spec.title = "Blueprint";
-        spec.listed = {".acpp"};
+        spec.listed = {".abp", ".acpp"};
         spec.loadable = spec.listed;
         spec.assetKinds = {Asset::AssetKind::Blueprint};
     } else if (has(".rig")) {
@@ -149,6 +149,18 @@ Asset::AssetGuid EditorDetails::PublishPicked(const std::filesystem::path& absol
     if (Asset::HasCanonicalAssetExtension(absolute, Asset::AssetKind::Shader) &&
         Asset::HasMaterialGraphFileSignature(absolute)) {
         return MaterialForGraph(absolute);
+    }
+    const auto source = m_editor.m_services->GetAssetImporter().ClassifySource(absolute);
+    if (source.kind == Asset::AssetImportSourceKind::RawAudio ||
+        source.kind == Asset::AssetImportSourceKind::RawFont) {
+        const auto published = Editor::PublishTypedMediaSource(*m_editor.m_services, absolute);
+        if (published.empty()) {
+            m_editor.m_contentStatusMessage = "Could not convert this source. Import it into project Content first.";
+            return Asset::kInvalidAssetGuid;
+        }
+        const auto guid = m_editor.m_services->GetAssetDatabase().Register(published);
+        m_editor.RefreshProjectFileIndex();
+        return guid;
     }
     const Asset::AssetGuid guid = m_editor.m_services->GetAssetDatabase().Register(absolute);
     m_editor.RefreshProjectFileIndex();

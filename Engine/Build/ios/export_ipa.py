@@ -75,8 +75,8 @@ def _invalid_scene_constant(value: str) -> None:
 def validate_startup_scene(path: Path, relative: PurePosixPath) -> None:
     # Modern scenes are typed .asset files. A legacy .aescene can still be
     # copied by the cooker as the selected startup file and read by the runtime.
-    if relative.suffix.lower() not in {".asset", ".aescene"}:
-        raise ExportError(f"Startup scene must be a cooked .asset or legacy .aescene: {relative}")
+    if relative.suffix.lower() not in {".alevel", ".asset", ".aescene"}:
+        raise ExportError(f"Startup scene must be a cooked .alevel or legacy .asset/.aescene: {relative}")
     with path.open("rb") as stream:
         header = stream.read(AE_FILE_HEADER.size)
         if len(header) != AE_FILE_HEADER.size:

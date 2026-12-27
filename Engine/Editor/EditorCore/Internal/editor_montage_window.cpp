@@ -5,6 +5,7 @@
 #include "editor.h"
 
 #include "animation_clip_asset.h"
+#include "i_audio_device.h"
 #include "motion_montage.h"
 #include "particle_render_bridge.h"
 #include "montage_slot_preview.h"
@@ -255,6 +256,9 @@ void Editor::CloseMontageEditor() {
         m_montageClipSession = 0U;
     }
     m_montageClipRequests.clear();
+    if (m_montageEdit.has_value() && m_services != nullptr) {
+        m_montageEdit->previewAudio.StopAll(m_services->GetAudioSystem());
+    }
     if (m_montageScene != nullptr && m_documentSceneClosing) {
         m_documentSceneClosing(m_montageScene->GetServices());
     }
@@ -325,6 +329,7 @@ void Editor::RebuildMontagePreview() {
     MontageEditSession& session = *m_montageEdit;
     Core::EngineServices& services = m_montageScene->GetServices();
     Scene::IEntityManager& em = services.GetEntityManager();
+    session.previewAudio.StopAll(m_services->GetAudioSystem());
     session.ResetNotifyPreview();
     std::fill(session.playback.activeStates.begin(), session.playback.activeStates.end(), false);
     // The preview is rebuilt whole: what was there is gone.
@@ -402,7 +407,7 @@ void Editor::RebuildMontagePreview() {
     TickMontageEditor(0.0);
 }
 
-void Editor::PlayMontagePreview(const std::string_view section) {
+void Editor::PlayMontagePreview(const std::string_view section, const bool preserveAudioTail) {
     if (!m_montageEdit.has_value()) {
         return;
     }
@@ -412,6 +417,7 @@ void Editor::PlayMontagePreview(const std::string_view section) {
         session.playing = true; // Resume the same playback, including active notify states.
         return;
     }
+    if (!preserveAudioTail) session.previewAudio.StopAll(m_services->GetAudioSystem());
     std::string from(section);
     if (from.empty()) {
         if (const Asset::MontageSection* const at = Asset::MontageSectionAt(session.montage, session.playhead)) {
@@ -443,6 +449,7 @@ void Editor::PlayMontagePreview(const std::string_view section) {
 
 void Editor::PauseMontagePreview() {
     if (m_montageEdit.has_value()) {
+        m_montageEdit->previewAudio.StopAll(m_services->GetAudioSystem());
         m_montageEdit->playing = false;
     }
 }
@@ -450,6 +457,7 @@ void Editor::PauseMontagePreview() {
 void Editor::StopMontagePreview() {
     if (m_montageEdit.has_value()) {
         m_montageEdit->playing = false;
+        m_montageEdit->previewAudio.StopAll(m_services->GetAudioSystem());
         m_montageEdit->ResetNotifyPreview();
         m_montageEdit->playback = {};
         m_montageEdit->playhead = 0.0;
@@ -461,6 +469,7 @@ void Editor::SetMontagePlayhead(const double time) {
     if (!m_montageEdit.has_value()) {
         return;
     }
+    m_montageEdit->previewAudio.StopAll(m_services->GetAudioSystem());
     m_montageEdit->ResetNotifyPreview();
     m_montageEdit->playback = {};
     m_montageEdit->playhead = std::clamp(std::isfinite(time) ? time : 0.0, 0.0, Asset::MontageLength(m_montageEdit->montage));
@@ -476,6 +485,8 @@ void Editor::TickMontageEditor(const double deltaSeconds) {
     }
     MontageEditSession& session = *m_montageEdit;
     const float dt = static_cast<float>(std::max(0.0, deltaSeconds));
+    auto& audio = m_services->GetAudioSystem();
+    session.previewAudio.Prune(audio);
     if (!session.playing && dt > 0.0F) {
         // After a non-looping preview ends, let one-shots and particles already emitted finish.
         session.previewVfx.Tick(dt);
@@ -505,6 +516,18 @@ void Editor::TickMontageEditor(const double deltaSeconds) {
                 case Scene::MontageEvent::Kind::Ended: break;
             }
         }
+        // Dispatch before skeleton/mesh early-outs so cues work even without a preview rig.
+        if (m_services->GetAudioDevice().GetBackendName() != "Null") {
+            session.previewAudio.Run(audio, events, [&session](const Asset::MontageNotifyAction& action) {
+                session.lastEvent += " | Sound unavailable: " + action.asset;
+            });
+        } else if (std::any_of(events.begin(), events.end(), [](const Scene::MontageEvent& event) {
+            return (event.kind == Scene::MontageEvent::Kind::Notify ||
+                    event.kind == Scene::MontageEvent::Kind::NotifyBegin) &&
+                   event.action.kind == Asset::MontageNotifyKind::Sound;
+        })) {
+            session.lastEvent += " | No audio output device.";
+        }
         session.playhead = session.playback.time;
         ended = session.playback.phase == Scene::MontagePhase::Stopped;
         restart = ended && session.loop;
@@ -513,7 +536,7 @@ void Editor::TickMontageEditor(const double deltaSeconds) {
         if (restart) {
             const std::string section = session.previewSection;
             session.playhead = 0.0;
-            PlayMontagePreview(section);
+            PlayMontagePreview(section, true);
         } else if (ended) {
             session.playing = false;
             session.previewVfxDrainSeconds =

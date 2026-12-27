@@ -4,6 +4,7 @@
 #include "mesh_asset.h"
 #include "model_animations.h"
 #include "model_payload_reader.h"
+#include "gltf_skeleton.h"
 #include "ae_file_envelope.h"
 #include <cstring>
 
@@ -34,6 +35,21 @@ constexpr std::uint32_t kMeshMorphSectionTag = 0x504D5655U;
 /// section. Same unambiguity argument again: as a joint count it is 1.4 billion, which no file
 /// that fits in memory can pass.
 constexpr std::uint32_t kMeshSurfaceSectionTag = 0x534D5655U;
+
+// Optional authored rest TRS after surfaces ('UVMR'); legacy meshes omit this section.
+constexpr std::uint32_t kMeshAuthoredRestSectionTag = 0x524D5655U;
+constexpr std::size_t kMeshAuthoredRestBytes = sizeof(float) * 10U;
+
+[[nodiscard]] bool PeeksAuthoredRest(const std::vector<std::byte>& payload, std::size_t offset) {
+    std::uint32_t tag = 0;
+    return Utilities::ReadUint32LeFromBuffer(payload, offset, tag) && tag == kMeshAuthoredRestSectionTag;
+}
+
+[[nodiscard]] bool AuthoredRestValid(const MeshJointRest& rest) {
+    Math::Quaternion normalized;
+    return Math::IsFinite(rest.position) && Math::IsFinite(rest.scale) &&
+           Math::TryNormalize(rest.rotation, normalized);
+}
 
 /// One serialized surface: first index, index count, material slot.
 constexpr std::size_t kSerializedMeshSurfaceBytes = sizeof(std::uint32_t) * 3U;
@@ -72,7 +88,7 @@ constexpr std::size_t kSerializedMorphDeltaBytes = sizeof(std::uint32_t) + sizeo
     // A model's own takes (model_animations.h) trail every mesh section; they are not mesh data.
     const bool takes = Utilities::ReadUint32LeFromBuffer(payload, peekOffset, tag) && tag == kModelAnimationSectionTag;
     return takes || PeeksMaterialSection(payload, offset) || PeeksMorphSection(payload, offset) ||
-           PeeksSurfaceSection(payload, offset);
+           PeeksSurfaceSection(payload, offset) || PeeksAuthoredRest(payload, offset);
 }
 
 [[nodiscard]] bool ReadVector3FromBuffer(const std::vector<std::byte>& buffer, std::size_t& offset,
@@ -242,7 +258,28 @@ bool IsSkeletonTopologicallyOrdered(const std::span<const MeshJoint> joints) noe
     return true;
 }
 
+bool TrySetMeshAuthoredJointRest(MeshAsset& mesh, const GltfSkeleton& skeleton) {
+    if (!mesh.IsSkinned() || mesh.joints.size() != skeleton.joints.size()) return false;
+    std::vector<MeshJointRest> rest;
+    rest.reserve(mesh.joints.size());
+    for (std::size_t i = 0; i < mesh.joints.size(); ++i) {
+        const auto& joint = skeleton.joints[i];
+        const auto parent = joint.parentIndex < 0 ? kInvalidJointParent : static_cast<std::uint32_t>(joint.parentIndex);
+        if (mesh.joints[i].name != joint.name || mesh.joints[i].parentIndex != parent) return false;
+        const MeshJointRest transform{joint.translation, joint.rotation, joint.scale};
+        if (!AuthoredRestValid(transform)) return false;
+        rest.push_back(transform);
+    }
+    mesh.authoredJointRest = std::move(rest);
+    return true;
+}
+
 bool IsMeshSkinningDataValid(const MeshAsset& mesh) {
+    if (!mesh.authoredJointRest.empty()) {
+        if (!mesh.IsSkinned() || mesh.authoredJointRest.size() != mesh.joints.size()) return false;
+        for (const auto& rest : mesh.authoredJointRest) if (!AuthoredRestValid(rest)) return false;
+    }
+
     // A static mesh is valid. Most meshes are static, and making every caller special-case that
     // would guarantee somebody forgets.
     if (mesh.skinningInfluences.empty() && mesh.joints.empty()) {
@@ -728,6 +765,26 @@ bool LoadMeshAsset(const std::filesystem::path& path, MeshAsset& outMesh) {
         }
     }
 
+    std::vector<MeshJointRest> authoredJointRest;
+    if (offset < payload.size() && PeeksAuthoredRest(payload, offset)) {
+        std::uint32_t tag = 0U, count = 0U;
+        if (!Utilities::ReadUint32LeFromBuffer(payload, offset, tag) ||
+            !Utilities::ReadUint32LeFromBuffer(payload, offset, count) || count == 0U ||
+            count != joints.size() || count > (payload.size() - offset) / kMeshAuthoredRestBytes) {
+            AE_ERROR("MeshAsset: invalid authored joint rest section in \"{}\"", path.string());
+            return false;
+        }
+        authoredJointRest.resize(count);
+        for (auto& rest : authoredJointRest) {
+            if (!ReadVector3FromBuffer(payload, offset, rest.position) ||
+                !Utilities::ReadFloatLeFromBuffer(payload, offset, rest.rotation.x) ||
+                !Utilities::ReadFloatLeFromBuffer(payload, offset, rest.rotation.y) ||
+                !Utilities::ReadFloatLeFromBuffer(payload, offset, rest.rotation.z) ||
+                !Utilities::ReadFloatLeFromBuffer(payload, offset, rest.rotation.w) ||
+                !ReadVector3FromBuffer(payload, offset, rest.scale)) return false;
+        }
+    }
+
     if (!TryGenerateMeshTangents(vertices, indices)) {
         AE_ERROR("MeshAsset: \"{}\" has non-finite generated tangent data", path.string());
         return false;
@@ -740,6 +797,7 @@ bool LoadMeshAsset(const std::filesystem::path& path, MeshAsset& outMesh) {
     candidate.localBounds = localBounds;
     candidate.skinningInfluences = std::move(skinningInfluences);
     candidate.joints = std::move(joints);
+    candidate.authoredJointRest = std::move(authoredJointRest);
     candidate.materialGuids = std::move(materialGuids);
     candidate.surfaces = std::move(surfaces);
     candidate.morphTargets = std::move(morphTargets);
@@ -761,6 +819,11 @@ bool LoadMeshAsset(const std::filesystem::path& path, MeshAsset& outMesh) {
 }
 
 bool SaveMeshAsset(const MeshAsset& mesh, const std::filesystem::path& path) {
+    // Never silently serialize a half-present skin as a static mesh.
+    if (!IsMeshSkinningDataValid(mesh)) {
+        AE_ERROR("MeshAsset: refusing to save invalid skinning in \"{}\"", path.string());
+        return false;
+    }
     std::vector<std::byte> payload;
     Utilities::AppendUint32Le(payload, static_cast<std::uint32_t>(mesh.vertices.size()));
     for (const MeshVertex& vertex : mesh.vertices) {
@@ -880,6 +943,19 @@ bool SaveMeshAsset(const MeshAsset& mesh, const std::filesystem::path& path) {
             Utilities::AppendUint32Le(payload, surface.firstIndex);
             Utilities::AppendUint32Le(payload, surface.indexCount);
             Utilities::AppendUint32Le(payload, surface.materialSlot);
+        }
+    }
+
+    if (!mesh.authoredJointRest.empty()) {
+        Utilities::AppendUint32Le(payload, kMeshAuthoredRestSectionTag);
+        Utilities::AppendUint32Le(payload, static_cast<std::uint32_t>(mesh.authoredJointRest.size()));
+        for (const auto& rest : mesh.authoredJointRest) {
+            AppendVector3(payload, rest.position);
+            Utilities::AppendFloatLe(payload, rest.rotation.x);
+            Utilities::AppendFloatLe(payload, rest.rotation.y);
+            Utilities::AppendFloatLe(payload, rest.rotation.z);
+            Utilities::AppendFloatLe(payload, rest.rotation.w);
+            AppendVector3(payload, rest.scale);
         }
     }
 

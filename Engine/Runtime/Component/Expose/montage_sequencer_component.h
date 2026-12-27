@@ -3,7 +3,10 @@
 
 #include "asset_guid.h"
 
+#include <algorithm>
 #include <cstdint>
+#include <cstddef>
+#include <unordered_set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -42,15 +45,10 @@ enum class MontageRequest : std::uint8_t {
 /// the montage file Attack.aemontage set here. While it plays, its pose is blended over what the
 /// character's AnimationSequencer / AnimationGraph poses, and its notifies reach the script.
 struct MontageSequencerComponent final {
-    Asset::AssetGuid montage1;
-    Asset::AssetGuid montage2;
-    Asset::AssetGuid montage3;
-    Asset::AssetGuid montage4;
-    Asset::AssetGuid montage5;
-    Asset::AssetGuid montage6;
-    Asset::AssetGuid montage7;
-    Asset::AssetGuid montage8;
-    /// A `.aemontagelib` this player is linked to: its montages play by name as the slots' do.
+    // Ordered, owned Montage assets. Same capacity as the Animation Library.
+    static constexpr std::size_t kMaximumOwnedMontages = 4096U;
+    std::vector<Asset::AssetGuid> library;
+    /// A linked Montage Library adds its entries without copying or modifying that asset.
     Asset::AssetGuid libraryRef;
 
     // ---- Runtime state; never saved -------------------------------------------------------------
@@ -63,17 +61,28 @@ struct MontageSequencerComponent final {
     /// The playing montage's curves at the playhead, for `montage.curve(name)`.
     std::vector<std::pair<std::string, float>> curveValues;
 
-    [[nodiscard]] Asset::AssetGuid MontageAt(const std::size_t index) const noexcept {
-        const Asset::AssetGuid all[] = {montage1, montage2, montage3, montage4, montage5, montage6, montage7, montage8};
-        return index < 8U ? all[index] : Asset::AssetGuid{};
+    bool AddMontage(const Asset::AssetGuid guid) {
+        if (guid == Asset::kInvalidAssetGuid || library.size() >= kMaximumOwnedMontages ||
+            std::find(library.begin(), library.end(), guid) != library.end()) return false;
+        library.push_back(guid);
+        return true;
+    }
+    bool RemoveMontage(const Asset::AssetGuid guid) {
+        return std::erase(library, guid) != 0;
+    }
+    [[nodiscard]] bool HasValidLibrary() const {
+        if (library.size() > kMaximumOwnedMontages) return false;
+        std::unordered_set<Asset::AssetGuid> seen;
+        for (const auto guid : library) {
+            if (guid == Asset::kInvalidAssetGuid || !seen.insert(guid).second) return false;
+        }
+        return true;
     }
     [[nodiscard]] bool IsPlaying() const noexcept { return playback.phase != MontagePhase::Stopped; }
 
     /// Authored data only: a playing slot equals its saved self.
     [[nodiscard]] bool operator==(const MontageSequencerComponent& other) const noexcept {
-        return montage1 == other.montage1 && montage2 == other.montage2 && montage3 == other.montage3 &&
-               montage4 == other.montage4 && montage5 == other.montage5 && montage6 == other.montage6 &&
-               montage7 == other.montage7 && montage8 == other.montage8 && libraryRef == other.libraryRef;
+        return library == other.library && libraryRef == other.libraryRef;
     }
 };
 

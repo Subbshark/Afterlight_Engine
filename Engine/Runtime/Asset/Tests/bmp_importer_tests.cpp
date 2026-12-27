@@ -59,7 +59,7 @@ void WriteBytes(const std::filesystem::path& path, const std::vector<std::byte>&
 
 TEST(BmpImporterTest, Import_DecodesBmpToTextureEnvelopeAndRegistersGuid) {
     const std::filesystem::path sourcePath = "ae_bmp_importer_source.bmp";
-    const std::filesystem::path destinationPath = "ae_bmp_importer_destination.asset";
+    const std::filesystem::path destinationPath = "ae_bmp_importer_destination.atext";
     std::filesystem::remove(sourcePath);
     std::filesystem::remove(destinationPath);
     WriteBytes(sourcePath, MakeBmp24OneByOne());

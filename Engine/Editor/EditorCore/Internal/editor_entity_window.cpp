@@ -32,6 +32,9 @@
 
 
 #include "animation_sequencer_component.h"
+#include "animation_clip_asset.h"
+#include "i_asset_manager.h"
+#include <unordered_map>
 #include "bone_attachment_pass.h"
 #include "collider_component.h"
 #include "animation_graph_component.h"
@@ -59,7 +62,7 @@ namespace {
 
 /// A script slot that holds a node graph: a Blueprint Class, or a Widget Blueprint's own graph.
 [[nodiscard]] bool IsGraphScriptPath(const std::string_view path) noexcept {
-    return path.ends_with(".aebp") || Asset::IsWidgetBlueprintPath(path);
+    return path.ends_with(".aebp") || path.ends_with(".abp") || Asset::IsWidgetBlueprintPath(path);
 }
 
 [[nodiscard]] std::optional<Asset::BlueprintAsset> DecodeGraphScript(const std::string_view path, const std::vector<std::byte>& bytes) {
@@ -119,6 +122,9 @@ struct EntitySimulation final {
     bool paused = false;
     std::vector<Script> scripts;
     std::vector<Scene::Entity> buttonPresses;
+    Scene::SocketBindingPassState socketPoses;
+    Scene::LocalSocketTransformState socketTransforms;
+    std::unordered_map<std::uint64_t, Asset::AssetHandle<Asset::AnimationClipAsset>> socketClips;
 };
 
 Scene::Entity Editor::LoadEntityIntoDocument(const Asset::AssetGuid guid) {
@@ -1455,6 +1461,8 @@ void Editor::TickEntitySimulation(const double deltaSeconds, const bool allowInp
     const double dt = std::min(deltaSeconds, 0.1);
     auto& input = m_services->GetInputSystem();
     auto& simulation = *m_entityEditSession->simulation;
+    Scene::RestoreSocketBindings(entityManager, simulation.socketPoses);
+    Scene::RestoreLocalSocketTransforms(entityManager, simulation.socketTransforms);
     const auto buttonPresses = std::exchange(simulation.buttonPresses, {});
     for (EntitySimulation::Script& script : simulation.scripts) {
         if (script.instance == nullptr || !entityManager.IsAlive(script.entity)) {
@@ -1502,6 +1510,18 @@ void Editor::TickEntitySimulation(const double deltaSeconds, const bool allowInp
         const float dtFloat = static_cast<float>(dt);
         static_cast<void>(Scene::UpdateRagdoll3DObjects(entityManager, dtFloat, /*editorPreviewOnly=*/false,
                                                         /*fallbackFloorPlaneY=*/0.0F));
+        const Scene::AnimationClipResolver resolveClip = [this, &simulation](Asset::AssetGuid guid) -> const Asset::AnimationClipAsset* {
+            if (guid == Asset::kInvalidAssetGuid) return nullptr;
+            auto it = simulation.socketClips.find(guid.value);
+            if (it == simulation.socketClips.end())
+                it = simulation.socketClips.emplace(guid.value,
+                    m_services->GetAssetManager().Load<Asset::AnimationClipAsset>(guid, m_services->GetAssetDatabase())).first;
+            return it->second.TryGet();
+        };
+        Scene::SyncLocalSocketBindings(entityManager, sceneGraph, resolveClip, dtFloat, true,
+            simulation.socketPoses, simulation.socketTransforms, [&entityManager](const std::vector<Scene::Entity>& affected) {
+                static_cast<void>(Scene::FinalizeAdaptiveAnimationPoses(entityManager,affected));
+            });
         static_cast<void>(Scene::SyncBoneAttachment3DObjects(entityManager, sceneGraph));
         static_cast<void>(Scene::UpdateSpringBoneSimulator3DObjects(entityManager, dtFloat));
         sceneGraph.Update(entityManager);

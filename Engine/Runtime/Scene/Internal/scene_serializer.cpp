@@ -256,8 +256,8 @@ namespace {
 
 [[nodiscard]] nlohmann::json ToJson(const MontageSequencerComponent& component) {
     nlohmann::json montages = nlohmann::json::array();
-    for (std::size_t i = 0U; i < 8U; ++i) {
-        montages.push_back(component.MontageAt(i).value);
+    for (const auto guid : component.library) {
+        montages.push_back(guid.value);
     }
     nlohmann::json out = {{"montages", std::move(montages)}};
     if (component.libraryRef != Asset::AssetGuid{}) {
@@ -266,8 +266,8 @@ namespace {
     return out;
 }
 
-[[nodiscard]] bool IsMontageSequencerComponentValid(const MontageSequencerComponent&) noexcept {
-    return true;
+[[nodiscard]] bool IsMontageSequencerComponentValid(const MontageSequencerComponent& component) {
+    return component.HasValidLibrary();
 }
 
 [[nodiscard]] nlohmann::json ToJson(const GameplayTagComponent& component) {
@@ -634,6 +634,18 @@ void ResolveParallelTargets(std::vector<Key>& keys, Entity Key::*member,
                          {"fadeOutSeconds", object.fadeOutSeconds},
                          {"autoRestart", object.autoRestart},
                          {"autoRestartDelaySeconds", object.autoRestartDelaySeconds}});
+        if (object.kind == AnimationGraphNodeKind::LookAt) {
+            nodes.back()["shoulderFollow"] = {{"enabled", object.shoulderFollow},
+                {"yaw", object.shoulderFollowYaw}, {"pitch", object.shoulderFollowPitch},
+                {"bones", object.shoulderBones}, {"yawWeight", object.shoulderYawWeight},
+                {"pitchWeight", object.shoulderPitchWeight}, {"yawLimit", object.shoulderYawLimit},
+                {"pitchLimit", object.shoulderPitchLimit}, {"smoothness", object.shoulderSmoothness}};
+        }
+        if (object.kind == AnimationGraphNodeKind::BodyStabilizer || object.kind == AnimationGraphNodeKind::AdaptiveBodyStabilizer) {
+            nodes.back()["stabilizerEnabled"] = object.stabilizerEnabled;
+            nodes.back()["stabilizerArmChain"] = object.stabilizerArmChain;
+            nodes.back()["stabilizerArmBones"] = object.stabilizerArmBones;
+        }
         if (object.kind == AnimationGraphNodeKind::External) {
             // Only External nodes write these, so a graph without one saves exactly the bytes it always did.
             nlohmann::json externalParameters = nlohmann::json::array();
@@ -858,6 +870,20 @@ void ResolveParallelTargets(std::vector<Key>& keys, Entity Key::*member,
             object.modifyMode = static_cast<AnimationBoneModifyMode>(item.value("modifyMode", std::uint8_t{0}));
             object.space = static_cast<AnimationBoneSpace>(item.value("space", std::uint8_t{0}));
             object.clampDegrees = item.value("clampDegrees", 180.0F);
+            if (const auto follow = item.find("shoulderFollow"); follow != item.end() && follow->is_object()) {
+                object.shoulderFollow = follow->value("enabled", false);
+                object.shoulderFollowYaw = follow->value("yaw", true);
+                object.shoulderFollowPitch = follow->value("pitch", true);
+                object.shoulderBones = follow->value("bones", std::array<std::string, 2>{});
+                object.shoulderYawWeight = follow->value("yawWeight", 0.35F);
+                object.shoulderPitchWeight = follow->value("pitchWeight", 0.75F);
+                object.shoulderYawLimit = follow->value("yawLimit", 35.0F);
+                object.shoulderPitchLimit = follow->value("pitchLimit", 55.0F);
+                object.shoulderSmoothness = follow->value("smoothness", 0.12F);
+            }
+            object.stabilizerEnabled = item.value("stabilizerEnabled", true);
+            object.stabilizerArmChain = item.value("stabilizerArmChain", false);
+            object.stabilizerArmBones = item.value("stabilizerArmBones", std::array<std::string, 4>{});
             object.alphaParameter = item.value("alphaParameter", std::string{});
             object.poseName = item.value("poseName", std::string{});
             object.fadeBackSeconds = item.value("fadeBackSeconds", 0.2F);
@@ -1490,6 +1516,30 @@ template <typename VectorT>
         json.value("skeletonLocalId", std::numeric_limits<std::uint32_t>::max());
     const auto skeletonIt = localIdToEntity.find(skeletonLocalId);
     value.skeleton = skeletonIt != localIdToEntity.end() ? skeletonIt->second : kInvalidEntity;
+    return value;
+}
+
+[[nodiscard]] nlohmann::json ToJson(const LocalSocketBinding3DComponent& value) {
+    return {{"holderBone", value.holderBone}, {"sourceBone", value.sourceBone},
+            {"useSourceRestFrame", value.useSourceRestFrame}, {"holderMaskRoot", value.holderMaskRoot}, {"clip", value.clip.value},
+            {"enabled", value.enabled}, {"autoplay", value.autoplay}, {"loop", value.loop},
+            {"speed", value.speed}, {"offsetPosition", ToJson(value.offsetPosition)},
+            {"offsetRotation", ToJson(value.offsetRotation)}};
+}
+[[nodiscard]] LocalSocketBinding3DComponent LocalSocketBindingFromJson(const nlohmann::json& json) {
+    LocalSocketBinding3DComponent value;
+    value.holderBone = json.value("holderBone", std::string{});
+    value.sourceBone = json.value("sourceBone", std::string{});
+    value.useSourceRestFrame = json.value("useSourceRestFrame", false);
+    value.holderMaskRoot = json.value("holderMaskRoot", std::string{});
+    value.clip = Asset::AssetGuid{json.value("clip", std::uint64_t{0})};
+    value.enabled = json.value("enabled", true);
+    value.autoplay = json.value("autoplay", true);
+    value.loop = json.value("loop", true);
+    value.speed = json.value("speed", 1.0F);
+    if (json.contains("offsetPosition")) value.offsetPosition = Vector3FromJson(json.at("offsetPosition"));
+    if (json.contains("offsetRotation")) value.offsetRotation = QuaternionFromJson(json.at("offsetRotation"));
+    if (!IsLocalSocketBinding3DComponentValid(value)) throw std::runtime_error("Invalid LocalSocketBinding3DComponent payload");
     return value;
 }
 
@@ -2953,14 +3003,14 @@ void ReadColliderPayload(const nlohmann::json& json, ColliderComponent& collider
         table.emplace("MontageSequencerComponent",
                       MakeRegistration<MontageSequencerComponent>([](const nlohmann::json& json) {
                           MontageSequencerComponent slot;
-                          Asset::AssetGuid* const fields[] = {&slot.montage1, &slot.montage2, &slot.montage3,
-                                                                 &slot.montage4, &slot.montage5, &slot.montage6,
-                                                                 &slot.montage7, &slot.montage8};
-                          if (const auto list = json.find("montages"); list != json.end() && list->is_array()) {
-                              for (std::size_t i = 0U; i < list->size() && i < 8U; ++i) {
-                                  if ((*list)[i].is_number_unsigned()) {
-                                      fields[i]->value = (*list)[i].get<std::uint64_t>();
-                                  }
+                          if (const auto list = json.find("montages"); list != json.end()) {
+                              if (!list->is_array() || list->size() > MontageSequencerComponent::kMaximumOwnedMontages) {
+                                  throw std::runtime_error("Invalid montage library size");
+                              }
+                              // The old eight-slot array is the same on-disk field; discard blank or repeated entries.
+                              for (const auto& entry : *list) {
+                                  if (!entry.is_number_unsigned()) throw std::runtime_error("Invalid montage GUID");
+                                  static_cast<void>(slot.AddMontage(Asset::AssetGuid{entry.get<std::uint64_t>()}));
                               }
                           }
                           slot.libraryRef = Asset::AssetGuid{json.value("library", std::uint64_t{0})};
@@ -3186,6 +3236,8 @@ void ReadColliderPayload(const nlohmann::json& json, ColliderComponent& collider
                 }
                 return value;
             }, IsSkeleton3DObjectComponentValid));
+        table.emplace("LocalSocketBinding3DComponent", MakeRegistration<LocalSocketBinding3DComponent>(
+            LocalSocketBindingFromJson, IsLocalSocketBinding3DComponentValid));
         table.emplace("BoneAttachment3DComponent", MakeRegistration<BoneAttachment3DComponent>(
             [](const nlohmann::json& json) {
                 const BoneAttachment3DComponent value = BoneAttachment3DObjectFromJson(json);
@@ -3890,16 +3942,24 @@ void EntityRefsToLocalIds(nlohmann::json& value, const std::unordered_map<Entity
                 writeTarget(entityManager.GetComponent<AnimationDriverComponent>(entity).target);
             }
             if (type == std::type_index(typeid(PlayerComponent))) {
-                // The camera root is an entity reference: written as a file-local id, resolved back on load.
-                const Entity cameraRoot = entityManager.GetComponent<PlayerComponent>(entity).cameraRoot;
-                std::int64_t cameraRootLocalId = -1;
-                if (cameraRoot != kInvalidEntity) {
-                    const auto rootIt = entityToLocalId.find(cameraRoot);
-                    if (rootIt != entityToLocalId.end()) {
-                        cameraRootLocalId = static_cast<std::int64_t>(rootIt->second);
-                    }
-                }
-                componentsJson[*name]["cameraRootLocalId"] = cameraRootLocalId;
+                const auto& player = entityManager.GetComponent<PlayerComponent>(entity);
+                const auto writePlayerRef = [&](const char* key, const Entity ref) {
+                    const auto it = entityToLocalId.find(ref);
+                    componentsJson[*name][key] = it == entityToLocalId.end()
+                        ? std::int64_t{-1} : static_cast<std::int64_t>(it->second);
+                };
+                writePlayerRef("cameraRootLocalId", player.cameraRoot);
+                writePlayerRef("cameraLookTargetLocalId", player.cameraLookTarget);
+                writePlayerRef("cameraGimbalAnchorLocalId", player.cameraGimbalAnchor);
+            }
+            if (type == std::type_index(typeid(LocalSocketBinding3DComponent))) {
+                const auto& binding = entityManager.GetComponent<LocalSocketBinding3DComponent>(entity);
+                const auto localIdOf = [&](Entity ref) {
+                    const auto it = entityToLocalId.find(ref);
+                    return it == entityToLocalId.end() ? std::int64_t{-1} : static_cast<std::int64_t>(it->second);
+                };
+                componentsJson[*name]["holderLocalId"] = localIdOf(binding.holder);
+                componentsJson[*name]["sourceLocalId"] = localIdOf(binding.source);
             }
             if (type == std::type_index(typeid(BoneAttachment3DComponent))) {
                 // A bone attachment's skeleton is an entity reference too, written under the id key
@@ -3995,7 +4055,10 @@ void EntityRefsToLocalIds(nlohmann::json& value, const std::unordered_map<Entity
                 auto& savedNodes = componentsJson[*name]["nodes"];
                 for (std::size_t i = 0; i < graph.nodes.size(); ++i) {
                     const auto& node = graph.nodes[i];
-                    if (node.kind != AnimationGraphNodeKind::External) {
+                    if (node.kind != AnimationGraphNodeKind::External &&
+                        node.kind != AnimationGraphNodeKind::LookAt &&
+                        node.kind != AnimationGraphNodeKind::TwoBoneIK &&
+                        node.kind != AnimationGraphNodeKind::AdaptiveBodyStabilizer) {
                         continue;
                     }
                     if (const auto target = entityToLocalId.find(node.externalSceneTarget); target != entityToLocalId.end()) {
@@ -4306,23 +4369,21 @@ void RollbackRestoredEntities(IEntityManager& entityManager, std::vector<Entity>
         return nullptr;
     };
 
-    if (expectedRootCount.has_value()) {
-        std::size_t rootCount = 0U;
-        for (const auto& [unusedLocalId, entityJson] : orderedEntities) {
-            static_cast<void>(unusedLocalId);
-            const auto& components = entityJson.at("components");
-            bool hasKnownParent = false;
-            if (const nlohmann::json* const hierarchy = findHierarchyComponent(components)) {
-                const std::int64_t parentLocalId = hierarchy->at("parentLocalId").get<std::int64_t>();
-                hasKnownParent = parentLocalId >= 0 &&
-                                 static_cast<std::uint64_t>(parentLocalId) <=
-                                     std::numeric_limits<std::uint32_t>::max() &&
-                                 localIds.contains(static_cast<std::uint32_t>(parentLocalId));
-            }
-            if (!hasKnownParent) {
-                ++rootCount;
+    std::unordered_set<std::uint32_t> referencedParents;
+    std::size_t rootCount = 0U;
+    for (const auto& entry : orderedEntities) {
+        const auto& components = entry.second.at("components");
+        if (const nlohmann::json* const hierarchy = findHierarchyComponent(components)) {
+            const std::int64_t parentLocalId = hierarchy->at("parentLocalId").get<std::int64_t>();
+            // The hierarchy payload was range-checked while parsing.
+            if (parentLocalId >= 0 && localIds.contains(static_cast<std::uint32_t>(parentLocalId))) {
+                referencedParents.insert(static_cast<std::uint32_t>(parentLocalId));
+                continue;
             }
         }
+        ++rootCount;
+    }
+    if (expectedRootCount.has_value()) {
         if (rootCount != *expectedRootCount) {
             AE_ERROR("SceneSerializer: \"{}\" has {} roots but requires {} before entity creation",
                       sourceDescription, rootCount, *expectedRootCount);
@@ -4479,6 +4540,20 @@ void RollbackRestoredEntities(IEntityManager& entityManager, std::vector<Entity>
                         entity, Projectile3DComponentWithResolvedIgnore(componentJson, localIdToEntity));
                     continue;
                 }
+                if (CanonicalComponentName(componentName) == "LocalSocketBinding3DComponent") {
+                    auto value = LocalSocketBindingFromJson(componentJson);
+                    const auto resolve = [&](const char* key) {
+                        const auto id = componentJson.value(key, std::int64_t{-1});
+                        if (id < 0 || id > std::numeric_limits<std::uint32_t>::max()) return kInvalidEntity;
+                        const auto it = localIdToEntity.find(static_cast<std::uint32_t>(id));
+                        return it == localIdToEntity.end() ? kInvalidEntity : it->second;
+                    };
+                    value.holder = resolve("holderLocalId");
+                    value.source = resolve("sourceLocalId");
+                    if (!IsLocalSocketBinding3DComponentValid(value)) throw std::runtime_error("Invalid local binding references");
+                    entityManager.AddComponent<LocalSocketBinding3DComponent>(entity, std::move(value));
+                    continue;
+                }
                 if (CanonicalComponentName(componentName) == "BoneAttachment3DComponent") {
                     entityManager.AddComponent<BoneAttachment3DComponent>(
                         entity, BoneAttachment3DComponentWithResolvedSkeleton(componentJson, localIdToEntity));
@@ -4541,15 +4616,18 @@ void RollbackRestoredEntities(IEntityManager& entityManager, std::vector<Entity>
                 }
                 hasTransform = hasTransform || canonicalName == "TransformComponent";
                 if (canonicalName == "PlayerComponent" && entityManager.HasComponent<PlayerComponent>(entity)) {
-                    // A camera root the file does not contain stays unset (look then drives the player's own camera).
-                    const std::int64_t rootLocalId = componentJson.value("cameraRootLocalId", static_cast<std::int64_t>(-1));
-                    if (rootLocalId >= 0 &&
-                        static_cast<std::uint64_t>(rootLocalId) <= std::numeric_limits<std::uint32_t>::max()) {
-                        const auto rootIt = localIdToEntity.find(static_cast<std::uint32_t>(rootLocalId));
-                        if (rootIt != localIdToEntity.end()) {
-                            entityManager.GetComponent<PlayerComponent>(entity).cameraRoot = rootIt->second;
+                    auto& player = entityManager.GetComponent<PlayerComponent>(entity);
+                    const auto readPlayerRef = [&](const char* key) {
+                        const auto id = componentJson.value(key, std::int64_t{-1});
+                        if (id >= 0 && static_cast<std::uint64_t>(id) <= std::numeric_limits<std::uint32_t>::max()) {
+                            const auto it = localIdToEntity.find(static_cast<std::uint32_t>(id));
+                            if (it != localIdToEntity.end()) return it->second;
                         }
-                    }
+                        return kInvalidEntity;
+                    };
+                    player.cameraRoot = readPlayerRef("cameraRootLocalId");
+                    player.cameraLookTarget = readPlayerRef("cameraLookTargetLocalId");
+                    player.cameraGimbalAnchor = readPlayerRef("cameraGimbalAnchorLocalId");
                 }
                 if (canonicalName == "AnimationGraphComponent" && entityManager.HasComponent<AnimationGraphComponent>(entity)) {
                     auto& graph = entityManager.GetComponent<AnimationGraphComponent>(entity);
@@ -4569,7 +4647,11 @@ void RollbackRestoredEntities(IEntityManager& entityManager, std::vector<Entity>
                             }
                             const auto node = std::ranges::find(graph.nodes, entry.value("id", std::uint32_t{0}),
                                                                  &AnimationGraphNode::id);
-                            if (node != graph.nodes.end() && node->kind == AnimationGraphNodeKind::External) {
+                            if (node != graph.nodes.end() &&
+                                (node->kind == AnimationGraphNodeKind::External ||
+                                 node->kind == AnimationGraphNodeKind::LookAt ||
+                                 node->kind == AnimationGraphNodeKind::TwoBoneIK ||
+                                 node->kind == AnimationGraphNodeKind::AdaptiveBodyStabilizer)) {
                                 node->externalSceneTarget = target->second;
                             }
                         }
@@ -4634,8 +4716,14 @@ void RollbackRestoredEntities(IEntityManager& entityManager, std::vector<Entity>
                 entityManager.AddComponent<UnresolvedComponentsComponent>(entity, std::move(unresolved));
             }
 
-            // AttachTransform creates Transform+WorldTransform+Hierarchy together. Recreate the
-            // derived component here so the next SceneGraph update sees restored transforms.
+            // Older snapshots could omit the root's hierarchy component while children still
+            // referred to it. Restore a detached hierarchy root so it participates in the
+            // scene graph pass instead of leaving its children waiting on an absent parent.
+            if ((hasTransform || referencedParents.contains(localId)) &&
+                !entityManager.HasComponent<HierarchyComponent>(entity)) {
+                entityManager.AddComponent<HierarchyComponent>(entity, HierarchyComponent{kInvalidEntity});
+            }
+            // AttachTransform normally creates all three components together.
             if (hasTransform && !entityManager.HasComponent<WorldTransformComponent>(entity)) {
                 entityManager.AddComponent<WorldTransformComponent>(entity);
             }

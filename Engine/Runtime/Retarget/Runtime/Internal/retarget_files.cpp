@@ -264,6 +264,15 @@ RetargetFilesResult RetargetFiles(const RetargetFilesRequest& request, const Hum
                                         const RetargetProgress& progress) {
     RetargetFilesResult result;
     const bool hasModel = !request.model.empty();
+    if (request.fullBodyFps && (!hasModel || !request.animations.empty())) {
+        result.error = "Full Body FPS is for a model only; use Original Animation for clips";
+        return result;
+    }
+    if (request.fullBodyFps && !Asset::ListModelAnimations(request.model).empty()) {
+        result.error = "Import an animation-free model for Full Body FPS; the original animation profile keeps the clips separate";
+        return result;
+    }
+    const std::size_t modelReports = request.fullBodyFps ? 1U : 2U;
     // The mesh nodes of the character published beside it (`<model>.part-<node>.asset`): each is a mesh of
     // its own that binds to the same skeleton, so it is conformed with the model or the scene would draw
     // old meshes on the conformed rig.
@@ -273,7 +282,7 @@ RetargetFilesResult RetargetFiles(const RetargetFilesRequest& request, const Hum
         std::error_code listError;
         for (const fs::directory_entry& entry : fs::directory_iterator(request.model.parent_path(), listError)) {
             const std::string name = entry.path().filename().string();
-            if (entry.path().extension() == ".asset" && name.rfind(partPrefix, 0U) == 0U &&
+            if ((entry.path().extension() == ".asset" || entry.path().extension() == ".amodel") && name.rfind(partPrefix, 0U) == 0U &&
                 entry.is_regular_file(listError)) {
                 partFiles.push_back(entry.path());
             }
@@ -294,7 +303,7 @@ RetargetFilesResult RetargetFiles(const RetargetFilesRequest& request, const Hum
     }
 
     // Names first; the Rig Brain for the bones they cannot place.
-    const RigBrain* const brain = !request.useBrain ? nullptr : (request.brain != nullptr ? request.brain : &GetDefaultRigBrain());
+    const RigBrain* const brain = !request.useBrain ? nullptr : (request.brain != nullptr ? request.brain : (request.fullBodyFps ? &GetFullBodyFpsRigBrain() : &GetDefaultRigBrain()));
     const auto matchOf = [&](const RetargetSkeleton& rig) {
         return brain != nullptr ? MatchHumanoidWithBrain(rig, reference, *brain) : MatchHumanoid(rig, reference);
     };
@@ -322,7 +331,8 @@ RetargetFilesResult RetargetFiles(const RetargetFilesRequest& request, const Hum
         // An all-but-complete character is renamed, not rebuilt: body bones are added only when it
         // lacks many of them.
         ConformOptions options;
-        options.addBodyBonesOnlyWhenLacking = true;
+        options.addBodyBonesOnlyWhenLacking = !request.fullBodyFps;
+        options.includeOptional = request.fullBodyFps;
         const std::optional<ConformedRig> conformed = ConformSkeleton(*rig, match, reference, &error, options);
         const Asset::MeshAsset before = conformedModelMesh;
         // The character keeps its own rest pose: no vertex moves (the A-pose is where clips take it).
@@ -367,7 +377,7 @@ RetargetFilesResult RetargetFiles(const RetargetFilesRequest& request, const Hum
     }
 
     // Reserve report slots in exact canonical order: model, .arig, parts, then animations in request order.
-    const std::size_t animReportBase = hasModel ? (2U + partFiles.size()) : 0U;
+    const std::size_t animReportBase = hasModel ? (modelReports + partFiles.size()) : 0U;
     result.files.resize(animReportBase + request.animations.size());
     for (std::size_t i = 0U; i < request.animations.size(); ++i) {
         result.files[animReportBase + i].file = request.animations[i];
@@ -496,17 +506,19 @@ RetargetFilesResult RetargetFiles(const RetargetFilesRequest& request, const Hum
         result.files[0] = RetargetFileReport{request.model, true, modelNote};
         ++progressDone;
 
-        // Write sibling .arig (A-pose rest skeleton).
-        if (!backup.BackupOnce(skeletonFile, backupError)) {
-            return failWithRollback(backupError);
+        if (!request.fullBodyFps) {
+            // Write sibling .arig (A-pose rest skeleton).
+            if (!backup.BackupOnce(skeletonFile, backupError)) {
+                return failWithRollback(backupError);
+            }
+            const fs::path skelTemp = TemporaryPath(skeletonFile);
+            if (!Asset::SaveSkeletonAsset(conformedSkeletonAsset, skelTemp) || !MoveIntoPlace(skelTemp, skeletonFile)) {
+                std::error_code rmErr;
+                fs::remove(skelTemp, rmErr);
+                return failWithRollback("cannot write " + skeletonFile.string());
+            }
+            result.files[1] = RetargetFileReport{skeletonFile, true, "the character's skeleton: the engine's bones, resting in the A-pose"};
         }
-        const fs::path skelTemp = TemporaryPath(skeletonFile);
-        if (!Asset::SaveSkeletonAsset(conformedSkeletonAsset, skelTemp) || !MoveIntoPlace(skelTemp, skeletonFile)) {
-            std::error_code rmErr;
-            fs::remove(skelTemp, rmErr);
-            return failWithRollback("cannot write " + skeletonFile.string());
-        }
-        result.files[1] = RetargetFileReport{skeletonFile, true, "the character's skeleton: the engine's bones, resting in the A-pose"};
 
         // Write mesh parts published beside the character.
         for (std::size_t p = 0U; p < partFiles.size(); ++p) {
@@ -520,7 +532,7 @@ RetargetFilesResult RetargetFiles(const RetargetFilesRequest& request, const Hum
                 fs::remove(partTemp, rmErr);
                 return failWithRollback("cannot write " + partFiles[p].string());
             }
-            result.files[2U + p] = RetargetFileReport{partFiles[p], true, "conformed with the character"};
+            result.files[modelReports + p] = RetargetFileReport{partFiles[p], true, "conformed with the character"};
         }
     }
 

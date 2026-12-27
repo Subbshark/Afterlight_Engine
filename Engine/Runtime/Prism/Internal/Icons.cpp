@@ -449,6 +449,17 @@ void drawIcon(Canvas& c, Icon icon, Rect box, Color color, float stroke) {
   case Icon::Static3D: { p.rect(4, 2, 8, 8); p.line(1.5f, 12.5f, 14.5f, 12.5f); for (float x : {4.0f, 8.0f, 12.0f}) p.line(x, 12.5f, x - 1.5f, 14.8f); } break;
   case Icon::MeshInstance: { p.poly({{8, 1.5f}, {14.5f, 13.5f}, {1.5f, 13.5f}}, true); p.line(8, 1.5f, 8, 13.5f); p.line(4.8f, 7.5f, 11.2f, 7.5f); } break;
   case Icon::Skeleton: { p.circle(8, 2.8f, 1.6f); p.line(8, 4.4f, 8, 14.5f); p.line(4.5f, 6.5f, 11.5f, 6.5f); p.line(5, 9.2f, 11, 9.2f); p.line(5.8f, 11.8f, 10.2f, 11.8f); } break;
+  case Icon::LocalSocketBinding: {
+    // Opposed socket housings and a single central binding pin. No halo, background or overdraw.
+    p.line(6.0f, 4.0f, 3.6f, 4.0f); p.arc(3.6f, 5.6f, 1.6f, 1.6f, -90, -180, 8);
+    p.line(2.0f, 5.6f, 2.0f, 10.4f); p.arc(3.6f, 10.4f, 1.6f, 1.6f, 180, 90, 8);
+    p.line(3.6f, 12.0f, 6.0f, 12.0f);
+    p.line(10.0f, 4.0f, 12.4f, 4.0f); p.arc(12.4f, 5.6f, 1.6f, 1.6f, -90, 0, 8);
+    p.line(14.0f, 5.6f, 14.0f, 10.4f); p.arc(12.4f, 10.4f, 1.6f, 1.6f, 0, 90, 8);
+    p.line(12.4f, 12.0f, 10.0f, 12.0f);
+    p.line(4.9f, 8.0f, 6.9f, 8.0f); p.line(9.1f, 8.0f, 11.1f, 8.0f);
+    p.fillPoly({{8.0f, 6.25f}, {9.75f, 8.0f}, {8.0f, 9.75f}, {6.25f, 8.0f}});
+  } break;
   case Icon::BoneAttachment: { p.line(3, 13, 9, 7); p.dot(2.6f, 13.4f, 1.5f); p.dot(9.4f, 6.6f, 1.5f); p.circle(12.2f, 3.8f, 2.3f); } break;
   case Icon::Object3D: { p.line(7, 9, 14, 9); p.line(7, 9, 7, 2); p.line(7, 9, 2.5f, 13.5f); p.dot(7, 9, 1.4f); } break;
   case Icon::Marker: { p.circle(8, 6, 3.6f); p.poly({{5.2f, 8.4f}, {8, 14.5f}, {10.8f, 8.4f}}); p.dot(8, 6, 1.1f); } break;

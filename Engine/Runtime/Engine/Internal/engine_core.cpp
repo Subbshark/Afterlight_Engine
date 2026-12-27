@@ -172,6 +172,7 @@
 #include "nav_obstacle_3d.h"
 #include "physical_bone_3d.h"
 #include "player_3d.h"
+#include "player_camera_gimbal.h"
 #include "character_3d.h"
 #include "kinematic_3d.h"
 #include "level_streamer_3d.h"
@@ -1327,6 +1328,8 @@ void EngineCore::BeginFrame() {
 }
 
 void EngineCore::Update() {
+    Scene::RestoreSocketBindings(*m_entityManager, m_socketBindingOverlays);
+    Scene::RestoreLocalSocketTransforms(*m_entityManager, m_localSocketTransforms);
     m_levelInteraction.reset();
     ProfilerCapture* const capture = ResolveProfilerCapture();
     ScopedDiagnosticSpan updateSpan(capture, DiagnosticCategory::Cpu,
@@ -1355,10 +1358,36 @@ void EngineCore::Update() {
     }
     m_gamepadInputSystem->Update();
     m_mobileInputSystem->Update();
-    m_mobileGestureSystem->Update(static_cast<float>(m_timer->GetDeltaTime()));
+    const auto touches = m_mobileInputSystem->GetSnapshot();
+    const bool virtualInputEnabled = PluginRuntime::ActiveVirtualInputProfile() != nullptr;
+    const bool virtualInputActive = virtualInputEnabled && m_simulationExecutionMode == SimulationExecutionMode::Running &&
+                                    m_presentationSurfaceReady && m_windowManager->IsFocused();
+    if (virtualInputActive) UpdateUICoordinateTransform();
+    const auto revision = PluginRuntime::VirtualInputProfileRevision();
+    if (m_virtualControlProfileRevision != revision) {
+        m_uiRuntime.ResetVirtualContacts();
+        m_virtualControlProfileRevision = revision;
+    }
+    const Math::Vector2 touchCamera = m_uiRuntime.RouteVirtualControls(*m_entityManager, *m_inputSystem,
+        touches, m_mobileInputSystem->GetPreviousSnapshot(), virtualInputEnabled, virtualInputActive);
+    // Once a touch is ours, do not turn it into a fresh gesture if a control gets hidden
+    // mid-drag or the plugin is unloaded; wait for that exact contact to go up.
+    for (auto& id : m_virtualGestureExclusions) {
+        if (id != 0U && std::ranges::none_of(touches.touches, [id](const auto& touch) {
+            return touch.active && touch.identifier == id;
+        })) id = 0U;
+    }
+    for (const auto& touch : touches.touches) {
+        if (!touch.active || !m_uiRuntime.IsVirtualContactClaimed(touch.identifier) ||
+            std::ranges::find(m_virtualGestureExclusions, touch.identifier) != m_virtualGestureExclusions.end()) continue;
+        const auto slot = std::ranges::find(m_virtualGestureExclusions, 0U);
+        if (slot != m_virtualGestureExclusions.end()) *slot = touch.identifier;
+    }
+    m_mobileGestureSystem->UpdateExcluding(static_cast<float>(m_timer->GetDeltaTime()), m_virtualGestureExclusions);
     m_inputSystem->Update();
     if (m_simulationExecutionMode == SimulationExecutionMode::Running) {
-        const Gameplay::GameplayInput gameplayInput = Gameplay::CollectGameplayInput(*m_inputSystem);
+        Gameplay::GameplayInput gameplayInput = Gameplay::CollectGameplayInput(*m_inputSystem);
+        gameplayInput.lookPointer = gameplayInput.lookPointer + touchCamera;
         Scene::MaintainPlayerPossession(*m_entityManager);
         Scene::RouteGameplayInput(*m_entityManager, gameplayInput);
         const Scene::PossessionLifecycleReport possessionReport =
@@ -1503,7 +1532,26 @@ void EngineCore::Update() {
     // Ragdolls finalize the skeleton pose before bone attachments & spring bones sample it, so
     // weapons/helmets attached to a simulated limb stay glued in the exact same frame.
     SyncRagdoll3DObjects();
+    if (m_simulationExecutionMode == SimulationExecutionMode::Running || m_transientSimulationSessionActive) {
+        const Scene::AnimationClipResolver localClip = [this](Asset::AssetGuid guid) -> const Asset::AnimationClipAsset* {
+            if (guid == Asset::kInvalidAssetGuid) return nullptr;
+            auto it = m_animationClips.find(guid.value);
+            if (it == m_animationClips.end())
+                it = m_animationClips.emplace(guid.value, m_assetManager->Load<Asset::AnimationClipAsset>(guid, *m_assetDatabase)).first;
+            return it->second.TryGet();
+        };
+        Scene::SyncLocalSocketBindings(*m_entityManager, *m_sceneGraph, localClip,
+            static_cast<float>(m_timer->GetDeltaTime()) * frameSimScale,
+            m_simulationExecutionMode == SimulationExecutionMode::Running,
+            m_socketBindingOverlays, m_localSocketTransforms, [this](const std::vector<Scene::Entity>& affected) {
+                static_cast<void>(Scene::FinalizeAdaptiveAnimationPoses(*m_entityManager, affected));
+            });
+    }
     SyncBoneAttachment3DObjects();
+    if (m_simulationExecutionMode == SimulationExecutionMode::Running) {
+        Scene::UpdatePlayerCameraGimbal(*m_entityManager, *m_sceneGraph,
+            Scene::ResolvePossessedPlayer(*m_entityManager), static_cast<float>(m_timer->GetDeltaTime()));
+    }
     SyncCameraFollow();
     {
         ScopedDiagnosticSpan sceneGraphSpan(capture, DiagnosticCategory::ECS,

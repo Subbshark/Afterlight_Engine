@@ -12,6 +12,8 @@
 #include "fbx_mesh_converter.h"
 #include "gltf_metadata.h"
 #include "editor.h"
+
+#include "plugin_services_runtime.h"
 #include "asset_type_registry.h"
 #include "editor_entity_thumbnail.h"
 #include "model_animations.h"
@@ -351,6 +353,30 @@ bool Editor::EnterPlayMode() {
     // entering Play itself: a scene with no player or no enabled spawn point simply plays from
     // the authored poses.
     static_cast<void>(ApplyPlayEntrySpawn());
+    if (!m_playHudWidget.empty() && PluginRuntime::ActiveVirtualInputProfile()) {
+        std::error_code error;
+        const auto content = std::filesystem::canonical(m_services->GetProjectFileIndex().GetSnapshot().contentRoot, error);
+        const auto file = error ? std::filesystem::path{} : std::filesystem::canonical(m_playHudWidget, error);
+        const auto inside = file.lexically_relative(content);
+        if (error || inside.empty() || inside.is_absolute() || *inside.begin() == ".." ||
+            Asset::ExpectedAssetKindForPath(file) != Asset::AssetKind::Prefab) {
+            m_playHudWidget.clear(); // Never mount a widget retained from a different project.
+        }
+    }
+    if (!m_playHudWidget.empty() && PluginRuntime::ActiveVirtualInputProfile()) {
+        auto& db = m_services->GetAssetDatabase();
+        auto& em = m_services->GetEntityManager();
+        const Asset::AssetGuid guid = db.Register(m_playHudWidget);
+        bool alreadyMounted = false;
+        em.ForEach<Scene::PrefabInstanceComponent>([&](const Scene::Entity e, const Scene::PrefabInstanceComponent& instance) {
+            if (instance.sourcePrefabGuid == guid && em.HasComponent<Scene::CanvasComponent>(e) &&
+                em.GetComponent<Scene::CanvasComponent>(e).visible) alreadyMounted = true;
+        });
+        if (!alreadyMounted && m_services->GetPrefabSystem().Instantiate(em, m_services->GetSceneGraph(), db, guid, Scene::kInvalidEntity) ==
+                                   Scene::kInvalidEntity) {
+            m_contentStatusMessage = "Could not mount the saved widget for Play HUD.";
+        }
+    }
     m_workspaceBeforePlayMode = m_activeWorkspace;
     if (m_playSwitchToGame) {
         m_activeWorkspace = EditorWorkspace::Game;
@@ -916,7 +942,7 @@ std::optional<std::filesystem::path> Editor::CreateContentCatalogueItem(
     }
     if (item->action == ContentCatalogueAction::SceneAsset) {
         const std::string_view stem = item->fileStem.empty() ? item->label : item->fileStem;
-        const std::filesystem::path path = MakeUniqueContentPath(directory, stem, ".asset");
+        const std::filesystem::path path = MakeUniqueContentPath(directory, stem, ".alevel");
         Scene::IEntityManager& entityManager = m_services->GetEntityManager();
         Scene::ISceneGraph& sceneGraph = m_services->GetSceneGraph();
         const Scene::Entity root = CreateObjectDefinitionEntityInternal(
@@ -940,7 +966,7 @@ std::optional<std::filesystem::path> Editor::CreateContentCatalogueItem(
 
     if (item->action == ContentCatalogueAction::MontageAsset) {
         const std::string_view stem = item->fileStem.empty() ? item->label : item->fileStem;
-        const std::filesystem::path path = MakeUniqueContentPath(directory, stem, ".acast");
+        const std::filesystem::path path = MakeUniqueContentPath(directory, stem, ".amcast");
         if (!Asset::SaveMotionMontageAsset(Asset::MotionMontageAsset{}, path)) {
             return std::nullopt;
         }
@@ -950,7 +976,7 @@ std::optional<std::filesystem::path> Editor::CreateContentCatalogueItem(
 
     if (item->action == ContentCatalogueAction::MontageLibraryAsset) {
         const std::string_view stem = item->fileStem.empty() ? item->label : item->fileStem;
-        const std::filesystem::path path = MakeUniqueContentPath(directory, stem, ".acast");
+        const std::filesystem::path path = MakeUniqueContentPath(directory, stem, ".amlib");
         Asset::MontageLibraryAsset library;
         library.libraryId = path.stem().generic_string().empty() ? std::string{"montages"} : path.stem().generic_string();
         if (!Asset::SaveMontageLibraryAsset(library, path)) {
@@ -962,7 +988,7 @@ std::optional<std::filesystem::path> Editor::CreateContentCatalogueItem(
 
     if (item->action == ContentCatalogueAction::LibraryAsset) {
         const std::string_view stem = item->fileStem.empty() ? item->label : item->fileStem;
-        const std::filesystem::path path = MakeUniqueContentPath(directory, stem, ".asset");
+        const std::filesystem::path path = MakeUniqueContentPath(directory, stem, ".alib");
         Asset::AnimationLibraryAsset library;
         library.libraryId = path.stem().generic_string();
         if (library.libraryId.empty()) {
@@ -1042,7 +1068,7 @@ std::optional<std::filesystem::path> Editor::CreateWidgetBlueprintAsset(const st
     }
     std::error_code error;
     std::filesystem::create_directories(directory, error);
-    const std::filesystem::path path = MakeUniqueContentPath(directory, stem, ".acpp");
+    const std::filesystem::path path = MakeUniqueContentPath(directory, stem, Asset::kWidgetBlueprintExtension);
     // The script slot names the file as the engine reads it: relative to the project root.
     std::string projectPath;
     if (const std::filesystem::path probe = m_services->GetFileSystem().ResolveRealPath("ae_root_probe"); !probe.empty()) {

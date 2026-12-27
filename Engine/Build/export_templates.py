@@ -48,7 +48,7 @@ def collect(package, target):
     excluded = set()
     for key, item in files.items():
         parts = PurePosixPath(key).parts
-        if len(parts) == 3 and parts[0] == "Plugins" and key.endswith(".plugin"):
+        if len(parts) == 3 and parts[0] == "Plugins" and key.endswith((".aplug", ".plugin")):
             if json.loads(read(package, item)).get("editorOnly", False):
                 excluded.add(parts[1])
     desktop, android = {}, {}
@@ -95,7 +95,7 @@ def build(linux, windows, output, revision):
                 read(lin, android["runtime.sha256"]) != read(win, other_android["runtime.sha256"])):
             raise ValueError("Desktop archives and Android kit do not match")
         output.mkdir(parents=True, exist_ok=True)
-        target = output / f"afterlight-export-templates-{version}.aetemplates"
+        target = output / f"afterlight-export-templates-{version}.atemp"
         with tempfile.TemporaryDirectory(dir=output) as work:
             temporary = Path(work) / target.name
             with zipfile.ZipFile(temporary, "w", allowZip64=False) as archive:

@@ -92,6 +92,7 @@ public:
     bool SaveScreenshot(const std::filesystem::path& path);
 
 private:
+    friend struct EditorEntityPaletteTestAccess;
     void CollectPreviewViews(std::vector<EditorHost::ViewImage>& views);
     [[nodiscard]] prism::Ref<prism::Widget> Build();
     [[nodiscard]] prism::Ref<prism::Widget> BuildTitleBar();
@@ -168,10 +169,17 @@ private:
     [[nodiscard]] prism::Ref<prism::Widget> BuildMontagePage();
     void RefreshMontagePage();
     void LoadMontageTimeline(int index);
+    void ShowAddMontagesDialog();
+    void ShowMontageLibraryMenu();
+    bool AcceptMontageDrop(const std::string& relative);
+    void ExportMontageLibrary();
+    bool EditMontageLibrary(Scene::Entity player, const std::function<void(Scene::MontageSequencerComponent&)>& change);
     std::shared_ptr<MontageTimeline> m_montageTimeline;
-    std::shared_ptr<prism::ComboBox> m_montagePicker;
+    std::shared_ptr<prism::Button> m_montagePicker;
     std::shared_ptr<prism::Label> m_montageSummary;
     std::shared_ptr<prism::Button> m_montageEditButton;
+    std::shared_ptr<prism::Button> m_montageAddButton;
+    std::shared_ptr<prism::Button> m_montageRemoveButton;
     Scene::Entity m_montagePlayer = Scene::kInvalidEntity;
     Scene::MontageSequencerComponent m_montageBindings;
     std::uint64_t m_montageIndexRevision = ~std::uint64_t{0};
@@ -179,7 +187,10 @@ private:
     std::filesystem::path m_montagePath;
     std::filesystem::file_time_type m_montageWriteTime = std::filesystem::file_time_type::min();
     std::chrono::steady_clock::time_point m_montageNextFileCheck{};
+    std::filesystem::file_time_type m_montageLibraryWriteTime = std::filesystem::file_time_type::min();
+    std::chrono::steady_clock::time_point m_montageNextLibraryCheck{};
     std::vector<Asset::AssetGuid> m_montageChoices;
+    std::vector<std::string> m_montageChoiceNames;
     std::unordered_map<std::uint64_t, std::string> m_montageClipLabels;
     EditorAnimGraphPanel m_animGraphPanel;
     /// The Blueprint page: one object's Blueprint Class, picked from the sub row's Blueprint button.
@@ -264,6 +275,7 @@ private:
     bool m_widgetMode = false;
     std::shared_ptr<WidgetDesignerView> m_designer;
     std::uint64_t m_designerSignature = 0;
+    std::uint64_t m_virtualInputRevision = 0;
     /// Where the widget being dragged started (its undo step is from there to where it is let go).
     Scene::Entity m_dragWidget = Scene::kInvalidEntity;
     /// Each widget moving with it (it and the widgets inside it), and where each started.
@@ -281,7 +293,7 @@ private:
     std::vector<Scene::Entity> m_designerSelection;
     void ShowDesignerMenu(prism::Vec2 at);
     /// Pins the Designer's selected widgets to their parent with `preset`, keeping them where they are.
-    void ApplyAnchorPreset(Scene::UIAnchorPreset preset);
+    void ApplyAnchorPreset(Scene::UIAnchorPreset preset, bool fillParent = false);
     /// A picture dropped on the Designer from the Content Browser: an Image widget showing it.
     void AddImageWidget(const std::string& contentPath, prism::Vec2 at);
     /// The picture of an Image widget, ready for the canvas (tinted, shrunk to fit), read once and kept.
@@ -293,7 +305,9 @@ private:
     prism::Rect m_resizeStartRect{};
     /// The Designer's screen size, picked from the sub row (Desktop, Phone ...).
     std::shared_ptr<prism::Button> m_resolutionButton;
+    std::shared_ptr<prism::Button> m_mobilePreviewButton;
     void ShowResolutionMenu();
+    void ShowMobilePreviewMenu();
     void ShowWidgetPalette();
     /// Every widget the Palette can make (the popup and the docked panel list the same).
     [[nodiscard]] std::vector<WidgetPaletteEntry> BuildPaletteEntries();

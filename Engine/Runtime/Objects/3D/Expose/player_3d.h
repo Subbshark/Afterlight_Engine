@@ -41,6 +41,13 @@ struct PlayerComponent final {
     Entity cameraRoot = kInvalidEntity;
     /// Runtime: the camera root's yaw relative to the body, in [-cameraYawLimitDegrees, cameraYawLimitDegrees].
     float cameraYawDegrees = 0.0F;
+    // Optional Outliner marker kept on the current view ray at this distance.
+    Entity cameraLookTarget = kInvalidEntity;
+    float cameraLookDistance = 12.0F;
+    // Optional separate BoneAttachment object. Its position drives the camera pivot, never its rotation.
+    Entity cameraGimbalAnchor = kInvalidEntity;
+    float cameraGimbalHalfLife = 0.10F;
+    bool cameraGimbalSeeded = false; // runtime only
 };
 
 [[nodiscard]] bool IsPlayer3DObjectComponentValid(const PlayerComponent& value) noexcept;

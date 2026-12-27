@@ -5,9 +5,33 @@ and options; `Pack/` contains the native cooker, packagers and launcher support;
 `android/` and `ios/` contain platform exporters and their tests; `ci/` contains
 package verification. See [desktop packaging](PackageGame.md) for the workflow.
 
+## Upgrade formats without a new project
+
+Close the editor before running an upgrade. Preview the exact files and references
+that will change:
+
+```sh
+python3 Engine/Build/migrate_project_formats.py --project /path/to/Game.aeproject --plan
+```
+
+To verify the result, stage a copy into a new sibling folder:
+
+```sh
+python3 Engine/Build/migrate_project_formats.py --project /path/to/Game.aeproject --output /path/to/Game-upgraded
+```
+
+Open the staged copy's original-named .aeproject with the new editor. It retains
+the project ID, GUIDs and payloads; path-bearing metadata is adjusted. No project
+is recreated, no original files are renamed or deleted, and the copy is not
+automatically registered in the Hub. Generic assets without a typed replacement
+remain unchanged. The planner stops for ambiguous paths, collisions and detected
+references in source files that it cannot safely rewrite. Keep the original
+until Play and export pass. Repository metadata and build outputs in .git and
+.aebt are not copied.
+
 ## Shared export templates bundle
 
-Install one `afterlight-export-templates-<engine-version>.aetemplates` from the
+Install one `afterlight-export-templates-<engine-version>.atemp` from the
 **Unified export templates bundle** CI artifact or the matching development
 release. A bundle is already a ZIP. Do not extract it, and do not download the
 engine packages again just to get templates.
@@ -23,7 +47,7 @@ their native host; installing the bundle does not enable cross-desktop exports.
 Android still needs its platform tools. macOS and iOS are unavailable and are
 not included. The installer uses a per-user location and checks the exact
 engine version before activation. The same installer is available as
-`ae_pack --install-export-templates <file.aetemplates>`.
+`ae_pack --install-export-templates <file.atemp>`.
 
 ## Source build staging
 

@@ -403,12 +403,15 @@ namespace {
         outGraph.nodes.push_back(std::move(out));
         return outGraph.nodes.back().id;
     }
+    case AnimationGraphNodeKind::SocketBinding:
     case AnimationGraphNodeKind::TimeSeek:
     case AnimationGraphNodeKind::SavePose:
     case AnimationGraphNodeKind::Slot:
     case AnimationGraphNodeKind::TwoBoneIK:
     case AnimationGraphNodeKind::ModifyBone:
-    case AnimationGraphNodeKind::LookAt: {
+    case AnimationGraphNodeKind::LookAt:
+    case AnimationGraphNodeKind::AdaptiveBodyStabilizer:
+    case AnimationGraphNodeKind::BodyStabilizer: {
         if (node->inputs.empty()) {
             return 0U;
         }

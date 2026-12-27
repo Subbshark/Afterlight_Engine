@@ -25,3 +25,31 @@ third corner of a triangle new contributors historically confuse:
 4. There *was* a compatibility-alias facade (`using XNode = XComponent;` per node type);
    it was deliberately deleted when nothing used it (see `scene_object_ae.h`'s own header
    comment). Do not reintroduce alias shims.
+
+### First-person Camera Gimbal
+
+Author these objects together in the **Entity Editor** for a reusable player.
+References inside the same Entity asset remap when it is placed in a Level;
+each player instance has its own target. Level-only rigs may use the same setup.
+
+- Add a direct Object3D child of the Player named `CameraPivot`. Put Camera3D
+  below it at zero position/rotation and assign the pivot as the Player's
+  **Camera Root**. Do not put a BoneAttachment on CameraPivot or Camera3D.
+- Add a separate BoneAttachment3D for the eye socket (e.g. `AES_CameraFps_CE`)
+  and assign it as **Camera Gimbal Anchor**. Body movement and look rotation
+  remain immediate; the gimbal only filters the socket position relative to
+  the body. **Gimbal Half-Life** is seconds; zero means no positional filtering.
+- Add a Marker3D named `LookTarget` and assign it as **Camera Look Target**.
+  Play moves it along the current camera ray at **Look Target Distance**. Keep
+  it out of the camera's parent chain. Leaving it unset changes no existing
+  fixed Look At target.
+- In the AnimGraph's Look At node, use **Object** as its target source and select
+  `LookTarget` directly. A marker parented to CameraPivot follows the moving
+  view; the Animator reads its fresh position in skeleton space before posing
+  any bones. A reference to an object attached to the same moving skeleton
+  is refused to prevent a feedback loop.
+- Alternatively, to have the head follow via a parameter, add a Vector3 AnimGraph parameter named
+  `CameraLookTarget` to the graph that drives the anchor's skeleton. Set the
+  existing Look At node to **Parameter** and pick that name. The engine supplies
+  a skeleton-space point before evaluating the graph. A Fixed or Bone target is
+  not overridden, and the head's rotation never controls the camera pivot.

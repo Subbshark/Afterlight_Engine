@@ -142,7 +142,7 @@ def stage_plugins(bin_dir: Path, assets: Path, abi: str) -> list[str]:
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(item, target)
         names.append(relative.as_posix())
-    manifests = sorted(destination.rglob("*.plugin"))
+    manifests = sorted([*destination.rglob("*.aplug"), *destination.rglob("*.plugin")])
     for manifest in manifests:
         try:
             metadata = json.loads(manifest.read_text(encoding="utf-8"))

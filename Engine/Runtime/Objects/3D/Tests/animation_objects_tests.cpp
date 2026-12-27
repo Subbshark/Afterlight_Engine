@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 
+#include <array>
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -10,6 +11,8 @@
 #include <gtest/gtest.h>
 
 #include "animation_clip_asset.h"
+#include "adaptive_body_pose.h"
+#include "retarget_humanoid.h"
 #include "animation_sequencer_component.h"
 #include "animation_graph_component.h"
 #include "transform_component.h"
@@ -1086,6 +1089,237 @@ TEST(AnimationGraphTest, ASkeletalTreeBlendsBoneByBoneAndKeepsUntrackedBonesAtRe
     EXPECT_NEAR(graph.skeleton.pose[0].position.y, 1.5F, 1e-4F);
     EXPECT_NEAR(graph.skeleton.pose[1].position.y, 0.3F, 1e-6F) << "no track: the rest pose";
     EXPECT_NEAR(tree.nodeStates[2].weight, 0.5F, 1e-6F) << "each clip counted half";
+}
+
+TEST(AnimationGraphTest, AdaptiveBodyStabilizerUsesTwoPosesAndPreservesUnselectedJoints) {
+    namespace Adaptive=AdaptiveBodyPose;
+    SkeletalGraph fixture;
+    fixture.skeleton.bones.clear();
+    constexpr std::array<int,Adaptive::Count> parents{-1,0,1,2,3,4,5,6,7,8,5,10,11,12,5,14,15};
+    const std::array<Math::Vector3,Adaptive::Count> positions{{
+        {0.F,1.F,0.F},{0.F,.1F,0.F},{0.F,.1F,0.F},{0.F,.1F,0.F},{0.F,.1F,0.F},{0.F,.1F,0.F},
+        {-.12F,0.F,0.F},{-.1F,0.F,0.F},{-.14F,-.19F,-.06F},{.08F,-.04F,-.19F},
+        {.12F,0.F,0.F},{.1F,0.F,0.F},{.14F,-.19F,-.06F},{-.08F,-.04F,-.19F},
+        {0.F,.1F,0.F},{0.F,.1F,0.F},{0.F,.1F,0.F}}};
+    for (std::size_t i=0;i<Adaptive::Count;++i)
+        fixture.skeleton.bones.push_back({std::string(Adaptive::kNames[i]),parents[i],positions[i]});
+    fixture.skeleton.bones.push_back({"Leg",0,{0.F,-.3F,0.F}});
+    fixture.skeleton.bones.push_back({"Finger",static_cast<int>(Adaptive::LH),{-.03F,0.F,0.F}});
+
+    Asset::AnimationClipAsset base, reference;
+    base.clipId="base"; reference.clipId="reference"; base.durationSeconds=reference.durationSeconds=1.;
+    for (const auto& bone:fixture.skeleton.bones) {
+        base.bones.push_back({bone.name,{{0.,{bone.localPosition,bone.localRotation,bone.localScale}}}});
+        reference.bones.push_back(base.bones.back());
+    }
+    const Math::Quaternion legTurn{0.F,0.F,.38268343F,.92387953F};
+    base.bones[Adaptive::Count].samples[0].pose.rotation=legTurn;
+    base.bones[Adaptive::Hips].samples[0].pose.position.x=.03F;
+    SkeletalGraph raw;
+    raw.skeleton=fixture.skeleton;
+    AnimationGraphComponent unmodified;
+    unmodified.nodes[1].clip=raw.Add(base);
+    ASSERT_TRUE(raw.Step(unmodified,.1F));
+    AnimationGraphComponent tree;
+    auto pose=TreeNode(2,AnimationGraphNodeKind::AdaptiveBodyStabilizer,{3,4});
+    pose.value=1.F;pose.valueY=1.F;pose.rotationDegrees={0.F,10.F,0.F};
+    tree.nodes={TreeNode(1,AnimationGraphNodeKind::Output,{2}),pose,TreeClip(3,fixture.Add(base)),
+                TreeClip(4,fixture.Add(reference))};
+    ASSERT_TRUE(fixture.Step(tree,.1F));
+    EXPECT_NEAR(fixture.skeleton.pose[Adaptive::Hips].position.x,.03F,.0001F);
+    EXPECT_EQ(fixture.skeleton.pose[Adaptive::Count].rotation,raw.skeleton.pose[Adaptive::Count].rotation);
+    EXPECT_EQ(fixture.skeleton.pose[Adaptive::Count+1].rotation,raw.skeleton.pose[Adaptive::Count+1].rotation);
+    Math::Quaternion head=fixture.skeleton.pose[Adaptive::Head].rotation;
+    for (int parent=parents[Adaptive::Head];parent>=0;parent=parents[static_cast<std::size_t>(parent)])
+        head=Math::Multiply(fixture.skeleton.pose[static_cast<std::size_t>(parent)].rotation,head);
+    EXPECT_GT(std::abs(head.y),.01F);
+    tree.nodes[1].value=0.F;
+    ASSERT_TRUE(fixture.Step(tree,.1F));
+    EXPECT_EQ(fixture.skeleton.pose[Adaptive::Head].rotation,Math::Quaternion{});
+    tree.nodes[1].value=1.F;
+    tree.nodes[1].inputs[1]=0;
+    ASSERT_TRUE(fixture.Step(tree,.1F));
+    EXPECT_EQ(fixture.skeleton.pose[Adaptive::Head].rotation,Math::Quaternion{});
+}
+
+TEST(AnimationGraphTest, AdaptiveBodyStabilizerAcceptsCanonicalFullBodyFpsRig) {
+    namespace Adaptive=AdaptiveBodyPose;
+    SkeletalGraph fixture, raw;
+    const auto model=Retarget::FoldScale(Retarget::GetFullBodyFpsReference().skeleton);
+    ASSERT_EQ(model.bones.size(),158U);
+    fixture.skeleton.bones.clear();
+    Asset::AnimationClipAsset base, reference;
+    base.clipId="base";reference.clipId="reference";base.durationSeconds=reference.durationSeconds=1.;
+    for(const auto& bone:model.bones){
+        fixture.skeleton.bones.push_back({bone.name,bone.parent,bone.position,bone.rotation,{1.F,1.F,1.F}});
+        reference.bones.push_back({bone.name,{{0.,{bone.position,bone.rotation,{1.F,1.F,1.F}}}}});
+        base.bones.push_back(reference.bones.back());
+    }
+    const auto hips=Retarget::FindBone(model,"AE_Hips_CE"), spine=Retarget::FindBone(model,"AE_Spine3_CE");
+    ASSERT_GE(hips,0);ASSERT_GE(spine,0);
+    base.bones[static_cast<std::size_t>(hips)].samples[0].pose.position.x+=.015F;
+    const auto oldSpine=base.bones[static_cast<std::size_t>(spine)].samples[0].pose.rotation;
+    Math::Quaternion twist{};
+    ASSERT_TRUE(Math::TryMakeAxisAngle({0.F,1.F,0.F},.09F,twist));
+    base.bones[static_cast<std::size_t>(spine)].samples[0].pose.rotation=Math::Multiply(twist,oldSpine);
+    raw.skeleton=fixture.skeleton;
+    AnimationGraphComponent rawGraph;
+    rawGraph.nodes[1].clip=raw.Add(base);
+    ASSERT_TRUE(raw.Step(rawGraph,.1F));
+    AnimationGraphComponent tree;
+    auto node=TreeNode(2,AnimationGraphNodeKind::AdaptiveBodyStabilizer,{3,4});
+    node.value=1.F;node.valueY=1.F;
+    tree.nodes={TreeNode(1,AnimationGraphNodeKind::Output,{2}),node,
+        TreeClip(3,fixture.Add(base)),TreeClip(4,fixture.Add(reference))};
+    ASSERT_TRUE(fixture.Step(tree,.1F));
+    ASSERT_EQ(fixture.skeleton.pose.size(),model.bones.size());
+    std::size_t modified=0;
+    for(std::size_t i=0;i<model.bones.size();++i) {
+        const auto& a=raw.skeleton.pose[i];const auto& b=fixture.skeleton.pose[i];
+        const auto joint=std::ranges::find(Adaptive::kNames,model.bones[i].name);
+        if (joint==Adaptive::kNames.end() || joint==Adaptive::kNames.begin()) {
+            EXPECT_EQ(a.position,b.position)<<model.bones[i].name;
+            EXPECT_EQ(a.rotation,b.rotation)<<model.bones[i].name;
+            EXPECT_EQ(a.scale,b.scale)<<model.bones[i].name;
+        } else if (!(a.rotation==b.rotation) || !(a.position==b.position)) ++modified;
+    }
+    EXPECT_GT(modified,0U);
+}
+
+TEST(AnimationGraphTest, BodyStabilizerPreservesOtherChannelsAndRestartsCleanly) {
+    SkeletalGraph raw, smooth;
+    auto clip = MakeWalkClip(2.0F);
+    clip.bones.push_back({"Spine", {{0.0, {{0.F,0.3F,0.F},{},{1.F,1.F,1.F}}},
+        {1.0, {{0.F,0.3F,0.F},{0.F,0.F,0.38268343F,0.92387953F},{1.F,1.F,1.F}}}}});
+    AnimationGraphComponent base, filtered;
+    base.nodes[1].clip=raw.Add(clip);
+    filtered.nodes[1].clip=smooth.Add(clip);
+    AnimationGraphNode stabilizer;
+    stabilizer.id=3; stabilizer.kind=AnimationGraphNodeKind::BodyStabilizer; stabilizer.inputs={2};
+    stabilizer.bones={"Spine", "Hips"}; // root explicitly named, must remain unaffected
+    stabilizer.value=1.F; stabilizer.smoothingSeconds=0.15F; stabilizer.clampDegrees=30.F;
+    filtered.nodes.push_back(stabilizer); filtered.nodes[0].inputs={3};
+    ASSERT_TRUE(raw.Step(base,0.1F)); ASSERT_TRUE(smooth.Step(filtered,0.1F));
+    EXPECT_EQ(raw.skeleton.pose[1].rotation,smooth.skeleton.pose[1].rotation);
+    ASSERT_TRUE(raw.Step(base,0.1F)); ASSERT_TRUE(smooth.Step(filtered,0.1F));
+    EXPECT_LT(std::abs(smooth.skeleton.pose[1].rotation.z),std::abs(raw.skeleton.pose[1].rotation.z));
+    EXPECT_EQ(smooth.skeleton.pose[0].position,raw.skeleton.pose[0].position);
+    EXPECT_EQ(smooth.skeleton.pose[0].rotation,raw.skeleton.pose[0].rotation);
+    EXPECT_EQ(smooth.skeleton.pose[1].position,raw.skeleton.pose[1].position);
+    EXPECT_EQ(smooth.skeleton.pose[1].scale,raw.skeleton.pose[1].scale);
+    filtered.nodes[2].stabilizerEnabled=false;
+    ASSERT_TRUE(raw.Step(base,0.1F)); ASSERT_TRUE(smooth.Step(filtered,0.1F));
+    EXPECT_EQ(smooth.skeleton.pose[1].rotation,raw.skeleton.pose[1].rotation);
+    filtered.nodes[2].stabilizerEnabled=true;
+    ASSERT_TRUE(raw.Step(base,0.1F)); ASSERT_TRUE(smooth.Step(filtered,0.1F));
+    EXPECT_EQ(smooth.skeleton.pose[1].rotation,raw.skeleton.pose[1].rotation);
+    filtered.nodes[2].bones={"Missing"};
+    ASSERT_TRUE(raw.Step(base,0.1F)); ASSERT_TRUE(smooth.Step(filtered,0.1F));
+    EXPECT_EQ(smooth.skeleton.pose[1].rotation,raw.skeleton.pose[1].rotation);
+}
+
+[[nodiscard]] Skeleton3DComponent MakeArmChainTestSkeleton() {
+    auto skeleton = MakeTwoBoneSkeleton();
+    const auto add = [&](const char* name, int parent, Math::Vector3 local) {
+        SkeletonBone bone; bone.name=name; bone.parentIndex=parent; bone.localPosition=local;
+        skeleton.bones.push_back(bone);
+    };
+    add("LeftShoulder",1,{-.15F,.1F,0.F}); add("LeftElbow",2,{-.25F,0.F,0.F});
+    add("LeftHand",3,{-.25F,0.F,0.F}); add("RightShoulder",1,{.15F,.1F,0.F});
+    add("RightElbow",5,{.25F,0.F,0.F}); add("RightHand",6,{.25F,0.F,0.F});
+    add("Leg",0,{0.F,-.4F,0.F}); return skeleton;
+}
+
+[[nodiscard]] Asset::AnimationClipAsset MakeArmChainTestClip() {
+    auto clip=MakeWalkClip(2.F);
+    clip.bones.push_back({"Spine",{{0.,{{0.F,.3F,0.F},{},{1.F,1.F,1.F}}},
+      {1.,{{0.F,.3F,0.F},{0.F,0.F,.38268343F,.92387953F},{1.F,1.F,1.F}}}}});
+    clip.bones.push_back({"LeftElbow",{{0.,{{-.25F,0.F,0.F},{},{1.F,1.F,1.F}}},
+      {1.,{{-.25F,0.F,0.F},{0.F,0.F,.258819F,.9659258F},{1.F,1.F,1.F}}}}});
+    return clip;
+}
+
+[[nodiscard]] AnimationGraphComponent MakeArmChainTestTree(SkeletalGraph& fixture) {
+    fixture.skeleton=MakeArmChainTestSkeleton();
+    AnimationGraphComponent tree; tree.nodes[1].clip=fixture.Add(MakeArmChainTestClip());
+    auto node=TreeNode(3,AnimationGraphNodeKind::BodyStabilizer,{2});
+    node.stabilizerArmChain=true; node.stabilizerArmBones={"LeftShoulder","LeftHand","RightShoulder","RightHand"};
+    node.value=1.F; node.smoothingSeconds=.15F; node.clampDegrees=30.F;
+    tree.nodes[0].inputs={3}; tree.nodes.push_back(node); return tree;
+}
+
+void ExpectArmPoseEqual(const Skeleton3DComponent& actual, const Skeleton3DComponent& expected) {
+    ASSERT_EQ(actual.pose.size(),expected.pose.size());
+    for(std::size_t i=0;i<actual.pose.size();++i) {
+        SCOPED_TRACE(i); EXPECT_EQ(actual.pose[i].position,expected.pose[i].position);
+        EXPECT_EQ(actual.pose[i].rotation,expected.pose[i].rotation); EXPECT_EQ(actual.pose[i].scale,expected.pose[i].scale);
+    }
+}
+
+TEST(AnimationGraphTest, ArmChainStabilizerFiltersProximalComponentRotationOnly) {
+    SkeletalGraph raw,smooth; auto base=MakeArmChainTestTree(raw),filtered=MakeArmChainTestTree(smooth);
+    base.nodes[2].stabilizerEnabled=false;
+    ASSERT_TRUE(raw.Step(base,.1F)); ASSERT_TRUE(smooth.Step(filtered,.1F));
+    ExpectArmPoseEqual(smooth.skeleton,raw.skeleton);
+    ASSERT_TRUE(raw.Step(base,.1F)); ASSERT_TRUE(smooth.Step(filtered,.1F));
+    for(const std::size_t i:{2U,5U}) {
+        const auto before=Math::Multiply(raw.skeleton.pose[1].rotation,raw.skeleton.pose[i].rotation);
+        const auto after=Math::Multiply(smooth.skeleton.pose[1].rotation,smooth.skeleton.pose[i].rotation);
+        EXPECT_LT(std::abs(after.z),std::abs(before.z));
+    }
+    for(std::size_t i=0;i<raw.skeleton.pose.size();++i) {
+        SCOPED_TRACE(i); EXPECT_EQ(smooth.skeleton.pose[i].position,raw.skeleton.pose[i].position);
+        EXPECT_EQ(smooth.skeleton.pose[i].scale,raw.skeleton.pose[i].scale);
+        if(i!=2U && i!=5U) EXPECT_EQ(smooth.skeleton.pose[i].rotation,raw.skeleton.pose[i].rotation);
+    }
+    filtered.nodes[2].value=0.F;
+    ASSERT_TRUE(raw.Step(base,.1F)); ASSERT_TRUE(smooth.Step(filtered,.1F)); ExpectArmPoseEqual(smooth.skeleton,raw.skeleton);
+    filtered.nodes[2].value=1.F;
+    ASSERT_TRUE(raw.Step(base,.1F)); ASSERT_TRUE(smooth.Step(filtered,.1F)); ExpectArmPoseEqual(smooth.skeleton,raw.skeleton);
+    filtered.nodes[2].stabilizerEnabled=false;
+    ASSERT_TRUE(raw.Step(base,.1F)); ASSERT_TRUE(smooth.Step(filtered,.1F)); ExpectArmPoseEqual(smooth.skeleton,raw.skeleton);
+    filtered.nodes[2].stabilizerEnabled=true;
+    ASSERT_TRUE(raw.Step(base,.1F)); ASSERT_TRUE(smooth.Step(filtered,.1F)); ExpectArmPoseEqual(smooth.skeleton,raw.skeleton);
+    ASSERT_TRUE(raw.Step(base,.1F)); ASSERT_TRUE(smooth.Step(filtered,.1F));
+    smooth.skeleton.skeletonAssetPath="Rebound.fbx";
+    ASSERT_TRUE(raw.Step(base,.1F)); ASSERT_TRUE(smooth.Step(filtered,.1F)); ExpectArmPoseEqual(smooth.skeleton,raw.skeleton);
+}
+
+TEST(AnimationGraphTest, ArmChainStabilizerAllowsAuthoredGestureLayerAfterward) {
+    SkeletalGraph smooth; auto tree=MakeArmChainTestTree(smooth);
+    Asset::AnimationClipAsset gesture; gesture.clipId="gesture"; gesture.durationSeconds=1.;
+    Asset::AnimationAssetSample sample; sample.pose.position={-.25F,0.F,0.F};
+    sample.pose.rotation={0.F,0.F,.5F,.8660254F}; gesture.bones={{"LeftElbow",{sample}}};
+    auto layer=TreeNode(4,AnimationGraphNodeKind::LayeredBlend,{3,5}); layer.value=1.F; layer.bones={"LeftElbow"};
+    tree.nodes[0].inputs={4}; tree.nodes.push_back(layer); tree.nodes.push_back(TreeClip(5,smooth.Add(gesture)));
+    ASSERT_TRUE(smooth.Step(tree,.1F)); ASSERT_TRUE(smooth.Step(tree,.1F));
+    EXPECT_NEAR(smooth.skeleton.pose[3].rotation.z,.5F,1e-5F);
+    EXPECT_NEAR(smooth.skeleton.pose[3].rotation.w,.8660254F,1e-5F);
+}
+
+TEST(AnimationGraphTest, ArmChainStabilizerRejectsInvalidAndOverlappingChainsWithoutPoseChanges) {
+    const std::array<std::array<std::string,4>,5> invalid{{
+        {"LeftShoulder","Missing","RightShoulder","RightHand"},
+        {"LeftShoulder","RightHand","",""},
+        {"LeftShoulder","LeftHand","LeftElbow","LeftHand"},
+        {"LeftShoulder","","RightShoulder","RightHand"},
+        {"Hips","LeftHand","",""}}};
+    for(const auto& names:invalid) {
+        SkeletalGraph raw,smooth; auto base=MakeArmChainTestTree(raw),filtered=MakeArmChainTestTree(smooth);
+        base.nodes[2].stabilizerEnabled=false; filtered.nodes[2].stabilizerArmBones=names;
+        ASSERT_TRUE(raw.Step(base,.1F)); ASSERT_TRUE(smooth.Step(filtered,.1F)); ExpectArmPoseEqual(smooth.skeleton,raw.skeleton);
+        ASSERT_TRUE(raw.Step(base,.1F)); ASSERT_TRUE(smooth.Step(filtered,.1F)); ExpectArmPoseEqual(smooth.skeleton,raw.skeleton);
+    }
+}
+
+TEST(AnimationGraphTest, ArmChainStabilizerAllowsOnlyOneArm) {
+    SkeletalGraph raw,smooth; auto base=MakeArmChainTestTree(raw),filtered=MakeArmChainTestTree(smooth);
+    base.nodes[2].stabilizerEnabled=false;
+    filtered.nodes[2].stabilizerArmBones={"LeftShoulder","LeftHand","",""};
+    ASSERT_TRUE(raw.Step(base,.1F)); ASSERT_TRUE(smooth.Step(filtered,.1F));
+    ASSERT_TRUE(raw.Step(base,.1F)); ASSERT_TRUE(smooth.Step(filtered,.1F));
+    EXPECT_NE(smooth.skeleton.pose[2].rotation,raw.skeleton.pose[2].rotation);
+    EXPECT_EQ(smooth.skeleton.pose[5].rotation,raw.skeleton.pose[5].rotation);
 }
 
 TEST(AnimationGraphTest, ASkeletalTreeHandsOverRootMotion) {

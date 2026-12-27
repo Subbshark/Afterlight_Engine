@@ -220,6 +220,18 @@ class ExportTest(unittest.TestCase):
             self.export()
         self.assert_nothing_published()
 
+    def test_accepts_typed_alevel_startup(self):
+        level = "Content/Startup.alevel"
+        (self.cooked / STARTUP).rename(self.cooked / level)
+        manifest_path = self.cooked / "Sample.aeproject"
+        manifest = json.loads(manifest_path.read_text())
+        manifest["startupScenePath"] = Path(level).name
+        manifest_path.write_text(json.dumps(manifest))
+        self.runtime_files[0] = level
+        self.write_report()
+        files, _, _, _ = ios.load_cook(self.cooked, set())
+        self.assertIn(level, {path.as_posix() for path in files})
+
     def test_canonical_extension_is_case_insensitive_and_matches_native_trailing_compatibility(self):
         uppercase = "Content/Startup.ASSET"
         (self.cooked / uppercase).write_bytes(native_asset() + b"ignored by the native reader")

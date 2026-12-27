@@ -55,7 +55,7 @@ constexpr std::size_t kMaximumManifestBytes = 64U * 1024U;
     std::error_code error;
     std::vector<std::filesystem::path> descriptors;
     for (std::filesystem::directory_iterator it(folder, error), end; !error && it != end; it.increment(error)) {
-        if (it->is_regular_file(error) && !error && it->path().extension() == ".plugin") {
+        if (it->is_regular_file(error) && !error && (it->path().extension() == ".aplug" || it->path().extension() == ".plugin")) {
             descriptors.push_back(it->path());
         }
     }
@@ -480,7 +480,7 @@ PluginManager::CreateResult PluginManager::CreateSkeleton(const std::filesystem:
     json["category"] = category.empty() ? std::string("Other") : std::string(category).substr(0U, 40U);
     json["description"] = std::string(description).substr(0U, 400U);
     json["libraries"] = nlohmann::json::object();
-    std::ofstream stream(directory / (slug + ".plugin"), std::ios::trunc);
+    std::ofstream stream(directory / (slug + ".aplug"), std::ios::trunc);
     stream << json.dump(2) << '\n';
     if (!stream) {
         std::filesystem::remove_all(directory, error);

@@ -93,7 +93,7 @@ void EditorMontageEditor::RefreshClipCatalogue() {
         std::string extension = entry.relativePath.extension().string();
         std::transform(extension.begin(), extension.end(), extension.begin(),
                        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        if (extension != ".acast" && extension != ".aeanim" && extension != ".aanm") {
+        if (extension != ".acast" && extension != ".asset" && extension != ".aeanim" && extension != ".aanm") {
             continue;
         }
         const auto absolute = snapshot.contentRoot / entry.relativePath;
@@ -310,7 +310,9 @@ void EditorMontageEditor::Sync() {
     const auto now = std::chrono::steady_clock::now();
     const double dt = m_lastTick.time_since_epoch().count() == 0 ? 0.0 : std::chrono::duration<double>(now - m_lastTick).count();
     m_lastTick = now;
-    if (session->playing || session->previewVfxDrainSeconds > 0.0F) m_editor.TickMontageEditor(std::min(dt, 0.1));
+    if (session->playing || session->previewVfxDrainSeconds > 0.0F || session->previewAudio.HasVoices()) {
+        m_editor.TickMontageEditor(std::min(dt, 0.1));
+    }
     m_host.App().runInWindow(m_window, [this] { Refresh(); });
 }
 
@@ -785,8 +787,8 @@ void EditorMontageEditor::RebuildDetails() {
     };
     const auto actionRows = [this, &grid, changeAction, projectFiles](const int category, const Asset::MontageNotifyAction& action,
                                                                          const ActionPicker& pick, const bool isState) {
-        static const std::vector<std::string> kEffectFiles{".asset", ".avfx", ".aefx"};
-        static const std::vector<std::string> kSoundFiles{".wav", ".ogg", ".mp3", ".flac"};
+        static const std::vector<std::string> kEffectFiles{".afx", ".asset", ".avfx", ".aefx"};
+        static const std::vector<std::string> kSoundFiles{".audio", ".wav", ".ogg", ".mp3", ".flac"};
         auto kind = prism::make<prism::ComboBox>(std::vector<std::string>{"Event only", "Play Effect", "Play Sound", "Camera Shake"},
                                                  static_cast<int>(action.kind));
         kind->onChange = [this, changeAction, projectFiles, pick,

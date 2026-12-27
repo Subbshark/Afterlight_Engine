@@ -70,19 +70,22 @@ TEST(EditorFilePickerNativeKindTest, SeparatesClipLibraryAndMontageWithSameExten
     const auto olderLibrary = scratch / "older_locomotion.acast";
     const auto montage = scratch / "sequence.acast";
     const auto prefab = scratch / "character.asset";
-    const auto wrongSuffix = scratch / "misnamed_clip.asset";
+    const auto legacyClip = scratch / "legacy_clip.asset";
+    const auto wrongSuffix = scratch / "misnamed_clip.alib";
     const std::vector payload{std::byte{1}};
     ASSERT_TRUE(Asset::WriteAeFile(clip, Asset::AssetKind::Animation, payload));
     ASSERT_TRUE(Asset::WriteAeFile(library, Asset::AssetKind::AnimationLibrary, payload));
     ASSERT_TRUE(Asset::WriteAeFile(olderLibrary, Asset::AssetKind::AnimationLibrary, payload));
     ASSERT_TRUE(Asset::WriteAeFile(montage, Asset::AssetKind::MotionMontage, payload));
     ASSERT_TRUE(Asset::WriteAeFile(prefab, Asset::AssetKind::Prefab, payload));
+    ASSERT_TRUE(Asset::WriteAeFile(legacyClip, Asset::AssetKind::Animation, payload));
     ASSERT_TRUE(Asset::WriteAeFile(wrongSuffix, Asset::AssetKind::Animation, payload));
 
     FilePickerRequest request;
     EXPECT_TRUE(request.MatchesRequiredAssetKind(prefab));
     request.requiredAssetKind = Asset::AssetKind::Animation;
     EXPECT_TRUE(request.MatchesRequiredAssetKind(clip));
+    EXPECT_TRUE(request.MatchesRequiredAssetKind(legacyClip));
     EXPECT_FALSE(request.MatchesRequiredAssetKind(library));
     EXPECT_FALSE(request.MatchesRequiredAssetKind(olderLibrary));
     EXPECT_FALSE(request.MatchesRequiredAssetKind(montage));

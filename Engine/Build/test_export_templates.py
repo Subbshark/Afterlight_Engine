@@ -59,7 +59,7 @@ class ExportTemplatesTest(unittest.TestCase):
     def test_one_zip_contains_runtime_only_and_one_android_kit(self):
         result = build(self.linux, self.windows, self.output, SHA)
         self.assertEqual(list(self.output.iterdir()), [result])
-        self.assertEqual(result.suffix, ".aetemplates")
+        self.assertEqual(result.suffix, ".atemp")
         with zipfile.ZipFile(result) as archive:
             self.assertEqual(archive.read("templates.marker").decode(),
                              f"afterlight.export-templates.v1 {VER}\n{SHA}\n")
@@ -74,6 +74,20 @@ class ExportTemplatesTest(unittest.TestCase):
                                  for name in names))
             self.assertTrue((archive.getinfo("Linux/ae_runtime").external_attr >> 16) & 0o111)
             self.assertIsNone(archive.testzip())
+
+    def test_new_plugin_descriptor_is_used_for_runtime_filtering(self):
+        fixture(self.linux, "Linux", extra={
+            "Plugins/NewRuntime/NewRuntime.aplug": "{}",
+            "Plugins/NewRuntime/libnew.so": "runtime",
+            "Plugins/NewEditor/NewEditor.aplug": '{"editorOnly": true}',
+            "Plugins/NewEditor/libnew_editor.so": "editor",
+        })
+        result = build(self.linux, self.windows, self.output, SHA)
+        with zipfile.ZipFile(result) as archive:
+            names = archive.namelist()
+            self.assertIn("Linux/Plugins/NewRuntime/NewRuntime.aplug", names)
+            self.assertNotIn("Linux/Plugins/NewEditor/NewEditor.aplug", names)
+            self.assertNotIn("Linux/Plugins/NewEditor/libnew_editor.so", names)
 
     def test_mismatched_desktop_versions_do_not_publish(self):
         fixture(self.windows, "Windows", "0.6.6+build.0")

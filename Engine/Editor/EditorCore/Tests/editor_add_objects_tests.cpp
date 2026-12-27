@@ -15,6 +15,9 @@ TEST(EditorAddObjectsTest, RetiredObjectKindIsNotOffered) {
     EXPECT_TRUE(IsObjectOffered(Kind::TwoBoneIK3D, AddObjectContext::Entity));
     EXPECT_TRUE(IsObjectOfferedForRoot(Kind::TwoBoneIK3D, EntityRoot::Character));
     EXPECT_TRUE(IsObjectOffered(Kind::BoneAttachment3D, AddObjectContext::Entity));
+    EXPECT_TRUE(IsObjectOffered(Kind::LocalSocketBinding3D, AddObjectContext::Entity));
+    EXPECT_FALSE(IsObjectOffered(Kind::LocalSocketBinding3D, AddObjectContext::Level));
+    EXPECT_TRUE(IsObjectOfferedForRoot(Kind::LocalSocketBinding3D, EntityRoot::Character));
 }
 
 } // namespace AE::Editor::Tests

@@ -7,11 +7,13 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "animation_external_instance.h"
 #include "asset_guid.h"
 #include "entity.h"
+#include "animation_pose_smoothing.h"
 #include "quaternion.h"
 #include "vector2.h"
 #include "vector3.h"
@@ -100,6 +102,12 @@ enum class AnimationGraphNodeKind : std::uint8_t {
     /// type either supplies playback (no inputs) or modifies one input pose. A missing modifier passes its input
     /// through; a missing playback source shows no pose (see animation_external_node.h).
     External,
+    /// Publishes the final keyed pose to the currently attached holder. One pose input.
+    SocketBinding,
+    /// Temporally smooths explicitly selected local bone rotations while retaining the input pose.
+    BodyStabilizer,
+    /// Independent base and authored reference poses; component-space character correction.
+    AdaptiveBodyStabilizer,
 };
 
 /// Where a Two Bone IK's effector or a Look At's target comes from.
@@ -110,6 +118,8 @@ enum class AnimationGraphTargetSource : std::uint8_t {
     Parameter,
     /// Where the bone named `targetBone` is in this pose (a hand on a weapon's grip bone).
     Bone,
+    /// Entity Outliner object, evaluated in skeleton space before this pose.
+    Object,
 };
 
 /// How a Modify Bone node applies its transform.
@@ -136,11 +146,31 @@ struct AnimationGraphSlotBone final {
     [[nodiscard]] bool operator==(const AnimationGraphSlotBone&) const = default;
 };
 
+/// A sparse named track, sampled by the active graph only. A missing track never owns a bone.
+struct AnimationSocketTrack final {
+    std::string bone;
+    AnimationGraphSlotBone pose;
+    float weight = 0.0F;
+    [[nodiscard]] bool operator==(const AnimationSocketTrack&) const = default;
+};
+
+/// The terminal adaptive node's selected channels, for the final visual pose stage.
+struct AnimationAdaptivePoseChannel final {
+    std::uint32_t index{};
+    std::string name;
+    std::int32_t parentIndex = -1;
+    Math::Vector3 position{};
+    Math::Quaternion rotation{};
+    [[nodiscard]] bool operator==(const AnimationAdaptivePoseChannel&) const = default;
+};
+
 /// What plays on one slot this step: the montage's pose (one entry per skeleton bone) and weight.
 struct AnimationGraphSlotPose final {
     std::string slot;
     float weight = 0.0F;
     std::vector<AnimationGraphSlotBone> bones;
+    std::vector<AnimationSocketTrack> socketTracks;
+    bool socketTrackProvenance = false;
     [[nodiscard]] bool operator==(const AnimationGraphSlotPose&) const = default;
 };
 
@@ -434,6 +464,24 @@ struct AnimationGraphNode final {
     AnimationBoneSpace space = AnimationBoneSpace::Local;
     /// LookAt: the most the bone turns away from its pose.
     float clampDegrees = 180.0F;
+    /// Optional additive shoulder follow, relative to inherited animated torso motion.
+    bool shoulderFollow = false;
+    bool shoulderFollowYaw = true;
+    bool shoulderFollowPitch = true;
+    std::array<std::string, 2> shoulderBones{};
+    float shoulderYawWeight = 0.35F;
+    float shoulderPitchWeight = 0.75F;
+    float shoulderYawLimit = 35.0F;
+    float shoulderPitchLimit = 55.0F;
+    float shoulderSmoothness = 0.12F;
+    /// BodyStabilizer uses value/alphaParameter as strength, smoothingSeconds as half-life,
+    /// clampDegrees as the maximum angular correction, and bones as an explicit selection.
+    bool stabilizerEnabled = true;
+    /// Optional proximal-only arm chain correction in skeleton component space.
+    /// Explicit locomotion input only; overlay unrelated authored gesture layers downstream.
+    bool stabilizerArmChain = false;
+    /// Left shoulder/end, right shoulder/end. Either pair may be entirely blank.
+    std::array<std::string, 4> stabilizerArmBones{};
     /// TwoBoneIK / ModifyBone / LookAt: a Float parameter for the alpha, instead of `value`.
     std::string alphaParameter;
     /// BlendByBool: seconds to fade back to the second input when the Bool turns false.
@@ -466,6 +514,14 @@ struct AnimationLookAtSteeringState final {
     bool transitioning = false;
 
     [[nodiscard]] bool operator==(const AnimationLookAtSteeringState&) const = default;
+};
+
+struct AnimationStabilizedBoneState final {
+    std::string name;
+    std::uint32_t index = 0;
+    Math::Quaternion restRotation{};
+    Math::Quaternion filtered{};
+    [[nodiscard]] bool operator==(const AnimationStabilizedBoneState&) const = default;
 };
 
 /// What a node remembers between steps. Kept beside the graph, index for index, and rebuilt
@@ -546,6 +602,17 @@ struct AnimationGraphNodeState final {
     float externalFadeSeconds = 0.0F;
 
     AnimationLookAtSteeringState lookAtSteering;
+    std::vector<AnimationStabilizedBoneState> stabilizedBones;
+    float adaptiveInfluence = 0.F;
+    std::vector<std::string> stabilizerSelection;
+    bool stabilizerArmChain = false;
+    std::array<std::string, 4> stabilizerArmBones{};
+    std::array<std::size_t, 4> stabilizerArmIndices{};
+    std::vector<std::pair<std::size_t, std::int32_t>> stabilizerArmTopology;
+    std::size_t stabilizerSkeletonSize = 0U;
+    std::string stabilizerSkeletonAsset;
+    std::array<Math::Vector2, 2> shoulderFollowAngles{};
+    std::array<std::string, 2> shoulderFollowNames{};
     bool rootWarpAligned = false;
 
     [[nodiscard]] bool operator==(const AnimationGraphNodeState&) const = default;
@@ -716,6 +783,21 @@ struct AnimationGraphComponent final {
     std::uint64_t topologyHash = 0U;
     /// A clip a plugin plays over the graph (see AnimationHostClip); never saved.
     AnimationHostClip hostClip;
+    // Scene object target samples for this graph step, keyed by node id; never saved.
+    std::vector<std::pair<std::uint32_t, Math::Vector3>> resolvedObjectTargets;
+    struct ResolvedPoseFrame final { std::uint32_t id{}; Math::Vector3 position{}; Math::Quaternion rotation{}; [[nodiscard]] bool operator==(const ResolvedPoseFrame&) const = default; };
+    std::vector<ResolvedPoseFrame> resolvedPoseFrames;
+    std::vector<AnimationAdaptivePoseChannel> adaptivePoseChannels;
+    Entity adaptivePoseSource = kInvalidEntity;
+    std::uint32_t adaptivePoseNode = 0U;
+    std::string adaptivePoseSkeletonAsset;
+    /// The active Socket Binding's sparse output; runtime only, cleared each evaluation.
+    std::vector<AnimationSocketTrack> socketTracks;
+    /// Which skeleton the evaluator posed; set by the scene engine, never serialized.
+    Entity socketSource = kInvalidEntity;
+    bool socketAnimatePosition = false;
+    bool socketAnimateRotation = false;
+    bool socketAnimateScale = false;
 
     [[nodiscard]] static std::vector<AnimationGraphNode> MakeDefaultAnimationGraph() {
         AnimationGraphNode output;

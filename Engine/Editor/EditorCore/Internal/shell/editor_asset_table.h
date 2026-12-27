@@ -63,6 +63,8 @@ public:
 
     /// Main editor level switcher, independent of the Asset Table's current folder or visibility.
     std::function<void()> onLevelOpened;
+    /// Only focuses a graph already mounted on the open level. Does not attach orphan graphs.
+    std::function<bool(const std::filesystem::path&)> onOpenLevelBlueprint;
 
     /// Drag payload tag for a content item (the payload is its content-relative path).
     static constexpr const char* kDragTag = "ae.content";
@@ -120,7 +122,7 @@ private:
     /// track, opened in the Motion Montage Editor.
     void CreateMontageFromClip(const std::filesystem::path& clipPath);
     /// Puts the montage in the library (made when it does not exist yet).
-    void AddMontageToLibrary(const std::filesystem::path& montagePath, const std::filesystem::path& libraryPath);
+    void AddMontagesToLibrary(const std::vector<std::filesystem::path>& montagePaths, const std::filesystem::path& libraryPath);
     /// A motion montage library's list: open a montage, or take it off.
     void ShowMontageLibrary(const std::filesystem::path& libraryPath);
     void SelectEntry(std::size_t entryIndex, bool additive, bool range);

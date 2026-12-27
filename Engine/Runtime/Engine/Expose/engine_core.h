@@ -93,6 +93,7 @@
 #include "i_save_game_system.h"
 #include "i_entity_manager.h"
 #include "skeleton_3d.h"
+#include "bone_attachment_pass.h"
 #include "particle_runtime.h"
 #include "vfx_draw_list.h"
 #include "vfx_world.h"
@@ -636,6 +637,7 @@ private:
     /// real input latency): hit-tests every live UIButtonComponent against the real
     /// IInputSystem mouse state and rebuilds the CPU-side UIDrawBatch snapshot. No GPU
     /// resource is touched here - rendering that batch is a later phase.
+    void UpdateUICoordinateTransform();
     void SyncUIRuntime();
 
     /// Runs every object's Blueprint for this frame (see SyncBlueprints). An object whose script
@@ -1078,6 +1080,8 @@ private:
     Physics::CollisionLifecycleTracker m_collisionLifecycleTracker;
     Physics::CollisionLifecycleReport m_collisionLifecycleReport;
     std::unique_ptr<Input::IInputSystem> m_inputSystem;
+    std::array<std::uint64_t, Input::kMaximumTouchCount> m_virtualGestureExclusions{};
+    std::uint64_t m_virtualControlProfileRevision = 0;
     std::unique_ptr<Input::IGamepadInputSystem> m_gamepadInputSystem;
     std::unique_ptr<Input::IMobileInputSystem> m_mobileInputSystem;
     std::unique_ptr<Input::IMobileGestureSystem> m_mobileGestureSystem;
@@ -1171,6 +1175,8 @@ private:
         std::vector<Scene::SkeletonBonePose> written;
     };
     std::unordered_map<Scene::Entity, AuthoredIkPose> m_authoredIkPoses;
+    Scene::SocketBindingPassState m_socketBindingOverlays;
+    Scene::LocalSocketTransformState m_localSocketTransforms;
     std::unique_ptr<Save::ISaveGameSystem> m_saveGameSystem;
     std::unique_ptr<Save::ICheckpointManager> m_checkpointManager;
     std::unique_ptr<Config::IConfigManager> m_configManager;

@@ -111,5 +111,8 @@ private:
 void WarmDefaultRigBrain();
 /// Whether it is trained (GetDefaultRigBrain would not wait).
 [[nodiscard]] bool IsDefaultRigBrainReady() noexcept;
+[[nodiscard]] const RigBrain& GetFullBodyFpsRigBrain();
+void WarmFullBodyFpsRigBrain();
+[[nodiscard]] bool IsFullBodyFpsRigBrainReady() noexcept;
 
 } // namespace AE::Retarget

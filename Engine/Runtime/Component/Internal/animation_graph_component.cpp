@@ -36,6 +36,7 @@ struct InputRule final {
             return {0U, false};
         case Kind::Blend2:
         case Kind::Additive:
+        case Kind::AdaptiveBodyStabilizer:
         case Kind::OneShot:
             return {2U, false};
         case Kind::Select:
@@ -53,6 +54,8 @@ struct InputRule final {
         case Kind::TwoBoneIK:
         case Kind::ModifyBone:
         case Kind::LookAt:
+        case Kind::SocketBinding:
+        case Kind::BodyStabilizer:
             return {1U, false};
         case Kind::BlendByBool:
             return {2U, false};
@@ -84,6 +87,9 @@ struct InputRule final {
         case Kind::SavePose: return "SavePose";
         case Kind::UsePose: return "UsePose";
         case Kind::External: return "External";
+        case Kind::SocketBinding: return "SocketBinding";
+        case Kind::BodyStabilizer: return "BodyStabilizer";
+        case Kind::AdaptiveBodyStabilizer: return "AdaptiveBodyStabilizer";
     }
     return "?";
 }
@@ -130,13 +136,23 @@ std::string DescribeAnimationGraphProblem(const AnimationGraphComponent& compone
         if (node.id == 0U || !indexById.emplace(node.id, index).second) {
             return "node ids must be unique and non-zero";
         }
-        if (node.kind > Kind::External || !IsNameValid(node.name)) {
+        if (node.kind > Kind::AdaptiveBodyStabilizer || !IsNameValid(node.name)) {
             return "a node has an invalid kind or name";
         }
         outputs += node.kind == Kind::Output ? 1U : 0U;
     }
     if (outputs != 1U) {
         return "a graph needs exactly one Output node";
+    }
+
+    std::size_t socketCount = 0U;
+    for (const AnimationGraphNode& node : nodes) {
+        if (node.kind != Kind::SocketBinding) continue;
+        if (++socketCount > 1U) return "a graph may have only one Socket Binding";
+        for (const AnimationGraphNode& parent : nodes) {
+            if (std::ranges::find(parent.inputs, node.id) != parent.inputs.end() &&
+                parent.kind != Kind::Output) return "Socket Binding must connect directly to Output";
+        }
     }
 
     std::unordered_set<std::string> savedPoses;
@@ -192,12 +208,21 @@ std::string DescribeAnimationGraphProblem(const AnimationGraphComponent& compone
         }
         const auto finite3 = [](const Math::Vector3& v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); };
         if (!finite3(node.target) || !finite3(node.pole) || !finite3(node.rotationDegrees) || !finite3(node.boneScale) ||
-            node.targetSource > AnimationGraphTargetSource::Bone || node.modifyMode > AnimationBoneModifyMode::Replace ||
+            node.targetSource > AnimationGraphTargetSource::Object || node.modifyMode > AnimationBoneModifyMode::Replace ||
             node.space > AnimationBoneSpace::Component || !std::isfinite(node.clampDegrees) || node.clampDegrees < 0.0F ||
             !IsNameValid(node.targetBone) || !IsNameValid(node.alphaParameter) || !IsFiniteNonNegative(node.fadeBackSeconds) ||
             !IsFiniteNonNegative(node.startSeconds) || !std::isfinite(node.fadeOutSeconds) ||
             !IsFiniteNonNegative(node.autoRestartDelaySeconds)) {
             return label + ": invalid value";
+        }
+        if (!IsNameValid(node.shoulderBones[0]) || !IsNameValid(node.shoulderBones[1]) ||
+            !IsFiniteNonNegative(node.shoulderYawWeight) || node.shoulderYawWeight > 1.0F ||
+            !IsFiniteNonNegative(node.shoulderPitchWeight) || node.shoulderPitchWeight > 1.0F ||
+            !IsFiniteNonNegative(node.shoulderYawLimit) || node.shoulderYawLimit > 90.0F ||
+            !IsFiniteNonNegative(node.shoulderPitchLimit) || node.shoulderPitchLimit > 90.0F ||
+            !IsFiniteNonNegative(node.shoulderSmoothness) || node.shoulderSmoothness > 2.0F ||
+            (!node.shoulderBones[0].empty() && node.shoulderBones[0] == node.shoulderBones[1])) {
+            return label + ": invalid shoulder follow settings";
         }
         if (node.kind == Kind::External) {
             if (node.externalType.empty() || !IsNameValid(node.externalType)) {
@@ -219,6 +244,23 @@ std::string DescribeAnimationGraphProblem(const AnimationGraphComponent& compone
             }
         } else if (!node.externalType.empty() || !node.externalParameters.empty()) {
             return label + ": only an External node has an external type or parameters";
+        }
+        if (node.kind == Kind::AdaptiveBodyStabilizer) {
+            if (node.value < 0.F || node.value > 1.F || node.valueY < 0.F || node.valueY > 1.F ||
+                node.smoothingSeconds > 2.F || (node.targetSource != AnimationGraphTargetSource::Fixed &&
+                    node.targetSource != AnimationGraphTargetSource::Object))
+                return label + ": invalid adaptive pose settings";
+        }
+        if (node.kind == Kind::BodyStabilizer) {
+            if (node.value < 0.0F || node.value > 1.0F || node.smoothingSeconds > 2.0F ||
+                node.clampDegrees > 90.0F)
+                return label + ": invalid Body Stabilizer strength, half-life or correction limit";
+            std::unordered_set<std::string> seen;
+            for (const auto& bone : node.bones)
+                if (!seen.insert(bone).second) return label + ": duplicate selected bone";
+            for (const auto& bone : node.stabilizerArmBones) {
+                if (!IsNameValid(bone)) return label + ": invalid Arm Chain bone name";
+            }
         }
         if (node.kind == Kind::TwoBoneIK && node.bones.size() > 3U) {
             return label + ": a Two Bone IK names three bones: root, middle, tip";

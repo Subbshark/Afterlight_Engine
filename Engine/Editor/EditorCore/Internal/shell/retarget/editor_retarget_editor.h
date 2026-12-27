@@ -78,6 +78,8 @@ private:
     std::vector<std::filesystem::path> m_candidates;
     std::vector<std::size_t> m_boneRows;
 
+    std::shared_ptr<prism::Button> m_originalProfile;
+    std::shared_ptr<prism::Button> m_fpsProfile;
     std::shared_ptr<prism::ComboBox> m_character;
     std::shared_ptr<prism::Label> m_legend;
     std::shared_ptr<prism::Button> m_generate;

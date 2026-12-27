@@ -15,6 +15,15 @@ bool IsBoneAttachment3DObjectComponentValid(const BoneAttachment3DComponent& val
            value.localScale.x > 0.0F && value.localScale.y > 0.0F && value.localScale.z > 0.0F;
 }
 
+bool IsLocalSocketBinding3DComponentValid(const LocalSocketBinding3DComponent& value) noexcept {
+    Math::Quaternion rotation{};
+    return IsBounded3DObjectString(value.holderBone) && IsBounded3DObjectString(value.sourceBone) &&
+           IsBounded3DObjectString(value.holderMaskRoot) &&
+           (value.holder == kInvalidEntity || value.source == kInvalidEntity || value.holder != value.source) &&
+           std::isfinite(value.speed) && value.speed >= 0.0F && value.speed <= 100.0F &&
+           IsFinite3DObjectVector(value.offsetPosition) && Math::TryNormalize(value.offsetRotation, rotation);
+}
+
 ObjectWorldFrame ComposeBoneAttachmentWorldFrame(const ObjectWorldFrame& boneFrame,
                                                              const Math::Vector3& localPosition,
                                                              const Math::Quaternion& localRotation,
