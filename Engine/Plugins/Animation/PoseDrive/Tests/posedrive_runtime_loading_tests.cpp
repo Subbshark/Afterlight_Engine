@@ -125,6 +125,12 @@ TEST(PoseDriveRuntimeLoading, TheLibraryLoadsTheProjectsBuiltDatabaseForPoseSear
     ASSERT_TRUE(job->Finish(report));
     ASSERT_TRUE(report.ok) << report.message;
 
+    // A renamed asset must appear by its current filename; existing serialized IDs still resolve.
+    const auto renamedAsset = root / "Walk.asset";
+    std::filesystem::rename(assetPath, renamedAsset);
+    std::filesystem::rename(root / "Moves.pddb", root / "Walk.pddb");
+    ASSERT_TRUE(document.Open(renamedAsset).IsOk());
+
     // A router in the project: gait Walk gives the "Moves" database, Run one that does not exist.
     Router router;
     router.id = "gait";
@@ -420,6 +426,10 @@ TEST(PoseDriveRuntimeLoading, TheLibraryLoadsTheProjectsBuiltDatabaseForPoseSear
         EXPECT_NE(field->kind, FieldKind::Hidden) << source.name;
     }
     EXPECT_EQ(choicesOf(searchFields, "database"), (std::vector<std::string>{"Moves"}));
+    const auto databaseField = std::ranges::find(searchFields, "database", &Scene::AnimationExternalField::name);
+    ASSERT_NE(databaseField, searchFields.end());
+    EXPECT_EQ(databaseField->ChoiceLabel("Moves"), "Walk");
+
     EXPECT_EQ(choicesOf(searchFields, "traversal.rules"), (std::vector<std::string>{"course"}));
     EXPECT_EQ(choicesOf(searchFields, "environment.profile"), (std::vector<std::string>{"yard"}));
     for (const auto* name : {"auto.start", "turn.preset"}) {
@@ -491,6 +501,11 @@ TEST(PoseDriveRuntimeLoading, TheLibraryLoadsTheProjectsBuiltDatabaseForPoseSear
     ASSERT_TRUE(Scene::InitializeAnimationExternalNode(simple,std::string(kMotionMatchingNodeType)));
     EXPECT_EQ(Scene::AnimationExternalDisplayName(kMotionMatchingNodeType),"Motion Matching");
     EXPECT_EQ(choicesOf(matching->Fields(simple),"database"),(std::vector<std::string>{"Moves"}));
+    const auto matchingFields = matching->Fields(simple);
+    const auto matchingDatabase = std::ranges::find(matchingFields, "database", &Scene::AnimationExternalField::name);
+    ASSERT_NE(matchingDatabase, matchingFields.end());
+    EXPECT_EQ(matchingDatabase->ChoiceLabel("Moves"), "Walk");
+
     EXPECT_EQ(choicesOf(matching->Fields(simple),"trajectory"),
               (std::vector<std::string>{"Player Controller","Graph Velocity"}));
     EXPECT_TRUE(std::ranges::none_of(matching->Fields(simple),[](const auto& field) {
@@ -605,6 +620,32 @@ TEST(PoseDriveRuntimeLoading, TheLibraryLoadsTheProjectsBuiltDatabaseForPoseSear
     Scene::AnimationExternalContext missingContext{node, parameters, 0.1F, Asset::AssetGuid{}, 0.0, false};
     EXPECT_FALSE(missing->Step(missingContext).has_value());
     EXPECT_NE(missing->Explain().find("not loaded"), std::string::npos) << missing->Explain();
+
+    // Changing a clip's enabled rule without rebaking must invalidate the old index.
+    ASSERT_TRUE(document.SetClipEnabled(clipGuids[0], false));
+    ASSERT_TRUE(document.Save().IsOk());
+    databaseId.text = "Moves";
+    Scene::AnimationExternalParameter refresh;
+    refresh.name = "environment.profile";
+    refresh.kind = Scene::AnimationExternalValueKind::Text;
+    refresh.text = "not-a-loaded-profile";
+    node.externalParameters = {databaseId, refresh};
+    static_cast<void>(type->Validate(node)); // asking for a missing profile forces the actual project reload
+    node.externalParameters = {databaseId};
+    auto stale = type->Create(node);
+    ASSERT_NE(stale, nullptr);
+    Scene::AnimationExternalContext staleContext{node, parameters, .1F, {}, 0.0, false};
+    EXPECT_FALSE(stale->Step(staleContext).has_value());
+    EXPECT_NE(stale->Explain().find("not loaded"), std::string::npos);
+    // Restore the descriptor to the exact baked metadata: it is eligible again.
+    ASSERT_TRUE(document.SetClipEnabled(clipGuids[0], true));
+    ASSERT_TRUE(document.Save().IsOk());
+    node.externalParameters = {databaseId, refresh};
+    static_cast<void>(type->Validate(node));
+    node.externalParameters = {databaseId};
+    auto restored = type->Create(node);
+    ASSERT_NE(restored, nullptr);
+    EXPECT_TRUE(restored->Step(staleContext).has_value()) << restored->Explain();
 
     EXPECT_TRUE(host.Unload("ae.posedrive"));
     PluginRuntime::UnbindProject(&index);

@@ -96,21 +96,11 @@ struct AnimationExternalContext final {
     const CharacterAnimationMotion* controllerMotion = nullptr;
     std::function<void(const std::array<std::array<float,4>,5>&,const std::array<Math::Vector3,3>&,
         std::uint32_t,const std::array<std::int32_t,5>&)> publishTrajectory;
-};
-
-/// What a type asks the node to play. Returned only when it wants a change; no answer means "keep going".
-struct AnimationExternalPlayback final {
-    Asset::AssetGuid clip{};
-    /// Where in the clip to be, in seconds.
-    double timeSeconds = 0.0;
-    float speed = 1.0F;
-    bool loop = true;
-    /// How long to fade from what was playing (0 cuts).
-    float fadeSeconds = 0.2F;
-    bool rateOnly = false;
-    bool poseSettle = false;
-    bool plantedSettle = false;
-    bool keepSettleFacing = false;
+    // Source-clock and readiness state, independent of the searchable database rows.
+    Asset::AssetGuid pendingClip{}, unavailableClip{};
+    double playingDurationSeconds = 0.0;
+    bool playingAtEnd = false;
+    bool hasPlaybackStatus = false;
 };
 
 /// One setting a type offers an author, so the editor can show a control for it instead of a bare name. A type that
@@ -143,6 +133,10 @@ struct AnimationExternalField final {
     /// What a new node starts with.
     float defaultNumber = 0.0F;
     std::string defaultText;
+    std::vector<std::string> choiceLabels;
+
+    /// Resolve presentation without changing the serialized setting.
+    [[nodiscard]] std::string ChoiceLabel(std::string_view value) const;
 
     [[nodiscard]] bool operator==(const AnimationExternalField&) const = default;
 };

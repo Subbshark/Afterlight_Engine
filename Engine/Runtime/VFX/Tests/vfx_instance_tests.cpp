@@ -3,6 +3,7 @@
 #include "vfx_instance.h"
 #include "vfx_templates.h"
 
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <iostream>
@@ -34,6 +35,206 @@ using namespace Asset;
     em.render.push_back(MakeDefaultParticleModule(100U, ParticleModuleType::SpriteRenderer));
     sys.emitters.push_back(std::move(em));
     return sys;
+}
+
+[[nodiscard]] ParticleSystemAsset MakeForceSystem(ParticleModuleType module) {
+    auto sys = MakeTestSystem(4.0F, false);
+    auto burst = MakeDefaultParticleModule(1U, ParticleModuleType::SpawnBurst);
+    burst.ints["Count"] = 1;
+    sys.emitters[0].emitterUpdate.push_back(burst);
+    auto life = MakeDefaultParticleModule(2U, ParticleModuleType::InitialLifetime);
+    life.floats["Lifetime"] = ConstFloat(3.0F);
+    sys.emitters[0].particleSpawn.push_back(life);
+    sys.emitters[0].particleUpdate.push_back(MakeDefaultParticleModule(3U, module));
+    return sys;
+}
+
+TEST(VfxInstanceTest, WindAndCurlNoiseActuallyMoveParticlesWithDeterministicReplay) {
+    auto sys = MakeForceSystem(ParticleModuleType::Wind);
+    auto& wind = sys.emitters[0].particleUpdate.front();
+    wind.vectors["Velocity"].constant = {4.0F,0.0F,0.0F};
+    VfxInstance a, b;
+    ASSERT_TRUE(a.Initialize(sys));
+    ASSERT_TRUE(b.Initialize(sys));
+    for (int i=0; i<30; ++i) { a.Tick(1.0F/30.0F, {}); b.Tick(1.0F/30.0F, {}); }
+    const auto& sa = a.GetEmitterState(0U);
+    const auto& sb = b.GetEmitterState(0U);
+    ASSERT_EQ(sa.liveCount, 1U);
+    EXPECT_GT(sa.velX[0], 1.0F);
+    EXPECT_GT(sa.posX[0], 0.1F);
+    EXPECT_EQ(sa.posX, sb.posX);
+    EXPECT_EQ(sa.velX, sb.velX);
+
+    auto curlSys = MakeForceSystem(ParticleModuleType::CurlNoise);
+    VfxInstance curl;
+    VfxOwner low{}; low.qualityLevel = 0;
+    ASSERT_TRUE(curl.Initialize(curlSys, low));
+    for (int i=0; i<30; ++i) curl.Tick(1.0F/30.0F, low);
+    const auto& sc = curl.GetEmitterState(0U);
+    ASSERT_EQ(sc.liveCount, 1U);
+    EXPECT_GT(std::abs(sc.posX[0])+std::abs(sc.posY[0])+std::abs(sc.posZ[0]), 1.0e-4F);
+    EXPECT_TRUE(std::isfinite(sc.velX[0]));
+}
+
+TEST(VfxInstanceTest, VortexAndAttractorUseOwnerRelativeCenterAndOrbitIsContinuous) {
+    auto sys = MakeForceSystem(ParticleModuleType::Vortex);
+    auto& op = sys.emitters[0].particleUpdate.front();
+    op.vectors["Center"].constant = {-1.0F,0.0F,0.0F};
+    VfxOwner owner{}; owner.position = {8.0F,0.0F,0.0F};
+    VfxInstance vortex;
+    ASSERT_TRUE(vortex.Initialize(sys, owner));
+    for (int i=0; i<15; ++i) vortex.Tick(1.0F/30.0F, owner);
+    const auto& state = vortex.GetEmitterState(0U);
+    ASSERT_EQ(state.liveCount, 1U);
+    EXPECT_LT(state.velZ[0], -0.1F);
+    EXPECT_LT(state.posZ[0], -0.01F);
+
+    auto attract = MakeForceSystem(ParticleModuleType::PointAttractor);
+    attract.emitters[0].particleUpdate.front().vectors["Position"].constant = {2.0F,0.0F,0.0F};
+    VfxInstance point;
+    ASSERT_TRUE(point.Initialize(attract, owner));
+    for (int i=0; i<15; ++i) point.Tick(1.0F/30.0F, owner);
+    ASSERT_EQ(point.GetLiveCount(), 1U);
+    EXPECT_GT(point.GetEmitterState(0U).posX[0], 8.1F);
+
+    auto orbit = MakeForceSystem(ParticleModuleType::Orbit);
+    VfxInstance orbiting;
+    ASSERT_TRUE(orbiting.Initialize(orbit, owner));
+    orbiting.Tick(1.0F/30.0F, owner);
+    const auto& early = orbiting.GetEmitterState(0U);
+    ASSERT_EQ(early.liveCount, 1U);
+    EXPECT_LT(std::abs(early.posX[0]-8.0F)+std::abs(early.posZ[0]), 0.1F);
+    for (int i=0; i<15; ++i) orbiting.Tick(1.0F/30.0F, owner);
+    const auto& later = orbiting.GetEmitterState(0U);
+    EXPECT_GT(std::abs(later.posX[0]-8.0F)+std::abs(later.posZ[0]), 0.1F);
+}
+
+TEST(VfxInstanceTest, ObjectWakeMovesOnlyWithinRadiusAndClampsAcceleration) {
+    const auto sys = MakeForceSystem(ParticleModuleType::ObjectWake);
+    VfxColliderVolume mover{};
+    mover.kind = VfxColliderShapeKind::Sphere; mover.radius = 0.2F;
+    mover.center = {0.4F,0.0F,0.0F}; mover.velocity = {5.0F,0.0F,0.0F};
+    VfxColliderVolume distant = mover; distant.center = {20.0F,0.0F,0.0F};
+    VfxColliderVolume still = mover; still.velocity = {};
+    VfxInstance near, far, stationary;
+    ASSERT_TRUE(near.Initialize(sys));
+    ASSERT_TRUE(far.Initialize(sys));
+    ASSERT_TRUE(stationary.Initialize(sys));
+    for (int i=0; i<15; ++i) {
+        near.Tick(1.0F/30.0F, {}, 1.0F, std::span<const VfxColliderVolume>{&mover,1});
+        far.Tick(1.0F/30.0F, {}, 1.0F, std::span<const VfxColliderVolume>{&distant,1});
+        stationary.Tick(1.0F/30.0F, {}, 1.0F, std::span<const VfxColliderVolume>{&still,1});
+    }
+    ASSERT_EQ(near.GetLiveCount(), 1U);
+    EXPECT_GT(near.GetEmitterState(0U).posX[0], 0.05F);
+    EXPECT_LE(near.GetEmitterState(0U).velX[0], 5.0F + 1.0e-4F);
+    EXPECT_FLOAT_EQ(far.GetEmitterState(0U).posX[0], 0.0F);
+    EXPECT_FLOAT_EQ(stationary.GetEmitterState(0U).posX[0], 0.0F);
+}
+
+TEST(VfxInstanceTest, FluidFlowHighAndAnalyticLowUseAuthoredWindAndPreserveCollision) {
+    auto sys=MakeForceSystem(ParticleModuleType::FluidFlow);
+    auto& flow=sys.emitters[0].particleUpdate.front();
+    flow.vectors["WindVelocity"].constant={4,0,0};
+    flow.floats["Turbulence"]=ConstFloat(0);flow.floats["Buoyancy"]=ConstFloat(0);
+    VfxInstance a,b,low; VfxOwner owner{},lowOwner{};lowOwner.qualityLevel=0U;
+    ASSERT_TRUE(a.Initialize(sys,owner));ASSERT_TRUE(b.Initialize(sys,owner));ASSERT_TRUE(low.Initialize(sys,lowOwner));
+    for(int i=0;i<30;++i){a.Tick(1.F/30.F,owner);b.Tick(1.F/30.F,owner);low.Tick(1.F/30.F,lowOwner);}
+    ASSERT_EQ(a.GetLiveCount(),1U); ASSERT_EQ(low.GetLiveCount(),1U);
+    EXPECT_GT(a.GetEmitterState(0).posX[0],0.05F); EXPECT_GT(low.GetEmitterState(0).posX[0],0.05F);
+    EXPECT_EQ(a.GetEmitterState(0).posX,b.GetEmitterState(0).posX);
+    EXPECT_EQ(a.GetFluidCellCount(),1728U); EXPECT_EQ(low.GetFluidCellCount(),0U);
+    a.Tick(1.F/30.F,lowOwner);EXPECT_EQ(a.GetFluidCellCount(),0U);
+    a.Reset(owner); EXPECT_EQ(a.GetFluidCellCount(),0U);
+    sys.emitters[0].particleUpdate.push_back(MakeDefaultParticleModule(5U,ParticleModuleType::CollisionPhysics));
+    VfxColliderVolume wall{};wall.center={0.6F,0,0};wall.halfExtents={0.05F,3,3};
+    VfxInstance blocked; ASSERT_TRUE(blocked.Initialize(sys,owner));
+    for(int i=0;i<45;++i) blocked.Tick(1.F/30.F,owner,1.F,std::span<const VfxColliderVolume>(&wall,1));
+    ASSERT_EQ(blocked.GetLiveCount(),1U);EXPECT_LT(blocked.GetEmitterState(0).posX[0],0.6F);
+}
+
+TEST(VfxInstanceTest, FluidFlowWorldWindIsConsistentForRotatedLocalEmitter) {
+    auto worldSys=MakeForceSystem(ParticleModuleType::FluidFlow);
+    auto& flow=worldSys.emitters[0].particleUpdate.front();
+    flow.vectors["WindVelocity"].constant={3,0,0};
+    flow.floats["Buoyancy"]=ConstFloat(0);flow.floats["Turbulence"]=ConstFloat(0);
+    auto localSys=worldSys;localSys.emitters[0].space=ParticleSimSpace::Local;
+    VfxOwner owner{};owner.position={5,1,-2};owner.rotation={0,0.70710678F,0,0.70710678F};
+    VfxInstance world,local;ASSERT_TRUE(world.Initialize(worldSys,owner));ASSERT_TRUE(local.Initialize(localSys,owner));
+    for(int i=0;i<20;++i){world.Tick(1.F/30.F,owner);local.Tick(1.F/30.F,owner);}
+    ASSERT_EQ(world.GetLiveCount(),1U);ASSERT_EQ(local.GetLiveCount(),1U);
+    const auto& ws=world.GetEmitterState(0);const auto& ls=local.GetEmitterState(0);
+    const auto localWorld=owner.position+Math::RotateVector(owner.rotation,{ls.posX[0],ls.posY[0],ls.posZ[0]});
+    EXPECT_NEAR(localWorld.x,ws.posX[0],0.03F);EXPECT_NEAR(localWorld.z,ws.posZ[0],0.03F);
+}
+
+TEST(VfxInstanceTest, FastParticlesSweepBoxSphereAndRotatedCapsuleWithoutPassingThrough) {
+    auto sys=MakeForceSystem(ParticleModuleType::CollisionPhysics);
+    auto velocity=MakeDefaultParticleModule(4U,ParticleModuleType::InitialVelocity);
+    velocity.vectors["Velocity"].constant={180.0F,0.0F,0.0F};
+    sys.emitters[0].particleSpawn.push_back(velocity);
+    auto& collision=sys.emitters[0].particleUpdate[0];
+    collision.floats["Bounce"]=ConstFloat(0.0F);
+    collision.floats["RadiusScale"]=ConstFloat(0.5F);
+    VfxOwner owner{}; owner.position={-2.0F,0.0F,0.0F};
+    for (const auto kind : {VfxColliderShapeKind::Box,VfxColliderShapeKind::Sphere,VfxColliderShapeKind::Capsule}) {
+        VfxColliderVolume col{}; col.kind=kind;
+        col.halfExtents={0.03F,0.8F,0.8F}; col.height=1.4F; col.radius=0.22F;
+        if (kind==VfxColliderShapeKind::Capsule) col.rotation={0.0F,0.0F,0.38268343F,0.92387953F};
+        VfxInstance hit, clear;
+        ASSERT_TRUE(hit.Initialize(sys,owner)); ASSERT_TRUE(clear.Initialize(sys,owner));
+        hit.Tick(1.0F/30.0F,owner,1.0F,std::span<const VfxColliderVolume>(&col,1));
+        clear.Tick(1.0F/30.0F,owner);
+        const auto& a=hit.GetEmitterState(0U); const auto& b=clear.GetEmitterState(0U);
+        ASSERT_EQ(a.liveCount,1U); ASSERT_EQ(b.liveCount,1U);
+        EXPECT_LT(a.posX[0],-0.02F); EXPECT_GT(b.posX[0],1.0F);
+    }
+}
+
+TEST(VfxInstanceTest, InitialOverlapRejectsInwardCrossingButAllowsOutwardEscape) {
+    for (const auto kind : {VfxColliderShapeKind::Box,VfxColliderShapeKind::Sphere,VfxColliderShapeKind::Capsule}) {
+        VfxColliderVolume col{}; col.kind=kind;
+        col.halfExtents={0.5F,0.1F,0.5F}; col.radius=0.1F; col.height=0.6F;
+        for (const bool inward : {true,false}) {
+            auto sys=MakeForceSystem(ParticleModuleType::CollisionPhysics);
+            auto velocity=MakeDefaultParticleModule(4U,ParticleModuleType::InitialVelocity);
+            const float speed=inward ? -12.0F : 12.0F;
+            VfxOwner owner{};
+            if (kind==VfxColliderShapeKind::Box) { owner.position={0.0F,0.09F,0.0F}; velocity.vectors["Velocity"].constant={0.0F,speed,0.0F}; }
+            else { owner.position={0.09F,0.0F,0.0F}; velocity.vectors["Velocity"].constant={speed,0.0F,0.0F}; }
+            sys.emitters[0].particleSpawn.push_back(velocity);
+            sys.emitters[0].particleUpdate[0].floats["Bounce"]=ConstFloat(0.0F);
+            VfxInstance instance;
+            ASSERT_TRUE(instance.Initialize(sys,owner));
+            instance.Tick(1.0F/30.0F,owner,1.0F,std::span<const VfxColliderVolume>(&col,1));
+            const auto& state=instance.GetEmitterState(0U);
+            ASSERT_EQ(state.liveCount,1U);
+            const float p=kind==VfxColliderShapeKind::Box?state.posY[0]:state.posX[0];
+            const float v=kind==VfxColliderShapeKind::Box?state.velY[0]:state.velX[0];
+            if (inward) { EXPECT_GE(p,0.10F); EXPECT_NEAR(v,0.0F,1.0e-4F); }
+            else { EXPECT_GT(p,0.45F); EXPECT_NEAR(v,12.0F,1.0e-4F); }
+        }
+    }
+}
+
+TEST(VfxInstanceTest, CollisionSelectsEarliestEntryAndLowSpawnsOnlyCollisionableParticles) {
+    auto sys=MakeForceSystem(ParticleModuleType::CollisionPhysics);
+    sys.emitters[0].emitterUpdate[0].ints["Count"]=3000;
+    auto velocity=MakeDefaultParticleModule(4U,ParticleModuleType::InitialVelocity);
+    velocity.vectors["Velocity"].constant={180.0F,0.0F,0.0F};
+    sys.emitters[0].particleSpawn.push_back(velocity);
+    sys.emitters[0].particleUpdate[0].floats["Bounce"]=ConstFloat(0.0F);
+    VfxOwner owner{}; owner.position={-2.0F,0.0F,0.0F}; owner.qualityLevel=0U;
+    std::array<VfxColliderVolume,2> colliders{};
+    colliders[0].kind=colliders[1].kind=VfxColliderShapeKind::Sphere;
+    colliders[0].center={1.0F,0.0F,0.0F}; colliders[1].center={-0.8F,0.0F,0.0F};
+    colliders[0].radius=colliders[1].radius=0.15F;
+    VfxInstance inst;
+    ASSERT_TRUE(inst.Initialize(sys,owner));
+    inst.Tick(1.0F/30.0F,owner,1.0F,colliders);
+    const auto& state=inst.GetEmitterState(0U);
+    ASSERT_EQ(state.liveCount,2000U);
+    for (std::size_t j=0;j<state.liveCount;++j) EXPECT_LT(state.posX[j],-0.9F);
 }
 
 TEST(VfxInstanceTest, ReservesBoundedWarmStartStorageOnlyForRequiredAttributes) {
@@ -479,6 +680,58 @@ TEST(VfxInstanceTest, WarmUpAdvancesBeforeTheFirstFrame) {
     EXPECT_TRUE(instance.IsAlive());
 }
 
+TEST(VfxInstanceTest, SpawnTransformRotatesVelocityAndOffsetsPosition) {
+    auto sys=MakeForceSystem(ParticleModuleType::Drag);
+    sys.emitters[0].particleUpdate.clear();
+    auto velocity=MakeDefaultParticleModule(8U,ParticleModuleType::InitialVelocity);
+    velocity.vectors["Velocity"].constant={1,0,0};sys.emitters[0].particleSpawn.push_back(velocity);
+    auto transform=MakeDefaultParticleModule(9U,ParticleModuleType::SpawnTransform);
+    transform.vectors["Offset"].constant={2,0,0};transform.vectors["Axis"].constant={0,0,1};transform.floats["Angle"].constant=90.F;
+    sys.emitters[0].particleSpawn.push_back(transform);VfxInstance i;ASSERT_TRUE(i.Initialize(sys));i.Tick(1.F/30.F,{});
+    const auto& state=i.GetEmitterState(0);ASSERT_EQ(state.liveCount,1U);EXPECT_NEAR(state.posX[0],2.F,0.001F);EXPECT_GT(state.posY[0],0.03F);EXPECT_NEAR(state.velY[0],1.F,0.001F);
+}
+TEST(VfxInstanceTest, CinderRingsKeepThreeCriticalBurstsInHighAndLowAndReset) {
+    const auto asset=CreateParticleTemplate(ParticleTemplateKind::CinderRings);ASSERT_FALSE(asset.looping);
+    for(std::uint8_t quality:{0U,2U}) {
+        VfxOwner owner{};owner.qualityLevel=quality;VfxInstance instance;ASSERT_TRUE(instance.Initialize(asset,owner));
+        for(int i=0;i<16;++i)instance.Tick(1.F/30.F,owner);
+        EXPECT_EQ(instance.GetEmitterState(0).liveCount,1U);EXPECT_EQ(instance.GetEmitterState(2).liveCount,0U);
+        for(int i=16;i<58;++i)instance.Tick(1.F/30.F,owner);
+        const auto& wheels=instance.GetEmitterState(2);ASSERT_EQ(wheels.liveCount,3U);EXPECT_GT(wheels.posX.front(),1.F);
+        const auto first=wheels.posX;
+        for(int i=58;i<210;++i)instance.Tick(1.F/30.F,owner);
+        EXPECT_FALSE(instance.IsAlive());EXPECT_EQ(instance.GetLiveCount(),0U);
+        instance.Reset(owner);for(int i=0;i<58;++i)instance.Tick(1.F/30.F,owner);
+        EXPECT_EQ(instance.GetEmitterState(2).posX,first);
+    }
+}
+
+
+TEST(VfxInstanceTest, AstralRuptureHasTimedCoreStreamImpactAndRetires) {
+    const auto asset=CreateParticleTemplate(ParticleTemplateKind::AstralRupture);
+    ASSERT_FALSE(asset.looping);
+    const auto index=[&](std::string_view name) {
+        for (std::size_t i=0;i<asset.emitters.size();++i)if(asset.emitters[i].name==name)return i;
+        return asset.emitters.size();
+    };
+    const auto seal=index("Astral Seal"),core=index("Luminous Core"),stream=index("Directed Stream 1"),impact=index("Impact Wave 1");
+    ASSERT_LT(impact,asset.emitters.size());ASSERT_LT(stream,asset.emitters.size());ASSERT_LT(core,asset.emitters.size());ASSERT_LT(seal,asset.emitters.size());
+    for(std::uint8_t quality:{0U,2U}) {
+        VfxOwner owner{};owner.qualityLevel=quality;VfxInstance instance;ASSERT_TRUE(instance.Initialize(asset,owner));
+        for(int i=0;i<15;++i)instance.Tick(1.F/30.F,owner);
+        EXPECT_EQ(instance.GetEmitterState(seal).liveCount,1U);EXPECT_EQ(instance.GetEmitterState(core).liveCount,0U);
+        for(int i=15;i<60;++i)instance.Tick(1.F/30.F,owner);
+        EXPECT_EQ(instance.GetEmitterState(core).liveCount,1U);EXPECT_EQ(instance.GetEmitterState(stream).liveCount,0U);
+        for(int i=60;i<99;++i)instance.Tick(1.F/30.F,owner);
+        EXPECT_EQ(instance.GetEmitterState(stream).liveCount,1U);EXPECT_EQ(instance.GetEmitterState(impact).liveCount,0U);
+        for(int i=99;i<114;++i)instance.Tick(1.F/30.F,owner);
+        EXPECT_EQ(instance.GetEmitterState(impact).liveCount,1U);
+        for(int i=114;i<270;++i)instance.Tick(1.F/30.F,owner);
+        EXPECT_FALSE(instance.IsAlive());EXPECT_EQ(instance.GetLiveCount(),0U);
+        instance.Reset(owner);for(int i=0;i<15;++i)instance.Tick(1.F/30.F,owner);
+        EXPECT_EQ(instance.GetEmitterState(seal).liveCount,1U);
+    }
+}
 TEST(VfxInstanceTest, EachTemplateCompilesAndRunsTenSeconds) {
     const VfxOwner owner{};
     for (const ParticleTemplateInfo& info : GetParticleTemplates()) {
@@ -497,7 +750,7 @@ TEST(VfxInstanceTest, EachTemplateCompilesAndRunsTenSeconds) {
             for (int frame = 0; frame < 60; ++frame) {
                 instance.Tick(1.0F / 60.0F, owner);
             }
-            EXPECT_GT(instance.GetLiveCount(), 0U) << info.name << " at s=" << second;
+            if(asset.looping || second==1) EXPECT_GT(instance.GetLiveCount(), 0U) << info.name << " at s=" << second;
             for (std::size_t emitterIndex = 0U; emitterIndex < asset.emitters.size(); ++emitterIndex) {
                 const auto& state = instance.GetEmitterState(emitterIndex);
                 EXPECT_LE(state.liveCount, asset.emitters[emitterIndex].maxParticles)
@@ -532,7 +785,7 @@ TEST(VfxInstanceTest, EachTemplateCompilesAndRunsTenSeconds) {
                 std::cout << "  t=" << second << "s live=" << instance.GetLiveCount() << "\n";
             }
         }
-        EXPECT_TRUE(instance.IsAlive()) << info.name;
+        EXPECT_EQ(instance.IsAlive(), asset.looping) << info.name;
     }
 }
 

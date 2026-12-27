@@ -97,6 +97,7 @@
 #include "particle_runtime.h"
 #include "vfx_draw_list.h"
 #include "vfx_world.h"
+#include "vfx_scene_interaction.h"
 #include "effect_attachments.h"
 #include "montage_notify_effects.h"
 #include "i_prefab_system.h"
@@ -453,6 +454,12 @@ public:
     /// Who answers a script's Set Show Mouse Cursor (the editor, for its own view). Without one the
     /// window's pointer is shown or hidden.
     void SetMouseCursorHandler(std::function<void(bool show)> handler) { m_mouseCursorHandler = std::move(handler); }
+    /// Desktop editor ownership of the player's mouse-look channel. No provider means standalone input.
+    /// The first sample after regaining capture is discarded rather than treating cursor warps as look.
+    void SetPlayerPointerLookProvider(std::function<bool()> provider) {
+        m_playerPointerLookProvider = std::move(provider);
+        m_playerPointerLookArmed = false;
+    }
     /// Whether the application has focus, when it has windows of its own besides the main one (the
     /// editor's Entity Editor): the unfocused frame cap then applies only when none of them has it.
     void SetFocusProvider(std::function<bool()> provider) { m_focusProvider = std::move(provider); }
@@ -1013,6 +1020,8 @@ private:
     std::optional<Math::Vector2> m_deviceScreenSize;
     std::function<void(bool)> m_mouseCursorHandler;
     std::function<bool()> m_focusProvider;
+    std::function<bool()> m_playerPointerLookProvider;
+    bool m_playerPointerLookArmed = false;
     std::chrono::steady_clock::time_point m_uiView3DClock{};
     std::unique_ptr<Scene::IPrefabSystem> m_prefabSystem;
     std::unique_ptr<Asset::IHotReload> m_hotReload;
@@ -1042,6 +1051,7 @@ private:
     /// Unused fraction of a particle per emitter, so a rate below the frame rate still emits.
     std::unordered_map<Scene::Entity, float> m_particleEmitRemainder;
     std::unique_ptr<VFX::VfxWorld> m_vfxWorld;
+    VfxSceneInteraction m_vfxSceneInteraction;
     Render::VfxDrawList m_vfxDrawList;
     struct VfxEntityInstanceState final {
         VFX::VfxHandle handle{};
@@ -1050,6 +1060,8 @@ private:
         Math::Vector3 lastWorldPosition{};
         bool hasLastWorldPosition = false;
         bool wasEmitting = false;
+        bool startedOneShot = false;
+        float spawnRetrySeconds = 0.0F;
     };
     std::unordered_map<Scene::Entity, VfxEntityInstanceState> m_vfxEntityInstances;
     /// The effects a script or Blueprint starts by hand (not on an object's own ParticleEmitter).

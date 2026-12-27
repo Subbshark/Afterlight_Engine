@@ -891,8 +891,7 @@ void EngineCore::Init() {
     // the frame's own command buffer, before any render pass opens — the outside-pass-markers
     // contract IComputeSystem documents.
     m_computeSystem = std::make_unique<Render::ComputeSystem>(*m_renderDevice);
-    m_vfxGpuEmitterResources = std::make_unique<Render::VfxGpuEmitterResourceStore>(
-        *m_renderDevice, *m_computeSystem);
+    m_vfxGpuEmitterResources = std::make_unique<Render::VfxGpuEmitterResourceStore>(*m_renderDevice);
 
     // CameraSystem twenty-first: stateless, no dependencies of its own —
     // grouped with the rest of engine/render.
@@ -1013,6 +1012,7 @@ void EngineCore::Init() {
     if (!m_config.projectRootDirectory.empty()) {
         m_vfxWorld->SetProjectRoot(m_config.projectRootDirectory);
     }
+    m_vfxWorld->SetContentRoot(m_config.projectContentRoot);
 
     // NavigationRuntime: owns the baked navmesh per region entity and one steering state per agent
     // entity. Nothing else in the engine keeps a navmesh, so a rebuild is this object's business.
@@ -1249,6 +1249,7 @@ void EngineCore::Init() {
                         *m_audioSourceSystem, *m_saveGameSystem, *m_checkpointManager,
                         *m_windowManager);
     m_services->SetVfxWorld(m_vfxWorld.get());
+    m_services->SetVfxGpuResources(m_vfxGpuEmitterResources.get());
     InitPlugins();
 
     TransitionState(EngineState::Running);
@@ -1387,6 +1388,11 @@ void EngineCore::Update() {
     m_inputSystem->Update();
     if (m_simulationExecutionMode == SimulationExecutionMode::Running) {
         Gameplay::GameplayInput gameplayInput = Gameplay::CollectGameplayInput(*m_inputSystem);
+        if (m_playerPointerLookProvider) {
+            const bool captured = m_playerPointerLookProvider();
+            if (!captured || !m_playerPointerLookArmed) gameplayInput.lookPointer = {};
+            m_playerPointerLookArmed = captured;
+        }
         gameplayInput.lookPointer = gameplayInput.lookPointer + touchCamera;
         Scene::MaintainPlayerPossession(*m_entityManager);
         Scene::RouteGameplayInput(*m_entityManager, gameplayInput);
@@ -2068,6 +2074,7 @@ bool EngineCore::SetSimulationExecutionMode(const SimulationExecutionMode mode) 
     if (m_state != EngineState::Running) {
         return false;
     }
+    if (m_simulationExecutionMode != mode) m_playerPointerLookArmed = false;
     m_simulationExecutionMode = mode;
     if (mode == SimulationExecutionMode::Running) {
         m_singleSimulationStepPending = false;

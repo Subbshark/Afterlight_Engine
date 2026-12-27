@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <exception>
 #include <map>
+#include <limits>
 #include <optional>
 #include <set>
 #include <string>
@@ -71,7 +72,7 @@ constexpr std::size_t kMaximumParticleComments = 256U;
 
 [[nodiscard]] std::vector<ParticleModuleDescriptor> BuildModuleCatalog() {
     std::vector<ParticleModuleDescriptor> catalog;
-    catalog.reserve(46U);
+    catalog.reserve(51U);
 
     // ---- Emitter Update ----
     catalog.push_back({
@@ -178,6 +179,15 @@ constexpr std::size_t kMaximumParticleComments = 256U;
         .defaultFloats = {{"NormalSpeed", MakeFloat(0.0F)}},
         .defaultInts = {{"Surface", 1}},
         .defaultStrings = {{"Mesh", ""}},
+    });
+    catalog.push_back({
+        .type = ParticleModuleType::SpawnTransform,
+        .stage = ParticleStage::ParticleSpawn,
+        .canonicalName = "SpawnTransform",
+        .displayName = "Spawn Transform",
+        .description = "Rotates the sampled spawn position and velocity around an axis, then applies a local offset. Place after the shape.",
+        .defaultFloats = {{"Angle", MakeFloat(0.0F)}},
+        .defaultVectors = {{"Offset", MakeVector({0.0F,0.0F,0.0F})}, {"Axis", MakeVector({0.0F,1.0F,0.0F})}},
     });
     catalog.push_back({
         .type = ParticleModuleType::InitialVelocity,
@@ -334,6 +344,28 @@ constexpr std::size_t kMaximumParticleComments = 256U;
         .defaultVectors = {{"Velocity", MakeVector({0.0F, 0.0F, 0.0F})}},
     });
     catalog.push_back({
+        .type = ParticleModuleType::ObjectWake,
+        .stage = ParticleStage::ParticleUpdate,
+        .canonicalName = "ObjectWake",
+        .displayName = "Object Wake",
+        .description = "Steers particles in the wake of nearby moving scene collision shapes.",
+        .defaultFloats = {
+            {"Radius", MakeFloat(1.0F)},
+            {"Strength", MakeFloat(2.0F)},
+            {"MaxAcceleration", MakeFloat(10.0F)},
+        },
+    });
+    catalog.push_back({
+        .type = ParticleModuleType::FluidFlow,
+        .stage = ParticleStage::ParticleUpdate,
+        .canonicalName = "FluidFlow",
+        .displayName = "Fluid Flow",
+        .description = "Shares an advected interactive gas velocity field; low quality uses bounded analytic flow. Add Collision Physics for solid particle contact.",
+        .defaultFloats = {{"Coupling", MakeFloat(4.0F)}, {"Buoyancy", MakeFloat(1.5F)},
+                          {"Turbulence", MakeFloat(0.7F)}, {"WakeStrength", MakeFloat(3.0F)}},
+        .defaultVectors = {{"WindVelocity", MakeVector({0.0F,0.0F,0.0F})}},
+    });
+    catalog.push_back({
         .type = ParticleModuleType::LimitSpeed,
         .stage = ParticleStage::ParticleUpdate,
         .canonicalName = "LimitSpeed",
@@ -435,11 +467,12 @@ constexpr std::size_t kMaximumParticleComments = 256U;
         .stage = ParticleStage::ParticleUpdate,
         .canonicalName = "CollisionPhysics",
         .displayName = "Collision: Physics",
-        .description = "Traces CPU particle motion rays against scene collision shapes.",
+        .description = "Sweeps particles against scene collision shapes using an adjustable radius.",
         .defaultFloats = {
             {"Bounce", MakeFloat(0.4F)},
             {"Friction", MakeFloat(0.1F)},
             {"LifeLoss", MakeFloat(0.0F)},
+            {"RadiusScale", MakeFloat(0.25F)},
         },
         .defaultVectors = {
             {"Point", MakeVector({0.0F, 0.0F, 0.0F})},
@@ -507,6 +540,9 @@ constexpr std::size_t kMaximumParticleComments = 256U;
             {"CameraFadeNear", MakeFloat(0.0F)},
             {"CameraFadeFar", MakeFloat(0.0F)},
             {"Emissive", MakeFloat(1.0F)},
+            {"VolumeDensity", MakeFloat(1.6F)},
+            {"VolumeAnisotropy", MakeFloat(0.25F)},
+            {"VolumeShadowStrength", MakeFloat(0.85F)},
         },
         .defaultVectors = {{"Axis", MakeVector({0.0F, 1.0F, 0.0F})}},
         .defaultInts = {
@@ -515,6 +551,7 @@ constexpr std::size_t kMaximumParticleComments = 256U;
             {"Rows", 1},
             {"Columns", 1},
             {"FrameBlend", 0},
+            {"Lighting", 0}, // 0 unlit, 1 scene scattering, 2 smoke center volume, 3 local volume transport
         },
         .defaultStrings = {{"Texture", ""}, {"Material", ""}},
     });
@@ -538,6 +575,32 @@ constexpr std::size_t kMaximumParticleComments = 256U;
         .defaultStrings = {{"Texture", ""}, {"Material", ""}},
     });
     catalog.push_back({
+        .type = ParticleModuleType::ArcRenderer,
+        .stage = ParticleStage::Render,
+        .canonicalName = "ArcRenderer",
+        .displayName = "Arc Renderer",
+        .description = "Builds a feathered planar ring or arc around each particle. Initial Rotation and Spin control phase; lifetime curves control radius, width and arc. Axis Space: 0 simulation axes, 1 captured emitter orientation at birth for world-space particles.",
+        .defaultFloats = {{"Radius", MakeFloat(1.0F)}, {"Width", MakeFloat(0.2F)},
+            {"ArcDegrees", MakeFloat(360.0F)}, {"Noise", MakeFloat(0.2F)}, {"NoiseSpeed", MakeFloat(2.0F)},
+            {"Emissive", MakeFloat(2.0F)}, {"SoftDistance", MakeFloat(0.03F)}},
+        .defaultVectors = {{"Axis", MakeVector({0.0F,1.0F,0.0F})}, {"CoreTint", MakeVector({1.0F,1.0F,1.0F})}},
+        .defaultInts = {{"Segments", 72}, {"Blend", 0}, {"AxisSpace", 0}},
+        .defaultStrings = {{"Texture", ""}, {"Material", ""}},
+    });
+    catalog.push_back({
+        .type = ParticleModuleType::BeamRenderer,
+        .stage = ParticleStage::Render,
+        .canonicalName = "BeamRenderer",
+        .displayName = "Beam Renderer",
+        .description = "Draws a tapered feathered energy beam per particle. Axis defines travel; Length and Width follow particle age, and Axis Space can capture the emitter frame at birth.",
+        .defaultFloats = {{"Length", MakeFloat(3.0F)}, {"Width", MakeFloat(0.35F)},
+            {"Noise", MakeFloat(0.25F)}, {"NoiseSpeed", MakeFloat(4.0F)},
+            {"Emissive", MakeFloat(1.5F)}, {"SoftDistance", MakeFloat(0.03F)}},
+        .defaultVectors = {{"Axis", MakeVector({0.0F,1.0F,0.0F})}, {"CoreTint", MakeVector({1.0F,1.0F,1.0F})}},
+        .defaultInts = {{"Segments", 48}, {"Blend", 0}, {"AxisSpace", 1}},
+        .defaultStrings = {{"Texture", ""}, {"Material", ""}},
+    });
+    catalog.push_back({
         .type = ParticleModuleType::MeshRenderer,
         .stage = ParticleStage::Render,
         .canonicalName = "MeshRenderer",
@@ -556,6 +619,16 @@ constexpr std::size_t kMaximumParticleComments = 256U;
         .defaultFloats = {{"Radius", MakeFloat(2.0F)}, {"Intensity", MakeFloat(1.0F)}},
     });
 
+    catalog.push_back({
+        .type = ParticleModuleType::HeatDistortionRenderer,
+        .stage = ParticleStage::Render,
+        .canonicalName = "HeatDistortionRenderer",
+        .displayName = "Heat Distortion Renderer",
+        .description = "Refracts the background through rising hot air with a feathered, depth-aware radius.",
+        .defaultFloats = {{"Radius", MakeFloat(0.45F)}, {"Intensity", MakeFloat(6.0F)},
+                          {"Turbulence", MakeFloat(2.0F)}, {"Speed", MakeFloat(1.5F)},
+                          {"SoftDistance", MakeFloat(0.25F)}},
+    });
     return catalog;
 }
 
@@ -1333,6 +1406,23 @@ ParticleModule MakeDefaultParticleModule(const std::uint32_t id, const ParticleM
     mod.graphX = graphX;
     mod.graphY = graphY;
     return mod;
+}
+
+bool IsParticleParameterOverrideListValid(
+    const std::span<const ParticleUserParameter> values) noexcept {
+    if(values.size()>kMaximumParticleUserParameters)return false;
+    for(std::size_t i=0;i<values.size();++i) {
+        const auto& p=values[i];
+        if(!NameOk(p.name) || !Math::IsFinite(p.value) || !std::isfinite(p.alpha) ||
+           static_cast<std::uint8_t>(p.type)>static_cast<std::uint8_t>(ParticleUserParameterType::Int))
+            return false;
+        if(p.type==ParticleUserParameterType::Bool && p.value.x!=0.F && p.value.x!=1.F)return false;
+        if(p.type==ParticleUserParameterType::Int &&
+           (std::trunc(p.value.x)!=p.value.x || double(p.value.x)<double(std::numeric_limits<std::int32_t>::min()) ||
+            double(p.value.x)>double(std::numeric_limits<std::int32_t>::max())))return false;
+        for(std::size_t j=0;j<i;++j)if(values[j].name==p.name)return false;
+    }
+    return true;
 }
 
 bool IsParticleSystemAssetValid(const ParticleSystemAsset& system) noexcept {

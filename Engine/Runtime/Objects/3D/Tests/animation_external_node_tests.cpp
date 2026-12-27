@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -533,6 +534,95 @@ TEST_F(AnimationExternalNodeTest, AClipThatIsNotLoadedShowsNoPose) {
         return playback;
     });
     EXPECT_FALSE(Step());
+}
+
+TEST_F(AnimationExternalNodeTest, PendingIncomingKeepsOutgoingClockUntilAssetIsReady) {
+    bool ready = false;
+    clipFor = [&](Asset::AssetGuid guid) -> const Asset::AnimationClipAsset* {
+        if (guid.value == 7U) return &low;
+        return guid.value == 8U && ready ? &high : nullptr;
+    };
+    Register([](const int step, const AnimationExternalContext& context) -> std::optional<AnimationExternalPlayback> {
+        if (step == 0) return AnimationExternalPlayback{Asset::AssetGuid{7U}, 0.0, 1.F, true, 0.F};
+        if (step == 1) return AnimationExternalPlayback{Asset::AssetGuid{8U}, .25, 1.F, true, .2F};
+        if (step >= 2 && step <= 5) {
+            EXPECT_TRUE(context.playing);
+            EXPECT_EQ(context.playingClip.value, 7U);
+            EXPECT_EQ(context.pendingClip.value, 8U);
+        }
+        return std::nullopt;
+    });
+    ASSERT_TRUE(Step());
+    ASSERT_TRUE(Step());
+    for (int i = 0; i < 3; ++i) {
+        ASSERT_TRUE(Step());
+        EXPECT_FLOAT_EQ(HandHeight(), 1.F);
+        EXPECT_EQ(graph.nodeStates[1].externalClip.value, 7U);
+        EXPECT_FLOAT_EQ(graph.nodeStates[1].externalFadeSeconds, 0.F);
+    }
+    EXPECT_NEAR(graph.nodeStates[1].externalTimeSeconds, .5, 1.e-5);
+    ready = true;
+    ASSERT_TRUE(Step());
+    EXPECT_EQ(graph.nodeStates[1].externalClip.value, 8U);
+    EXPECT_NEAR(graph.nodeStates[1].externalTimeSeconds, .35, 1.e-5);
+    EXPECT_NEAR(HandHeight(), 2.F, 1.e-5);
+    ASSERT_TRUE(Step());
+    EXPECT_NEAR(HandHeight(), 3.F, 1.e-5);
+}
+
+TEST_F(AnimationExternalNodeTest, InvalidExternalCommandPreservesClockAndVisiblePose) {
+    Register([](const int step, const AnimationExternalContext&) -> std::optional<AnimationExternalPlayback> {
+        if (step == 0) return AnimationExternalPlayback{Asset::AssetGuid{7U}, 0.0, 1.F, true, 0.F};
+        return AnimationExternalPlayback{Asset::AssetGuid{8U}, 0.0,
+            std::numeric_limits<float>::quiet_NaN(), true, .2F};
+    });
+    ASSERT_TRUE(Step());
+    ASSERT_TRUE(Step());
+    EXPECT_EQ(graph.nodeStates[1].externalClip.value, 7U);
+    EXPECT_NEAR(graph.nodeStates[1].externalTimeSeconds, .2, 1.e-5);
+    EXPECT_FLOAT_EQ(HandHeight(), 1.F);
+}
+
+TEST_F(AnimationExternalNodeTest, PlaybackStatusReportsActualClampedSourceEnd) {
+    bool observed = false;
+    Register([&](const int step, const AnimationExternalContext& context) -> std::optional<AnimationExternalPlayback> {
+        if (step == 0) return AnimationExternalPlayback{Asset::AssetGuid{7U}, .8, 1.F, false, 0.F};
+        EXPECT_TRUE(context.hasPlaybackStatus);
+        EXPECT_DOUBLE_EQ(context.playingDurationSeconds, 1.0);
+        if (context.playingAtEnd) {
+            EXPECT_DOUBLE_EQ(context.playingTimeSeconds, 1.0);
+            observed = true;
+        }
+        return std::nullopt;
+    });
+    ASSERT_TRUE(Step());
+    ASSERT_TRUE(Step());
+    ASSERT_TRUE(Step());
+    EXPECT_TRUE(observed);
+}
+
+TEST_F(AnimationExternalNodeTest, RuntimeRetentionIncludesDynamicClipsNotAuthoredIntoTheGraph) {
+    graph.nodeStates.resize(2);
+    auto& state = graph.nodeStates[1];
+    state.externalClip = Asset::AssetGuid{11U};
+    state.externalFromClip = Asset::AssetGuid{12U};
+    state.externalFadeSeconds = .2F;
+    state.externalPending = AnimationExternalPlayback{Asset::AssetGuid{13U}};
+    state.externalUnavailableClip = Asset::AssetGuid{14U};
+    graph.hostClip.playRequested = true;
+    graph.hostClip.clip = Asset::AssetGuid{15U};
+    graph.hostClip.active = true;
+    graph.hostClip.playing = Asset::AssetGuid{16U};
+    std::vector<std::uint64_t> retained;
+    VisitAnimationGraphRuntimeClips(graph, [&](Asset::AssetGuid guid) { retained.push_back(guid.value); });
+    EXPECT_EQ(retained, (std::vector<std::uint64_t>{11U, 12U, 13U, 14U, 15U, 16U}));
+    state.externalFadeSeconds = 0.F;
+    state.externalPending.reset();
+    graph.hostClip.active = false;
+    graph.hostClip.playRequested = false;
+    retained.clear();
+    VisitAnimationGraphRuntimeClips(graph, [&](Asset::AssetGuid guid) { retained.push_back(guid.value); });
+    EXPECT_EQ(retained, (std::vector<std::uint64_t>{11U, 14U}));
 }
 
 TEST_F(AnimationExternalNodeTest, TheTypeHasItsSayOnTheSettings) {

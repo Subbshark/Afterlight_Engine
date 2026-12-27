@@ -42,6 +42,9 @@ struct ClipRig final {
     std::vector<std::uint32_t> jointBones;
 };
 
+/// Exact, distinct selectable names from the supplied reference rig. Never invent aliases.
+[[nodiscard]] std::vector<std::string> SchemaJointChoices(std::span<const ClipBone> bones);
+
 /// Exact authored names take precedence. For the starter humanoid slots only, accept an unambiguous
 /// retarget/import spelling. Never substitute the first bone or silently choose between two rigs.
 [[nodiscard]] std::optional<std::uint32_t> FindSchemaJoint(std::span<const ClipBone> bones, std::string_view name,

@@ -7,6 +7,8 @@
 
 #include "posedrive_ae_clip.h"
 #include "posedrive_editor_io.h"
+#include "posedrive_graph_node.h"
+#include "posedrive_schema_editor.h"
 #include "posedrive_feature_vector.h"
 #include "posedrive_movement.h"
 #include "posedrive_runtime_databases.h"
@@ -37,15 +39,6 @@ constexpr float kGhostSpacing = 1.0F;
 constexpr std::array<const char*, 3> kQuantizationNames{"float32", "float16", "uint8"};
 constexpr std::array<const char*, 2> kMirrorAxisNames{"x", "z"};
 constexpr std::array<const char*, 4> kIndexNames{"auto", "linear", "kd", "vp"};
-constexpr std::array<ChannelKind, 15> kChannelKinds{ChannelKind::JointPosition, ChannelKind::JointVelocity,
-                                                   ChannelKind::RootVelocity, ChannelKind::TrajectoryPosition,
-                                                   ChannelKind::TrajectoryFacing, ChannelKind::FacingAngle,
-                                                   ChannelKind::ClipTime, ChannelKind::JointDistance,
-                                                   ChannelKind::JointRotation, ChannelKind::JointAcceleration,
-                                                   ChannelKind::AngularVelocity, ChannelKind::FootContact,
-                                                   ChannelKind::GaitPhase, ChannelKind::TimeToMarker,
-                                                   ChannelKind::CurveValue};
-
 [[nodiscard]] std::string JoinStrings(const std::vector<std::string>& values);
 [[nodiscard]] std::string Lower(std::string text);
 
@@ -338,10 +331,11 @@ DatabaseEditor::~DatabaseEditor() {
 
 bool DatabaseEditor::Start() {
     const DocumentResult result = m_document.Open(PathFromUtf8(m_path));
-    if (!result.IsOk()) {
+    if (!result.IsOk() && !m_document.IsOpen()) {
         m_error = result.message;
         return false;
     }
+    // An unreadable linked library is a repairable input, not a reason to hide the editor.
     return true;
 }
 
@@ -470,8 +464,27 @@ ae::Widget DatabaseEditor::BuildLeft() {
     ae::Widget column = ae::VBox(6.0);
     column.Padding(8.0);
 
+    column.Add(Heading("1. Pose Schema"));
+    auto schemaSlot = ae::HBox(4.0);
+    m_schemaButton = ae::Button("Choose Pose Schema…", "pose_database");
+    m_schemaButton.Tooltip("Choose a standalone Pose Schema asset from this project");
+    m_schemaButton.OnClick(Guard(weak, [](DatabaseEditor& self) { self.ShowSchemaMenu(); }));
+    schemaSlot.Add(m_schemaButton, ae::Slot::Fill().Stretch(1.0F));
+    m_schemaOpen = ae::ToolButton("edit", "Open the linked Pose Schema");
+    m_schemaOpen.OnClick(Guard(weak, [](DatabaseEditor& self) { self.OpenLinkedSchema(); }));
+    schemaSlot.Add(m_schemaOpen, Centre());
+    m_schemaRefresh = ae::ToolButton("refresh", "Reload the saved Pose Schema");
+    m_schemaRefresh.OnClick(Guard(weak, [](DatabaseEditor& self) { self.RefreshLinkedSchema(true); }));
+    schemaSlot.Add(m_schemaRefresh, Centre());
+    column.Add(schemaSlot);
+    m_schemaExtract = ae::Button("Extract legacy schema…");
+    m_schemaExtract.Tooltip("Copy this database’s embedded schema to a standalone asset without losing settings");
+    m_schemaExtract.OnClick(Guard(weak, [](DatabaseEditor& self) { self.ExtractLegacySchema(); }));
+    column.Add(m_schemaExtract);
+    m_setupStatus = Dim("");
+    column.Add(m_setupStatus);
 #ifndef __ANDROID__
-    column.Add(Heading("Animation Library"));
+    column.Add(Heading("2. Animation Library"));
 #endif
     ae::Widget slot = ae::HBox(4.0);
     m_libraryButton = ae::Button("Choose animation library...", "anim_library");
@@ -603,78 +616,16 @@ void DatabaseEditor::RecreateClipTable() {
     m_clipTableHost.Add(m_clips);
 }
 
-ae::Widget DatabaseEditor::Field(const std::string& placeholder, std::function<bool(const std::string&)> apply) {
-    const std::weak_ptr<DatabaseEditor> weak = weak_from_this();
-    ae::Widget input = ae::TextInput("", placeholder);
-    // The text goes to the document on Enter or when the field loses the keyboard; a refused value is put back.
-    input.OnCommit(Guard(weak, [apply = std::move(apply)](DatabaseEditor& self, const ae::Event& event) {
-        if (apply(event.text)) {
-            self.Changed();
-        } else {
-            self.m_shownRevision = 0U;
-        }
-    }));
-    return input;
-}
-
 ae::Widget DatabaseEditor::BuildRight() {
     const std::weak_ptr<DatabaseEditor> weak = weak_from_this();
     ae::Widget column = ae::VBox(6.0);
     column.Padding(8.0);
-    PoseDatabaseDocument* const document = &m_document;
-
-    m_idField = Field("Database id", [document](const std::string& text) {
-        const std::string id = Trim(text);
-        if (id.empty() || id == document->Schema().id) {
-            return false;
-        }
-        document->EditSchema([&id](PoseSchema& schema) { schema.id = id; });
-        return true;
-    });
-    m_rateField = Field("Samples per second", [document](const std::string& text) {
-        float rate = 0.0F;
-        if (!ParseFloat(text, rate) || rate == document->Schema().sampleRate) {
-            return false;
-        }
-        document->EditSchema([rate](PoseSchema& schema) { schema.sampleRate = rate; });
-        return true;
-    });
-    m_rootField = Field("Root joint", [document](const std::string& text) {
-        const std::string joint = Trim(text);
-        if (joint == document->Schema().rootJoint) {
-            return false;
-        }
-        document->EditSchema([&joint](PoseSchema& schema) { schema.rootJoint = joint; });
-        return true;
-    });
-    m_forwardField = Field("x, y, z", [document](const std::string& text) {
-        const std::vector<std::string> parts = SplitList(text);
-        float v[3] = {};
-        if (parts.size() != 3U || !ParseFloat(parts[0], v[0]) || !ParseFloat(parts[1], v[1]) || !ParseFloat(parts[2], v[2])) {
-            return false;
-        }
-        const Math::Vector3 axis{v[0], v[1], v[2]};
-        if (axis == document->Schema().forwardAxis) {
-            return false;
-        }
-        document->EditSchema([axis](PoseSchema& schema) { schema.forwardAxis = axis; });
-        return true;
-    });
-    m_tagsField = Field("comma separated, e.g. walk, run, turn", [document](const std::string& text) {
-        std::vector<std::string> tags = SplitList(text);
-        if (tags == document->Schema().tags) {
-            return false;
-        }
-        document->EditSchema([&tags](PoseSchema& schema) { schema.tags = std::move(tags); });
-        return true;
-    });
 
     column.Add(Heading("Database Details"));
-    column.Add(Row("Id", m_idField, "The id nodes and the runtime refer to this database by"));
-    column.Add(Row("Sample rate", m_rateField, "Poses are sampled from each clip at this rate"));
-    column.Add(Row("Root joint", m_rootField, "Ground position and facing are taken from this joint"));
-    column.Add(Row("Forward axis", m_forwardField, "The root joint's own axis that points where the character faces"));
-    column.Add(Row("Tags", m_tagsField, "Names a clip may carry; searches can ask for or avoid them"));
+    column.Add(Row("Database ID", ae::Label(m_document.Id()), "The id nodes and the runtime refer to this database by"));
+    m_schemaDetails = ae::Label("");
+    column.Add(m_schemaDetails);
+    column.Add(Dim("Edit features, root joint, sample rate and tags in the standalone Pose Schema asset. This database only references it."));
 
     column.Add(Heading("Mirror"));
     m_mirrorAxis = ae::Combo(std::vector<std::string>(kMirrorAxisNames.begin(), kMirrorAxisNames.end()));
@@ -766,14 +717,13 @@ ae::Widget DatabaseEditor::BuildAnalysisPane() {
     const std::weak_ptr<DatabaseEditor> weak = weak_from_this();
     // Show one analysis tool at a time.
     ae::Widget bottom = ae::VBox();
-    m_bottomTabs = ae::Segmented({"Channels", "Statistics", "Search"}, 0);
+    m_bottomTabs = ae::Segmented({"Statistics", "Search"}, 0);
     m_bottomTabs.OnChanged(Guard(weak, [](DatabaseEditor& self, const ae::Event& event) { self.ShowBottomTab(event.row); }));
     ae::Widget tabRow = ae::HBox();
     tabRow.Padding(6.0);
     tabRow.Add(m_bottomTabs, Centre());
     bottom.Add(tabRow);
     m_bottomStack = ae::Stack();
-    m_bottomStack.Add(BuildChannelsPane());
     m_bottomStack.Add(ae::Scroll().Add(BuildStatisticsPane()));
     m_bottomStack.Add(BuildSearchPane());
     bottom.Add(ae::Panel().Add(m_bottomStack), ae::Slot::Fill());
@@ -786,7 +736,7 @@ ae::Widget DatabaseEditor::BuildStatisticsPane() {
     ae::Widget column = ae::VBox(4.0);
     column.Padding(10.0);
     m_statRows.clear();
-    for (int i = 0; i < 6; ++i) {
+    for (int i = 0; i < 7; ++i) {
         ae::Widget row = ae::Label("");
         m_statRows.push_back(row);
         column.Add(row);
@@ -801,54 +751,6 @@ void DatabaseEditor::ShowBottomTab(const int tab) {
     if (m_bottomTabs) {
         m_bottomTabs.Selected(std::max(0, tab));
     }
-}
-
-ae::Widget DatabaseEditor::BuildChannelsPane() {
-    const std::weak_ptr<DatabaseEditor> weak = weak_from_this();
-    ae::Widget column = ae::VBox(4.0);
-    column.Padding(8.0);
-    ae::Widget header = ae::HBox(4.0);
-    header.Add(Heading("Channels"), ae::Slot::Aligned(AE_ALIGN_FILL, AE_ALIGN_CENTER).Stretch(1.0F));
-    ae::Widget add = ae::ToolButton("plus", "Add a channel", "Add");
-    add.OnClick(Guard(weak, [](DatabaseEditor& self) { self.EditChannel(-1); }));
-    header.Add(add, Centre());
-    column.Add(header);
-
-    m_channels.Columns({{"id", "Id", 120.0F, 60.0F, AE_ALIGN_START},
-                        {"kind", "Kind", 120.0F, 60.0F, AE_ALIGN_START},
-                        {"joint", "Joint", 90.0F, 50.0F, AE_ALIGN_START},
-                        {"offsets", "Offsets (s)", 100.0F, 50.0F, AE_ALIGN_START},
-                        {"weight", "Weight", 56.0F, 40.0F, AE_ALIGN_START}});
-    m_channels.Cells(Guard(weak, [](DatabaseEditor& self, const int row, const int col) -> std::string {
-        const auto& channels = self.m_document.Schema().channels;
-        if (row < 0 || row >= static_cast<int>(channels.size())) {
-            return {};
-        }
-        const FeatureChannel& channel = channels[static_cast<std::size_t>(row)];
-        switch (col) {
-        case 0: return channel.id;
-        case 1: return std::string(ChannelKindName(channel.kind));
-        case 2: return channel.joint;
-        case 3: return JoinFloats(channel.offsetsSeconds);
-        default: return FormatFloat(channel.weight);
-        }
-    }));
-    m_channels.OnActivate(Guard(weak, [](DatabaseEditor& self, const ae::Event& event) { self.EditChannel(event.row); }));
-    m_channels.OnContext(Guard(weak, [weak](DatabaseEditor&, const ae::Event& event) {
-        const int row = event.row;
-        std::vector<ae::MenuItem> items;
-        items.push_back(ae::MenuItem::Item("Edit...", Guard(weak, [row](DatabaseEditor& self) { self.EditChannel(row); }), "", "settings"));
-        items.push_back(ae::MenuItem::Item("Duplicate", Guard(weak, [row](DatabaseEditor& self) { self.DuplicateChannel(row); }), "", "copy"));
-        items.push_back(ae::MenuItem::Sep());
-        items.push_back(ae::MenuItem::Item("Remove", Guard(weak, [row](DatabaseEditor& self) { self.RemoveChannel(row); }), "", "trash"));
-        ae::ShowMenu(items, event.x, event.y);
-    }));
-    column.Add(m_channels, ae::Slot::Fill());
-
-    m_problem = ae::Label("");
-    m_problem.Font("small").Color("error");
-    column.Add(m_problem);
-    return column;
 }
 
 std::vector<ae::MenuItem> DatabaseEditor::Menus() {
@@ -870,14 +772,27 @@ std::vector<ae::MenuItem> DatabaseEditor::Menus() {
                      }
                  }), "Ctrl+Y", "redo")}));
     menus.push_back(ae::MenuItem::Submenu(
-        "Help", {ae::MenuItem::Item("A Pose Database lists the clips to search and the channels that describe a pose.", {}).Disabled(),
-                 ae::MenuItem::Item("Pick an animation library for the clips, then Build Database.", {}).Disabled()}));
+        "Help", {ae::MenuItem::Item("A Pose Database references a reusable Pose Schema and the clips to search.", {}).Disabled(),
+                 ae::MenuItem::Item("Assign a Pose Schema and an animation library, then Build Database.", {}).Disabled()}));
     return menus;
 }
 
 // ------------------------------------------------------------------------------------------------ frame
 
 void DatabaseEditor::Frame() {
+    const auto now = std::chrono::steady_clock::now();
+    if (m_document.SchemaAsset() != 0U && now - m_lastSchemaPoll >= std::chrono::seconds(1)) {
+        m_lastSchemaPoll = now;
+        const auto path = ae::ResolveGuid(m_document.SchemaAsset());
+        std::error_code error;
+        const auto stamp = std::filesystem::last_write_time(PathFromUtf8(path), error);
+        // Use only the assigned asset's timestamp; don't scan the project or parse its schema every frame.
+        if (path != m_polledSchemaPath || stamp != m_polledSchemaStamp) {
+            m_polledSchemaPath = path;
+            m_polledSchemaStamp = stamp;
+            RefreshLinkedSchema();
+        }
+    }
     FollowBuild();
     Refresh();
 #ifdef __ANDROID__
@@ -905,6 +820,8 @@ void DatabaseEditor::Refresh() {
     m_saveButton.Enabled(m_document.IsDirty());
     m_undoButton.Enabled(m_document.CanUndo() && !building);
     m_redoButton.Enabled(m_document.CanRedo() && !building);
+    m_schemaButton.Enabled(!building);
+    m_libraryButton.Enabled(!building);
     m_buildButton.Text(building ? "Cancel Build" : m_document.IsDirty() ? "Save + Build" : "Build Database").Icon(building ? "stop" : "play");
     if (m_shownRevision == m_revision) {
         if (m_filter != m_shownFilter) {
@@ -922,16 +839,41 @@ void DatabaseEditor::Refresh() {
             input.Text(text);
         }
     };
-    show(m_idField, schema.id);
-    show(m_rateField, FormatFloat(schema.sampleRate));
-    show(m_rootField, schema.rootJoint);
-    show(m_forwardField, FormatFloat(schema.forwardAxis.x) + ", " + FormatFloat(schema.forwardAxis.y) + ", " + FormatFloat(schema.forwardAxis.z));
-    show(m_tagsField, JoinStrings(schema.tags));
+    const bool linked = m_document.SchemaAsset() != 0U;
+    const std::string schemaPath = linked ? ae::ResolveGuid(m_document.SchemaAsset()) : std::string{};
+    m_schemaButton.Text(linked ? (schemaPath.empty() ? "Missing Pose Schema" : FileStem(schemaPath))
+                               : m_document.HasLegacySchema() ? "Legacy embedded schema (read-only)" : "Choose Pose Schema…");
+    m_schemaButton.Tooltip(linked && !schemaPath.empty() ? schemaPath : "Assign a standalone Pose Schema");
+    m_schemaOpen.Visible(linked).Enabled(linked && !schemaPath.empty() && !building);
+    m_schemaRefresh.Visible(linked).Enabled(linked && !building);
+    m_schemaExtract.Visible(m_document.HasLegacySchema()).Enabled(!building && m_document.SchemaProblem().empty());
+    m_schemaDetails.Text(m_document.SchemaProblem().empty()
+        ? "Schema: " + schema.id + " · " + FormatFloat(schema.sampleRate) + " Hz · " +
+            std::to_string(schema.channels.size()) + " features · Root: " + schema.rootJoint
+        : m_document.SchemaProblem()).Tooltip(m_document.SchemaProblem());
+    std::string setup = m_document.SchemaProblem();
+    if (setup.empty() && m_document.AnimationLibrary() == 0U) setup = "Next: choose an animation library.";
+    if (setup.empty() && m_document.Clips().empty()) setup = "The library has no readable clips. Choose a library with animations.";
+    if (setup.empty() && m_document.EnabledClipCount() == 0U) setup = "Next: enable clips for searching.";
+    if (setup.empty()) {
+        for (const auto& clip : m_document.Clips()) {
+            if (!clip.enabled) continue;
+            const auto invalid = std::ranges::find_if(clip.tags, [&](const auto& tag) {
+                return std::ranges::find(schema.tags, tag) == schema.tags.end();
+            });
+            if (invalid != clip.tags.end()) {
+                setup = "Clip tag '" + *invalid + "' is not in the linked schema. Edit tags before building.";
+                break;
+            }
+        }
+    }
+    if (setup.empty()) setup = m_verifiedBuild && !m_rebuildRequired && !m_document.IsDirty() ? "Ready · verified and loaded" :
+        m_document.HasLegacySchema() ? "Legacy schema retained; extract to reuse it." : "Inputs assigned. Save + Build to validate.";
+    m_setupStatus.Text(setup).Tooltip(setup).Color(m_document.SchemaProblem().empty() ? "dim" : "error");
     m_mirrorAxis.Selected(IndexOf(kMirrorAxisNames.data(), kMirrorAxisNames.size(), m_document.MirrorAxis()));
     show(m_mirrorPairs, JoinPairs(m_document.MirrorPairs()));
     m_quantization.Selected(IndexOf(kQuantizationNames.data(), kQuantizationNames.size(), m_document.Quantization()));
     m_index.Selected(IndexOf(kIndexNames.data(), kIndexNames.size(), m_document.Index()));
-    m_problem.Text(m_document.SchemaProblem());
     std::string label = "Choose animation library...";
     if (m_document.AnimationLibrary() != 0U) {
         const std::string path = ae::ResolveGuid(m_document.AnimationLibrary());
@@ -940,11 +882,10 @@ void DatabaseEditor::Refresh() {
     m_libraryButton.Text(label);
     RefreshClips();
     RefreshStatistics();
-    m_channels.Rows(static_cast<int>(schema.channels.size())).Refresh();
 }
 
 void DatabaseEditor::RefreshStatistics() {
-    if (m_statRows.size() < 6U) {
+    if (m_statRows.size() < 7U) {
         return;
     }
     const PoseSchema& schema = m_document.Schema();
@@ -961,15 +902,26 @@ void DatabaseEditor::RefreshStatistics() {
     const std::filesystem::path output = m_document.OutputPath();
     const bool built = std::filesystem::is_regular_file(output, error);
     const std::uintmax_t bytes = built ? std::filesystem::file_size(output, error) : 0U;
-    m_statRows[0].Text("Clips searched: " + std::to_string(m_document.EnabledClipCount()) + " of " + std::to_string(m_document.Clips().size()) +
-                       " (" + std::to_string(m_document.BuiltClipCount()) + " with copies)");
-    m_statRows[1].Text("Channels: " + std::to_string(schema.channels.size()) + "   Dimensions: " + std::to_string(dimensions) + " of " +
-                       std::to_string(kMaximumFeatureDimensions));
+    m_statRows[0].Text("Authored: " + std::to_string(m_document.EnabledClipCount()) + " of " + std::to_string(m_document.Clips().size()) +
+                       " clips enabled (" + std::to_string(m_document.BuiltClipCount()) + " planned with copies)");
+    m_statRows[1].Text("Schema: " + std::to_string(schema.channels.size()) + " features · " + std::to_string(dimensions) + " dimensions");
     m_statRows[2].Text("Sample rate: " + FormatFloat(schema.sampleRate) + " poses per second");
     m_statRows[3].Text("Tags: " + (schema.tags.empty() ? std::string("none") : JoinStrings(schema.tags)));
-    m_statRows[4].Text("Quantization: " + m_document.Quantization() + "   Index: " + m_document.Index());
-    m_statRows[5].Text(built ? "Built database: " + PathToUtf8(output.filename()) + ", " + std::to_string(bytes / 1024U) + " KiB"
-                             : "Built database: not built yet");
+    m_statRows[4].Text("Quantization: " + m_document.Quantization() + " · Index: " + m_document.Index());
+    std::string problem;
+    const auto indexed = built ? BuiltDatabase(problem) : nullptr;
+    if (indexed) {
+        m_statRows[5].Text("On-disk index: " + std::to_string(indexed->Clips().size()) + " clips · " +
+            std::to_string(indexed->SampleCount()) + " poses · " + std::to_string(indexed->Dimensions()) + " dimensions · " +
+            std::to_string(bytes / 1024U) + " KiB");
+        const bool stale = m_rebuildRequired || m_document.IsDirty() || indexed->Schema() != schema ||
+            indexed->Clips().size() != m_document.BuiltClipCount();
+        m_statRows[6].Text(stale ? "Settings changed; rebuild required." : m_verifiedBuild
+            ? "Ready: build verified and loaded." : "On-disk index present. Build verifies the current inputs.").Color(stale ? "error" : "dim");
+    } else {
+        m_statRows[5].Text(built ? problem : "On-disk index: not built yet");
+        m_statRows[6].Text("Assign inputs, then Build Database.").Color("dim");
+    }
 }
 
 void DatabaseEditor::RefreshClips() {
@@ -990,7 +942,7 @@ void DatabaseEditor::RefreshClips() {
     }
     m_clips.Rows(static_cast<int>(m_visible.size())).Refresh();
     RefreshSelection();
-    m_clipSummary.Text(clips.empty() ? "Choose an animation library to add clips." : std::to_string(m_document.EnabledClipCount()) + " of " + std::to_string(clips.size()) + " clips searched" +
+    m_clipSummary.Text(clips.empty() ? "Choose an animation library to add clips." : std::to_string(m_document.EnabledClipCount()) + " of " + std::to_string(clips.size()) + " clips enabled for build" +
                        (m_visible.size() != clips.size() ? "  -  " + std::to_string(m_visible.size()) + " shown" : ""));
 }
 
@@ -1351,15 +1303,20 @@ std::vector<AeViewBone> DatabaseEditor::GhostBones() const {
 
 void DatabaseEditor::Save() {
     const DocumentResult result = m_document.Save();
-    if (result.IsOk()) static_cast<void>(LoadProjectDatabases());
-    Changed();
-    SetStatus(result.IsOk() ? "Saved." : result.message, !result.IsOk());
+    ++m_revision;
+    if (result.IsOk()) {
+        // Runtime now refuses stale metadata rather than loading the previous bake.
+        try { static_cast<void>(LoadProjectDatabases()); }
+        catch (const std::exception&) { SetStatus("Settings saved; runtime validation failed. Rebuild before Play.", true); return; }
+    }
+    SetStatus(result.IsOk() ? "Saved authoring settings. Build to update the playable index." : result.message, !result.IsOk());
 }
 
 void DatabaseEditor::StartBuild(const bool force) try {
     if (IsBuilding()) {
         return;
     }
+    RefreshLinkedSchema();
     Api::BuildRequest plan;
     const DocumentResult prepared = m_document.PrepareBuild(plan);
     if (!prepared.IsOk()) {
@@ -1371,6 +1328,7 @@ void DatabaseEditor::StartBuild(const bool force) try {
         if (m_document.IsDirty()) return;
     }
     plan.skipIfCurrent = !force;
+    m_job.revision = m_revision;
     m_job.build = Api::StartBuild(std::move(plan));
     if (!m_job.build) {
         SetStatus("The build could not be started.", true);
@@ -1414,30 +1372,54 @@ void DatabaseEditor::FollowBuild() {
     m_job.build.reset();
     m_progressText.Text("");
     if (!taken) {
+        m_rebuildRequired = true;
+        ++m_revision;
         SetStatus("The build produced nothing.", true);
         return;
     }
     if (!report.ok) {
+        m_rebuildRequired = true;
+        ++m_revision;
         SetStatus(report.message.empty() ? "The build failed." : report.message, true);
         return;
     }
-    if (report.upToDate) {
-        SetStatus("Already up to date: the database was made from these exact clips and settings. Use File > Rebuild Anyway to build again.");
+    const auto builtRevision = m_job.revision;
+    RefreshLinkedSchema();
+    const bool changedDuringBuild = builtRevision != m_revision;
+    std::string problem;
+    const auto indexed = BuiltDatabase(problem);
+    ++m_revision;
+    if (!indexed) {
+        m_rebuildRequired = true;
+        SetStatus("Build completed but the saved index is unreadable: " + problem, true);
         return;
     }
-    const std::string summary = std::to_string(report.poses) + " poses, " + std::to_string(report.dimensions) + " dimensions, written to " +
-                                PathToUtf8(m_document.OutputPath().filename());
-    Changed();
-    // The graph nodes of the running editor use the database just built.
+    const std::string summary = std::to_string(indexed->SampleCount()) + " poses, " + std::to_string(indexed->Dimensions()) +
+        " dimensions, " + std::to_string(indexed->Clips().size()) + " indexed clips";
+    if (changedDuringBuild || m_document.IsDirty() || indexed->Schema() != m_document.Schema()) {
+        m_rebuildRequired = true;
+        SetStatus("Built previous settings. The authoring inputs changed; save and build again.", true);
+        return;
+    }
     try {
         static_cast<void>(LoadProjectDatabases());
+        const auto active = LoadedDatabases()->Find(m_document.Id());
+        if (!active || !active->database || indexed->BuildKey() == 0U ||
+            active->database->BuildKey() != indexed->BuildKey()) {
+            m_rebuildRequired = true;
+            SetStatus("Index saved, but the playable database could not be verified. Rebuild or resolve the asset errors.", true);
+            return;
+        }
     } catch (const std::exception&) {
+        m_rebuildRequired = true;
         SetStatus("Database saved, but it could not be reloaded for preview.", true);
         return;
     }
-    SetStatus("Built: " + summary + ".");
-    m_buildSummary.Text("Last build: " + summary +
-                        (report.droppedSamples != 0U ? ", " + std::to_string(report.droppedSamples) + " left out at clip ends" : ""));
+    m_rebuildRequired = false;
+    m_verifiedBuild = true;
+    SetStatus((report.upToDate ? "Up to date and loaded: " : "Built and loaded: ") + summary + ".");
+    m_buildSummary.Text("Last verified build: " + summary +
+        (report.droppedSamples != 0U ? ", " + std::to_string(report.droppedSamples) + " left out at clip ends" : ""));
 }
 
 void DatabaseEditor::RequestClose(std::function<void()> onClosed) {
@@ -1627,6 +1609,87 @@ void DatabaseEditor::ShowTurnSetup() {
     buttons.push_back({"Add to Pose Database",true,Guard(weak,[generate](DatabaseEditor& self) { generate(self,true); })});
     auto scroll=ae::Scroll();scroll.FixedHeight(635).Add(form);
     ae::ShowDialog("Auto Setup Turn",scroll,std::move(buttons),720.0F);
+}
+
+void DatabaseEditor::ShowSchemaMenu() {
+    if (IsBuilding()) return;
+    const auto weak = weak_from_this();
+    std::vector<ae::MenuItem> items;
+    for (const auto& file : ae::ListAssets(AE_ASSET_KIND_POSE_SCHEMA)) {
+        if (file.guid == 0U) continue;
+        const auto guid = file.guid;
+        items.push_back(ae::MenuItem::Item(file.path, Guard(weak, [guid](DatabaseEditor& self) {
+            const auto previous = self.m_document.Schema();
+            const auto previousGuid = self.m_document.SchemaAsset();
+            const auto result = self.m_document.SetSchemaAsset(guid, PathFromUtf8(ae::ResolveGuid(guid)));
+            if (result.IsOk() && (self.m_document.SchemaAsset() != previousGuid || self.m_document.Schema() != previous)) self.Changed();
+            self.SetStatus(result.IsOk() ? "Pose Schema assigned. Save + Build to apply." : result.message, !result.IsOk());
+        }), "", "pose_database"));
+    }
+    if (items.empty()) {
+        items.push_back(ae::MenuItem::Item("No Pose Schema in this project. Create one from + Add > Animation.", {}).Disabled());
+    }
+    ae::ShowSearchMenu(items, m_schemaButton, "Search Pose Schemas");
+}
+
+void DatabaseEditor::OpenLinkedSchema() {
+    const std::string path = ae::ResolveGuid(m_document.SchemaAsset());
+    AssetId reference = 0U;
+    const auto& clips = m_document.Clips();
+    const auto preview = std::ranges::find_if(clips, [&](const DocumentClip& clip) { return clip.clip == m_previewGuid && clip.enabled && !clip.missing; });
+    if (preview != clips.end()) reference = preview->clip;
+    else if (const auto first = std::ranges::find_if(clips, [](const DocumentClip& clip) { return clip.enabled && !clip.missing && clip.metadataValid && clip.hasBones; }); first != clips.end())
+        reference = first->clip;
+    if (path.empty() || !OpenSchemaInWindow(path, reference)) {
+        SetStatus("Could not open the linked Pose Schema. Assign a readable schema asset.", true);
+    }
+}
+
+void DatabaseEditor::RefreshLinkedSchema(const bool announce) {
+    if (m_document.SchemaAsset() == 0U) return;
+    const auto previous = m_document.Schema();
+    const std::string previousProblem = m_document.SchemaProblem();
+    const auto result = m_document.RefreshSchemaAsset();
+    if (m_document.Schema() != previous || m_document.SchemaProblem() != previousProblem) Changed();
+    if (announce || !result.IsOk()) {
+        SetStatus(result.IsOk() ? "Reloaded the saved Pose Schema. Build to verify the database." : result.message, !result.IsOk());
+    }
+}
+
+void DatabaseEditor::ExtractLegacySchema() {
+    if (IsBuilding() || !m_document.HasLegacySchema()) return;
+    const auto weak = weak_from_this();
+    const ae::Widget name = ae::TextInput(PathToUtf8(m_document.Path().stem()) + "-Schema.asset", "Pose Schema asset name");
+    auto content = ae::VBox(6.0);
+    content.Padding(8.0);
+    content.Add(Dim("Create a separate Pose Schema beside this database. Its current schema will be copied exactly. No existing asset is replaced."));
+    content.Add(Row("Asset name", name));
+    ae::ShowDialog("Extract Pose Schema", content, {{"Cancel", false, {}}, {"Create and link", true, Guard(weak, [name](DatabaseEditor& self) {
+        const auto entered = PathFromUtf8(Trim(name.GetText()));
+        if (entered.empty() || entered != entered.filename() || entered == "." || entered == ".." ||
+            (!entered.extension().empty() && entered.extension() != kPoseSchemaExtension)) {
+            self.SetStatus("Enter a single .asset filename.", true);
+            return;
+        }
+        auto path = self.m_document.Path().parent_path() / entered;
+        if (path.extension().empty()) path.replace_extension(kPoseSchemaExtension);
+        const auto result = self.m_document.ExportLegacySchema(path);
+        if (!result.IsOk()) {
+            self.SetStatus(result.message, true);
+            return;
+        }
+        for (const auto& file : ae::ListAssets(AE_ASSET_KIND_POSE_SCHEMA)) {
+            const auto resolved = PathFromUtf8(ae::ResolveGuid(file.guid));
+            if (file.guid != 0U && resolved.lexically_normal() == path.lexically_normal()) {
+                const auto linked = self.m_document.SetSchemaAsset(file.guid, path);
+                if (linked.IsOk()) self.Changed();
+                self.SetStatus(linked.IsOk() ? "Schema extracted and linked. Save to keep the link; Undo restores the legacy configuration." : linked.message,
+                    !linked.IsOk());
+                return;
+            }
+        }
+        self.SetStatus("Schema created but not found in the asset index. Refresh the Content Browser, then choose the new asset.", true);
+    })}}, 480.0F);
 }
 
 void DatabaseEditor::ShowLibraryMenu() {
@@ -1956,13 +2019,20 @@ void DatabaseEditor::EditTags(std::vector<std::size_t> clips) {
         SetStatus("Pick one or more clips first.", true);
         return;
     }
-    const auto names = m_document.Schema().tags;
+    auto names = m_document.Schema().tags;
+    const auto currentNames = names;
+    for (const auto i : clips) {
+        for (const auto& tag : all[i].tags) {
+            if (std::ranges::find(names, tag) == names.end()) names.push_back(tag);
+        }
+    }
     if (names.empty()) {
         ShowWorkspacePage(1);
-        SetStatus("Define tag names in Details → Tags, then return to Clips.");
+        SetStatus("Define tag names in the standalone Pose Schema asset, save it, then reload it here.");
         return;
     }
-    const bool batch = clips.size() > 1;
+    // Removed schema tags are shown explicitly and can be cleared, never added.
+    const bool batch = clips.size() > 1 || names != currentNames;
     const auto weak = weak_from_this();
     auto controls = std::make_shared<std::vector<ae::Widget>>();
     std::vector<AssetId> guids;
@@ -1978,8 +2048,10 @@ void DatabaseEditor::EditTags(std::vector<std::size_t> clips) {
         });
         if (batch) {
             auto row = ae::HBox(6);
-            row.Add(ae::Label(name + " (" + std::to_string(count) + "/" + std::to_string(clips.size()) + ")"), ae::Slot::Fill());
-            auto action = ae::Combo({"Keep", "Add to all", "Remove from all"}, 0);
+            const bool known = std::ranges::find(currentNames, name) != currentNames.end();
+            row.Add(ae::Label(name + (known ? "" : " (not in schema)") + " (" + std::to_string(count) + "/" + std::to_string(clips.size()) + ")"), ae::Slot::Fill());
+            auto action = known ? ae::Combo({"Keep", "Add to all", "Remove from all"}, 0)
+                                : ae::Combo({"Keep", "Remove from all"}, 0);
             controls->push_back(action);
             row.Add(action, Centre());
             list.Add(row);
@@ -1995,13 +2067,14 @@ void DatabaseEditor::EditTags(std::vector<std::size_t> clips) {
     content.Add(scroll.Add(list));
     const auto title = batch ? "Edit tags · " + std::to_string(clips.size()) + " clips" : "Edit tags · " + all[clips.front()].name;
     ae::ShowDialog(title, content, {{"Cancel", false, {}},
-        {"Apply", true, Guard(weak, [guids, names, controls, batch](DatabaseEditor& self) {
+        {"Apply", true, Guard(weak, [guids, names, currentNames, controls, batch](DatabaseEditor& self) {
             std::vector<std::string> add, remove;
             for (std::size_t i = 0; i < names.size(); ++i) {
                 const auto& control = (*controls)[i];
                 const int action = batch ? control.SelectedIndex() : control.IsChecked() ? 1 : 2;
-                if (action == 1) add.push_back(names[i]);
-                else if (action == 2) remove.push_back(names[i]);
+                const bool known = std::ranges::find(currentNames, names[i]) != currentNames.end();
+                if (action == 1 && known) add.push_back(names[i]);
+                else if (action == 2 || (action == 1 && !known)) remove.push_back(names[i]);
             }
             if (!self.m_document.UpdateClipTags(guids, add, remove)) {
                 self.SetStatus("The clips or tags changed. Select the clips again; nothing was applied.", true);
@@ -2012,168 +2085,5 @@ void DatabaseEditor::EditTags(std::vector<std::size_t> clips) {
         })}}, 360.0F);
 }
 
-namespace {
-
-/// Where a channel stands among the groups: the id of its group ("" for none) and that group's weight.
-std::string GroupOf(const PoseSchema& schema, const std::string& channelId, float& weight) {
-    for (const ChannelGroup& group : schema.groups) {
-        if (std::find(group.channels.begin(), group.channels.end(), channelId) != group.channels.end()) {
-            weight = group.weight;
-            return group.id;
-        }
-    }
-    return {};
-}
-
-/// Takes `channelId` out of every group, dropping a group that is left empty.
-void LeaveGroups(PoseSchema& schema, const std::string& channelId) {
-    for (ChannelGroup& group : schema.groups) {
-        group.channels.erase(std::remove(group.channels.begin(), group.channels.end(), channelId), group.channels.end());
-    }
-    schema.groups.erase(std::remove_if(schema.groups.begin(), schema.groups.end(), [](const ChannelGroup& g) { return g.channels.empty(); }),
-                        schema.groups.end());
-}
-
-/// Puts `channelId` in the group `groupId` (made when it is new) with the given weight; "" leaves it in none.
-void JoinGroup(PoseSchema& schema, const std::string& channelId, const std::string& groupId, const float weight) {
-    LeaveGroups(schema, channelId);
-    if (groupId.empty()) {
-        return;
-    }
-    auto found = std::find_if(schema.groups.begin(), schema.groups.end(), [&](const ChannelGroup& g) { return g.id == groupId; });
-    if (found == schema.groups.end()) {
-        schema.groups.push_back(ChannelGroup{groupId, weight, {}});
-        found = schema.groups.end() - 1;
-    }
-    found->weight = weight;
-    found->channels.push_back(channelId);
-}
-
-} // namespace
-
-void DatabaseEditor::EditChannel(const int index) {
-    const auto& channels = m_document.Schema().channels;
-    const bool isNew = index < 0 || index >= static_cast<int>(channels.size());
-    FeatureChannel channel;
-    if (isNew) {
-        channel.id = "channel" + std::to_string(channels.size() + 1U);
-    } else {
-        channel = channels[static_cast<std::size_t>(index)];
-    }
-    std::vector<std::string> kindNames;
-    int kindSelected = 0;
-    for (std::size_t i = 0U; i < kChannelKinds.size(); ++i) {
-        kindNames.emplace_back(ChannelKindName(kChannelKinds[i]));
-        if (kChannelKinds[i] == channel.kind) {
-            kindSelected = static_cast<int>(i);
-        }
-    }
-    const ae::Widget id = ae::TextInput(channel.id, "Channel id");
-    const ae::Widget kind = ae::Combo(kindNames, kindSelected);
-    const ae::Widget joint = ae::TextInput(channel.joint, "Joint (position, velocity and distance channels)");
-    const ae::Widget otherJoint = ae::TextInput(channel.otherJoint, "Second joint (distance channels)");
-    const ae::Widget height = ae::TextInput(channel.height > 0.0F ? FormatFloat(channel.height) : std::string{}, "Metres (foot contact)");
-    const ae::Widget signal = ae::TextInput(channel.signal, "Marker id or curve name");
-    const ae::Widget horizon = ae::TextInput(channel.horizon > 0.0F ? FormatFloat(channel.horizon) : std::string{}, "Seconds (time to marker)");
-    const ae::Widget offsets = ae::TextInput(JoinFloats(channel.offsetsSeconds), "Seconds, comma separated");
-    const ae::Widget weight = ae::TextInput(FormatFloat(channel.weight), "Weight");
-    float currentGroupWeight = 1.0F;
-    const std::string currentGroup = isNew ? std::string{} : GroupOf(m_document.Schema(), channel.id, currentGroupWeight);
-    const std::string originalId = channel.id;
-    const ae::Widget group = ae::TextInput(currentGroup, "Group id (optional)");
-    const ae::Widget groupWeight = ae::TextInput(FormatFloat(currentGroupWeight), "Group weight");
-    const ae::Widget alignTo = ae::TextInput(channel.alignTo > 1U ? std::to_string(channel.alignTo) : std::string{}, "1, 2, 4, 8 or 16 (optional)");
-    ae::Widget form = ae::VBox(6.0);
-    form.Padding(8.0);
-    form.Add(Row("Id", id));
-    form.Add(Row("Kind", kind, "What the channel measures"));
-    form.Add(Row("Joint", joint, "Every kind except root velocity, trajectory, facing angle and clip time reads a joint"));
-    form.Add(Row("Other joint", otherJoint, "Only joint distance: the joint it measures to"));
-    form.Add(Row("Height", height, "Only foot contact: how far above its lowest point the foot stops counting as on the ground"));
-    form.Add(Row("Signal", signal, "Time to marker: the clip marker (animation event) to count down to. Curve value: the clip curve to read"));
-    form.Add(Row("Horizon", horizon, "Only time to marker: how far ahead it looks, in seconds; a marker further away reads as 1"));
-    form.Add(Row("Offsets", offsets, "When to read it: 0 is now, negative is the past"));
-    form.Add(Row("Weight", weight, "How much it counts in a distance, relative to the others"));
-    form.Add(Row("Group", group, "Channels with the same group id share its weight, which multiplies each channel's own"));
-    form.Add(Row("Group weight", groupWeight, "The shared weight of the whole group (it is the same for every channel in it)"));
-    form.Add(Row("Align to", alignTo, "The channel starts on a dimension that is a multiple of this; zero dimensions fill the gap"));
-    const std::weak_ptr<DatabaseEditor> weak = weak_from_this();
-    ae::ShowDialog(isNew ? "Add Channel" : "Edit Channel", form,
-                   {{"Cancel", false, {}},
-                    {isNew ? "Add" : "Apply", true, Guard(weak, [index, isNew, id, kind, joint, otherJoint, height, signal, horizon, offsets, weight, group, groupWeight, alignTo, originalId](DatabaseEditor& self) {
-                         FeatureChannel edited;
-                         float alignValue = 1.0F;
-                         edited.id = Trim(id.GetText());
-                         edited.kind = kChannelKinds[static_cast<std::size_t>(std::clamp(kind.SelectedIndex(), 0, static_cast<int>(kChannelKinds.size()) - 1))];
-                         edited.joint = ChannelKindUsesJoint(edited.kind) ? Trim(joint.GetText()) : std::string{};
-                         edited.otherJoint = ChannelKindUsesOtherJoint(edited.kind) ? Trim(otherJoint.GetText()) : std::string{};
-                         if (edited.kind == ChannelKind::FootContact && !ParseFloat(height.GetText(), edited.height)) {
-                             edited.height = 0.0F;   // the schema says a contact channel needs one
-                         }
-                         edited.signal = ChannelKindUsesSignal(edited.kind) ? Trim(signal.GetText()) : std::string{};
-                         if (edited.kind == ChannelKind::TimeToMarker && !ParseFloat(horizon.GetText(), edited.horizon)) {
-                             edited.horizon = 0.0F;   // the schema says a marker channel needs one
-                         }
-                         edited.offsetsSeconds.clear();
-                         for (const std::string& item : SplitList(offsets.GetText())) {
-                             float value = 0.0F;
-                             if (ParseFloat(item, value)) {
-                                 edited.offsetsSeconds.push_back(value);
-                             }
-                         }
-                         if (edited.offsetsSeconds.empty()) {
-                             edited.offsetsSeconds.push_back(0.0F);
-                         }
-                         if (!ParseFloat(weight.GetText(), edited.weight)) {
-                             edited.weight = 1.0F;
-                         }
-                         if (!ParseFloat(alignTo.GetText(), alignValue) || alignValue < 1.0F) {
-                             alignValue = 1.0F;
-                         }
-                         edited.alignTo = static_cast<std::uint32_t>(alignValue);
-                         const std::string groupId = Trim(group.GetText());
-                         float sharedWeight = 1.0F;
-                         if (!ParseFloat(groupWeight.GetText(), sharedWeight)) {
-                             sharedWeight = 1.0F;
-                         }
-                         self.m_document.EditSchema([&](PoseSchema& schema) {
-                             const std::string newId = edited.id;
-                             if (isNew) {
-                                 schema.channels.push_back(std::move(edited));
-                             } else if (index >= 0 && index < static_cast<int>(schema.channels.size())) {
-                                 schema.channels[static_cast<std::size_t>(index)] = std::move(edited);
-                             }
-                             if (!isNew) {
-                                 LeaveGroups(schema, originalId);
-                             }
-                             JoinGroup(schema, newId, groupId, sharedWeight);
-                         });
-                         self.Changed();
-                     })}},
-                   460.0F);
-}
-
-void DatabaseEditor::RemoveChannel(const int index) {
-    if (index < 0 || index >= static_cast<int>(m_document.Schema().channels.size())) {
-        return;
-    }
-    m_document.EditSchema([index](PoseSchema& schema) {
-        const std::string id = schema.channels[static_cast<std::size_t>(index)].id;
-        schema.channels.erase(schema.channels.begin() + index);
-        LeaveGroups(schema, id);
-    });
-    Changed();
-}
-
-void DatabaseEditor::DuplicateChannel(const int index) {
-    const auto& channels = m_document.Schema().channels;
-    if (index < 0 || index >= static_cast<int>(channels.size())) {
-        return;
-    }
-    FeatureChannel copy = channels[static_cast<std::size_t>(index)];
-    copy.id += "_copy";
-    m_document.EditSchema([&copy](PoseSchema& schema) { schema.channels.push_back(std::move(copy)); });
-    Changed();
-}
 
 } // namespace AE::PoseDrive

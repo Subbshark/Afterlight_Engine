@@ -83,6 +83,7 @@ private:
     void RebuildStackList();
     void RebuildParametersList();
     void RebuildGraphFromAsset();
+    void RefreshGraphAssetBodies();
     void SyncGraphToAsset();
     void RebuildInspector();
     void RebuildCompileTable();
@@ -108,6 +109,15 @@ private:
     std::shared_ptr<prism::Widget> m_rightColumn;
     std::shared_ptr<prism::Widget> m_lowerSplit;
     void SetGraphFocus(bool on);
+    void SetPreviewFocus(bool on);
+    void SetStackView(bool stack);
+    void SetDiagnosticsOpen(bool open);
+    std::shared_ptr<prism::Widget> m_centreColumn, m_emitterWorkspace, m_graphPane, m_stackPane,
+        m_diagnosticsBody, m_statsCard, m_emittersPane, m_overviewPane;
+    std::shared_ptr<prism::Button> m_graphTab, m_stackTab, m_graphFocusButton, m_previewFocusButton,
+        m_inspectorToggle, m_emittersTab, m_overviewTab;
+    bool m_graphFocused=false, m_previewFocused=false, m_inspectorHidden=false, m_diagnosticsOpen=false;
+    bool m_stackView=false;
     std::shared_ptr<prism::ComboBox> m_speedCombo;
     std::shared_ptr<prism::Border> m_previewStatePill;
     std::shared_ptr<prism::Label> m_previewStateBadge;
@@ -116,6 +126,7 @@ private:
     std::shared_ptr<prism::Label> m_lowerPanelTitle;
     std::shared_ptr<prism::Label> m_particleDetailsLabel;
     std::shared_ptr<prism::Profiler> m_vfxProfiler;
+    std::vector<std::shared_ptr<prism::Label>> m_vfxProfileMetrics;
     std::shared_ptr<prism::TableView> m_vfxProfilerTable;
     std::shared_ptr<prism::Label> m_status;
 

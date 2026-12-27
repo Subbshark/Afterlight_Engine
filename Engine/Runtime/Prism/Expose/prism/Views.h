@@ -202,6 +202,7 @@ public:
   // `labelExtra` sits at the label column's right edge, by the divider (small buttons: reset, a toggle).
   void addRow(int category, std::string label, Ref<Widget> editor, std::string tip, Ref<Widget> labelExtra);
   void clear();
+  void setFilter(std::string filter);
   void setStackNarrow(bool enabled) { m_stackNarrow = enabled; relayout(); }
   void setSectionCards(bool enabled) { if (m_sectionCards != enabled) { m_sectionCards = enabled; relayout(); } }
   [[nodiscard]] bool sectionCards() const { return m_sectionCards; }
@@ -218,6 +219,10 @@ private:
   struct Cat { std::string name; bool expanded; std::vector<Row> rows; Rect header; };
   float labelW(float w) const { return std::clamp(std::floor(w * m_ratio), 90.f, std::max(90.f, w - 110)); }
   void applyVisibility();
+  bool rowMatches(const Cat& cat,const Row& row) const;
+  bool categoryMatches(const Cat& cat) const;
+  bool categoryOpen(const Cat& cat) const { return cat.expanded || !m_filter.empty(); }
+  std::string m_filter;
   std::vector<Cat> m_cats;
   float m_ratio = 0.40f;
   static constexpr float kStackBelow = 245.0f;

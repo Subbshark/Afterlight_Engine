@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <map>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -62,6 +63,11 @@ struct VfxWorldStats final {
     std::size_t cachedAssetCount = 0U;
     std::size_t totalLiveParticles = 0U;
     std::size_t globalBudget = kDefaultVfxGlobalBudget;
+    std::size_t effectiveBudget = kDefaultVfxGlobalBudget;
+    std::size_t chargedParticles = 0U;
+    std::size_t gpuReservedSlots = 0U;
+    std::uint64_t budgetDeniedBirths = 0U;
+    std::uint64_t budgetDeniedGpuReservations = 0U;
     float lastBudgetScale = 1.0F;
     std::uint64_t hotReloadCount = 0U;
     std::uint64_t quarterRateSkippedTicks = 0U;
@@ -90,6 +96,8 @@ public:
 
     void SetProjectRoot(const std::filesystem::path& projectRoot);
     [[nodiscard]] const std::filesystem::path& GetProjectRoot() const noexcept { return m_projectRoot; }
+    void SetContentRoot(const std::filesystem::path& contentRoot);
+    [[nodiscard]] const std::filesystem::path& GetContentRoot() const noexcept { return m_contentRoot; }
 
     void SetGlobalParticleBudget(std::size_t maxLiveParticles) noexcept;
     [[nodiscard]] std::size_t GetGlobalParticleBudget() const noexcept { return m_globalBudget; }
@@ -107,14 +115,16 @@ public:
     [[nodiscard]] VfxHandle Spawn(std::string_view assetPath,
                                         const VfxOwner& owner = {},
                                         std::uint64_t attachEntityKey = 0ULL,
-                                        std::uint32_t instanceSeed = 0U);
+                                        std::uint32_t instanceSeed = 0U,
+                                        std::span<const Asset::ParticleUserParameter> initialOverrides = {});
 
     /// Spawns an instance directly from an in-memory system asset (cached under `cacheKey` if non-empty).
     [[nodiscard]] VfxHandle SpawnFromAsset(std::string_view cacheKey,
                                                  const Asset::ParticleSystemAsset& system,
                                                  const VfxOwner& owner = {},
                                                  std::uint64_t attachEntityKey = 0ULL,
-                                                 std::uint32_t instanceSeed = 0U);
+                                                 std::uint32_t instanceSeed = 0U,
+                                                 std::span<const Asset::ParticleUserParameter> initialOverrides = {});
 
     bool Stop(VfxHandle handle) noexcept;
     bool Kill(VfxHandle handle) noexcept;
@@ -125,6 +135,9 @@ public:
     bool SetProfilingEnabled(VfxHandle handle, bool enabled) noexcept;
     bool SetOwner(VfxHandle handle, const VfxOwner& owner) noexcept;
 
+    /// Replace placement-authored overrides without respawning a live instance.
+    /// Imperative script values remain a separate higher-priority layer.
+    bool SetAuthoredParameters(VfxHandle handle,std::span<const Asset::ParticleUserParameter> values);
     bool SetParameterFloat(VfxHandle handle, std::string_view name, float value);
     bool SetParameterVector(VfxHandle handle, std::string_view name, const Math::Vector3& value);
     bool SetParameterColor(VfxHandle handle, std::string_view name, const Math::Color& color,
@@ -139,10 +152,16 @@ public:
     /// Supplies the current frame's world-space Collider3D volumes for real-time particle collision.
     void SetSceneColliders(std::vector<VfxColliderVolume> colliders);
     void ClearSceneColliders() noexcept;
+    [[nodiscard]] bool RequiresSceneInteraction() const noexcept;
 
     /// Advances active instances by `dt` seconds with budget scaling, distance LOD, and frustum
     /// quarter-rate accumulation.
-    void Tick(float dt, const VfxFrameView& frameView = {});
+    using SubstepHook=std::function<void(VfxHandle,VfxInstance&,float,const VfxOwner&,float,
+        std::span<const VfxColliderVolume>)>;
+    void Tick(float dt, const VfxFrameView& frameView = {}, const SubstepHook& beforeSubstep = {});
+    [[nodiscard]] std::size_t GetEffectiveParticleBudget() const noexcept;
+    [[nodiscard]] std::size_t GetBudgetParticleCount() const noexcept;
+    void CountDeniedGpuReservation() noexcept { ++m_stats.budgetDeniedGpuReservations; }
 
     [[nodiscard]] VfxInstance* TryGetInstance(VfxHandle handle) noexcept;
     [[nodiscard]] const VfxInstance* TryGetInstance(VfxHandle handle) const noexcept;
@@ -174,7 +193,9 @@ private:
         std::uint64_t attachEntityKey = 0ULL;
         std::uint32_t instanceSeed = 1U;
         std::uint32_t outOfFrustumFrameCounter = 0U;
+        std::uint8_t budgetRelevance = 0U;
         float accumulatedOutOfFrustumDt = 0.0F;
+        std::vector<Asset::ParticleUserParameter> authoredOverrides;
         std::map<std::string, ParameterOverride, std::less<>> parameterOverrides;
         VfxInstance instance;
     };
@@ -186,13 +207,15 @@ private:
                                                             const Asset::ParticleSystemAsset& asset,
                                                             const VfxOwner& owner,
                                                             std::uint64_t attachEntityKey,
-                                                            std::uint32_t instanceSeed);
+                                                            std::uint32_t instanceSeed,
+                                                            std::span<const Asset::ParticleUserParameter> initialOverrides);
     static void ApplyParameterOverrides(
         VfxInstance& instance,
         const std::map<std::string, ParameterOverride, std::less<>>& overrides) noexcept;
     void UpdateSummaryStats() noexcept;
 
     std::filesystem::path m_projectRoot;
+    std::filesystem::path m_contentRoot;
     std::size_t m_globalBudget = kDefaultVfxGlobalBudget;
     std::uint8_t m_qualityLevel = 2U;
     std::uint32_t m_nextAutoSeed = 1U;
@@ -200,6 +223,8 @@ private:
     std::vector<InstanceSlot> m_slots;
     // Compact active slots once per tick so the simulation pass does not rescan sparse free slots.
     std::vector<std::uint32_t> m_activeSlotIndicesScratch;
+    std::vector<std::uint32_t> m_budgetOrderScratch;
+    std::size_t m_budgetCursor=0U;
     std::vector<std::uint32_t> m_freeSlotIndices;
     std::vector<VfxColliderVolume> m_sceneColliders;
     float m_hotReloadPollAccumulator = 0.0F;

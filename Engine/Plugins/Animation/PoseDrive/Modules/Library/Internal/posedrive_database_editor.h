@@ -24,7 +24,7 @@ namespace AE::PoseDrive {
 ///
 ///   [ Save | Undo Redo | Build / Cancel  progress ]
 ///   [ animation library + clips | preview + transport ]
-///   [ schema details + build    | channels / statistics ]
+///   [ schema assignment + build | statistics / search ]
 ///   [ status ]
 ///
 /// The document (`PoseDatabaseDocument`) holds every edit; this class shows it and sends edits to it. Every callback
@@ -68,6 +68,7 @@ public:
 private:
     struct Job final {
         std::shared_ptr<Api::IBuild> build;
+        std::uint64_t revision = 0U;
     };
 
     [[nodiscard]] ae::Widget BuildToolbar();
@@ -75,11 +76,9 @@ private:
     [[nodiscard]] ae::Widget BuildRight();
     [[nodiscard]] ae::Widget BuildCenter();
     [[nodiscard]] ae::Widget BuildAnalysisPane();
-    [[nodiscard]] ae::Widget BuildChannelsPane();
     [[nodiscard]] ae::Widget BuildStatisticsPane();
     [[nodiscard]] ae::Widget BuildSearchPane();
     void ShowWorkspacePage(int page);
-    [[nodiscard]] ae::Widget Field(const std::string& placeholder, std::function<bool(const std::string&)> apply);
 
     void Refresh();
     void RefreshClips();
@@ -87,6 +86,7 @@ private:
     void SetStatus(const std::string& text, bool problem = false);
     void Changed() {
         ++m_revision;
+        m_rebuildRequired = true;
     }
 
     /// `force` builds even when the file on disk was made from exactly the same inputs.
@@ -94,6 +94,10 @@ private:
     void CancelBuild();
     void FollowBuild();
     void ShowLibraryMenu();
+    void ShowSchemaMenu();
+    void OpenLinkedSchema();
+    void ExtractLegacySchema();
+    void RefreshLinkedSchema(bool announce = false);
     void ShowTurnSetup();
     void ShowClipMenu(float x, float y, bool anchored = false);
     void RefreshSelection();
@@ -105,9 +109,6 @@ private:
     void EditMotionRules(std::vector<std::size_t> clips);
     void ToggleMirror(const std::vector<std::size_t>& clips);
     void CommitMirror(const std::string& axis, const std::string& pairsText);
-    void EditChannel(int index);
-    void RemoveChannel(int index);
-    void DuplicateChannel(int index);
     [[nodiscard]] std::vector<std::size_t> SelectedClips() const;
 
     void TickPreview();
@@ -162,6 +163,11 @@ private:
     bool m_ticked = false;
 
     Job m_job;
+    bool m_rebuildRequired = false;
+    bool m_verifiedBuild = false;
+    std::chrono::steady_clock::time_point m_lastSchemaPoll{};
+    std::string m_polledSchemaPath;
+    std::filesystem::file_time_type m_polledSchemaStamp{};
 
     ae::Widget m_saveButton;
     ae::Widget m_undoButton;
@@ -179,17 +185,16 @@ private:
     ae::Widget m_scrubber;
     ae::Widget m_clock;
     ae::Widget m_trajectoryBox, m_bonesBox;
-    ae::Widget m_idField;
-    ae::Widget m_rateField;
-    ae::Widget m_rootField;
-    ae::Widget m_forwardField;
-    ae::Widget m_tagsField;
+    ae::Widget m_schemaButton;
+    ae::Widget m_schemaOpen;
+    ae::Widget m_schemaRefresh;
+    ae::Widget m_schemaExtract;
+    ae::Widget m_schemaDetails;
+    ae::Widget m_setupStatus;
     ae::Widget m_mirrorAxis;
     ae::Widget m_mirrorPairs;
     ae::Widget m_quantization;
     ae::Widget m_index;
-    ae::Table m_channels;
-    ae::Widget m_problem;
     ae::Widget m_status;
     ae::Widget m_buildSummary;
     // The Search tab: the poses of the built database most like the one being previewed, drawn as ghosts.

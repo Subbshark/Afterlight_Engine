@@ -502,12 +502,24 @@ void ScrollBox::arrange(Rect r) {
   m_rect = r;
   if (!m_content || !m_content->visible()) return;
 
+  float fitWidth = r.w;
+  if (m_fitContentWidth) {
+    m_contentSize = m_content->measure({fitWidth, r.h});
+    if (VScrollbar::needed(m_contentSize.y, r.h)) {
+      const float barWidth = (Application::exists() && Application::get().platform().singleSurface())
+                           ? 20.0f : VScrollbar::W;
+      fitWidth = std::max(1.f, r.w - barWidth);
+      m_contentSize = m_content->measure({fitWidth, r.h});
+    }
+    m_contentSize.x = fitWidth;
+    m_scroll.x = 0.f;
+  }
   float maxScrollY = std::max(0.0f, m_contentSize.y - r.h);
   float maxScrollX = std::max(0.0f, m_contentSize.x - r.w);
   m_scroll.y = std::clamp(m_scroll.y, 0.0f, maxScrollY);
   m_scroll.x = std::clamp(m_scroll.x, 0.0f, maxScrollX);
 
-  float arrangeW = std::max(r.w, m_contentSize.x);
+  float arrangeW = m_fitContentWidth ? fitWidth : std::max(r.w, m_contentSize.x);
   float arrangeH = std::max(r.h, m_contentSize.y);
   m_content->arrange(Rect(r.x - m_scroll.x, r.y - m_scroll.y, arrangeW, arrangeH));
 }

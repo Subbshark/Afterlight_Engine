@@ -36,7 +36,7 @@ constexpr std::array<std::string_view, 2> kMirrorAxes{"x", "z"};
 } // namespace
 
 bool IsPoseDatabaseAssetValid(const PoseDatabaseAsset& asset) noexcept {
-    if (!GoodName(asset.databaseId) || asset.schemaJson.size() > kMaximumPoseDatabaseSchemaBytes ||
+    if (!GoodName(asset.databaseId) || (asset.schemaAsset != kInvalidAssetGuid && !asset.schemaJson.empty()) || asset.schemaJson.size() > kMaximumPoseDatabaseSchemaBytes ||
         asset.schemaJson.contains('\0') || asset.clipRules.size() > kMaximumPoseDatabaseClipRules ||
         !OneOf(asset.quantization, kQuantizations) || !OneOf(asset.index, kIndexes) || !OneOf(asset.mirrorAxis, kMirrorAxes) ||
         asset.mirrorPairs.size() > kMaximumPoseDatabaseMirrorPairs) {
@@ -97,6 +97,9 @@ bool SavePoseDatabaseAsset(const PoseDatabaseAsset& asset, const std::filesystem
                   {"quantization", asset.quantization},
                   {"index", asset.index},
                   {"clipRules", Json::array()}};
+    if (asset.schemaAsset != kInvalidAssetGuid) {
+        document["schemaAsset"] = asset.schemaAsset.value;
+    }
     for (const PoseDatabaseClipRule& rule : asset.clipRules) {
         document["clipRules"].push_back(
             {{"clip", rule.clip.value}, {"enabled", rule.enabled}, {"looping", rule.looping}, {"tags", rule.tags}});
@@ -147,7 +150,8 @@ bool LoadPoseDatabaseAsset(const std::filesystem::path& path, PoseDatabaseAsset&
         PoseDatabaseAsset candidate;
         candidate.databaseId = document.at("databaseId").get<std::string>();
         candidate.animationLibrary = AssetGuid{document.at("animationLibrary").get<std::uint64_t>()};
-        candidate.schemaJson = document.at("schemaJson").get<std::string>();
+        candidate.schemaJson = document.value("schemaJson", std::string{});
+        candidate.schemaAsset = AssetGuid{document.value("schemaAsset", std::uint64_t{0U})};
         candidate.quantization = document.at("quantization").get<std::string>();
         candidate.index = document.at("index").get<std::string>();
         const Json& rules = document.at("clipRules");

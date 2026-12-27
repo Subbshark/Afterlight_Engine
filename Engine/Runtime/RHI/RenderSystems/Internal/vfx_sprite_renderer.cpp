@@ -1,6 +1,12 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 
 #include "vfx_sprite_renderer.h"
+#include "vfx_flipbook.h"
+#include "vfx_volume_lighting.h"
+#include "vfx_gpu_sprite_sort.h"
+#include "vfx_gpu_sprite_lighting.h"
+#include "vfx_gpu_ribbon.h"
+#include "logging_macros.h"
 
 #include <algorithm>
 #include <array>
@@ -63,7 +69,8 @@ constexpr std::uint32_t kVfxInstanceStorageSlot = 0U;
     const bool depthWrite,
     const bool translucentDefines,
     const bool vertexFallback,
-    const std::string_view debugName) {
+    const std::string_view debugName,
+    const std::string_view graphFragment = {},const bool customVertex=false) {
     Shader::ShaderProgramStagesDesc desc;
     desc.vertexSource.stage = ShaderStage::Vertex;
     desc.vertexSource.virtualFilePath = std::string(Shader::BuiltIn::kVfxSpriteVirtualPath);
@@ -73,6 +80,11 @@ constexpr std::uint32_t kVfxInstanceStorageSlot = 0U;
         desc.vertexSource.extraDefines.push_back({"AE_VFX_VERTEX_FALLBACK", "1"});
     }
     desc.vertexSource.debugName = std::string(debugName) + " VS";
+    if(customVertex) {
+        desc.vertexSource.virtualFilePath="shaders/"+std::string(debugName)+"_vertex.glsl";
+        desc.vertexSource.embeddedFallbackSourceCode=std::string(graphFragment);
+        desc.vertexSource.hotReloadEnabled=false;
+    }
 
     desc.fragmentSource.stage = ShaderStage::Fragment;
     desc.fragmentSource.virtualFilePath = std::string(Shader::BuiltIn::kVfxSpriteVirtualPath);
@@ -82,6 +94,12 @@ constexpr std::uint32_t kVfxInstanceStorageSlot = 0U;
         desc.fragmentSource.extraDefines.push_back({"AE_VFX_TRANSLUCENT", "1"});
     }
     desc.fragmentSource.debugName = std::string(debugName) + " FS";
+    if (!graphFragment.empty()) {
+        desc.fragmentSource.virtualFilePath="shaders/"+std::string(debugName)+".glsl";
+        desc.fragmentSource.embeddedFallbackSourceCode=std::string(graphFragment);
+        desc.fragmentSource.hotReloadEnabled=false;
+    }
+
 
     if (vertexFallback) {
         desc.vertexLayout = VfxFallbackVertexLayout();
@@ -332,6 +350,7 @@ std::size_t ApplyVfxSpriteBudget(VfxDrawList& drawList, const std::size_t maxIns
 
 void VfxSpriteRenderer::Initialize(IRenderDevice& renderDevice,
                                          Shader::IShaderManager& shaderManager) {
+    m_shaderManager=&shaderManager;
     if (renderDevice.GetCapabilities().storageBuffers != RenderFeatureSupport::Unsupported) {
         m_opaqueSsboProgram = CreateVfxProgramVariant(
             shaderManager, PipelineBlendMode::Opaque, true, true, false, false, "VfxSpriteOpaqueSSBO");
@@ -386,6 +405,11 @@ void VfxSpriteRenderer::Initialize(IRenderDevice& renderDevice,
 }
 
 void VfxSpriteRenderer::Destroy(IRenderDevice& renderDevice) noexcept {
+    for (auto& texture : m_builtinGasTextures) {
+        if (texture != kInvalidTextureHandle) renderDevice.DestroyTexture(texture);
+        texture = kInvalidTextureHandle;
+    }
+    m_builtinGasAttempted.fill(false);
     if (m_albedoSampler != kInvalidSamplerHandle) {
         renderDevice.DestroySampler(m_albedoSampler);
         m_albedoSampler = kInvalidSamplerHandle;
@@ -400,6 +424,9 @@ void VfxSpriteRenderer::Destroy(IRenderDevice& renderDevice) noexcept {
         m_instanceStorageBuffer = kInvalidBufferHandle;
     }
     m_instanceStorageCapacity = 0U;
+    if(m_volumeStorageBuffer!=kInvalidBufferHandle)renderDevice.DestroyBuffer(m_volumeStorageBuffer);
+    m_volumeStorageBuffer=kInvalidBufferHandle; m_volumeStorageCapacity=0U; m_volumeUploadReady=false;
+    m_stagingVolumeFractions.clear();
 
     if (m_dummyVertexBuffer != kInvalidBufferHandle) {
         renderDevice.DestroyBuffer(m_dummyVertexBuffer);
@@ -427,6 +454,10 @@ void VfxSpriteRenderer::Destroy(IRenderDevice& renderDevice) noexcept {
     }
     m_ribbonVertexCapacity = 0U;
 
+    m_graphPrograms.clear();
+    m_shaderManager=nullptr;
+    m_graphDrawCalls=0;
+    m_graphFrame=0;
     m_opaqueSsboProgram.reset();
     m_alphaSsboProgram.reset();
     m_additiveSsboProgram.reset();
@@ -435,7 +466,9 @@ void VfxSpriteRenderer::Destroy(IRenderDevice& renderDevice) noexcept {
     m_additiveFallbackProgram.reset();
 
     m_preparedBatches.clear();
+    m_preparedVolumeKeys.clear();
     m_preparedGpuBatches.clear();
+    m_preparedGpuRibbons.clear();
     m_preparedRibbons.clear();
     m_opaqueRanges.clear();
     m_translucentRanges.clear();
@@ -575,11 +608,364 @@ bool VfxSpriteRenderer::EnsureIndirectBufferCapacity(IRenderDevice& renderDevice
     return true;
 }
 
+namespace {
+[[nodiscard]] VfxSpriteFrameContext SelectBatchScatteringLights(
+    std::span<const VfxSpriteGpuInstance> instances, const VfxSpriteFrameContext& input) noexcept {
+    auto output = input;
+    output.scatteringLightCount = 0U;
+    bool haveBounds = false;
+    Math::Vector3 lo{}, hi{};
+    for (const auto& particle : instances) {
+        const Math::Vector3 pos{particle.posX,particle.posY,particle.posZ};
+        if (!Math::IsFinite(pos) || (std::bit_cast<std::uint32_t>(particle.packedColorBits) >> 24U) == 0U) continue;
+        if (!haveBounds) { lo = hi = pos; haveBounds = true; }
+        else {
+            lo={std::min(lo.x,pos.x),std::min(lo.y,pos.y),std::min(lo.z,pos.z)};
+            hi={std::max(hi.x,pos.x),std::max(hi.y,pos.y),std::max(hi.z,pos.z)};
+        }
+    }
+    if (!haveBounds) return output;
+    const auto center = lo + (hi-lo)*0.5F;
+    const float boundsRadius = Math::Length(hi-lo)*0.5F;
+    std::array<float,16> scores{};
+    const auto budget = std::min<std::size_t>(input.scatteringLightBudget,4U);
+    for (std::size_t i=0; i<std::min(input.scatteringLightCount,input.scatteringLights.size()); ++i) {
+        const auto& light=input.scatteringLights[i];
+        if (!Math::IsFinite(light.color) || !std::isfinite(light.intensity) || !(light.intensity>0.0F)) continue;
+        float score = std::min(light.intensity,32.0F) *
+                      std::max({0.0F,light.color.x,light.color.y,light.color.z});
+        if (!light.directional) {
+            if (!Math::IsFinite(light.position) || !std::isfinite(light.range) || !(light.range>0.0F)) continue;
+            const auto p=light.position;
+            const Math::Vector3 nearest{std::clamp(p.x,lo.x,hi.x),std::clamp(p.y,lo.y,hi.y),std::clamp(p.z,lo.z,hi.z)};
+            const float d2 = Math::LengthSquared(p-nearest);
+            if (!std::isfinite(d2) || d2>=light.range*light.range) continue;
+            const float fade = 1.0F-d2/(light.range*light.range);
+            score *= fade*fade/(1.0F+d2);
+            // Conservative cone test using the batch bounding sphere; do not discard a
+            // light merely because the center is outside its cone.
+            const auto delta=center-p;
+            const float distance=Math::Length(delta);
+            if (light.coneCos > -1.0F && distance>boundsRadius && distance>1.0e-5F) {
+                const float cosCenter=std::clamp(Math::Dot(delta*(1.0F/distance),
+                    SafeNormalizeOr(light.direction,{0.0F,-1.0F,0.0F})),-1.0F,1.0F);
+                const float sinRadius=std::clamp(boundsRadius/distance,0.0F,1.0F);
+                const float cosRadius=std::sqrt(std::max(0.0F,1.0F-sinRadius*sinRadius));
+                const float maxCos=cosCenter>=cosRadius ? 1.0F :
+                    cosCenter*cosRadius+std::sqrt(std::max(0.0F,1.0F-cosCenter*cosCenter))*sinRadius;
+                score*=std::clamp((maxCos-light.coneCos)/std::max(0.001F,1.0F-light.coneCos),0.0F,1.0F);
+            }
+        }
+        if (!(score>0.0F) || !std::isfinite(score)) continue;
+        // Stable bounded top-K insertion. Equal scores preserve the active-list order.
+        std::size_t slot=0U;
+        while (slot<output.scatteringLightCount) {
+            const bool existingDirectional=output.scatteringLights[slot].directional;
+            // Keep a stable directional key first. Do not let a changing point-light
+            // intensity or moving batch bounds replace the illumination of the whole plume.
+            if (slot == 0U && existingDirectional != light.directional) {
+                if (existingDirectional) { ++slot; continue; }
+                break;
+            }
+            if (scores[slot] < score) break;
+            ++slot;
+        }
+        if (slot>=budget) continue;
+        const auto end=std::min(output.scatteringLightCount,budget-1U);
+        for (std::size_t j=end;j>slot;--j) {
+            scores[j]=scores[j-1U];
+            output.scatteringLights[j]=output.scatteringLights[j-1U];
+        }
+        scores[slot]=score;
+        output.scatteringLights[slot]=light;
+        output.scatteringLightCount=std::min(output.scatteringLightCount+1U,budget);
+    }
+    return output;
+}
+
+void ApplyScattering(VfxSpriteGpuInstance& instance, const VfxSpriteFrameContext& context,
+                     float transmission, std::size_t shadowLight, std::array<float,4>* keyFraction=nullptr) noexcept {
+    const Math::Vector3 position{instance.posX, instance.posY, instance.posZ};
+    Math::Vector3 illumination = Math::IsFinite(context.scatteringAmbient)
+        ? context.scatteringAmbient : Math::Vector3{0.12F,0.12F,0.12F};
+    Math::Vector3 keyContribution{};
+    const auto view = SafeNormalizeOr(context.cameraPosition - position, {0.0F,0.0F,1.0F});
+    const auto count = std::min({context.scatteringLightCount, context.scatteringLightBudget, context.scatteringLights.size()});
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto& light = context.scatteringLights[i];
+        if (!Math::IsFinite(light.color) || !std::isfinite(light.intensity) || light.intensity <= 0.0F) continue;
+        Math::Vector3 toward = -light.direction;
+        float attenuation = 1.0F;
+        if (!light.directional) {
+            if (!(light.range > 0.0F) || !Math::IsFinite(light.position)) continue;
+            const auto delta = light.position - position;
+            const float distanceSq = Math::LengthSquared(delta);
+            if (!std::isfinite(distanceSq) || distanceSq >= light.range*light.range) continue;
+            toward = SafeNormalizeOr(delta, {0.0F,1.0F,0.0F});
+            const float fade = 1.0F - distanceSq / (light.range*light.range);
+            attenuation = fade*fade / (1.0F + distanceSq);
+            if (light.coneCos > -1.0F) {
+                const float cone = Math::Dot(-toward, SafeNormalizeOr(light.direction,{0.0F,-1.0F,0.0F}));
+                attenuation *= std::clamp((cone-light.coneCos)/std::max(0.001F,1.0F-light.coneCos),0.0F,1.0F);
+            }
+        } else {
+            toward = SafeNormalizeOr(toward, {0.0F,1.0F,0.0F});
+        }
+        // Soft forward/back scattering rather than a hard billboard surface normal.
+        const float phase = 0.5F + 0.5F * std::max(0.0F, Math::Dot(view, toward));
+        const auto contribution=light.color * (std::min(light.intensity,32.0F) * attenuation * phase *
+                                      (i == shadowLight ? transmission : 1.0F));
+        illumination += contribution;
+        if(i==0U)keyContribution=contribution;
+    }
+    if(keyFraction) {
+        const auto fill=illumination-keyContribution;
+        *keyFraction={VfxVolumeKeyFraction(fill.x,keyContribution.x),VfxVolumeKeyFraction(fill.y,keyContribution.y),
+            VfxVolumeKeyFraction(fill.z,keyContribution.z),0.F};
+    }
+    float r,g,b,a;
+    UnpackVfxRgba8Unorm(std::bit_cast<std::uint32_t>(instance.packedColorBits), instance.colorHdrScale, r,g,b,a);
+    const auto bounded = [](float x) { return std::clamp(x,0.03F,4.0F); };
+    instance.packedColorBits = std::bit_cast<float>(PackVfxRgba8Unorm(
+        r*bounded(illumination.x),g*bounded(illumination.y),b*bounded(illumination.z),a,&instance.colorHdrScale));
+}
+
+} // namespace
+
+void ApplyVfxScatteringLighting(VfxSpriteGpuInstance& instance, const VfxSpriteFrameContext& context) noexcept {
+    ApplyScattering(instance, context, 1.0F, context.scatteringLights.size());
+}
+
+void ApplyVfxSmokeLighting(std::span<VfxSpriteGpuInstance> instances, const VfxSpriteFrameContext& frameContext,
+    std::span<std::array<float,4>> keyFractions) {
+    const bool capture=keyFractions.size()==instances.size();
+    const auto fraction=[&](const VfxSpriteGpuInstance& p)->std::array<float,4>* {
+        return capture?&keyFractions[static_cast<std::size_t>(&p-instances.data())]:nullptr;
+    };
+    const auto context = SelectBatchScatteringLights(instances,frameContext);
+    const auto center = [](const VfxSpriteGpuInstance& p) { return Math::Vector3{p.posX,p.posY,p.posZ}; };
+    const auto opacity = [](const VfxSpriteGpuInstance& p) {
+        return static_cast<float>(std::bit_cast<std::uint32_t>(p.packedColorBits) >> 24U) / 255.0F;
+    };
+    const auto fallback = [&] {
+        for (auto& p : instances) ApplyScattering(p,context,1.F,0U,fraction(p));
+    };
+    if (instances.size() < 2U || context.scatteringLightCount == 0U) {
+        fallback();
+        return;
+    }
+    // One dominant selected scene light, never an unbounded traversal of scene lights.
+    const auto& key = context.scatteringLights[0];
+    if (!Math::IsFinite(key.color) || !(key.intensity > 0.0F) ||
+        (!key.directional && (!Math::IsFinite(key.position) || !(key.range > 0.0F)))) {
+        fallback();
+        return;
+    }
+    const auto resolution = std::clamp(context.smokeGridResolution, 4U, 16U);
+    const auto steps = std::clamp(context.smokeRaySteps, 1U, 8U);
+    Math::Vector3 low{}, high{};
+    bool haveBounds = false;
+    for (const auto& p : instances) {
+        const auto pos = center(p);
+        if (!Math::IsFinite(pos) || opacity(p) <= 0.0F) continue;
+        if (!haveBounds) { low = high = pos; haveBounds = true; }
+        else {
+            low = {std::min(low.x,pos.x),std::min(low.y,pos.y),std::min(low.z,pos.z)};
+            high = {std::max(high.x,pos.x),std::max(high.y,pos.y),std::max(high.z,pos.z)};
+        }
+    }
+    if (!haveBounds) { fallback(); return; }
+    const auto extent = high - low;
+    const float cell = std::max(0.10F, std::max({extent.x,extent.y,extent.z}) /
+                                              static_cast<float>(resolution - 3U));
+    if (!std::isfinite(cell)) { fallback(); return; }
+    const auto origin = low - Math::Vector3{cell,cell,cell};
+    std::array<float, 16U*16U*16U> density{};
+    // Trilinear splatting and sampling avoids snapping as the emitter moves across cells.
+    const auto visit = [&](const Math::Vector3& pos, const auto& fn) {
+        const auto grid = (pos - origin) * (1.0F / cell);
+        if (!Math::IsFinite(grid) || grid.x < 0.0F || grid.y < 0.0F || grid.z < 0.0F ||
+            grid.x >= static_cast<float>(resolution-1U) || grid.y >= static_cast<float>(resolution-1U) ||
+            grid.z >= static_cast<float>(resolution-1U)) return;
+        const auto x = static_cast<std::uint32_t>(grid.x);
+        const auto y = static_cast<std::uint32_t>(grid.y);
+        const auto z = static_cast<std::uint32_t>(grid.z);
+        const float fx=grid.x-static_cast<float>(x), fy=grid.y-static_cast<float>(y), fz=grid.z-static_cast<float>(z);
+        for (std::uint32_t dz=0; dz<2; ++dz) for (std::uint32_t dy=0; dy<2; ++dy) for (std::uint32_t dx=0; dx<2; ++dx) {
+            const float weight=(dx?fx:1.0F-fx)*(dy?fy:1.0F-fy)*(dz?fz:1.0F-fz);
+            fn((z+dz)*256U+(y+dy)*16U+x+dx,weight);
+        }
+    };
+    for (const auto& p : instances) {
+        if (!std::isfinite(p.sizeX) || !std::isfinite(p.sizeY)) continue;
+        const float area = std::max(0.0F,p.sizeX)*std::max(0.0F,p.sizeY);
+        const float optical = opacity(p)*std::clamp(area/(cell*cell),0.0F,2.0F);
+        visit(center(p),[&](std::uint32_t index, float weight) { density[index] = std::min(8.0F,density[index]+optical*weight); });
+    }
+    for (auto& p : instances) {
+        const auto pos = center(p);
+        const auto delta = key.position - pos;
+        const float lightDistance = key.directional ? cell*static_cast<float>(steps+1U) : Math::Length(delta);
+        const auto toward = SafeNormalizeOr(key.directional ? -key.direction : delta,{0.0F,1.0F,0.0F});
+        float opticalDepth = 0.0F;
+        for (std::uint32_t step=0; step<steps; ++step) {
+            // Start beyond the particle's own splat; opaque geometry occlusion remains a separate pass.
+            const float distance = (1.75F+static_cast<float>(step))*cell;
+            if (distance >= lightDistance) break;
+            visit(pos+toward*distance,[&](std::uint32_t index,float weight) { opticalDepth += density[index]*weight; });
+        }
+        ApplyScattering(p,context,std::exp(-std::min(opticalDepth,8.0F)),0U,fraction(p));
+    }
+}
+
+void VfxSpriteRenderer::PrepareBuiltinTexture(IRenderDevice& device, std::string_view path) {
+    const auto kind = VFX::ParseBuiltinFlipbook(path);
+    if (kind == VFX::BuiltinFlipbook::None) return;
+    const std::size_t index = kind == VFX::BuiltinFlipbook::Fire ? 0U : 1U;
+    if (m_builtinGasAttempted[index]) return;
+    m_builtinGasAttempted[index] = true;
+    const auto pixels = VFX::BakeBuiltinFlipbook(kind);
+    TextureDesc desc;
+    desc.width = desc.height = VFX::kBuiltinFlipbookSize;
+    desc.format = TextureFormat::RGBA8Unorm;
+    desc.usage = TextureUsage::Sampled;
+    m_builtinGasTextures[index] = device.CreateTexture(desc, std::span<const std::byte>(pixels));
+}
+
+VfxResolvedBatchAppearance VfxSpriteRenderer::ResolveSpriteAppearance(
+    const VfxSpriteBatch& batch, const AppearanceResolver& resolver) const {
+    const auto kind = VFX::ParseBuiltinFlipbook(batch.texturePath);
+    if (kind == VFX::BuiltinFlipbook::None)
+        return resolver ? resolver(batch.texturePath, batch.materialPath) : VfxResolvedBatchAppearance{};
+    auto appearance = resolver ? resolver({}, batch.materialPath) : VfxResolvedBatchAppearance{};
+    appearance.albedoTexture = m_builtinGasTextures[kind == VFX::BuiltinFlipbook::Fire ? 0U : 1U];
+    appearance.ready = appearance.ready && appearance.albedoTexture != kInvalidTextureHandle;
+    return appearance;
+}
+
+std::shared_ptr<Shader::ShaderProgram> VfxSpriteRenderer::ReadyGraphProgram(
+    const VfxResolvedBatchAppearance& appearance,const std::int32_t blend,const bool vertexFallback,const bool volume,const bool ribbon) {
+    const bool graph=appearance.graph && appearance.graph->IsValid();
+    if(!m_shaderManager || (!graph&&!volume&&!ribbon) || blend<0 || blend>2 || (volume&&blend==2))return {};
+    const std::string_view source=graph?std::string_view(appearance.graph->fragmentSource):Shader::BuiltIn::kVfxSpriteSource;
+    std::string key=(volume?"volume_":ribbon?"ribbon_":"graph_")+std::to_string(blend)+(vertexFallback?"_vertex_":"_ssbo_")+std::string(source);
+    auto it=m_graphPrograms.find(key);
+    if(it==m_graphPrograms.end()) {
+        if(m_graphPrograms.size()>=kMaximumVfxGraphVariants)return {};
+        std::uint64_t hash=1469598103934665603ULL;
+        for(unsigned char c:key){hash^=c;hash*=1099511628211ULL;}
+        const auto mode=blend==2?PipelineBlendMode::Opaque:blend==0?PipelineBlendMode::Additive:PipelineBlendMode::PremultipliedAlpha;
+        const auto customSource=volume?BuildVfxVolumeFragment(source):ribbon?BuildVfxGpuRibbonShader(source,vertexFallback):std::string{};
+        if((volume||ribbon)&&customSource.empty())return {};
+        auto program=CreateVfxProgramVariant(*m_shaderManager,mode,blend==2,blend==2,blend!=2,
+            vertexFallback,(volume?"vfx_volume_":ribbon?"vfx_ribbon_":"vfx_material_graph_")+std::to_string(hash),
+            (volume||ribbon)?std::string_view(customSource):source,volume||ribbon);
+        it=m_graphPrograms.emplace(std::move(key),GraphVariant{std::move(program),m_graphFrame}).first;
+    }
+    it->second.lastUsed=m_graphFrame;
+    return it->second.program && it->second.program->IsValid()?it->second.program:nullptr;
+}
+
+void VfxSpriteRenderer::ApplyGraphUniforms(Shader::ShaderProgram& p,const VfxResolvedBatchAppearance& a,
+                                           const VfxSpriteFrameContext& context) {
+    p.SetFloat("uGraphTime",std::isfinite(context.graphTimeSeconds)?context.graphTimeSeconds:0.F);
+    for(const auto& v:a.graphParameters){
+        if(v.type==Asset::MaterialPinType::Float)p.SetFloat(v.uniform,v.value[0]);
+        else if(v.type==Asset::MaterialPinType::Vec2)p.SetVector2(v.uniform,{v.value[0],v.value[1]});
+        else if(v.type==Asset::MaterialPinType::Vec3)p.SetVector3(v.uniform,{v.value[0],v.value[1],v.value[2]});
+        else if(v.type==Asset::MaterialPinType::Vec4)p.SetVector4(v.uniform,{v.value[0],v.value[1],v.value[2],v.value[3]});
+    }
+    for(std::size_t i=0;i<a.graph->textureSlots.size();++i)
+        p.SetInt(a.graph->textureSlots[i].sampler,static_cast<std::int32_t>(i+2U));
+}
+
+void VfxSpriteRenderer::BindGraphTextures(ICommandBuffer& commandBuffer,const VfxResolvedBatchAppearance& a) {
+    for(std::size_t i=0;i<a.graph->textureSlots.size();++i){
+        const auto slot=static_cast<std::uint32_t>(i+2U);
+        if(a.graphTextures[i]!=kInvalidTextureHandle)commandBuffer.BindTexture(a.graphTextures[i],slot);
+        if(m_albedoSampler!=kInvalidSamplerHandle)commandBuffer.BindSampler(m_albedoSampler,slot);
+    }
+}
+
+void VfxSpriteRenderer::ApplyVolumeUniforms(Shader::ShaderProgram& p,const VfxSpriteBatch& batch,
+    const VfxScatteringLight& key,const VfxSpriteFrameContext& context) {
+    p.SetInt("uVolumeSteps",static_cast<std::int32_t>(std::min(context.volumeRaySteps,8U)));
+    p.SetFloat("uVolumeDensity",batch.volumeDensity);
+    p.SetFloat("uVolumeAnisotropy",batch.volumeAnisotropy);
+    p.SetFloat("uVolumeShadowStrength",batch.volumeShadowStrength);
+    const auto type=key.intensity>0.F?(key.directional?1:2):0;
+    p.SetInt("uVolumeKeyType",type);
+    p.SetVector3("uVolumeKeyPosition",key.position);
+    p.SetVector3("uVolumeKeyDirection",SafeNormalizeOr(key.direction,{0,-1,0}));
+    p.SetVector3("uVolumeCameraForward",context.cameraForward);
+    p.SetVector3("uVolumeShadowDirection",SafeNormalizeOr(context.volumeShadowDirection,{0,-1,0}));
+    std::uint32_t shadows=std::min(context.volumeShadowCount,3U);
+    for(std::uint32_t i=0;i<shadows;++i)if(context.volumeShadowMaps[i]==kInvalidTextureHandle){shadows=0;break;}
+    p.SetInt("uVolumeShadowCount",static_cast<std::int32_t>(shadows));
+    p.SetVector3("uVolumeShadowSplits",context.volumeShadowSplits);
+    p.SetFloat("uVolumeShadowBias",context.volumeShadowBias);
+    p.SetFloat("uVolumeShadowOpacity",context.volumeShadowOpacity);
+    // Set every declared sampler to a distinct slot, even when no shadow map
+    // is active, so its default cannot alias the graph's named textures.
+    for(std::uint32_t i=0;i<3;++i){
+        p.SetInt("uVolumeShadow"+std::to_string(i),static_cast<std::int32_t>(6U+i));
+        p.SetMatrix4x4("uVolumeShadowMatrix"+std::to_string(i),context.volumeShadowMatrices[i]);
+    }
+}
+void VfxSpriteRenderer::BindVolumeTextures(ICommandBuffer& cmd,const VfxSpriteFrameContext& context) {
+    for(std::uint32_t i=0;i<std::min(context.volumeShadowCount,3U);++i) {
+        if(context.volumeShadowMaps[i]==kInvalidTextureHandle)continue;
+        cmd.BindTexture(context.volumeShadowMaps[i],6U+i);
+        if(m_depthSampler!=kInvalidSamplerHandle)cmd.BindSampler(m_depthSampler,6U+i);
+    }
+}
+
 void VfxSpriteRenderer::PrepareFrameBatches(IRenderDevice& renderDevice,
                                                   const VfxDrawList& drawList,
                                                   const VfxSpriteFrameContext& frameContext) {
+    m_graphDrawCalls=0;
+    m_volumeDrawCalls=0;
+    ++m_graphFrame;
+    if(m_graphPrograms.size()>=kMaximumVfxGraphVariants)
+        std::erase_if(m_graphPrograms,[this](const auto& entry){return m_graphFrame-entry.second.lastUsed>2U;});
+
     m_preparedBatches.clear();
-    m_preparedGpuBatches = drawList.gpuSpriteBatches;
+    m_preparedVolumeKeys.clear();
+    m_preparedGpuBatches.clear();
+    m_preparedGpuRibbons.clear();
+    m_preparedGpuBatches.reserve(drawList.gpuSpriteBatches.size());
+    // Desktop GL executes the view dispatch before this view's render passes.
+    // A failed sort never silently submits unordered premultiplied transparency.
+    for (auto batch : drawList.gpuSpriteBatches) {
+        if (batch.appearance.blend == 1) {
+            if (!batch.alphaSort ||
+                !batch.alphaSort->Prepare(batch.particleBuffer, batch.spriteInstanceBuffer,
+                                          batch.indirectDrawCommandBuffer, batch.resourceLease,
+                                          frameContext.cameraPosition, frameContext.cameraForward)) {
+                AE_WARNING("GPU alpha sprite view preparation failed; skipped unsorted batch.");
+                continue;
+            }
+            batch.spriteInstanceBuffer = batch.alphaSort->GetSortedBuffer();
+        }
+        if(batch.appearance.lighting!=0) {
+            if(!batch.lighting || !batch.lighting->Prepare(batch.spriteInstanceBuffer,
+                batch.indirectDrawCommandBuffer,batch.resourceLease,frameContext,batch.appearance.lighting)) {
+                AE_WARNING("GPU smoke lighting view preparation failed; skipped unlit substitute.");
+                continue;
+            }
+            batch.spriteInstanceBuffer=batch.lighting->GetLitBuffer();
+        }
+        m_preparedGpuBatches.push_back(std::move(batch));
+    }
+    for(const auto& batch:drawList.gpuRibbonBatches){
+        if(batch.geometry&&batch.geometry->Prepare(batch.particleBuffer,batch.sourceDraw,batch.resourceLease,
+                frameContext,batch.width,batch.tileLength,batch.trailLength)){
+            m_preparedGpuRibbons.push_back(batch);
+            PrepareBuiltinTexture(renderDevice,batch.appearance.texturePath);
+        }else AE_WARNING("GPU ribbon view preparation failed; skipped invalid batch.");
+    }
+    for (const auto& batch : drawList.batches) PrepareBuiltinTexture(renderDevice, batch.texturePath);
+    for (const auto& batch : drawList.gpuSpriteBatches) PrepareBuiltinTexture(renderDevice, batch.appearance.texturePath);
     m_preparedRibbons.clear();
     m_opaqueRanges.clear();
     m_translucentRanges.clear();
@@ -621,12 +1007,32 @@ void VfxSpriteRenderer::PrepareFrameBatches(IRenderDevice& renderDevice,
     }
 
     m_preparedBatches = drawList.batches;
+    m_preparedVolumeKeys.resize(m_preparedBatches.size());
+    m_stagingVolumeFractions.clear();m_volumeUploadReady=false;
+    const bool captureVolume=frameContext.volumeRaySteps>0&&std::ranges::any_of(m_preparedBatches,
+        [](const auto& b){return b.lighting==3&&b.facing<=1&&b.blend!=2&&!b.instances.empty();});
     std::size_t totalInstances = 0U;
-    for (VfxSpriteBatch& batch : m_preparedBatches) {
+    for (std::size_t batchIndex=0;batchIndex<m_preparedBatches.size();++batchIndex) {
+        VfxSpriteBatch& batch=m_preparedBatches[batchIndex];
         if (batch.instances.empty()) {
             continue;
         }
-        if (batch.blend == 1 && batch.sortDepths.size() == batch.instances.size()) {
+        const bool localVolume=captureVolume&&batch.lighting==3&&batch.facing<=1&&batch.blend!=2;
+        if(captureVolume)m_stagingVolumeFractions.resize(totalInstances+batch.instances.size());
+        if(localVolume&&batch.blend==1&&batch.sortDepths.size()==batch.instances.size())
+            RadixSortVfxSprites(batch.instances,batch.sortDepths);
+        if (batch.lighting == 2 || batch.lighting == 3) {
+            if(localVolume) {
+                const auto selected=SelectBatchScatteringLights(batch.instances,frameContext);
+                if(selected.scatteringLightCount>0)m_preparedVolumeKeys[batchIndex]=selected.scatteringLights[0];
+                ApplyVfxSmokeLighting(batch.instances,frameContext,
+                    std::span{m_stagingVolumeFractions}.subspan(totalInstances,batch.instances.size()));
+            }else ApplyVfxSmokeLighting(batch.instances,frameContext);
+        } else if (batch.lighting != 0) {
+            const auto lightingContext = SelectBatchScatteringLights(batch.instances,frameContext);
+            for (auto& instance : batch.instances) ApplyVfxScatteringLighting(instance, lightingContext);
+        }
+        if (!localVolume && batch.blend == 1 && batch.sortDepths.size() == batch.instances.size()) {
             RadixSortVfxSprites(batch.instances, batch.sortDepths);
         }
         totalInstances += batch.instances.size();
@@ -678,6 +1084,16 @@ void VfxSpriteRenderer::PrepareFrameBatches(IRenderDevice& renderDevice,
         }
     }
 
+    if(m_ssboUploadReady&&captureVolume&&!m_stagingVolumeFractions.empty()) {
+        if(m_volumeStorageCapacity<m_stagingVolumeFractions.size()||m_volumeStorageBuffer==kInvalidBufferHandle) {
+            if(m_volumeStorageBuffer!=kInvalidBufferHandle)renderDevice.DestroyBuffer(m_volumeStorageBuffer);
+            m_volumeStorageCapacity=std::max(m_stagingVolumeFractions.size(),m_stagingInstances.capacity());
+            m_volumeStorageBuffer=renderDevice.CreateBuffer(BufferDesc{m_volumeStorageCapacity*sizeof(std::array<float,4>),
+                BufferUsage::Storage,BufferMemory::Auto,BufferUpdateFrequency::Dynamic});
+        }
+        m_volumeUploadReady=m_volumeStorageBuffer!=kInvalidBufferHandle&&
+            renderDevice.UpdateBuffer(m_volumeStorageBuffer,std::as_bytes(std::span{m_stagingVolumeFractions}));
+    }
     // If SSBO upload is unavailable, expand vertices on CPU for the fallback attribute pipeline.
     if (!m_ssboUploadReady) {
         m_stagingFallbackVertices.reserve(m_stagingInstances.size() * kVfxSpriteVerticesPerQuad);
@@ -722,6 +1138,11 @@ void VfxSpriteRenderer::PrepareFrameBatches(IRenderDevice& renderDevice,
                         vtx.blue = b;
                         vtx.alpha = a;
                         vtx.frame = inst.frame;
+                        if(captureVolume){
+                            const auto& f=m_stagingVolumeFractions[range.firstInstance+static_cast<std::size_t>(&inst-batch.instances.data())];
+                            const auto byte=[](float x){return static_cast<std::uint32_t>(std::lround(std::clamp(x,0.F,1.F)*255.F));};
+                            vtx.pad0=static_cast<float>(byte(f[0])|(byte(f[1])<<8U)|(byte(f[2])<<16U));
+                        }
                         m_stagingFallbackVertices.push_back(vtx);
                     }
                 }
@@ -750,9 +1171,11 @@ std::size_t VfxSpriteRenderer::RecordOpaqueBatches(ICommandBuffer& commandBuffer
     for (const VfxGpuSpriteBatch& batch : m_preparedGpuBatches) {
         if (batch.appearance.blend == 2 &&
             (batch.resourceLease ? (commandBuffer.RetainResources(batch.resourceLease), true) : false) &&
+            (batch.appearance.lighting == 0 ||
+             (batch.lighting && (commandBuffer.RetainResources(batch.lighting), true))) &&
             RecordGpuEmitterBatch(commandBuffer, frameContext, batch.appearance,
                                   batch.spriteInstanceBuffer, batch.indirectDrawCommandBuffer,
-                                  resolver, outGpuIndirectDrawCalls)) {
+                                  resolver, outGpuIndirectDrawCalls, batch.lighting?batch.lighting->GetVolumeBuffer():kInvalidBufferHandle)) {
             ++drawCalls;
         }
     }
@@ -771,10 +1194,21 @@ std::size_t VfxSpriteRenderer::RecordTranslucentBatches(ICommandBuffer& commandB
     for (const VfxGpuSpriteBatch& batch : m_preparedGpuBatches) {
         if (batch.appearance.blend != 2 &&
             (batch.resourceLease ? (commandBuffer.RetainResources(batch.resourceLease), true) : false) &&
+            (batch.appearance.blend != 1 ||
+             (batch.alphaSort && (commandBuffer.RetainResources(batch.alphaSort), true))) &&
+            (batch.appearance.lighting == 0 ||
+             (batch.lighting && (commandBuffer.RetainResources(batch.lighting), true))) &&
             RecordGpuEmitterBatch(commandBuffer, frameContext, batch.appearance,
                                   batch.spriteInstanceBuffer, batch.indirectDrawCommandBuffer,
-                                  resolver, outGpuIndirectDrawCalls)) {
+                                  resolver, outGpuIndirectDrawCalls, batch.lighting?batch.lighting->GetVolumeBuffer():kInvalidBufferHandle)) {
             ++drawCalls;
+        }
+    }
+    for(const auto& batch:m_preparedGpuRibbons){
+        commandBuffer.RetainResources(batch.resourceLease);commandBuffer.RetainResources(batch.geometry);
+        if(RecordGpuEmitterBatch(commandBuffer,frameContext,batch.appearance,batch.geometry->GetSegments(),
+            batch.geometry->GetDrawCommand(),resolver,outGpuIndirectDrawCalls,kInvalidBufferHandle,true)){
+            ++drawCalls;if(outRibbonDrawCalls)++*outRibbonDrawCalls;
         }
     }
     if (m_ribbonUploadReady && m_ribbonVertexBuffer != kInvalidBufferHandle &&
@@ -794,13 +1228,15 @@ std::size_t VfxSpriteRenderer::RecordTranslucentBatches(ICommandBuffer& commandB
             if (!appearance.ready || appearance.albedoTexture == kInvalidTextureHandle) {
                 continue;
             }
-            Shader::ShaderProgram* const program =
+            Shader::ShaderProgram* program =
                 ribbon.blend == 2 ? m_opaqueFallbackProgram.get()
                 : ribbon.blend == 0 ? m_additiveFallbackProgram.get()
                                     : m_alphaFallbackProgram.get();
             if (program == nullptr || !program->IsValid()) {
                 continue;
             }
+            const auto graphProgram=ReadyGraphProgram(appearance,ribbon.blend,true,false,ribbon.connectedTrail);
+            if(graphProgram)program=graphProgram.get();
             program->SetMatrix4x4("uViewProjection", frameContext.viewProjection);
             program->SetVector3("uCameraPosition", frameContext.cameraPosition);
             program->SetInt("uAlbedoTexture", static_cast<std::int32_t>(kVfxAlbedoTextureSlot));
@@ -821,7 +1257,11 @@ std::size_t VfxSpriteRenderer::RecordTranslucentBatches(ICommandBuffer& commandB
             program->SetFloat("uSoftDistance", ribbon.softDistance);
             program->SetFloat("uDepthNdcScale", frameContext.depthNdcScale);
             program->SetFloat("uDepthNdcBias", frameContext.depthNdcBias);
+            if(graphProgram)commandBuffer.RetainResources(graphProgram);
+            const bool hasGraph=graphProgram&&appearance.graph&&appearance.graph->IsValid();
+            if(hasGraph){ApplyGraphUniforms(*program,appearance,frameContext);++m_graphDrawCalls;}
             program->ApplyTo(commandBuffer);
+            if(hasGraph)BindGraphTextures(commandBuffer,appearance);
             commandBuffer.BindTexture(appearance.albedoTexture, kVfxAlbedoTextureSlot);
             if (m_albedoSampler != kInvalidSamplerHandle) {
                 commandBuffer.BindSampler(m_albedoSampler, kVfxAlbedoTextureSlot);
@@ -850,7 +1290,7 @@ bool VfxSpriteRenderer::RecordGpuEmitterBatch(
     const BufferHandle spriteInstanceBuffer,
     const BufferHandle indirectDrawCommandBuffer,
     const AppearanceResolver& resolver,
-    std::size_t* const outGpuIndirectDrawCalls) {
+    std::size_t* const outGpuIndirectDrawCalls, const BufferHandle volumeData,const bool ribbon) {
     if (batch.blend < 0 || batch.blend > 2 ||
         spriteInstanceBuffer == kInvalidBufferHandle ||
         indirectDrawCommandBuffer == kInvalidBufferHandle ||
@@ -858,13 +1298,12 @@ bool VfxSpriteRenderer::RecordGpuEmitterBatch(
         return false;
     }
 
-    const VfxResolvedBatchAppearance appearance =
-        resolver ? resolver(batch.texturePath, batch.materialPath) : VfxResolvedBatchAppearance{};
+    const VfxResolvedBatchAppearance appearance = ResolveSpriteAppearance(batch, resolver);
     if (!appearance.ready || appearance.albedoTexture == kInvalidTextureHandle) {
         return false;
     }
 
-    Shader::ShaderProgram* const program =
+    Shader::ShaderProgram* program =
         batch.blend == 2 ? m_opaqueSsboProgram.get()
         : batch.blend == 0 ? m_additiveSsboProgram.get()
                            : m_alphaSsboProgram.get();
@@ -872,6 +1311,13 @@ bool VfxSpriteRenderer::RecordGpuEmitterBatch(
         return false;
     }
 
+    const bool wantsVolume=batch.blend!=2&&batch.lighting==3&&batch.facing<=1&&frameContext.volumeRaySteps>0&&
+        volumeData!=kInvalidBufferHandle;
+    const auto volumeProgram=wantsVolume?ReadyGraphProgram(appearance,batch.blend,false,true):nullptr;
+    const auto graphProgram=volumeProgram?volumeProgram:ReadyGraphProgram(appearance,batch.blend,false,false,ribbon);
+    if(ribbon&&!graphProgram)return false;
+    const bool hasGraph=graphProgram&&appearance.graph&&appearance.graph->IsValid();
+    if(graphProgram)program=graphProgram.get();
     const bool translucentPass = batch.blend != 2;
     const Math::Vector2 invViewport{
         1.0F / static_cast<float>(std::max(frameContext.viewportWidth, 1U)),
@@ -908,7 +1354,12 @@ bool VfxSpriteRenderer::RecordGpuEmitterBatch(
         program->SetFloat("uDepthNdcBias", frameContext.depthNdcBias);
     }
 
+    if(graphProgram)commandBuffer.RetainResources(graphProgram);
+    if(hasGraph){ApplyGraphUniforms(*program,appearance,frameContext);++m_graphDrawCalls;}
+    if(volumeProgram){ApplyVolumeUniforms(*program,batch,{},frameContext);program->SetInt("uVolumeGpuKey",1);++m_volumeDrawCalls;}
     program->ApplyTo(commandBuffer);
+    if(hasGraph)BindGraphTextures(commandBuffer,appearance);
+    if(volumeProgram){BindVolumeTextures(commandBuffer,frameContext);commandBuffer.BindStorageBuffer(volumeData,1U);}
     commandBuffer.BindTexture(appearance.albedoTexture, kVfxAlbedoTextureSlot);
     if (m_albedoSampler != kInvalidSamplerHandle) {
         commandBuffer.BindSampler(m_albedoSampler, kVfxAlbedoTextureSlot);
@@ -953,8 +1404,7 @@ std::size_t VfxSpriteRenderer::RecordBatchList(const std::vector<PreparedBatchRa
             continue;
         }
         const VfxSpriteBatch& batch = m_preparedBatches[range.batchIndex];
-        const VfxResolvedBatchAppearance appearance =
-            resolver ? resolver(batch.texturePath, batch.materialPath) : VfxResolvedBatchAppearance{};
+        const VfxResolvedBatchAppearance appearance = ResolveSpriteAppearance(batch, resolver);
         if (!appearance.ready || appearance.albedoTexture == kInvalidTextureHandle) {
             continue;
         }
@@ -986,6 +1436,12 @@ std::size_t VfxSpriteRenderer::RecordBatchList(const std::vector<PreparedBatchRa
             continue;
         }
 
+        const bool wantsVolume=translucentPass&&batch.lighting==3&&batch.facing<=1&&frameContext.volumeRaySteps>0&&
+            (!useSsboPath||m_volumeUploadReady);
+        const auto volumeProgram=wantsVolume?ReadyGraphProgram(appearance,batch.blend,!useSsboPath,true):nullptr;
+        const auto graphProgram=volumeProgram?volumeProgram:ReadyGraphProgram(appearance,batch.blend,!useSsboPath);
+        const bool hasGraph=graphProgram&&appearance.graph&&appearance.graph->IsValid();
+        if(graphProgram)program=graphProgram.get();
         program->SetMatrix4x4("uViewProjection", frameContext.viewProjection);
         program->SetVector3("uCameraPosition", frameContext.cameraPosition);
         program->SetInt("uAlbedoTexture", static_cast<std::int32_t>(kVfxAlbedoTextureSlot));
@@ -1019,7 +1475,14 @@ std::size_t VfxSpriteRenderer::RecordBatchList(const std::vector<PreparedBatchRa
             program->SetFloat("uDepthNdcBias", frameContext.depthNdcBias);
         }
 
+        if(graphProgram)commandBuffer.RetainResources(graphProgram);
+        if(hasGraph){ApplyGraphUniforms(*program,appearance,frameContext);++m_graphDrawCalls;}
+        if(volumeProgram){ApplyVolumeUniforms(*program,batch,m_preparedVolumeKeys[range.batchIndex],frameContext);
+            program->SetInt("uVolumeGpuKey",0);++m_volumeDrawCalls;}
         program->ApplyTo(commandBuffer);
+        if(hasGraph)BindGraphTextures(commandBuffer,appearance);
+        if(volumeProgram){BindVolumeTextures(commandBuffer,frameContext);
+            if(useSsboPath)commandBuffer.BindStorageBuffer(m_volumeStorageBuffer,1U);}
         commandBuffer.BindTexture(appearance.albedoTexture, kVfxAlbedoTextureSlot);
         if (m_albedoSampler != kInvalidSamplerHandle) {
             commandBuffer.BindSampler(m_albedoSampler, kVfxAlbedoTextureSlot);

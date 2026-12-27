@@ -1028,30 +1028,47 @@ void DeclareRendering(std::vector<TypeMetadataEntry>& entries) {
                                "instead of the bands."),
             }));
 
+    const auto legacyParticleField = [](TypeMetadataProperty property) {
+        property.isVisible = +[](const void* instance) {
+            const auto& emitter = *static_cast<const ParticleEmitterComponent*>(instance);
+            return emitter.systemAssetPath.empty() && emitter.emissionRate > 0.0F;
+        };
+        return InGroup(std::move(property), "Legacy Emission");
+    };
     AddValidated<ParticleEmitterComponent, &IsParticleEmitterComponentValid>(
         entries, MakeEntry("component.particle_emitter", "ParticleEmitterComponent", "ParticleEmitter3D",
                               kSectionOrderTypeSpecific,
-                              {WithRange(Declare<&ParticleEmitterComponent::maxParticles>(
-                                                "maxParticles", "Max Particles", kPropertyTypeUInt32),
-                                            0.0, 1000000.0, 1.0),
+                              {WithTooltip(WithCustomDrawer(Declare<&ParticleEmitterComponent::systemAssetPath>(
+                                                  "systemAssetPath", "VFX Asset", kPropertyTypeString),
+                                                  "file:particle-system"),
+                                              "Select or drop an authored Particle System. Edit the effect in its VFX asset."),
                                WithTooltip(Declare<&ParticleEmitterComponent::emitting>(
                                                   "emitting", "Emitting", kPropertyTypeBool),
-                                              "Off, live particles stay but none spawn."),
-                               WithRange(Declare<&ParticleEmitterComponent::emissionRate>(
-                                                "emissionRate", "Emission Rate", kPropertyTypeFloat),
-                                            0.0, 1000000.0, 0.1),
-                               WithRange(Declare<&ParticleEmitterComponent::lifetimeSeconds>(
-                                                "lifetimeSeconds", "Lifetime", kPropertyTypeFloat),
-                                            0.01, 3600.0, 0.01),
-                               WithTooltip(Declare<&ParticleEmitterComponent::systemAssetPath>(
-                                                  "systemAssetPath", "Particle System", kPropertyTypeString),
-                                              "Optional .asset particle system asset. Empty keeps the simple built-in emitter."),
+                                              "Enable emission from this placement."),
                                WithTooltip(Declare<&ParticleEmitterComponent::autoPlay>(
                                                   "autoPlay", "Auto Play", kPropertyTypeBool),
-                                              "Start playing the Particle System automatically when the scene starts."),
+                                              "Start the assigned effect automatically."),
                                WithTooltip(Declare<&ParticleEmitterComponent::seed>(
                                                   "seed", "Seed", kPropertyTypeUInt32),
-                                              "Random seed for deterministic playback (0 derives a per-entity seed).")}));
+                                              "Random seed for deterministic playback (0 derives a per-entity seed)."),
+                               [] {
+                                   auto property=WithCustomDrawer(Declare<&ParticleEmitterComponent::parameterOverrides>(
+                                       "parameterOverrides","Instance Parameters",kPropertyTypeParticleParameterList),
+                                       "vfx-parameters");
+                                   property.isVisible=+[](const void* instance) {
+                                       return !static_cast<const ParticleEmitterComponent*>(instance)->systemAssetPath.empty();
+                                   };
+                                   return property;
+                               }(),
+                               legacyParticleField(WithRange(Declare<&ParticleEmitterComponent::maxParticles>(
+                                                "maxParticles", "Max Particles", kPropertyTypeUInt32),
+                                            1.0, 1000000.0, 1.0)),
+                               legacyParticleField(WithRange(Declare<&ParticleEmitterComponent::emissionRate>(
+                                                "emissionRate", "Emission Rate", kPropertyTypeFloat),
+                                            0.0, 1000000.0, 0.1)),
+                               legacyParticleField(WithRange(Declare<&ParticleEmitterComponent::lifetimeSeconds>(
+                                                "lifetimeSeconds", "Lifetime", kPropertyTypeFloat),
+                                            0.01, 3600.0, 0.01))}));
 
     // LODGroup3D's own section. The chain is declared as a prefix: `levelCount` says how many of
     // the two lists below are in use, and both lists are drawn by a block drawer that shows exactly

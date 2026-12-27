@@ -206,6 +206,7 @@ bool Editor::OpenMontageEditor(const std::filesystem::path& path) {
             session.montage = payload->montage;
             session.saved = std::move(payload->montage);
             session.previewVfx.SetProjectRoot(m_services->GetProjectFileIndex().GetContentRoot().parent_path());
+            session.previewVfx.SetContentRoot(m_services->GetProjectFileIndex().GetContentRoot());
             session.overlay.studioView = true;
             session.overlay.entityAuthoringView = true;
             m_montageEdit = std::move(session);

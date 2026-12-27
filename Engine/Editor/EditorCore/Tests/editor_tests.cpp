@@ -1486,6 +1486,7 @@ TEST(EditorTest, PlayModePreferences_PauseSaveAndStayInTheTab) {
 
         // Paused on start, in the tab it was started from, with the dirty scene saved first.
         ASSERT_TRUE(editor.SetEditorSetting(Id::kPlayPauseOnStart, true));
+        ASSERT_TRUE(editor.SetEditorSetting(Id::kPlayWindowMode, std::int64_t{0}));
         ASSERT_TRUE(editor.SetEditorSetting(Id::kPlaySwitchToGame, false));
         ASSERT_TRUE(editor.SetEditorSetting(Id::kPlaySaveSceneFirst, true));
         ASSERT_NE(editor.CreateDocumentSceneObject(Scene::Objects::SceneObjectKind::Object3D), Scene::kInvalidEntity);
@@ -1496,6 +1497,15 @@ TEST(EditorTest, PlayModePreferences_PauseSaveAndStayInTheTab) {
         EXPECT_TRUE(std::filesystem::exists(scenePath));
         ASSERT_TRUE(editor.StopPlayMode());
         EXPECT_FALSE(editor.IsSceneDirty());
+        // Focused presentation owns the Game workspace even if the optional
+        // embedded-play tab switch is disabled; Stop restores the original.
+        for (const auto mode : {std::int64_t{1},std::int64_t{3}}) {
+            ASSERT_TRUE(editor.SetEditorSetting(Id::kPlayWindowMode,mode));
+            ASSERT_TRUE(editor.EnterPlayMode());
+            EXPECT_FALSE(EditorAccess::IsLibraryWorkspaceActive(editor));
+            ASSERT_TRUE(editor.StopPlayMode());
+            EXPECT_TRUE(EditorAccess::IsLibraryWorkspaceActive(editor));
+        }
         editor.Shutdown();
     }
     engine.Shutdown();

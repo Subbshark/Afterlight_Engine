@@ -18,7 +18,7 @@ class IEntityManager;
 struct ParticleEmitter3DObjectDefinition final {
     static constexpr std::string_view defaultName = "ParticleEmitter3D";
 
-    ParticleEmitterComponent emitter{};
+    ParticleEmitterComponent emitter{.emissionRate = 0.0F};
 };
 
 [[nodiscard]] bool IsParticleEmitter3DObjectDefinitionValid(

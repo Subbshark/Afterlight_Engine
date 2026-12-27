@@ -206,6 +206,8 @@ struct MaterialGraphCompileResult final {
 
 /// Creates a default PBR Material Graph with a Color constant wired into PbrOutput BaseColor.
 [[nodiscard]] MaterialGraphAsset CreateDefaultPbrMaterialGraph();
+/// Reusable unlit flowing surface modulation for particle and ribbon materials.
+[[nodiscard]] MaterialGraphAsset CreateDefaultVfxMaterialGraph();
 
 /// Returns a display name for `kind`.
 [[nodiscard]] const char* MaterialGraphNodeKindName(MaterialGraphNodeKind kind) noexcept;

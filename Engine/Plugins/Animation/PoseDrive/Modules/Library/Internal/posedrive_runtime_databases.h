@@ -21,6 +21,9 @@ std::size_t LoadProjectDatabases();
 /// Missing live graph assets can retry without scanning on every step or once per evaluating node.
 void RefreshProjectDatabasesIfStale();
 
+/// Display names of currently loaded databases, in the same order as the supplied stable IDs.
+[[nodiscard]] std::vector<std::string> ProjectDatabaseLabels(const std::vector<std::string>& ids);
+
 /// For a node that asked for `databaseId` and did not find it: the project is scanned again (the file list may not have
 /// existed when the plugin loaded), but not more than once a second, so a node naming a database that does not exist
 /// costs nothing. True when `databaseId` is loaded afterwards.

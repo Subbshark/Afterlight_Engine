@@ -37,6 +37,10 @@ extern "C" {
 #define AE_GRAPH_POSE_SETTLE_VERSION 10u
 #define AE_GRAPH_SETTLE_FACING_VERSION 11u
 #define AE_GRAPH_TRAJECTORY_TRACE_VERSION 18u
+#define AE_GRAPH_PLAYBACK_STATUS_VERSION 19u
+#define AE_GRAPH_LABELED_CHOICES_VERSION 20u
+
+/* v20 adds the optional labeled-choice field-description wire format. */
 
 /* What a node holds: its settings. Valid for the call it is passed to. */
 typedef struct AeGraphNodeView AeGraphNodeView;
@@ -67,6 +71,17 @@ typedef struct AeGraphTrajectoryTrace {
     int32_t stageRows[5]; /* slot #1..#5, -1 means no eligible row */
 } AeGraphTrajectoryTrace;
 
+/* Actual source playback status, independent of a search database's indexed time range.
+ * pendingClip is an unanswered request; unavailableClip is the most recent incompatible or timed-out asset.
+ * The pending request does not replace the playing clip or advance its fade. Borrowed for this step. */
+typedef struct AeGraphPlaybackStatus {
+    uint32_t structSize;
+    uint32_t atEnd;
+    uint64_t pendingClip;
+    uint64_t unavailableClip;
+    double durationSeconds;
+} AeGraphPlaybackStatus;
+
 typedef struct AeGraphStep {
     uint32_t structSize;
     float deltaSeconds;
@@ -87,6 +102,7 @@ typedef struct AeGraphStep {
     void* reservedExperimentalTrajectory[2];
     void* trajectoryContext; /* v18, borrowed until Step returns */
     void (*publishTrajectory)(void*, const AeGraphTrajectoryTrace*); /* v18 */
+    const AeGraphPlaybackStatus* playbackStatus; /* v19, optional */
 } AeGraphStep;
 
 /* Advertised in AeGraphStep::playbackCapabilities. Set the rate of the same active clip without a seek, restarting
@@ -504,7 +520,8 @@ typedef struct AeGraphNodeType {
     /* The settings an author can set on the node, for the editor's controls (same copy-out as validate; 0: the type
      * describes none). One line per setting, fields separated by a tab:
      *   kind  name  label  tooltip  minimum  maximum  step  defaultNumber  defaultText  [choice ...]
-     * kind is "number", "bool", "text", "bone" or "choice". The numbers are plain decimals (empty: the default). A text holds
+     * kind is "number", "bool", "text", "bone" or "choice"; v20 also accepts "labeled-choice",
+     * with pairs of stored value and display label instead of individual choices. The numbers are plain decimals (empty: the default). A text holds
      * no tab and no line break. May be NULL; read only when `structSize` covers it. */
     uint32_t (*describe)(void* user, const AeGraphNodeView* node, char* buffer, uint32_t capacity);
     /* Optional: flags are read only when covered by structSize. Unassigned bits must be zero. */

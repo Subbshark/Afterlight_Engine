@@ -17,6 +17,10 @@ enum class ParticleTemplateKind : std::uint8_t {
     Sparks,
     Fire,
     Smoke,
+    SpillFire,
+    HeatHaze,
+    CinderRings,
+    AstralRupture,
 };
 
 struct ParticleTemplateInfo final {

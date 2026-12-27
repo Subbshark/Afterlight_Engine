@@ -180,6 +180,16 @@ TEST_F(AssetCookerTest, ShipsOnlyPoseDatabaseSidecarsPairedWithTypedAuthoredAsse
     EXPECT_FALSE(std::filesystem::exists(output / "Plugins/authoring-only.so"));
 }
 
+TEST_F(AssetCookerTest, PoseDatabaseRequiresItsLinkedSchemaGuid) {
+    Asset::PoseDatabaseAsset authored;
+    authored.databaseId = "Locomotion";
+    authored.schemaAsset = Asset::AssetGuid{852U};
+    ASSERT_TRUE(Asset::SavePoseDatabaseAsset(authored, root / "content/Locomotion.asset"));
+    const auto cooked = CookProjectAssets(root / "game.aeproject", output, CookTarget::Windows);
+    EXPECT_FALSE(cooked.success);
+    EXPECT_NE(cooked.message.find("Missing asset GUID dependency"), std::string::npos);
+}
+
 TEST_F(AssetCookerTest, MalformedPairedPoseDatabaseSidecarDoesNotPublish) {
     Asset::PoseDatabaseAsset authored;
     authored.databaseId = "Locomotion";
@@ -318,6 +328,36 @@ TEST_F(AssetCookerTest, ParticleSystemAssetsAndDependenciesAreValidatedDuringCoo
     const auto rejectedMissing = CookProjectAssets(root/"game.aeproject", output, CookTarget::Windows);
     EXPECT_FALSE(rejectedMissing.success);
     EXPECT_NE(rejectedMissing.message.find("Missing asset GUID"), std::string::npos);
+}
+TEST_F(AssetCookerTest, BuiltinParticleFlipbooksCookOnlyAsKnownTextureAliases) {
+    Asset::ParticleSystemAsset sys;
+    Asset::ParticleEmitterAsset emitter;
+    emitter.name = "Gas";
+    emitter.render.push_back(Asset::MakeDefaultParticleModule(1U, Asset::ParticleModuleType::SpriteRenderer));
+    sys.emitters.push_back(emitter);
+    const auto path = root/"content/VFX_Gas.asset";
+    auto& strings = sys.emitters[0].render[0].strings;
+    Asset::AssetDatabase db;
+    ASSERT_TRUE(db.Load(root/".aeassetdb"));
+    ASSERT_NE(db.Register("content/VFX_Gas.asset").value, 0U);
+    ASSERT_TRUE(db.Save());
+    for (const auto* alias : {"builtin://vfx/fire", "builtin://vfx/smoke"}) {
+        strings["Texture"] = alias;
+        ASSERT_TRUE(Asset::SaveParticleSystemAsset(sys, path));
+        const auto cooked = CookProjectAssets(root/"game.aeproject", output, CookTarget::Windows);
+        ASSERT_TRUE(cooked.success) << cooked.message;
+        Asset::ParticleSystemAsset shipped;
+        ASSERT_TRUE(Asset::LoadParticleSystemAsset(output/"content/VFX_Gas.asset", shipped));
+        EXPECT_EQ(shipped.emitters[0].render[0].strings.at("Texture"), alias);
+        std::filesystem::remove_all(output);
+    }
+    strings["Texture"] = "builtin://vfx/unrecognized";
+    ASSERT_TRUE(Asset::SaveParticleSystemAsset(sys, path));
+    EXPECT_FALSE(CookProjectAssets(root/"game.aeproject", output, CookTarget::Windows).success);
+    strings["Texture"] = "builtin://vfx/fire";
+    strings["Material"] = "builtin://vfx/smoke";
+    ASSERT_TRUE(Asset::SaveParticleSystemAsset(sys, path));
+    EXPECT_FALSE(CookProjectAssets(root/"game.aeproject", output, CookTarget::Windows).success);
 }
 TEST_F(AssetCookerTest, CooksAuthoredMaterialsEntitiesAndHonorsConfiguredMaxTextureSize) {
     const std::string entityJson = "{\"entities\":[]}";

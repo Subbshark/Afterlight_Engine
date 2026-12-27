@@ -10,9 +10,12 @@
 #include <vector>
 
 #include <gtest/gtest.h>
+#include <bit>
 
 #include "Support/test_scratch.h"
 #include "particle_render_bridge.h"
+#include "null_render_device.h"
+#include "vfx_flipbook.h"
 #include "vfx_draw_list.h"
 #include "vfx_sprite_renderer.h"
 #include "vfx_templates.h"
@@ -22,6 +25,175 @@ namespace AE::Render {
 namespace {
 
 constexpr float kEpsilon = 1.0e-4F;
+
+TEST(VfxSpriteRendererTest, SceneScatteringRespondsToNearbyLightAndPreservesAlpha) {
+    const auto original = MakeVfxSpriteGpuInstance({0.0F,0.0F,0.0F}, 0.0F, {}, 0.0F, {1.0F,1.0F},
+                                                    0.5F,0.5F,0.5F,0.4F);
+    auto near = original, far = original;
+    VfxSpriteFrameContext context;
+    context.scatteringAmbient = {0.15F,0.15F,0.15F};
+    context.cameraPosition = {0.0F,0.0F,2.0F};
+    context.scatteringLightCount = 1U;
+    context.scatteringLights[0].position = {0.0F,0.0F,1.0F};
+    context.scatteringLights[0].color = {1.0F,0.1F,0.1F};
+    context.scatteringLights[0].range = 6.0F;
+    context.scatteringLights[0].intensity = 4.0F;
+    ApplyVfxScatteringLighting(near, context);
+    context.scatteringLights[0].position = {0.0F,0.0F,20.0F};
+    ApplyVfxScatteringLighting(far, context);
+    float nr,ng,nb,na,fr,fg,fb,fa;
+    UnpackVfxRgba8Unorm(std::bit_cast<std::uint32_t>(near.packedColorBits),near.colorHdrScale,nr,ng,nb,na);
+    UnpackVfxRgba8Unorm(std::bit_cast<std::uint32_t>(far.packedColorBits),far.colorHdrScale,fr,fg,fb,fa);
+    EXPECT_GT(nr,fr+0.1F);
+    EXPECT_GT(nr,ng+0.1F);
+    EXPECT_NEAR(na,0.4F,1.0F/255.0F);
+    EXPECT_FLOAT_EQ(na,fa);
+}
+
+
+TEST(VfxSpriteRendererTest, SmokeVolumeShadowsFollowLightAndPreserveOpacity) {
+    const auto particle = [](float y) {
+        return MakeVfxSpriteGpuInstance({0.0F,y,0.0F}, 0.0F, {}, 0.0F, {0.6F,0.6F},
+                                         0.6F,0.6F,0.6F,0.8F);
+    };
+    const auto brightness = [](const VfxSpriteGpuInstance& p) {
+        float r,g,b,a;
+        UnpackVfxRgba8Unorm(std::bit_cast<std::uint32_t>(p.packedColorBits),p.colorHdrScale,r,g,b,a);
+        return r;
+    };
+    VfxSpriteFrameContext context;
+    context.scatteringAmbient = {0.15F,0.15F,0.15F};
+    context.cameraPosition={0.0F,0.0F,3.0F};
+    context.scatteringLightCount=1U;
+    context.scatteringLights[0].directional=true;
+    context.scatteringLights[0].intensity=2.0F;
+    const std::vector<VfxSpriteGpuInstance> source{particle(0.0F),particle(0.25F),
+        particle(0.5F),particle(0.75F),particle(1.0F)};
+    for (const auto resolution : {8U,12U,16U}) {
+        SCOPED_TRACE(resolution);
+        context.smokeGridResolution=resolution;
+        context.smokeRaySteps=resolution/2U;
+        auto top=source, bottom=source, repeat=source, old=source;
+        context.scatteringLights[0].direction={0.0F,-1.0F,0.0F};
+        ApplyVfxSmokeLighting(top,context);
+        ApplyVfxSmokeLighting(repeat,context);
+        for (auto& p : old) ApplyVfxScatteringLighting(p,context);
+        EXPECT_LT(brightness(top.front()),brightness(old.front())-0.03F);
+        EXPECT_NEAR(brightness(top.back()),brightness(old.back()),0.01F);
+        context.scatteringLights[0].direction={0.0F,1.0F,0.0F};
+        ApplyVfxSmokeLighting(bottom,context);
+        EXPECT_GT(brightness(bottom.front()),brightness(top.front())+0.03F);
+        EXPECT_LT(brightness(bottom.back()),brightness(top.back())-0.03F);
+        for (std::size_t j=0; j<source.size(); ++j) {
+            EXPECT_EQ(std::bit_cast<std::uint32_t>(top[j].packedColorBits) >> 24U,
+                      std::bit_cast<std::uint32_t>(source[j].packedColorBits) >> 24U);
+            EXPECT_EQ(std::bit_cast<std::uint32_t>(top[j].packedColorBits),
+                      std::bit_cast<std::uint32_t>(repeat[j].packedColorBits));
+            EXPECT_FLOAT_EQ(top[j].posY,source[j].posY);
+        }
+    }
+    auto sparse=std::vector<VfxSpriteGpuInstance>{particle(0.0F)};
+    auto reference=sparse;
+    ApplyVfxSmokeLighting(sparse,context);
+    ApplyVfxScatteringLighting(reference[0],context);
+    EXPECT_EQ(std::bit_cast<std::uint32_t>(sparse[0].packedColorBits),
+              std::bit_cast<std::uint32_t>(reference[0].packedColorBits));
+    std::vector<VfxSpriteGpuInstance> empty;
+    ApplyVfxSmokeLighting(empty,context);
+}
+
+TEST(VfxSpriteRendererTest, SmokeVolumeRanksRelevantLightBeforeProfileCap) {
+    const auto p = [](float y) {
+        return MakeVfxSpriteGpuInstance({0.0F,y,0.0F},0.0F,{},0.0F,{0.6F,0.6F},0.6F,0.6F,0.6F,0.8F);
+    };
+    const std::vector<VfxSpriteGpuInstance> source{p(0.0F),p(0.25F),p(0.5F),p(0.75F),p(1.0F)};
+    VfxSpriteFrameContext context;
+    context.cameraPosition={0.0F,0.0F,8.0F};
+    context.scatteringLightCount=1;
+    context.scatteringLights[0].position={0.0F,1.5F,0.0F};
+    context.scatteringLights[0].range=5.0F;
+    context.scatteringLights[0].intensity=8.0F;
+    context.scatteringLights[0].color={0.9F,0.4F,0.2F};
+    for (const std::size_t budget : {1U,4U}) {
+        SCOPED_TRACE(budget);
+        context.scatteringLightBudget=budget;
+        auto reference=source, crowded=source;
+        ApplyVfxSmokeLighting(reference,context);
+        auto competing=context;
+        competing.scatteringLightCount=2U;
+        competing.scatteringLights[1]=context.scatteringLights[0];
+        competing.scatteringLights[0].position=context.cameraPosition;
+        competing.scatteringLights[0].range=1.0F;
+        competing.scatteringLights[0].intensity=32.0F;
+        ApplyVfxSmokeLighting(crowded,competing);
+        for (std::size_t j=0;j<source.size();++j) {
+            EXPECT_EQ(std::bit_cast<std::uint32_t>(crowded[j].packedColorBits),
+                      std::bit_cast<std::uint32_t>(reference[j].packedColorBits));
+            EXPECT_FLOAT_EQ(crowded[j].colorHdrScale,reference[j].colorHdrScale);
+        }
+    }
+}
+TEST(VfxSpriteRendererTest, CompatibilitySmokeKeepsDirectionalBaseWhenLocalLightFades) {
+    const auto p=[](float y) { return MakeVfxSpriteGpuInstance({0.0F,y,0.0F},0.0F,{},0.0F,
+        {0.5F,0.5F},0.5F,0.5F,0.5F,0.8F); };
+    const std::vector<VfxSpriteGpuInstance> source{p(0.0F),p(0.4F),p(0.8F),p(2.0F),p(2.4F)};
+    VfxSpriteFrameContext context;
+    context.scatteringAmbient={0.08F,0.08F,0.08F};
+    context.cameraPosition={0.0F,1.0F,5.0F};
+    context.scatteringLightBudget=2U;
+    context.smokeGridResolution=8U;
+    context.smokeRaySteps=4U;
+    context.scatteringLightCount=2U;
+    context.scatteringLights[0].position={0.0F,0.1F,0.0F};
+    context.scatteringLights[0].color={1.0F,0.3F,0.1F};
+    context.scatteringLights[0].range=1.2F;
+    context.scatteringLights[0].intensity=3.0F;
+    context.scatteringLights[1].directional=true;
+    context.scatteringLights[1].direction={0.0F,-1.0F,0.0F};
+    context.scatteringLights[1].color={1.0F,1.0F,1.0F};
+    context.scatteringLights[1].intensity=0.9F;
+    auto bright=source, dim=source, midpoint=source;
+    ApplyVfxSmokeLighting(bright,context);
+    context.scatteringLights[0].intensity=0.0F;
+    ApplyVfxSmokeLighting(dim,context);
+    context.scatteringLights[0].intensity=1.5F;
+    ApplyVfxSmokeLighting(midpoint,context);
+    const auto red=[](const VfxSpriteGpuInstance& v) {
+        float r,g,b,a;
+        UnpackVfxRgba8Unorm(std::bit_cast<std::uint32_t>(v.packedColorBits),v.colorHdrScale,r,g,b,a);
+        return r;
+    };
+    for (std::size_t j=3;j<source.size();++j) {
+        EXPECT_FLOAT_EQ(red(bright[j]),red(dim[j]));
+        EXPECT_FLOAT_EQ(red(midpoint[j]),red(dim[j]));
+    }
+    EXPECT_GT(red(bright[0]),red(midpoint[0]));
+    EXPECT_GT(red(midpoint[0]),red(dim[0]));
+    EXPECT_GT(red(dim.back()),0.1F);
+}
+
+TEST(VfxSpriteRendererTest, BuiltinGasAtlasIsUploadedOnceAndReleased) {
+    NullRenderDevice device;
+    VfxSpriteRenderer renderer;
+    VfxDrawList draw;
+    VfxSpriteBatch fire; fire.texturePath=std::string(VFX::kFireFlipbookPath);
+    VfxSpriteBatch smoke; smoke.texturePath=std::string(VFX::kSmokeFlipbookPath);
+    draw.batches={fire,smoke};
+    const auto before=device.GetTextureCreateAttemptCount();
+    renderer.PrepareFrameBatches(device,draw,{});
+    EXPECT_EQ(device.GetTextureCreateAttemptCount(),before+2U);
+    const auto textures=device.GetLiveTextureDescs();
+    ASSERT_EQ(textures.size(),2U);
+    for (const auto& texture:textures) {
+        EXPECT_EQ(texture.width,VFX::kBuiltinFlipbookSize);
+        EXPECT_EQ(texture.height,VFX::kBuiltinFlipbookSize);
+        EXPECT_EQ(texture.format,TextureFormat::RGBA8Unorm);
+    }
+    renderer.PrepareFrameBatches(device,draw,{});
+    EXPECT_EQ(device.GetTextureCreateAttemptCount(),before+2U);
+    renderer.Destroy(device);
+    EXPECT_TRUE(device.GetLiveTextureDescs().empty());
+}
 
 TEST(VfxSpriteRendererTest, FacingCameraPlane_AlignsCornersWithCameraRightAndUp) {
     const Math::Vector3 center{1.0F, 2.0F, -3.0F};
@@ -291,7 +463,7 @@ TEST(VfxSpriteRendererTest, ExtractVfx_ExtractsMeshParticleTransformsFromWorld) 
         world, drawList, Math::Vector3{0.0F, 0.0F, 5.0F}, Math::Vector3{0.0F, 0.0F, -1.0F});
 
     ASSERT_EQ(drawList.meshBatches.size(), 1U);
-    EXPECT_EQ(drawList.meshBatches[0].meshPath, "particle.aemodel");
+    EXPECT_EQ(drawList.meshBatches[0].meshPath, (dir / "particle.aemodel").generic_string());
     EXPECT_GT(drawList.meshBatches[0].instances.size(), 0U);
     EXPECT_EQ(drawList.stats.meshBatchesExtracted, 1U);
     EXPECT_EQ(drawList.stats.meshInstancesExtracted, drawList.meshBatches[0].instances.size());

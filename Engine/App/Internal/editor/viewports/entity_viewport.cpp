@@ -64,7 +64,7 @@ std::uint64_t EntityViewport::Render(const Math::Vector2& availableSize,
 
     const auto materialPreview = overlayState.materialColorPreview.lock();
     const ae::integration::EditorMeshLayerResult meshResult =
-        m_surface.RenderSceneMeshLayer(m_interaction.Camera(), width, height, lookThroughCamera, std::nullopt, materialPreview.get());
+        m_surface.RenderSceneMeshLayer(m_interaction.Camera(), width, height, lookThroughCamera, std::nullopt, materialPreview.get(), true);
 
     const bool wantOverlay = !m_interaction.IsPreviewingCamera();
     m_interaction.UpdateObjectGizmoOverlay(m_surface, overlayState, width, height, lookThroughCamera, wantOverlay);

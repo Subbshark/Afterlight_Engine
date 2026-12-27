@@ -1,6 +1,10 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #pragma once
 
+#include <chrono>
+#include "editor_vfx_scene_preview.h"
+#include "vfx_draw_list.h"
+
 // GL/glew.h (pulled in via gl_api.h) must be included before anything that might transitively pull
 // <GLFW/glfw3.h>, or GLFW's bundled GL header conflicts with GLEW's.
 #include "ae/render/gl_api.h"
@@ -121,7 +125,9 @@ void main() {
         int height,
         std::optional<Scene::Entity> lookThroughCamera = std::nullopt,
         std::optional<Math::Vector2> screenUiExtent = std::nullopt,
-        const Render::MaterialColorPreview* materialColorPreview = nullptr);
+        const Render::MaterialColorPreview* materialColorPreview = nullptr,
+        bool authoringVfx = false,
+        const VFX::VfxWorld* runtimeVfx = nullptr);
 
     struct FramebufferBindings final {
         GLint draw = 0;
@@ -155,6 +161,9 @@ private:
     [[nodiscard]] bool EnsurePostAaResources();
     void SeedEditorAxisColorsFromDefaults(Editor::Editor& editor);
 
+    Editor::EditorVfxScenePreview m_vfxScenePreview;
+    Render::VfxDrawList m_authoringVfxDrawList;
+    std::optional<std::chrono::steady_clock::time_point> m_previousVfxPreviewTick;
     Core::EngineServices& m_services;
     Scene::IEntityManager& m_entityManager;
     ae::integration::EditorMeshLayer m_meshLayer;

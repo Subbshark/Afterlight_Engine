@@ -1751,6 +1751,8 @@ struct GraphField final {
     std::string defaultText;
     /// Choice: what can be chosen. The empty text always stands for "none".
     std::vector<std::string> choices;
+    /// Optional display labels parallel to choices; the stored values remain unchanged.
+    std::vector<std::string> choiceLabels;
 };
 
 class GraphNodeType {
@@ -1828,11 +1830,16 @@ inline bool RegisterGraphNodeType(std::shared_ptr<GraphNodeType> type) {
             const char* kind = field.kind == GraphField::Kind::Number ? "number" : field.kind == GraphField::Kind::Bool ? "bool"
                                : field.kind == GraphField::Kind::Text ? "text" : field.kind == GraphField::Kind::Bone ? "bone"
                                : field.kind == GraphField::Kind::Hidden ? "hidden" : "choice";
+            const bool labeled = field.kind == GraphField::Kind::Choice && !field.choices.empty() &&
+                field.choiceLabels.size() == field.choices.size() && Plugin::Graph() &&
+                Plugin::Graph()->header.version >= AE_GRAPH_LABELED_CHOICES_VERSION;
+            if (labeled) kind = "labeled-choice";
             lines += std::string(kind) + '\t' + clean(field.name) + '\t' + clean(field.label) + '\t' + clean(field.tooltip) + '\t' +
                      decimal(field.minimum) + '\t' + decimal(field.maximum) + '\t' + decimal(field.step) + '\t' + decimal(field.defaultNumber) +
                      '\t' + clean(field.defaultText);
-            for (const std::string& choice : field.choices) {
-                lines += '\t' + clean(choice);
+            for (std::size_t i = 0; i < field.choices.size(); ++i) {
+                lines += '\t' + clean(field.choices[i]);
+                if (labeled) lines += '\t' + clean(field.choiceLabels[i]);
             }
             lines += '\n';
         }

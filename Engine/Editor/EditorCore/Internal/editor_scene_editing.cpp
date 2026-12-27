@@ -607,7 +607,7 @@ bool Editor::AreSceneComponentValuesEqual(const EditorSceneComponentValue& lhs,
                 return left.maxParticles == right.maxParticles && left.emitting == right.emitting &&
                        left.emissionRate == right.emissionRate && left.lifetimeSeconds == right.lifetimeSeconds &&
                        left.systemAssetPath == right.systemAssetPath && left.autoPlay == right.autoPlay &&
-                       left.seed == right.seed;
+                       left.seed == right.seed && left.parameterOverrides == right.parameterOverrides;
             } else if constexpr (std::is_same_v<LeftType, Scene::ScriptComponent>) {
                 return left.scriptAssetPath == right.scriptAssetPath && left.exportValues == right.exportValues;
             } else if constexpr (std::is_same_v<LeftType, Scene::AnimationSequencerComponent>) {

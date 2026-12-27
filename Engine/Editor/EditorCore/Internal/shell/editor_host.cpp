@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "editor_host.h"
 #include "editor_viewport_resize.h"
+#include "editor_window_resize.h"
+#include "prism/Containers.h"
 #include "editor_touch_controls.h"
 #include "editor_click_sequence.h"
 #include "editor_ui_scale.h"
@@ -54,7 +56,23 @@ EditorHost* g_activeHost = nullptr;
 using ViewKey = EditorViewportInput::Key;
 using ViewCursor = EditorViewportInput::Cursor;
 
-constexpr float kResizeBorder = 5.0F;
+class WindowResizeGrip final : public prism::Widget {
+public:
+    prism::Vec2 measure(prism::Vec2) override {
+        return m_desired = constrain({kEditorResizeCorner,kEditorResizeCorner});
+    }
+    bool hitSelf() const override { return false; }
+    void paint(prism::Canvas& c) override {
+        const auto r=rect();
+        const auto& t=prism::theme();
+        c.fillRect(r,t.panel);
+        for (const float length : {12.F,8.F,4.F}) {
+            c.line({r.right()-length-2.F,r.bottom()-2.F},
+                   {r.right()-2.F,r.bottom()-length-2.F},t.textDim,1.F);
+        }
+    }
+};
+
 /// Platforms with one full-screen surface and no OS windows: every extra window is a page over the
 /// main one.
 #if defined(__ANDROID__)
@@ -255,6 +273,40 @@ struct EditorHost::Window final {
     enum class DragMode : std::uint8_t { None, Move, Resize };
     DragMode dragMode = DragMode::None;
     int resizeEdges = 0; // bit 0 left, 1 right, 2 top, 3 bottom
+    prism::Ref<WindowResizeGrip> resizeGrip;
+    int hoverResizeEdges = 0;
+    bool resizeSuppressed = false;
+    [[nodiscard]] bool CanResize() const noexcept {
+#if defined(__ANDROID__)
+        // Android pages resize logically; the Activity surface is not an OS window.
+        return false;
+#else
+        return !page && !resizeSuppressed && window != nullptr &&
+            CanResizeEditorWindow(glfwGetWindowAttrib(window,GLFW_DECORATED)!=0,
+                                  glfwGetWindowAttrib(window,GLFW_RESIZABLE)!=0,
+                                  glfwGetWindowAttrib(window,GLFW_MAXIMIZED)!=0,
+                                  glfwGetWindowMonitor(window)!=nullptr,
+                                  glfwGetWindowAttrib(window,GLFW_ICONIFIED)!=0,
+                                  glfwGetInputMode(window,GLFW_CURSOR)==GLFW_CURSOR_DISABLED);
+#endif
+    }
+    [[nodiscard]] prism::Ref<prism::Widget> WithResizeGrip(prism::Ref<prism::Widget> root) {
+        if (!root || page || kSingleSurface) return root;
+        auto overlay=prism::make<prism::Overlay>();
+        overlay->add(std::move(root));
+        resizeGrip=prism::make<WindowResizeGrip>();
+        resizeGrip->setVisible(CanResize());
+        overlay->add(resizeGrip,prism::Slot{0.F,{},prism::HAlign::Right,prism::VAlign::Bottom});
+        return overlay;
+    }
+    void CancelResize() {
+        if (dragMode!=DragMode::Resize) return;
+        dragMode=DragMode::None;
+        resizeEdges=0;
+        down[0]=clicked[0]=released[0]=false;
+        clickSequence.Cancel();
+    }
+
     double dragStartScreenX = 0.0;
     double dragStartScreenY = 0.0;
     int dragStartWinX = 0;
@@ -414,6 +466,11 @@ public:
         else if (l || r) { c = prism::Cursor::SizeWE; }
         else if (t || b) { c = prism::Cursor::SizeNS; }
         ApplyCursor(window, m_cursors[static_cast<int>(c)]);
+    }
+    void RestoreUiCursor(const int window) {
+        const auto it=m_uiCursor.find(window);
+        const auto c=it==m_uiCursor.end() ? prism::Cursor::Arrow : it->second;
+        ApplyCursor(window,m_cursors[static_cast<int>(c)]);
     }
     void ForgetWindow(const int window) {
         m_applied.erase(window);
@@ -861,6 +918,7 @@ struct EditorHost::Chain final {
         if (Window* main = Main()) {
             if (focused == 0) {
                 main->clickSequence.Cancel();
+                main->CancelResize();
                 if (g_activeHost->m_singleSurface) {
                     for (auto& [id, page] : g_activeHost->m_windows) page->clickSequence.Cancel();
                 }
@@ -897,6 +955,7 @@ struct EditorHost::Chain final {
 
 namespace {
 
+#if !defined(__ANDROID__)
 /// A secondary window's callbacks: its GLFW user pointer is its Window.
 using HostWindow = EditorHost::Window;
 [[nodiscard]] HostWindow* Owner(GLFWwindow* w) {
@@ -941,9 +1000,10 @@ void SecondaryClose(GLFWwindow* w) {
 void SecondaryFocus(GLFWwindow* w, const int focused) {
     if (HostWindow* o = Owner(w)) {
         if (focused != 0) o->host->FocusWindow(o->id);
-        else o->clickSequence.Cancel();
+        else { o->clickSequence.Cancel(); o->CancelResize(); }
     }
 }
+#endif
 
 } // namespace
 
@@ -1184,8 +1244,15 @@ bool EditorHost::InitializeRhi(GLFWwindow* const window, const std::filesystem::
 
 void EditorHost::SetRoot(prism::Ref<prism::Widget> root) {
     if (m_app != nullptr) {
-        m_app->setRoot(std::move(root));
+        m_app->setRoot(m_main ? m_main->WithResizeGrip(std::move(root)) : std::move(root));
     }
+}
+
+void EditorHost::SetMainWindowResizeSuppressed(bool suppressed) {
+    if (!m_main || m_main->resizeSuppressed==suppressed) return;
+    m_main->resizeSuppressed=suppressed;
+    if (suppressed) m_main->CancelResize();
+    if (m_main->resizeGrip) m_main->resizeGrip->setVisible(m_main->CanResize());
 }
 
 int EditorHost::OpenWindow(prism::Ref<prism::Widget> root, const std::string& title, const int width,
@@ -1245,6 +1312,12 @@ int EditorHost::OpenWindow(prism::Ref<prism::Widget> root, const std::string& ti
         ShowPage(id);
         return id;
     }
+#if defined(__ANDROID__)
+    // No native secondary windows or monitor work areas exist on the single surface.
+    static_cast<void>(width);
+    static_cast<void>(height);
+    return 0;
+#else
     GLFWwindow* const main = m_main->window;
     // The same kind of context as the main window, sharing its objects: textures rendered there
     // (the UI, the engine views) are drawn here.
@@ -1254,10 +1327,33 @@ int EditorHost::OpenWindow(prism::Ref<prism::Widget> root, const std::string& ti
     glfwWindowHint(GLFW_OPENGL_PROFILE, glfwGetWindowAttrib(main, GLFW_OPENGL_PROFILE));
     glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, glfwGetWindowAttrib(main, GLFW_OPENGL_FORWARD_COMPAT));
     glfwWindowHint(GLFW_DECORATED, GLFW_FALSE);   // PRISM draws the title bar
+    glfwWindowHint(GLFW_RESIZABLE, GLFW_TRUE);
     glfwWindowHint(GLFW_VISIBLE, GLFW_TRUE);
-    const int initW = (saved.has_value() && saved->width >= 420) ? saved->width : std::max(420, width);
-    const int initH = (saved.has_value() && saved->height >= 300) ? saved->height : std::max(300, height);
-    GLFWwindow* const window = glfwCreateWindow(initW, initH, title.c_str(), nullptr, main);
+    int mainX=0,mainY=0;
+    glfwGetWindowPos(main,&mainX,&mainY);
+    EditorWindowBounds initial{
+        saved && saved->hasPosition ? saved->x : mainX+60,
+        saved && saved->hasPosition ? saved->y : mainY+60,
+        saved && saved->width>=kEditorMinWindowWidth ? saved->width : std::max(kEditorMinWindowWidth,width),
+        saved && saved->height>=kEditorMinWindowHeight ? saved->height : std::max(kEditorMinWindowHeight,height)};
+    GLFWmonitor* bestMonitor=glfwGetPrimaryMonitor();
+    long long bestOverlap=0;
+    int monitorCount=0;
+    GLFWmonitor** monitors=glfwGetMonitors(&monitorCount);
+    for (int i=0;i<monitorCount;++i) {
+        EditorWindowBounds work{};
+        glfwGetMonitorWorkarea(monitors[i],&work.x,&work.y,&work.width,&work.height);
+        const long long overlapW=std::max(0,std::min(initial.x+initial.width,work.x+work.width)-std::max(initial.x,work.x));
+        const long long overlapH=std::max(0,std::min(initial.y+initial.height,work.y+work.height)-std::max(initial.y,work.y));
+        if (overlapW*overlapH>bestOverlap) {
+            bestOverlap=overlapW*overlapH;
+            bestMonitor=monitors[i];
+        }
+    }
+    EditorWindowBounds work{};
+    if (bestMonitor) glfwGetMonitorWorkarea(bestMonitor,&work.x,&work.y,&work.width,&work.height);
+    initial=FitEditorWindow(initial,work);
+    GLFWwindow* const window = glfwCreateWindow(initial.width, initial.height, title.c_str(), nullptr, main);
     glfwDefaultWindowHints();
     glfwMakeContextCurrent(main);
     if (window == nullptr) {
@@ -1283,21 +1379,16 @@ int EditorHost::OpenWindow(prism::Ref<prism::Widget> root, const std::string& ti
     w->backend->setPixelScale(w->uiScale);
     w->backend->resize(w->fbWidth, w->fbHeight);
 
-    if (saved.has_value() && saved->hasPosition) {
-        glfwSetWindowPos(window, saved->x, saved->y);
-    } else {
-        int mainX = 0;
-        int mainY = 0;
-        glfwGetWindowPos(main, &mainX, &mainY);
-        glfwSetWindowPos(window, mainX + 60, mainY + 60);
-    }
-    glfwSetWindowSizeLimits(window, 420, 300, GLFW_DONT_CARE, GLFW_DONT_CARE);
+    glfwSetWindowPos(window,initial.x,initial.y);
+    glfwSetWindowSizeLimits(window,work.width>0 ? std::min(kEditorMinWindowWidth,work.width) : kEditorMinWindowWidth,
+                           work.height>0 ? std::min(kEditorMinWindowHeight,work.height) : kEditorMinWindowHeight,
+                           GLFW_DONT_CARE,GLFW_DONT_CARE);
 
     prism::OsWindowDesc desc{};
     desc.title = title;
     desc.width = w->uiWidth;
     desc.height = w->uiHeight;
-    const int id = m_app->openWindow(std::move(root), desc);
+    const int id = m_app->openWindow(w->WithResizeGrip(std::move(root)), desc);
     if (id == 0) {
         glfwDestroyWindow(window);
         return 0;
@@ -1316,6 +1407,7 @@ int EditorHost::OpenWindow(prism::Ref<prism::Widget> root, const std::string& ti
     m_app->windowResize(id, w->uiWidth, w->uiHeight);
     m_windows.emplace(id, std::move(w));
     return id;
+#endif
 }
 
 void EditorHost::CloseWindow(const int id) {
@@ -1519,6 +1611,15 @@ void EditorHost::SyncSize(Window& w) {
         ApplyPageLayout(w);
         return;
     }
+    const bool canResize=w.CanResize();
+    if (w.resizeGrip) w.resizeGrip->setVisible(canResize);
+    if (!canResize) {
+        w.CancelResize();
+        if (w.hoverResizeEdges!=0) {
+            w.hoverResizeEdges=0;
+            m_platform->RestoreUiCursor(w.id);
+        }
+    }
     int width = 0;
     int height = 0;
     glfwGetFramebufferSize(w.window, &width, &height);
@@ -1658,7 +1759,7 @@ EditorViewportInput EditorHost::CaptureViewInput(const int id, const prism::Rect
 
 void EditorHost::ApplyViewCursor(const int id, const EditorViewportInput& input) {
     const Window* w = Find(id);
-    if (!m_ready || w == nullptr || w->dragMode != Window::DragMode::None) {
+    if (!m_ready || w == nullptr || w->dragMode != Window::DragMode::None || w->hoverResizeEdges!=0) {
         return;
     }
     if (input.hovered && input.cursorRequested) {
@@ -2082,16 +2183,11 @@ void EditorHost::OnCursorPos(Window& w, const double x, const double y) {
         UpdateWindowDrag(w);
         return;
     }
-    // Edge-resize affordance on an undecorated, restored desktop window.
-    int edges = 0;
-    if (!w.page && glfwGetWindowAttrib(w.window, GLFW_DECORATED) == 0 && glfwGetWindowAttrib(w.window, GLFW_MAXIMIZED) == 0) {
-        const float width = static_cast<float>(w.uiWidth);
-        const float height = static_cast<float>(w.uiHeight);
-        if (w.mouse.x < kResizeBorder) { edges |= 1; }
-        if (w.mouse.x >= width - kResizeBorder) { edges |= 2; }
-        if (w.mouse.y < kResizeBorder) { edges |= 4; }
-        if (w.mouse.y >= height - kResizeBorder) { edges |= 8; }
-    }
+    // One logical-coordinate policy drives the visible corner and every frame edge.
+    const int previousEdges=w.hoverResizeEdges;
+    const int edges=w.CanResize() && !m_app->windowHasBlockingPopup(w.id) && !prism::Splitter::anyDragging()
+        ? EditorResizeHit(w.mouse.x,w.mouse.y,static_cast<float>(w.uiWidth),static_cast<float>(w.uiHeight)) : 0;
+    w.hoverResizeEdges=edges;
     prism::Vec2 dragLocal{};
     if (Window* const target = DragTarget(w, dragLocal)) {
         // Dragging over another window: that window's widgets see the drag; this one sees it leave.
@@ -2112,6 +2208,8 @@ void EditorHost::OnCursorPos(Window& w, const double x, const double y) {
     m_app->windowMouseMove(w.id, w.mouse);
     if (edges != 0) {
         m_platform->SetResizeCursor(w.id, edges);
+    } else if (previousEdges!=0) {
+        m_platform->RestoreUiCursor(w.id);
     }
 }
 
@@ -2132,6 +2230,11 @@ void EditorHost::OnMouseButton(Window& w, const int button, const int action, co
         return target;
     };
     if (action == GLFW_PRESS) {
+        if (!w.page && w.window!=nullptr) {
+            double cx=0.,cy=0.;
+            glfwGetCursorPos(w.window,&cx,&cy);
+            w.mouse=ToUi(w,cx,cy);
+        }
         const int clicks = w.clickSequence.Press(button, glfwGetTime(), w.mouse.x, w.mouse.y,
                                                   hitTarget(), kDoubleClickSlop);
 
@@ -2168,28 +2271,20 @@ void EditorHost::OnMouseButton(Window& w, const int button, const int action, co
             }
         }
 
+#if !defined(__ANDROID__)
         // Window chrome: edge resize, or a move from the title strip (single click only; a
         // double click toggles maximize inside PRISM's title bar).
-        if (!w.page && button == GLFW_MOUSE_BUTTON_LEFT && glfwGetWindowAttrib(w.window, GLFW_DECORATED) == 0) {
+        if (!w.page && button == GLFW_MOUSE_BUTTON_LEFT && glfwGetWindowAttrib(w.window, GLFW_DECORATED) == 0 &&
+            glfwGetWindowMonitor(w.window)==nullptr && glfwGetInputMode(w.window,GLFW_CURSOR)!=GLFW_CURSOR_DISABLED &&
+            !m_app->windowHasBlockingPopup(w.id)) {
             const bool maximized = glfwGetWindowAttrib(w.window, GLFW_MAXIMIZED) != 0;
-            int edges = 0;
-            if (!maximized) {
-                const float width = static_cast<float>(w.uiWidth);
-                const float height = static_cast<float>(w.uiHeight);
-                if (w.mouse.x < kResizeBorder) { edges |= 1; }
-                if (w.mouse.x >= width - kResizeBorder) { edges |= 2; }
-                if (w.mouse.y < kResizeBorder) { edges |= 4; }
-                if (w.mouse.y >= height - kResizeBorder) { edges |= 8; }
-            }
+            const int edges=w.CanResize() ? EditorResizeHit(w.mouse.x,w.mouse.y,
+                static_cast<float>(w.uiWidth),static_cast<float>(w.uiHeight)) : 0;
             const bool inCaption = w.CaptionContains(w.mouse);
 #if defined(_WIN32)
-            // Windows moves and sizes the window itself from here: the native drag snaps to the screen
-            // edges, restores a maximized window as it is dragged off, and keeps following the cursor
-            // however fast it moves. The call returns once the button is released.
-            if (edges != 0 || (inCaption && clicks == 1)) {
-                static constexpr std::array<WPARAM, 16> kHit{
-                    HTCAPTION, HTLEFT, HTRIGHT, HTCAPTION, HTTOP, HTTOPLEFT, HTTOPRIGHT, HTCAPTION,
-                    HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCAPTION, HTCAPTION, HTCAPTION, HTCAPTION};
+            // Keep native caption snapping/restoration. An undecorated window has no guaranteed
+            // native sizing frame; edge sizing is the shared explicit GLFW drag below.
+            if (edges == 0 && inCaption && clicks == 1) {
                 HWND hwnd = glfwGetWin32Window(w.window);
                 if (slot >= 0) {
                     w.down[static_cast<std::size_t>(slot)] = false;
@@ -2200,7 +2295,7 @@ void EditorHost::OnMouseButton(Window& w, const int button, const int action, co
                 RECT boundsBefore{}, boundsAfter{};
                 const bool track = edges == 0 && GetCursorPos(&cursorBefore) && GetWindowRect(hwnd, &boundsBefore);
                 ReleaseCapture();
-                SendMessageW(hwnd, WM_NCLBUTTONDOWN, kHit[static_cast<std::size_t>(edges & 15)], 0);
+                SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
                 if (track && GetCursorPos(&cursorAfter) && GetWindowRect(hwnd, &boundsAfter) &&
                     EqualRect(&boundsBefore, &boundsAfter) &&
                     std::abs(cursorAfter.x - cursorBefore.x) < kClickDragSlop * w.uiScale &&
@@ -2244,10 +2339,14 @@ void EditorHost::OnMouseButton(Window& w, const int button, const int action, co
                 w.dragMode = edges != 0 ? Window::DragMode::Resize : Window::DragMode::Move;
                 w.resizeEdges = edges;
                 if (edges != 0) {
-                    return; // the resize ring belongs to the OS frame, not to the UI below it
+                    if (slot>=0) w.clicked[static_cast<std::size_t>(slot)]=false;
+                    w.clickSequence.Cancel();
+                    m_platform->SetResizeCursor(w.id,edges);
+                    return; // never send a resize press to the widget under the frame
                 }
             }
         }
+#endif
         if (prismButton != prism::MouseButton::None) {
             m_app->windowMouseButton(w.id, w.mouse, prismButton, true, clicks);
         }
@@ -2266,11 +2365,13 @@ void EditorHost::OnMouseButton(Window& w, const int button, const int action, co
             if (cancelled) w.clicked[i] = false;
         }
         const bool wasResize = w.dragMode == Window::DragMode::Resize;
+        if (wasResize && slot>=0) w.released[static_cast<std::size_t>(slot)]=false;
         const bool wasMove = w.dragMode == Window::DragMode::Move;
         const bool wasPageDrag = w.pageDragging;
         const bool wasPageResize = w.pageResizeEdges != 0;
         if (button == GLFW_MOUSE_BUTTON_LEFT) {
             w.dragMode = Window::DragMode::None;
+            w.resizeEdges = 0;
             w.pageDragging = false;
             w.pageResizeEdges = 0;
         }
@@ -2327,18 +2428,12 @@ void EditorHost::UpdateWindowDrag(Window& w) {
         glfwSetWindowPos(w.window, w.dragStartWinX + dx, w.dragStartWinY + dy);
         return;
     }
-    int x = w.dragStartWinX;
-    int y = w.dragStartWinY;
-    int width = w.dragStartWinW;
-    int height = w.dragStartWinH;
-    constexpr int kMinW = 420;
-    constexpr int kMinH = 300;
-    if ((w.resizeEdges & 1) != 0) { const int nw = std::max(kMinW, width - dx); x += width - nw; width = nw; }
-    if ((w.resizeEdges & 2) != 0) { width = std::max(kMinW, width + dx); }
-    if ((w.resizeEdges & 4) != 0) { const int nh = std::max(kMinH, height - dy); y += height - nh; height = nh; }
-    if ((w.resizeEdges & 8) != 0) { height = std::max(kMinH, height + dy); }
-    glfwSetWindowPos(w.window, x, y);
-    glfwSetWindowSize(w.window, width, height);
+    const auto bounds=ResizeEditorWindow({w.dragStartWinX,w.dragStartWinY,w.dragStartWinW,w.dragStartWinH},
+                                         w.resizeEdges,dx,dy);
+    int currentW=0,currentH=0;
+    glfwGetWindowSize(w.window,&currentW,&currentH);
+    if (bounds.x!=winX || bounds.y!=winY) glfwSetWindowPos(w.window,bounds.x,bounds.y);
+    if (bounds.width!=currentW || bounds.height!=currentH) glfwSetWindowSize(w.window,bounds.width,bounds.height);
 }
 
 void EditorHost::OnScroll(Window& w, const double dx, const double dy) {
@@ -2387,6 +2482,8 @@ void EditorHost::OnChar(Window& w, const unsigned int codepoint) {
 void EditorHost::OnCursorEnter(Window& w, const int entered) {
     w.mouseInside = entered != 0;
     if (!w.mouseInside && w.dragMode == Window::DragMode::None) {
+        w.hoverResizeEdges=0;
+        m_platform->RestoreUiCursor(w.id);
         w.clickSequence.Cancel();
         m_app->windowMouseLeave(w.id);
     }

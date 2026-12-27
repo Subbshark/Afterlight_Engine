@@ -971,6 +971,7 @@ EngineCore::FrameRenderPacket EngineCore::PrepareFrameRenderPacket() {
                 static_cast<void>(m_vfxGpuEmitterResources->RetireInvalid(*m_vfxWorld));
             }
             Render::ParticleRenderBridge::ExtractVfx(*m_vfxWorld, m_vfxDrawList, cameraPos, cameraForward);
+            if (m_vfxGpuEmitterResources) m_vfxGpuEmitterResources->AppendWorldDrawBatches(*m_vfxWorld,m_vfxDrawList);
             packet.hasVfx = true;
         } else {
             m_vfxDrawList.Clear();
@@ -1028,63 +1029,8 @@ void EngineCore::ExecuteFrameRenderPacket(const FrameRenderPacket& packet) {
         }
     }
 
-    if (m_vfxGpuEmitterResources != nullptr && m_vfxWorld != nullptr &&
-        m_vfxGpuEmitterResources->GetEntryCount() > 0U) {
-        if (computeCommands == nullptr) {
-            computeCommands = m_renderDevice->CreateCommandBuffer();
-        }
-        if (computeCommands != nullptr) {
-            std::vector<VFX::VfxActiveInstanceRef> activeVfx;
-            m_vfxWorld->CollectActiveInstances(activeVfx);
-            const float deltaSeconds = static_cast<float>(
-                std::clamp(std::isfinite(m_frameStats.deltaTimeSeconds)
-                               ? m_frameStats.deltaTimeSeconds : 0.0,
-                           0.0, 0.1));
-            const float spawnScale = std::clamp(m_vfxWorld->GetStats().lastBudgetScale, 0.0F, 1.0F);
-            if (deltaSeconds > 0.0F) {
-                for (const VFX::VfxActiveInstanceRef& active : activeVfx) {
-                    if (active.instance == nullptr || !active.instance->IsInitialized()) {
-                        continue;
-                    }
-                    for (std::size_t emitterIndex = 0U;
-                         emitterIndex < active.instance->GetEmitterCount(); ++emitterIndex) {
-                        const VFX::VfxEmitterOwnership* const ownership =
-                            active.instance->GetSimulationOwnership().TryGet(emitterIndex);
-                        if (ownership == nullptr || !ownership->CanSimulateGpu()) {
-                            continue;
-                        }
-                        Render::VfxGpuEmitterSimulation* const simulation =
-                            m_vfxGpuEmitterResources->TryGetSimulation(active.handle, emitterIndex);
-                        if (simulation == nullptr) {
-                            continue;
-                        }
-                        std::string stepError;
-                        if (!simulation->StepScheduled(*computeCommands, *active.instance,
-                                                       emitterIndex, deltaSeconds, spawnScale,
-                                                       &stepError)) {
-                            if (!stepError.empty()) {
-                                AE_WARNING("VFX GPU step skipped for emitter {}: {}",
-                                           emitterIndex, stepError);
-                            }
-                            continue;
-                        }
-                        hasRecordedComputeWork = true;
-                        Render::VfxSpriteBatch appearance;
-                        if (Render::ParticleRenderBridge::BuildGpuSpriteAppearance(
-                                *active.instance, emitterIndex, active.attachEntityKey, appearance)) {
-                            static_cast<void>(simulation->AppendDrawBatch(m_vfxDrawList,
-                                                                          std::move(appearance)));
-                        }
-                    }
-                }
-            }
-        } else {
-            AE_WARNING("EngineCore: render device returned no command buffer for GPU VFX simulation.");
-        }
-    }
-
-    // VFX RecordStep() already drains its dispatch pair into computeCommands. Submit based on
-    // recorded work, not the now-empty ComputeSystem queue, or the GPU command buffer is lost.
+    // GPU VFX runs on the same world substep clock as CPU VFX. Rendering only consumes
+    // the resident batches extracted above, including paused or additional views.
     if (hasRecordedComputeWork && computeCommands != nullptr) {
         m_renderDevice->Submit(std::move(computeCommands));
     }
@@ -1161,13 +1107,6 @@ void EngineCore::Render() {
         renderCounter.WaitAndHelp(*m_threadPool);
     } else {
         ExecuteFrameRenderPacket(packet);
-    }
-
-    // Read back stopped GPU emitters on the render-owner thread, after frame submission has
-    // completed. ReadbackBuffer synchronizes the device, so active emitters never enter this path.
-    if (m_vfxGpuEmitterResources != nullptr && m_vfxWorld != nullptr) {
-        static_cast<void>(m_vfxGpuEmitterResources->SynchronizeCompletedEmitters(
-            *m_vfxWorld, m_frameStats.frameNumber));
     }
 
     if (packet.windowedRenderingActive && packet.presentationSurfaceReady) {

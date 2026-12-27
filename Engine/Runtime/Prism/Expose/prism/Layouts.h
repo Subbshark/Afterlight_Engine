@@ -204,6 +204,8 @@ public:
 
   void setContent(Ref<Widget> content);
   Widget* content() const { return m_content.get(); }
+  // Responsive inspector/list content is constrained to the actual viewport width.
+  void setFitContentWidth(bool fit) { m_fitContentWidth = fit; relayout(); }
 
   Vec2 scrollOffset() const { return m_scroll; }
   void setScrollOffset(Vec2 offset) { m_scroll = offset; relayout(); }
@@ -225,6 +227,7 @@ public:
 private:
   Orientation m_orientation = Orientation::Vertical;
   Ref<Widget> m_content;
+  bool m_fitContentWidth = false;
   bool m_touchArmed = false;
   bool m_touchDragging = false;
   float m_touchStartX = 0.0f;
