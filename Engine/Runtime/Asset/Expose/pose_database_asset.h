@@ -58,7 +58,7 @@ struct PoseDatabaseAsset final {
     std::string databaseId;
     /// The Animation Library the database takes its clips from (invalid until one is chosen).
     AssetGuid animationLibrary{};
-    /// The pose schema as JSON text (empty until one is written).
+    /// Legacy embedded pose schema. New databases reference a reusable Pose Schema asset instead.
     std::string schemaJson;
     std::vector<PoseDatabaseClipRule> clipRules;
     /// The movement categories of the database (empty: none).
@@ -71,6 +71,8 @@ struct PoseDatabaseAsset final {
     std::string quantization = "float32";
     /// "auto", "linear", "kd" or "vp".
     std::string index = "auto";
+    /// The standalone Pose Schema asset (invalid when unassigned or using the legacy embedded schema).
+    AssetGuid schemaAsset{};
     [[nodiscard]] bool operator==(const PoseDatabaseAsset&) const noexcept = default;
 };
 

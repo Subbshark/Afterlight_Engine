@@ -189,6 +189,12 @@ public:
                 ctx.publishTrajectory(query,past,trace->pastCount,stages);
             };
         }
+        AeGraphPlaybackStatus playbackStatus{};
+        if (context.hasPlaybackStatus) {
+            playbackStatus = {sizeof(playbackStatus), context.playingAtEnd ? 1U : 0U,
+                context.pendingClip.value, context.unavailableClip.value, context.playingDurationSeconds};
+            step.playbackStatus = &playbackStatus;
+        }
         AeGraphPlayback out{};
         out.structSize = sizeof(out);
         if (m_binding->type.step(m_binding->type.user, m_handle, &view, &step, &out) == 0) {
@@ -200,6 +206,9 @@ public:
         playback.speed = out.speed;
         playback.loop = out.loop != 0;
         playback.fadeSeconds = out.fadeSeconds;
+        if (!std::isfinite(playback.timeSeconds) || playback.timeSeconds < 0.0 ||
+            !std::isfinite(playback.speed) || !std::isfinite(playback.fadeSeconds) || playback.fadeSeconds < 0.0F)
+            return std::nullopt;
         if (out.structSize >= offsetof(AeGraphPlayback, flags) + sizeof(out.flags)) {
             constexpr auto known = AE_GRAPH_PLAYBACK_RATE_ONLY | AE_GRAPH_PLAYBACK_POSE_SETTLE |
                 AE_GRAPH_PLAYBACK_PLANTED_SETTLE | AE_GRAPH_PLAYBACK_KEEP_SETTLE_FACING;
@@ -1049,7 +1058,7 @@ AeResult ParameterVector(const AeGraphStepContext* context, const char* name, fl
 }
 
 const AeGraphService kTable{
-    {static_cast<std::uint32_t>(sizeof(AeGraphService)), AE_GRAPH_TRAJECTORY_TRACE_VERSION},
+    {static_cast<std::uint32_t>(sizeof(AeGraphService)), AE_GRAPH_LABELED_CHOICES_VERSION},
     &RegisterNodeType,
     &SettingCount,
     &SettingName,

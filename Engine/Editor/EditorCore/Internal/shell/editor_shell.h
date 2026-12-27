@@ -27,6 +27,8 @@
 #include "editor_package_game_window.h"
 #include "editor_view_toolbar.h"
 #include "editor_viewport_resize.h"
+#include "editor_play_presentation.h"
+#include "application_window_settings.h"
 #include "editor_display_timing.h"
 #include "editor_viewport_gizmos.h"
 #include "editor_tooling_services.h"
@@ -72,6 +74,7 @@ namespace AE::Editor {
 
 class Editor;
 class OutlinerPage;
+class PlayAspectFrame;
 
 /// The Level Editor built with PRISM (the layout of the editor design sheet):
 ///
@@ -109,6 +112,13 @@ private:
     [[nodiscard]] std::vector<prism::MenuItem> CommandItems(std::initializer_list<const char*> ids);
     [[nodiscard]] bool DispatchShortcut(prism::Key key, std::uint8_t mods);
     [[nodiscard]] prism::Ref<prism::Widget> BuildToolbarRow();
+    void BuildPlayPresentation(prism::Overlay& root);
+    void SyncPlayPresentation();
+    void SetPlayPresentation(PlayPresentation presentation);
+    void ShowPlayModeMenu();
+    void ShowPlayDebugMenu();
+    void ShowPlayDisplayMenu();
+    [[nodiscard]] bool FocusedPlay() const noexcept { return m_playPresentation != PlayPresentation::Embedded; }
     [[nodiscard]] prism::Ref<prism::Widget> BuildOutliner();
     [[nodiscard]] prism::Ref<prism::Widget> BuildViewport();
     [[nodiscard]] prism::Ref<prism::Widget> BuildLevelBlueprintPage();
@@ -251,6 +261,21 @@ private:
     std::shared_ptr<prism::Button> m_addButton;
     std::shared_ptr<prism::Button> m_placeObjectButton;
     std::shared_ptr<prism::EngineView> m_viewport;
+    std::shared_ptr<PlayAspectFrame> m_playSurface;
+    std::shared_ptr<prism::Box> m_viewportBody;
+    std::shared_ptr<prism::Overlay> m_playLayer;
+    std::shared_ptr<prism::Border> m_playControls;
+    std::shared_ptr<prism::Button> m_playModeButton, m_playDebugButton, m_playDisplayButton;
+    std::shared_ptr<prism::Button> m_playPresentationPause, m_playPresentationStop, m_playPresentationExit;
+    std::shared_ptr<prism::Label> m_playMetrics, m_playSize;
+    PlayPresentation m_playPresentation = PlayPresentation::Embedded;
+    PlayPresentation m_returnFromFullscreen = PlayPresentation::Maximized;
+    std::optional<Platform::WindowMode> m_windowModeBeforeFullscreen;
+    bool m_playPresentationSession = false;
+    bool m_playShowTrajectory = true, m_playShowCollision = false, m_playShowFps = false;
+    PlayAspect m_playAspect = PlayAspect::Fill;
+    float m_playResolutionScale = 1.F;
+    std::chrono::steady_clock::time_point m_playRevealUntil{}, m_playMetricsAt{};
     std::shared_ptr<prism::StackSwitcher> m_centerPages;
     std::shared_ptr<prism::StackSwitcher> m_levelBlueprintPages;
     std::shared_ptr<EditorViewportGizmos> m_gizmos;

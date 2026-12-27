@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -50,7 +51,8 @@
 namespace AE::Render::Tests {
 namespace {
 
-constexpr int kMaxPollIterations = 200000;
+constexpr auto kAssetReadyTimeout = std::chrono::seconds(5);
+constexpr auto kAssetPollDelay = std::chrono::milliseconds(1);
 constexpr std::uint32_t kTargetWidth = 64;
 constexpr std::uint32_t kTargetHeight = 64;
 constexpr Math::Vector3 kTestAmbientColor{0.1F, 0.2F, 0.3F};
@@ -227,32 +229,38 @@ protected:
             assetManager.Load<Asset::ShaderAsset>(vertexShaderGuid, assetDatabase);
         Asset::AssetHandle<Asset::ShaderAsset> fragmentHandle =
             assetManager.Load<Asset::ShaderAsset>(fragmentShaderGuid, assetDatabase);
-        for (int iteration = 0; iteration < kMaxPollIterations; ++iteration) {
-            if (meshHandle.IsReady() && materialHandle.IsReady() && vertexHandle.IsReady() &&
-                fragmentHandle.IsReady()) {
+        // The loader runs on worker threads; an iteration count is not a
+        // time bound and can expire before they are scheduled on busy CI hosts.
+        const auto deadline = std::chrono::steady_clock::now() + kAssetReadyTimeout;
+        while (std::chrono::steady_clock::now() < deadline) {
+            if ((meshHandle.IsReady() && materialHandle.IsReady() && vertexHandle.IsReady() &&
+                 fragmentHandle.IsReady()) ||
+                meshHandle.HasFailed() || materialHandle.HasFailed() ||
+                vertexHandle.HasFailed() || fragmentHandle.HasFailed()) {
                 break;
             }
-            std::this_thread::yield();
+            std::this_thread::sleep_for(kAssetPollDelay);
         }
-        ASSERT_TRUE(meshHandle.IsReady());
-        ASSERT_TRUE(materialHandle.IsReady());
-        ASSERT_TRUE(vertexHandle.IsReady());
-        ASSERT_TRUE(fragmentHandle.IsReady());
+        ASSERT_TRUE(meshHandle.IsReady()) << meshHandle.GetFailureReason();
+        ASSERT_TRUE(materialHandle.IsReady()) << materialHandle.GetFailureReason();
+        ASSERT_TRUE(vertexHandle.IsReady()) << vertexHandle.GetFailureReason();
+        ASSERT_TRUE(fragmentHandle.IsReady()) << fragmentHandle.GetFailureReason();
         if (primeDefaultRenderer && mostRecentCamera != Scene::kInvalidEntity) {
-            PrimeMaterialProgram(*renderer3D, mostRecentCamera);
+            ASSERT_NO_FATAL_FAILURE(PrimeMaterialProgram(*renderer3D, mostRecentCamera));
         }
     }
 
     void PrimeMaterialProgram(Renderer3D& renderer, Scene::Entity cameraEntity) {
         renderer.RenderFrame(entityManager, cameraEntity);
-        for (int iteration = 0; iteration < kMaxPollIterations; ++iteration) {
+        const auto deadline = std::chrono::steady_clock::now() + kAssetReadyTimeout;
+        do {
             shaderManager.Update(0.0);
             if (shaderManager.GetPendingJobCount() == 0U) {
                 return;
             }
-            std::this_thread::yield();
-        }
-        ADD_FAILURE() << "Timed out waiting for managed material program compilation";
+            std::this_thread::sleep_for(kAssetPollDelay);
+        } while (std::chrono::steady_clock::now() < deadline);
+        FAIL() << "Timed out waiting for managed material program compilation";
     }
 };
 
@@ -279,8 +287,8 @@ TEST_F(Renderer3DIndirectInstancingTest, RenderFrame_DirectOnlyShaderNeverDrawsC
         MakeMeshEntity(Math::Vector3{static_cast<float>(index) * 0.2F, 0.0F, -5.0F},
                        meshGuid, materialGuid);
     }
-    WaitUntilAssetsReady(meshGuid, materialGuid, false);
-    PrimeMaterialProgram(*renderer3D, cameraEntity);
+    ASSERT_NO_FATAL_FAILURE(WaitUntilAssetsReady(meshGuid, materialGuid, false));
+    ASSERT_NO_FATAL_FAILURE(PrimeMaterialProgram(*renderer3D, cameraEntity));
 
     renderer3D->RenderFrame(entityManager, cameraEntity);
     const Renderer3DFrameDiagnostics diagnostics = renderer3D->GetLastFrameDiagnostics();
@@ -302,8 +310,8 @@ TEST_F(Renderer3DIndirectInstancingTest, RenderFrame_InstancedBatch_RecordsDrawI
         MakeMeshEntity(Math::Vector3{static_cast<float>(index) * 0.2F, 0.0F, -5.0F},
                           meshGuid, materialGuid);
     }
-    WaitUntilAssetsReady(meshGuid, materialGuid, false);
-    PrimeMaterialProgram(*renderer3D, cameraEntity);
+    ASSERT_NO_FATAL_FAILURE(WaitUntilAssetsReady(meshGuid, materialGuid, false));
+    ASSERT_NO_FATAL_FAILURE(PrimeMaterialProgram(*renderer3D, cameraEntity));
 
     renderer3D->RenderFrame(entityManager, cameraEntity);
     const Renderer3DFrameDiagnostics diagnostics = renderer3D->GetLastFrameDiagnostics();
@@ -347,8 +355,8 @@ TEST_F(Renderer3DIndirectInstancingTest, RenderFrame_FrustumCullingDisabled_Fall
         MakeMeshEntity(Math::Vector3{static_cast<float>(index) * 0.2F, 0.0F, -5.0F},
                           meshGuid, materialGuid);
     }
-    WaitUntilAssetsReady(meshGuid, materialGuid, false);
-    PrimeMaterialProgram(*renderer3D, cameraEntity);
+    ASSERT_NO_FATAL_FAILURE(WaitUntilAssetsReady(meshGuid, materialGuid, false));
+    ASSERT_NO_FATAL_FAILURE(PrimeMaterialProgram(*renderer3D, cameraEntity));
 
     // Disable frustum culling (simulate debug culling freeze).
     CullingSettings cullingSettings{};
@@ -385,8 +393,8 @@ TEST_F(Renderer3DIndirectInstancingTest, RenderFrame_LegacyMaterial_FallsBackToU
         MakeMeshEntity(Math::Vector3{static_cast<float>(index), 0.0F, -5.0F},
                           meshGuid, materialGuid);
     }
-    WaitUntilAssetsReady(meshGuid, materialGuid, false);
-    PrimeMaterialProgram(*renderer3D, cameraEntity);
+    ASSERT_NO_FATAL_FAILURE(WaitUntilAssetsReady(meshGuid, materialGuid, false));
+    ASSERT_NO_FATAL_FAILURE(PrimeMaterialProgram(*renderer3D, cameraEntity));
 
     renderer3D->RenderFrame(entityManager, cameraEntity);
     const Renderer3DFrameDiagnostics diagnostics = renderer3D->GetLastFrameDiagnostics();
@@ -416,8 +424,8 @@ TEST_F(Renderer3DIndirectInstancingTest, RenderFrame_DiagnosticsResetBetweenFram
         MakeMeshEntity(Math::Vector3{static_cast<float>(index) * 0.1F, 0.0F, -5.0F},
                           meshGuid, materialGuid);
     }
-    WaitUntilAssetsReady(meshGuid, materialGuid, false);
-    PrimeMaterialProgram(*renderer3D, cameraEntity);
+    ASSERT_NO_FATAL_FAILURE(WaitUntilAssetsReady(meshGuid, materialGuid, false));
+    ASSERT_NO_FATAL_FAILURE(PrimeMaterialProgram(*renderer3D, cameraEntity));
 
     // Frame 1
     renderer3D->RenderFrame(entityManager, cameraEntity);
@@ -456,9 +464,9 @@ TEST_F(Renderer3DIndirectInstancingTest, RenderFrame_MultipleInstancedBatches_Re
         MakeMeshEntity(Math::Vector3{static_cast<float>(index) * 0.1F, 2.0F, -5.0F}, meshB, matB);
     }
 
-    WaitUntilAssetsReady(meshA, matA, false);
-    WaitUntilAssetsReady(meshB, matB, false);
-    PrimeMaterialProgram(*renderer3D, cameraEntity);
+    ASSERT_NO_FATAL_FAILURE(WaitUntilAssetsReady(meshA, matA, false));
+    ASSERT_NO_FATAL_FAILURE(WaitUntilAssetsReady(meshB, matB, false));
+    ASSERT_NO_FATAL_FAILURE(PrimeMaterialProgram(*renderer3D, cameraEntity));
 
     renderer3D->RenderFrame(entityManager, cameraEntity);
     const Renderer3DFrameDiagnostics diagnostics = renderer3D->GetLastFrameDiagnostics();
@@ -484,8 +492,8 @@ TEST_F(Renderer3DIndirectInstancingTest, RenderFrame_SingleObjectBatch_UsesIndir
     const Scene::Entity cameraEntity = MakeCameraEntity();
 
     MakeMeshEntity(Math::Vector3{0.0F, 0.0F, -5.0F}, meshGuid, materialGuid);
-    WaitUntilAssetsReady(meshGuid, materialGuid, false);
-    PrimeMaterialProgram(*renderer3D, cameraEntity);
+    ASSERT_NO_FATAL_FAILURE(WaitUntilAssetsReady(meshGuid, materialGuid, false));
+    ASSERT_NO_FATAL_FAILURE(PrimeMaterialProgram(*renderer3D, cameraEntity));
 
     renderer3D->RenderFrame(entityManager, cameraEntity);
     const Renderer3DFrameDiagnostics diagnostics = renderer3D->GetLastFrameDiagnostics();
@@ -515,8 +523,8 @@ TEST_F(Renderer3DIndirectInstancingTest, RenderFrame_DynamicCullingToggle_Switch
         MakeMeshEntity(Math::Vector3{static_cast<float>(index) * 0.1F, 0.0F, -5.0F},
                           meshGuid, materialGuid);
     }
-    WaitUntilAssetsReady(meshGuid, materialGuid, false);
-    PrimeMaterialProgram(*renderer3D, cameraEntity);
+    ASSERT_NO_FATAL_FAILURE(WaitUntilAssetsReady(meshGuid, materialGuid, false));
+    ASSERT_NO_FATAL_FAILURE(PrimeMaterialProgram(*renderer3D, cameraEntity));
 
     // Frame 1: Frustum culling OFF -> direct instancing.
     CullingSettings cullingSettings{};
@@ -560,8 +568,8 @@ TEST_F(Renderer3DIndirectInstancingTest, RenderFrame_TransformedAabbsPassedToCom
         const float z = -3.0F - static_cast<float>(index) * 1.5F;
         MakeMeshEntity(Math::Vector3{x, 0.0F, z}, meshGuid, materialGuid);
     }
-    WaitUntilAssetsReady(meshGuid, materialGuid, false);
-    PrimeMaterialProgram(*renderer3D, cameraEntity);
+    ASSERT_NO_FATAL_FAILURE(WaitUntilAssetsReady(meshGuid, materialGuid, false));
+    ASSERT_NO_FATAL_FAILURE(PrimeMaterialProgram(*renderer3D, cameraEntity));
 
     renderer3D->RenderFrame(entityManager, cameraEntity);
     const Renderer3DFrameDiagnostics diagnostics = renderer3D->GetLastFrameDiagnostics();

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 
 #include "vfx_program.h"
+#include "vfx_flipbook.h"
 
 #include <algorithm>
 #include <cctype>
@@ -59,31 +60,47 @@ void PushWarning(std::vector<ParticleCompileMessage>& messages, const std::uint3
     return ext;
 }
 
-[[nodiscard]] bool DoesAssetExist(const std::string_view assetPath, const VfxCompileContext& context) {
-    if (assetPath.empty()) {
-        return false;
-    }
+// Validation and transient runtime resource identity must agree. Authoring
+// strings stay portable; a compiled program resolves resources once, using
+// the project's content folder before its root and legacy folders.
+[[nodiscard]] std::filesystem::path FindExistingAsset(const std::string_view assetPath,
+                                                       const VfxCompileContext& context) {
+    if (assetPath.empty()) return {};
     const std::filesystem::path rel(assetPath);
-    std::error_code ec;
-    if (rel.is_absolute()) {
-        return std::filesystem::is_regular_file(rel, ec) && !ec;
-    }
-
     auto checkCandidate = [](const std::filesystem::path& candidate) {
-        std::error_code localEc;
-        return std::filesystem::is_regular_file(candidate, localEc) && !localEc;
+        std::error_code ec;
+        return std::filesystem::is_regular_file(candidate, ec) && !ec;
     };
-
+    if (rel.is_absolute()) return checkCandidate(rel) ? rel : std::filesystem::path{};
+    if (!context.contentRoot.empty() && checkCandidate(context.contentRoot / rel))
+        return context.contentRoot / rel;
     if (!context.projectRoot.empty()) {
-        if (checkCandidate(context.projectRoot / rel) ||
-            checkCandidate(context.projectRoot / "content" / rel) ||
-            checkCandidate(context.projectRoot / "assets" / rel)) {
-            return true;
+        for (const auto& candidate : {context.projectRoot / rel,
+                                      context.projectRoot / "content" / rel,
+                                      context.projectRoot / "assets" / rel}) {
+            if (checkCandidate(candidate)) return candidate;
         }
     }
+    for (const auto& candidate : {rel, std::filesystem::path("content") / rel,
+                                 std::filesystem::path("assets") / rel}) {
+        if (checkCandidate(candidate)) return candidate;
+    }
+    return {};
+}
 
-    return checkCandidate(rel) || checkCandidate(std::filesystem::path("content") / rel) ||
-           checkCandidate(std::filesystem::path("assets") / rel);
+[[nodiscard]] bool DoesAssetExist(const std::string_view assetPath, const VfxCompileContext& context) {
+    return !FindExistingAsset(assetPath,context).empty();
+}
+
+[[nodiscard]] std::string ResolveRendererAsset(const std::string& authored,
+                                                const VfxCompileContext& context) {
+    if (authored.empty() || ParseBuiltinFlipbook(authored) != BuiltinFlipbook::None ||
+        (context.projectRoot.empty() && context.contentRoot.empty())) return authored;
+    const auto existing=FindExistingAsset(authored,context);
+    if (existing.empty()) return authored; // validation reports missing files
+    std::error_code ec;
+    const auto absolute=std::filesystem::absolute(existing,ec);
+    return ec ? authored : absolute.lexically_normal().generic_string();
 }
 
 [[nodiscard]] bool IsShapeModule(const ParticleModuleType type) noexcept {
@@ -107,6 +124,9 @@ void PushWarning(std::vector<ParticleCompileMessage>& messages, const std::uint3
         case ParticleModuleType::RibbonRenderer:
         case ParticleModuleType::MeshRenderer:
         case ParticleModuleType::LightRenderer:
+        case ParticleModuleType::HeatDistortionRenderer:
+        case ParticleModuleType::ArcRenderer:
+        case ParticleModuleType::BeamRenderer:
             return true;
         default:
             return false;
@@ -518,14 +538,6 @@ bool CompileParticleEmitter(const Asset::ParticleSystemAsset& system,
         hasError = true;
     }
 
-    if (emitter.target == ParticleSimTarget::Gpu) {
-        PushError(messages, 0U,
-                  "GPU simulation is not available for .aefx emitters yet; select CPU or Auto.");
-        hasError = true;
-    } else if (emitter.target == ParticleSimTarget::Auto) {
-        PushWarning(messages, 0U,
-                    "Auto simulation currently falls back to the CPU backend; GPU execution is not available.");
-    }
     if (emitter.target != ParticleSimTarget::Gpu && emitter.maxParticles > 100'000U) {
         PushWarning(messages, 0U, "Emitter maxParticles exceeds 100,000 on CPU target.");
     }
@@ -576,7 +588,7 @@ bool CompileParticleEmitter(const Asset::ParticleSystemAsset& system,
     candidate.emitterName = emitter.name;
     candidate.enabled = emitter.enabled;
     candidate.space = emitter.space;
-    candidate.target = emitter.target == ParticleSimTarget::Auto ? ParticleSimTarget::Cpu : emitter.target;
+    candidate.target = emitter.target;
     candidate.maxParticles = emitter.maxParticles;
     candidate.seed = emitter.seed;
 
@@ -717,6 +729,19 @@ bool CompileParticleEmitter(const Asset::ParticleSystemAsset& system,
                 }
                 break;
             }
+            case ParticleModuleType::SpawnTransform:
+                if(lastEnabledShapeModuleIndex!=std::numeric_limits<std::size_t>::max() && idx<lastEnabledShapeModuleIndex) {
+                    PushError(messages,mod.id,"Spawn Transform must follow the active shape module.");hasError=true;
+                }
+                needsPosition = true;
+                needsVelocity = true;
+                op.vecA = tables.CompileVector(mod.id, ResolveVectorInput(mod, *desc, "Offset"));
+                op.vecB = tables.CompileVector(mod.id, ResolveVectorInput(mod, *desc, "Axis"));
+                op.floatA = tables.CompileFloat(mod.id, ResolveFloatInput(mod, *desc, "Angle"));
+                if(op.vecA.kind==ParticleValueKind::Wire||op.vecB.kind==ParticleValueKind::Wire||op.floatA.kind==ParticleValueKind::Wire) {
+                    PushError(messages,mod.id,"Spawn Transform supports literal, random or user inputs, not per-particle Math wires.");hasError=true;
+                }
+                break;
             case ParticleModuleType::InitialVelocity:
                 needsVelocity = true;
                 op.vecA = tables.CompileVector(mod.id, ResolveVectorInput(mod, *desc, "Velocity"));
@@ -767,6 +792,7 @@ bool CompileParticleEmitter(const Asset::ParticleSystemAsset& system,
     }
 
     // ---- Stage 3: Particle Update ----
+    bool hasFluidFlow = false;
     for (const ParticleModule& mod : emitter.particleUpdate) {
         const ParticleModuleDescriptor* desc = nullptr;
         if (!ValidateModuleKeysAndStage(mod, ParticleStage::ParticleUpdate, messages, desc)) {
@@ -826,6 +852,34 @@ bool CompileParticleEmitter(const Asset::ParticleSystemAsset& system,
                 op.vecA = tables.CompileVector(mod.id, ResolveVectorInput(mod, *desc, "Velocity"));
                 op.floatA = tables.CompileFloat(mod.id, ResolveFloatInput(mod, *desc, "Turbulence"));
                 break;
+            case ParticleModuleType::ObjectWake:
+                needsVelocity = true;
+                needsPosition = true;
+                op.floatA = tables.CompileFloat(mod.id, ResolveFloatInput(mod, *desc, "Radius"));
+                op.floatB = tables.CompileFloat(mod.id, ResolveFloatInput(mod, *desc, "Strength"));
+                op.floatC = tables.CompileFloat(mod.id, ResolveFloatInput(mod, *desc, "MaxAcceleration"));
+                break;
+            case ParticleModuleType::FluidFlow: {
+                if (hasFluidFlow) {
+                    PushError(messages, mod.id, "Only one enabled Fluid Flow module is supported per emitter.");
+                    hasError = true;
+                }
+                hasFluidFlow = true;
+                needsVelocity = true;
+                needsPosition = true;
+                op.vecA = tables.CompileVector(mod.id, ResolveVectorInput(mod, *desc, "WindVelocity"));
+                op.floatA = tables.CompileFloat(mod.id, ResolveFloatInput(mod, *desc, "Coupling"));
+                op.floatB = tables.CompileFloat(mod.id, ResolveFloatInput(mod, *desc, "Buoyancy"));
+                op.floatC = tables.CompileFloat(mod.id, ResolveFloatInput(mod, *desc, "Turbulence"));
+                op.floatD = tables.CompileFloat(mod.id, ResolveFloatInput(mod, *desc, "WakeStrength"));
+                if (op.vecA.kind == ParticleValueKind::Wire || op.floatA.kind == ParticleValueKind::Wire ||
+                    op.floatB.kind == ParticleValueKind::Wire || op.floatC.kind == ParticleValueKind::Wire ||
+                    op.floatD.kind == ParticleValueKind::Wire) {
+                    PushError(messages, mod.id, "Fluid Flow shared inputs cannot use per-particle Math wires; use constants, ranges, curves or user parameters.");
+                    hasError = true;
+                }
+                break;
+            }
             case ParticleModuleType::LimitSpeed:
                 needsVelocity = true;
                 op.floatA = tables.CompileFloat(mod.id, ResolveFloatInput(mod, *desc, "MaxSpeed"));
@@ -882,10 +936,8 @@ bool CompileParticleEmitter(const Asset::ParticleSystemAsset& system,
             case ParticleModuleType::CollisionDepth:
                 needsPosition = true;
                 needsVelocity = true;
-                if (emitter.target != ParticleSimTarget::Gpu) {
-                    PushWarning(messages, mod.id,
-                                   "Collision: Depth only runs on the GPU path and is skipped on CPU.");
-                }
+                PushWarning(messages, mod.id,
+                            "Collision: Depth is not supported by the resident GPU backend or CPU fallback; use Collision: Physics for solid colliders.");
                 op.vecA = tables.CompileVector(mod.id, ResolveVectorInput(mod, *desc, "Point"));
                 op.vecB = tables.CompileVector(mod.id, ResolveVectorInput(mod, *desc, "Normal"));
                 op.floatA = tables.CompileFloat(mod.id, ResolveFloatInput(mod, *desc, "Bounce"));
@@ -899,13 +951,14 @@ bool CompileParticleEmitter(const Asset::ParticleSystemAsset& system,
                 needsPrevPosition = true;
                 if (emitter.maxParticles > 2000U) {
                     PushWarning(messages, mod.id,
-                                   "Collision: Physics is ignored when live particles exceed 2,000.");
+                                   "Collision: Physics limits new particles to the current quality-tier capacity (2,000/8,000/16,384).");
                 }
                 op.vecA = tables.CompileVector(mod.id, ResolveVectorInput(mod, *desc, "Point"));
                 op.vecB = tables.CompileVector(mod.id, ResolveVectorInput(mod, *desc, "Normal"));
                 op.floatA = tables.CompileFloat(mod.id, ResolveFloatInput(mod, *desc, "Bounce"));
                 op.floatB = tables.CompileFloat(mod.id, ResolveFloatInput(mod, *desc, "Friction"));
                 op.floatC = tables.CompileFloat(mod.id, ResolveFloatInput(mod, *desc, "LifeLoss"));
+                op.floatD = tables.CompileFloat(mod.id, ResolveFloatInput(mod, *desc, "RadiusScale"));
                 op.intA = ResolveIntInput(mod, *desc, "KillOnHit");
                 break;
             case ParticleModuleType::KillByAge:
@@ -952,9 +1005,11 @@ bool CompileParticleEmitter(const Asset::ParticleSystemAsset& system,
 
         // Validate texture/mesh/material references cleanly on every render module.
         if (mod.type == ParticleModuleType::SpriteRenderer ||
-            mod.type == ParticleModuleType::RibbonRenderer) {
+            mod.type == ParticleModuleType::RibbonRenderer || mod.type == ParticleModuleType::ArcRenderer ||
+            mod.type == ParticleModuleType::BeamRenderer) {
             const std::string tex = ResolveStringInput(mod, *desc, "Texture");
-            if (!tex.empty()) {
+            if (!tex.empty() && !(mod.type == ParticleModuleType::SpriteRenderer &&
+                ParseBuiltinFlipbook(tex) != BuiltinFlipbook::None)) {
                 if (LowercaseExtension(tex) != ".aetex") {
                     tables.Fail(mod.id, "Renderer texture must be a .aetex asset: " + tex);
                 } else if (!DoesAssetExist(tex, context)) {
@@ -964,8 +1019,8 @@ bool CompileParticleEmitter(const Asset::ParticleSystemAsset& system,
             const std::string mat = ResolveStringInput(mod, *desc, "Material");
             if (!mat.empty()) {
                 const std::string ext = LowercaseExtension(mat);
-                if (ext != ".aemat" && ext != ".aematerial") {
-                    tables.Fail(mod.id, "Renderer material must be a .aemat or .aematerial asset: " + mat);
+                if (ext != ".astd" && ext != ".aemat" && ext != ".aematerial") {
+                    tables.Fail(mod.id, "Renderer material must be a .astd, .aemat or .aematerial asset: " + mat);
                 } else if (!DoesAssetExist(mat, context)) {
                     tables.Fail(mod.id, "Renderer material file is missing: " + mat);
                 }
@@ -982,8 +1037,8 @@ bool CompileParticleEmitter(const Asset::ParticleSystemAsset& system,
             const std::string mat = ResolveStringInput(mod, *desc, "Material");
             if (!mat.empty()) {
                 const std::string ext = LowercaseExtension(mat);
-                if (ext != ".aemat" && ext != ".aematerial") {
-                    tables.Fail(mod.id, "Mesh Renderer material must be a .aemat or .aematerial asset: " + mat);
+                if (ext != ".astd" && ext != ".aemat" && ext != ".aematerial") {
+                    tables.Fail(mod.id, "Mesh Renderer material must be a .astd, .aemat or .aematerial asset: " + mat);
                 } else if (!DoesAssetExist(mat, context)) {
                     tables.Fail(mod.id, "Mesh Renderer material file is missing: " + mat);
                 }
@@ -1006,6 +1061,10 @@ bool CompileParticleEmitter(const Asset::ParticleSystemAsset& system,
                 rd.rows = std::max(1, ResolveIntInput(mod, *desc, "Rows"));
                 rd.cols = std::max(1, ResolveIntInput(mod, *desc, "Columns"));
                 rd.frameBlend = ResolveIntInput(mod, *desc, "FrameBlend");
+                rd.lighting = std::clamp(ResolveIntInput(mod, *desc, "Lighting"), 0, 3);
+                rd.volumeDensity = tables.CompileFloat(mod.id, ResolveFloatInput(mod,*desc,"VolumeDensity"));
+                rd.volumeAnisotropy = tables.CompileFloat(mod.id, ResolveFloatInput(mod,*desc,"VolumeAnisotropy"));
+                rd.volumeShadowStrength = tables.CompileFloat(mod.id, ResolveFloatInput(mod,*desc,"VolumeShadowStrength"));
                 rd.stretchScale = tables.CompileFloat(mod.id, ResolveFloatInput(mod, *desc, "StretchScale"));
                 rd.alphaCutoff = tables.CompileFloat(mod.id, ResolveFloatInput(mod, *desc, "AlphaCutoff"));
                 rd.softDistance = tables.CompileFloat(mod.id, ResolveFloatInput(mod, *desc, "SoftDistance"));
@@ -1014,6 +1073,10 @@ bool CompileParticleEmitter(const Asset::ParticleSystemAsset& system,
                 rd.emissive = tables.CompileFloat(mod.id, ResolveFloatInput(mod, *desc, "Emissive"));
                 rd.axis = tables.CompileVector(mod.id, ResolveVectorInput(mod, *desc, "Axis"));
                 rd.texturePath = ResolveStringInput(mod, *desc, "Texture");
+                if (ParseBuiltinFlipbook(rd.texturePath) != BuiltinFlipbook::None) {
+                    rd.rows = kBuiltinFlipbookGrid;
+                    rd.cols = kBuiltinFlipbookGrid;
+                }
                 rd.materialPath = ResolveStringInput(mod, *desc, "Material");
                 if (rd.facing == 2) {
                     needsVelocity = true;
@@ -1031,6 +1094,35 @@ bool CompileParticleEmitter(const Asset::ParticleSystemAsset& system,
                 rd.texturePath = ResolveStringInput(mod, *desc, "Texture");
                 rd.materialPath = ResolveStringInput(mod, *desc, "Material");
                 break;
+            case ParticleModuleType::ArcRenderer:
+            case ParticleModuleType::BeamRenderer:
+                mask |= ToMask(VfxAttributeBit::Color) | ToMask(VfxAttributeBit::Rotation);
+                rd.radius = tables.CompileFloat(mod.id, ResolveFloatInput(mod, *desc,
+                    mod.type == ParticleModuleType::BeamRenderer ? "Length" : "Radius"));
+                rd.width = tables.CompileFloat(mod.id, ResolveFloatInput(mod, *desc, "Width"));
+                if (mod.type == ParticleModuleType::ArcRenderer) {
+                    rd.arcDegrees = tables.CompileFloat(mod.id, ResolveFloatInput(mod, *desc, "ArcDegrees"));
+                }
+                rd.arcNoise = tables.CompileFloat(mod.id, ResolveFloatInput(mod, *desc, "Noise"));
+                rd.arcNoiseSpeed = tables.CompileFloat(mod.id, ResolveFloatInput(mod, *desc, "NoiseSpeed"));
+                rd.emissive = tables.CompileFloat(mod.id, ResolveFloatInput(mod, *desc, "Emissive"));
+                rd.softDistance = tables.CompileFloat(mod.id, ResolveFloatInput(mod, *desc, "SoftDistance"));
+                rd.axis = tables.CompileVector(mod.id, ResolveVectorInput(mod, *desc, "Axis"));
+                rd.arcCoreTint = tables.CompileVector(mod.id, ResolveVectorInput(mod, *desc, "CoreTint"));
+                rd.arcSegments = std::clamp(ResolveIntInput(mod,*desc,"Segments"),8,96);
+                rd.arcAxisSpace = std::clamp(ResolveIntInput(mod,*desc,"AxisSpace"),0,1);
+                if (rd.arcAxisSpace == 1 && candidate.space == Asset::ParticleSimSpace::World) {
+                    mask |= ToMask(VfxAttributeBit::SpawnOrientation);
+                }
+                rd.blend = std::clamp(ResolveIntInput(mod,*desc,"Blend"),0,1);
+                rd.texturePath = ResolveStringInput(mod,*desc,"Texture");
+                rd.materialPath = ResolveStringInput(mod,*desc,"Material");
+                if(rd.radius.kind==ParticleValueKind::Wire||rd.width.kind==ParticleValueKind::Wire||rd.arcDegrees.kind==ParticleValueKind::Wire||
+                   rd.arcNoise.kind==ParticleValueKind::Wire||rd.arcNoiseSpeed.kind==ParticleValueKind::Wire||rd.emissive.kind==ParticleValueKind::Wire||
+                   rd.softDistance.kind==ParticleValueKind::Wire||rd.axis.kind==ParticleValueKind::Wire||rd.arcCoreTint.kind==ParticleValueKind::Wire) {
+                    PushError(messages,mod.id,"Arc and Beam Renderer inputs support literal, range, curve or user parameter values; Math wires are not supported.");hasError=true;
+                }
+                break;
             case ParticleModuleType::MeshRenderer:
                 rd.orient = ResolveIntInput(mod, *desc, "Orient");
                 rd.axis = tables.CompileVector(mod.id, ResolveVectorInput(mod, *desc, "Axis"));
@@ -1039,6 +1131,14 @@ bool CompileParticleEmitter(const Asset::ParticleSystemAsset& system,
                 if (rd.orient == 1) {
                     needsVelocity = true;
                 }
+                break;
+            case ParticleModuleType::HeatDistortionRenderer:
+                mask |= ToMask(VfxAttributeBit::Color);
+                rd.radius = tables.CompileFloat(mod.id, ResolveFloatInput(mod, *desc, "Radius"));
+                rd.intensity = tables.CompileFloat(mod.id, ResolveFloatInput(mod, *desc, "Intensity"));
+                rd.heatTurbulence = tables.CompileFloat(mod.id, ResolveFloatInput(mod, *desc, "Turbulence"));
+                rd.heatSpeed = tables.CompileFloat(mod.id, ResolveFloatInput(mod, *desc, "Speed"));
+                rd.softDistance = tables.CompileFloat(mod.id, ResolveFloatInput(mod, *desc, "SoftDistance"));
                 break;
             case ParticleModuleType::LightRenderer:
                 // Light color is sourced from the particle's live Color attribute. Request it
@@ -1051,6 +1151,9 @@ bool CompileParticleEmitter(const Asset::ParticleSystemAsset& system,
             default:
                 break;
         }
+        rd.texturePath=ResolveRendererAsset(rd.texturePath,context);
+        rd.materialPath=ResolveRendererAsset(rd.materialPath,context);
+        rd.meshPath=ResolveRendererAsset(rd.meshPath,context);
         candidate.renderers.push_back(std::move(rd));
     }
 

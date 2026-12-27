@@ -5,6 +5,7 @@
 #include "ae_plugin.hpp"
 #include "posedrive_document.h"
 #include "posedrive_graph_node.h"
+#include "posedrive_mirror_table.h"
 
 #include <algorithm>
 #include <chrono>
@@ -13,6 +14,7 @@
 #include <mutex>
 #include <set>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 namespace AE::PoseDrive {
@@ -26,6 +28,9 @@ struct Stamp final {
     std::uintmax_t size = 0U;
     std::filesystem::file_time_type assetWritten{};
     std::uintmax_t assetSize = 0U;
+    std::filesystem::file_time_type schemaWritten{}, libraryWritten{};
+    std::uintmax_t schemaSize = 0U, librarySize = 0U;
+    std::string schemaPath, libraryPath;
     bool operator==(const Stamp&) const noexcept = default;
 };
 
@@ -74,6 +79,50 @@ void Warn(const std::filesystem::path& file, const std::string& why) {
     ae::Plugin::Log(AE_LOG_WARNING, "PoseDrive", "The database " + PathToUtf8(file.filename()) + " was not loaded: " + why);
 }
 
+// Validate authored metadata without resampling any animation. The source data build key
+// remains the builder's stronger content check, while this rejects mismatched descriptors,
+// libraries, schemas, enabled clips, variants and tags at runtime loading.
+std::string ProvenanceProblem(const std::filesystem::path& pddb, const PoseDatabase& database) {
+    auto asset = pddb;
+    asset.replace_extension(".asset");
+    DocumentIo io;
+    io.read = [](const std::string& path, std::uint32_t kind) { return ae::ReadAssetFile(path, kind); };
+    io.resolve = [](AssetId id) { return ae::ResolveGuid(id); };
+    PoseDatabaseDocument document(std::move(io));
+    const auto opened = document.Open(asset);
+    if (!opened.IsOk()) return opened.message;
+    if (!document.HasSchema() || !document.SchemaProblem().empty()) return "assign or repair the Pose Schema and rebuild";
+    if (!document.AnimationLibrary()) return "assign an animation library and rebuild";
+    if (document.Schema() != database.Schema()) return "the saved Pose Schema differs from the indexed schema; rebuild";
+    std::vector<DatabaseClip> expected;
+    std::vector<std::uint32_t> tags;
+    for (const auto& clip : document.Clips()) {
+        if (!clip.enabled) continue;
+        if (clip.missing) return "an enabled source clip is missing: " + clip.name;
+        std::uint32_t mask = 0U;
+        for (const auto& tag : clip.tags) {
+            const auto& known = document.Schema().tags;
+            const auto at = std::ranges::find(known, tag);
+            if (at == known.end()) return "an enabled source clip has an unknown schema tag: " + tag;
+            mask |= 1U << static_cast<std::uint32_t>(at - known.begin());
+        }
+        std::string problem;
+        const auto variants = VariantsOf(BuildClip{nullptr, clip.looping, mask, {}, clip.mirrored, clip.timeWarps}, problem);
+        if (variants.empty()) return problem;
+        for (const auto& variant : variants) {
+            expected.push_back({MakeBuiltClipId(clip.name, clip.clip), clip.looping, variant.mirrored, variant.speed});
+            tags.push_back(mask);
+        }
+    }
+    if (expected != database.Clips()) return "the indexed clip list or loop/copy settings differ from the saved library; rebuild";
+    for (std::uint32_t row = 0; row < database.SampleCount(); ++row) {
+        const auto sample = database.Sample(row);
+        if (sample.clip >= tags.size() || sample.tags != tags[sample.clip])
+            return "the indexed tags differ from the saved clip tags; rebuild";
+    }
+    return {};
+}
+
 /// Loads one database; false (and a warning, once per state of the file) when it cannot be used.
 bool LoadOne(State& state, const std::filesystem::path& pddb, const std::string& databaseId, const Stamp& stamp,
              const PoseDatabaseFile& authored) {
@@ -83,6 +132,11 @@ bool LoadOne(State& state, const std::filesystem::path& pddb, const std::string&
         if (state.refused[pddb] != stamp) {
             Warn(pddb, read.message);
         }
+        state.refused[pddb] = stamp;
+        return false;
+    }
+    if (const auto problem = ProvenanceProblem(pddb, database); !problem.empty()) {
+        if (state.refused[pddb] != stamp) Warn(pddb, problem);
         state.refused[pddb] = stamp;
         return false;
     }
@@ -412,18 +466,29 @@ std::size_t Scan(State& state) {
             stamp.assetWritten = authoredStamp.written;
             stamp.assetSize = authoredStamp.size;
         }
-        present.insert(asset.databaseId);
+        const auto stampDependency = [](AssetId guid, std::string& path, std::filesystem::file_time_type& written, std::uintmax_t& bytes) {
+            if (!guid) return;
+            path = ae::ResolveGuid(guid);
+            Stamp dependency;
+            if (!path.empty() && StampOf(PathFromUtf8(path), dependency)) {
+                written = dependency.written;
+                bytes = dependency.size;
+            }
+        };
+        stampDependency(asset.schemaAsset, stamp.schemaPath, stamp.schemaWritten, stamp.schemaSize);
+        stampDependency(asset.animationLibrary, stamp.libraryPath, stamp.libraryWritten, stamp.librarySize);
         const auto known = state.loaded.find(asset.databaseId);
         if (known != state.loaded.end() && known->second.first == pddb && known->second.second == stamp) {
+            present.insert(asset.databaseId);
             continue;
         }
         const auto refused = state.refused.find(pddb);
         if (refused != state.refused.end() && refused->second == stamp) {
             continue;
         }
-        static_cast<void>(LoadOne(state, pddb, asset.databaseId, stamp, asset));
+        if (LoadOne(state, pddb, asset.databaseId, stamp, asset)) present.insert(asset.databaseId);
     }
-    // A database whose file is gone (or no longer names that id) is dropped.
+    // A missing or rejected replacement must not retain a silently stale runtime entry.
     for (auto it = state.loaded.begin(); it != state.loaded.end();) {
         if (present.contains(it->first)) {
             ++it;
@@ -454,6 +519,28 @@ void RefreshProjectDatabasesIfStale() {
     if (!state.scanned || std::chrono::steady_clock::now() - state.lastScan >= std::chrono::seconds(1)) {
         static_cast<void>(Scan(state));
     }
+}
+
+std::vector<std::string> ProjectDatabaseLabels(const std::vector<std::string>& ids) {
+    State& state = Shared();
+    std::scoped_lock lock(state.mutex);
+    std::vector<std::string> labels;
+    labels.reserve(ids.size());
+    std::map<std::string, std::size_t> counts;
+    for (const auto& id : ids) {
+        const auto found = state.loaded.find(id);
+        labels.push_back(found == state.loaded.end() ? id : PathToUtf8(found->second.first.stem()));
+        ++counts[labels.back()];
+    }
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        if (counts[labels[i]] <= 1U) continue;
+        const auto found = state.loaded.find(ids[i]);
+        if (found != state.loaded.end()) {
+            const auto relative = found->second.first.lexically_relative(PathFromUtf8(ae::ContentRoot()));
+            labels[i] = PathToUtf8(relative.empty() ? found->second.first : relative);
+        }
+    }
+    return labels;
 }
 
 bool LoadProjectDatabaseIfMissing(const std::string& databaseId) {

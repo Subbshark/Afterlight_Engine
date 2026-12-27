@@ -61,10 +61,31 @@ std::optional<std::uint32_t> FindAlias(const std::span<const ClipBone> bones, co
 }
 } // namespace
 
+std::vector<std::string> SchemaJointChoices(const std::span<const ClipBone> bones) {
+    std::vector<std::string> names;
+    names.reserve(bones.size());
+    for (const auto& bone : bones) if (!bone.name.empty()) names.push_back(bone.name);
+    std::ranges::sort(names);
+    // Repeated exact names cannot identify an individual joint safely. Omit ambiguous names.
+    std::vector<std::string> unique;
+    for (auto i = names.begin(); i != names.end();) {
+        const auto end = std::upper_bound(i, names.end(), *i);
+        if (end - i == 1) unique.push_back(*i);
+        i = end;
+    }
+    return unique;
+}
+
 std::optional<std::uint32_t> FindSchemaJoint(const std::span<const ClipBone> bones, const std::string_view name,
                                              std::string* problem) {
     const auto exact = std::ranges::find(bones, name, &ClipBone::name);
-    if (exact != bones.end()) return static_cast<std::uint32_t>(exact - bones.begin());
+    if (exact != bones.end()) {
+        if (std::find_if(exact + 1, bones.end(), [&](const ClipBone& bone) { return bone.name == name; }) != bones.end()) {
+            if (problem) *problem = "Joint \"" + std::string(name) + "\" occurs more than once in the clip's skeleton.";
+            return std::nullopt;
+        }
+        return static_cast<std::uint32_t>(exact - bones.begin());
+    }
     return FindAlias(bones, name, problem);
 }
 
@@ -73,9 +94,16 @@ bool ResolveRig(const PoseClip& clip, const PoseSchema& schema, const CompiledSc
     // Keep exact lookups inexpensive even for a large non-humanoid schema.
     const auto& bones = clip.Bones();
     std::unordered_map<std::string_view, std::uint32_t> byName;
-    for (std::uint32_t i = 0; i < bones.size(); ++i) byName.emplace(bones[i].name, i);
+    for (std::uint32_t i = 0; i < bones.size(); ++i) {
+        const auto [at, inserted] = byName.emplace(bones[i].name, i);
+        if (!inserted) at->second = static_cast<std::uint32_t>(bones.size()); // ambiguous exact name
+    }
     const auto find = [&](const std::string& name) -> std::optional<std::uint32_t> {
-        if (const auto it = byName.find(name); it != byName.end()) return it->second;
+        if (const auto it = byName.find(name); it != byName.end()) {
+            if (it->second < bones.size()) return it->second;
+            problem = "Joint \"" + name + "\" occurs more than once in the clip's skeleton.";
+            return std::nullopt;
+        }
         return FindAlias(bones, name, &problem);
     };
     const auto root = find(schema.rootJoint);

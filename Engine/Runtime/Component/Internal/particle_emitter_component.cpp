@@ -32,7 +32,9 @@ namespace {
            component.emissionRate <= kMaximumParticleEmitterEmissionRate &&
            std::isfinite(component.lifetimeSeconds) && component.lifetimeSeconds > 0.0F &&
            component.lifetimeSeconds <= kMaximumParticleEmitterLifetimeSeconds &&
-           IsParticleSystemAssetPathValid(component.systemAssetPath);
+           IsParticleSystemAssetPathValid(component.systemAssetPath) &&
+           (component.parameterOverrides.empty() || !component.systemAssetPath.empty()) &&
+           Asset::IsParticleParameterOverrideListValid(component.parameterOverrides);
 }
 
 std::uint32_t ConsumeParticleEmitterAutoEmitCount(float& remainder,

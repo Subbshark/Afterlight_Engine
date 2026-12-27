@@ -77,7 +77,7 @@ struct DocumentIo final {
         createExclusive;
 };
 
-/// A new, valid `.asset` at `path`: the id taken from the file name, the starter schema, no library yet.
+/// A new draft `.asset` at `path`: its own id, no schema or animation library assigned yet.
 [[nodiscard]] bool CreateStarterPoseDatabase(const DocumentIo& io, const std::filesystem::path& path);
 
 /// The reusable schema asset kind. Asset kind numbers are global and never reused.
@@ -254,8 +254,15 @@ public:
     [[nodiscard]] AssetId SchemaAsset() const noexcept {
         return m_asset.schemaAsset;
     }
-    /// Links a validated standalone .aesc asset.
+    /// Links a validated standalone Pose Schema asset. Existing clip rules and tags are retained.
     [[nodiscard]] DocumentResult SetSchemaAsset(AssetId guid, const std::filesystem::path& schemaPath);
+    [[nodiscard]] bool HasLegacySchema() const noexcept { return m_asset.schemaAsset == 0U && !m_asset.schemaJson.empty(); }
+    [[nodiscard]] bool HasSchema() const noexcept { return m_asset.schemaAsset != 0U || HasLegacySchema(); }
+    /// Reload the saved reusable schema, preserving database edits and tag rules. A failed read blocks building.
+    [[nodiscard]] DocumentResult RefreshSchemaAsset();
+    /// Export a legacy schema without modifying its contents or overwriting another asset.
+    /// Linking the newly indexed asset is a separate, undoable edit.
+    [[nodiscard]] DocumentResult ExportLegacySchema(const std::filesystem::path& path) const;
     [[nodiscard]] const PoseSchema& Schema() const noexcept {
         return m_schema;
     }
@@ -334,7 +341,7 @@ public:
     bool Redo();
 
     /// Reads the enabled clips' files and gathers what a build needs; its output is `OutputPath()`.
-    [[nodiscard]] DocumentResult PrepareBuild(Api::BuildRequest& outRequest) const;
+    [[nodiscard]] DocumentResult PrepareBuild(Api::BuildRequest& outRequest);
 
 private:
     struct Snapshot final {

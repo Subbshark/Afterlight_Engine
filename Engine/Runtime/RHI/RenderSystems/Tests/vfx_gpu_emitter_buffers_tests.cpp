@@ -77,16 +77,36 @@ protected:
     NullRenderDevice device;
 };
 
-TEST(VfxGpuEmitterBuffersAbiTest, HostRecordsMatchTheVersionOneStd430Contract) {
-    EXPECT_EQ(sizeof(VfxGpuParticleState), 80U);
+TEST(VfxGpuEmitterBuffersAbiTest, HostRecordsMatchVersionedStd430Contract) {
+    EXPECT_EQ(sizeof(VfxGpuParticleState), 112U);
     EXPECT_EQ(alignof(VfxGpuParticleState), 16U);
     EXPECT_EQ(offsetof(VfxGpuParticleState, velocityX), 16U);
     EXPECT_EQ(offsetof(VfxGpuParticleState, colorR), 32U);
     EXPECT_EQ(offsetof(VfxGpuParticleState, sizeX), 48U);
     EXPECT_EQ(offsetof(VfxGpuParticleState, id), 64U);
     EXPECT_EQ(sizeof(VfxGpuParticleCounters), 16U);
-    EXPECT_EQ(sizeof(VfxGpuSimulationParams), 96U);
+    EXPECT_EQ(sizeof(VfxGpuSimulationParams), 2912U);
+    EXPECT_EQ(offsetof(VfxGpuSimulationParams, ownerVelocity), 240U);
+    EXPECT_EQ(offsetof(VfxGpuSimulationParams, wakeControls), 256U);
+    EXPECT_EQ(offsetof(VfxGpuSimulationParams, colliders), 352U);
     EXPECT_EQ(offsetof(VfxGpuSimulationParams, spawnCount), 80U);
+}
+
+TEST_F(VfxGpuEmitterBuffersTest, LifetimeTablesAreImmutableAndMandatoryForCurveUpdates) {
+    VfxGpuEmitterBuffers buffers(device);
+    ASSERT_TRUE(buffers.Initialize(8U));
+    ASSERT_TRUE(buffers.UploadInitialState(std::span<const VfxGpuParticleState>{}));
+    VfxGpuSimulationParams params;
+    params.maxParticles=8U; params.updateFlags=kVfxGpuSizeOverLife;
+    EXPECT_FALSE(buffers.UploadParameters(params));
+    VfxGpuLifetimeTables tables;
+    tables.dynamics[0][0]=-1.F;
+    EXPECT_FALSE(buffers.UploadLifetimeTables(tables));
+    tables.dynamics[0][0]=1.F;
+    ASSERT_TRUE(buffers.UploadLifetimeTables(tables));
+    EXPECT_FALSE(buffers.UploadLifetimeTables(tables));
+    EXPECT_TRUE(buffers.UploadParameters(params));
+    EXPECT_EQ(buffers.GetDiagnostics().lifetimeTableUploads,1U);
 }
 
 TEST_F(VfxGpuEmitterBuffersTest, InitializeAllocatesPersistentPingPongAndIndirectResources) {
@@ -103,7 +123,7 @@ TEST_F(VfxGpuEmitterBuffersTest, InitializeAllocatesPersistentPingPongAndIndirec
     EXPECT_NE(buffers.GetIndirectDrawCommandBuffer(), kInvalidBufferHandle);
     EXPECT_NE(buffers.GetSpriteInstanceBuffer(), kInvalidBufferHandle);
     EXPECT_NE(buffers.GetParameterBuffer(), kInvalidBufferHandle);
-    EXPECT_EQ(device.GetLiveResourceCount(), 9U);
+    EXPECT_EQ(device.GetLiveResourceCount(), 10U);
 
     BufferDesc particleDesc;
     ASSERT_EQ(device.GetBufferDesc(buffers.GetCurrentParticleBuffer(), particleDesc),
@@ -222,6 +242,55 @@ TEST_F(VfxGpuEmitterBuffersTest, ParametersAreValidatedAndUseAThreeSlotFrameRing
     EXPECT_EQ(buffers.GetDiagnostics().rejectedOperations, 1U);
 }
 
+TEST_F(VfxGpuEmitterBuffersTest, CollisionSnapshotUsesBoundedValidatedParameterRing) {
+    VfxGpuEmitterBuffers buffers(device);
+    ASSERT_TRUE(buffers.UploadInitialState(MakeParticles(3U)));
+    auto p=MakeParams();p.collisionMode=2U;p.colliderCount=1U;
+    p.collisionCoefficients={0.5F,0.3F,0.1F,0.4F};
+    p.colliders[0].centerKind={1.F,2.F,3.F,2.F};
+    p.colliders[0].velocityHeight={0.F,0.F,0.F,1.F};
+    ASSERT_TRUE(buffers.UploadParameters(p));
+    VfxGpuSimulationParams uploaded;
+    auto bytes=std::span<std::byte>{reinterpret_cast<std::byte*>(&uploaded),sizeof(uploaded)};
+    ASSERT_TRUE(device.ReadbackBuffer(buffers.GetParameterBuffer(),bytes));
+    EXPECT_EQ(uploaded.colliderCount,1U);EXPECT_EQ(uploaded.colliders[0].centerKind,p.colliders[0].centerKind);
+    p.colliderCount=static_cast<std::uint32_t>(kVfxGpuMaxColliders+1U);
+    EXPECT_FALSE(buffers.UploadParameters(p));
+    p.colliderCount=1U;p.colliders[0].centerKind[3]=9.F;EXPECT_FALSE(buffers.UploadParameters(p));
+    p.colliders[0].centerKind[3]=2.F;p.colliders[0].velocityHeight[0]=std::numeric_limits<float>::infinity();
+    EXPECT_FALSE(buffers.UploadParameters(p));
+    p.colliders[0].velocityHeight[0]=0.F;p.collisionMode=1U;EXPECT_FALSE(buffers.UploadParameters(p));
+    p.collisionMode=2U;p.colliderCount=0U;EXPECT_TRUE(buffers.UploadParameters(p));
+    ASSERT_TRUE(device.ReadbackBuffer(buffers.GetParameterBuffer(),bytes));
+    EXPECT_EQ(uploaded.colliderCount,0U);
+}
+
+TEST_F(VfxGpuEmitterBuffersTest, WakeOnlySnapshotValidatesControlsAndOwnerVelocity) {
+    VfxGpuEmitterBuffers buffers(device);
+    ASSERT_TRUE(buffers.UploadInitialState(MakeParticles(3U)));
+    auto p=MakeParams();
+    p.updateFlags=kVfxGpuObjectWake;
+    p.wakeControls={2.F,3.F,4.F,0.F};p.ownerVelocity={1.F,2.F,3.F,0.F};
+    p.colliderCount=1U;p.colliders[0].centerKind={0.F,0.F,0.F,1.F};
+    p.colliders[0].velocityHeight={2.F,0.F,0.F,0.F};
+    ASSERT_TRUE(buffers.UploadParameters(p));
+    VfxGpuSimulationParams uploaded;
+    auto bytes=std::span<std::byte>{reinterpret_cast<std::byte*>(&uploaded),sizeof(uploaded)};
+    ASSERT_TRUE(device.ReadbackBuffer(buffers.GetParameterBuffer(),bytes));
+    EXPECT_EQ(uploaded.wakeControls,p.wakeControls);
+    EXPECT_EQ(uploaded.ownerVelocity,p.ownerVelocity);
+    EXPECT_EQ(uploaded.colliders[0].velocityHeight,p.colliders[0].velocityHeight);
+    p.updateFlags=0U;EXPECT_FALSE(buffers.UploadParameters(p));
+    p.updateFlags=kVfxGpuObjectWake;p.wakeControls[0]=21.F;
+    EXPECT_FALSE(buffers.UploadParameters(p));
+    p.wakeControls[0]=2.F;p.wakeControls[2]=101.F;
+    EXPECT_FALSE(buffers.UploadParameters(p));
+    p.wakeControls[2]=4.F;p.ownerVelocity[0]=std::numeric_limits<float>::quiet_NaN();
+    EXPECT_FALSE(buffers.UploadParameters(p));
+    p.ownerVelocity[0]=1.F;p.colliderCount=0U;
+    EXPECT_TRUE(buffers.UploadParameters(p));
+}
+
 TEST_F(VfxGpuEmitterBuffersTest, RecordsCounterClearThenSimulationAndSwapsOnlyAfterBothAreRecorded) {
     VfxGpuEmitterBuffers buffers(device);
     ASSERT_TRUE(buffers.UploadInitialState(MakeParticles(9U)));
@@ -255,7 +324,7 @@ TEST_F(VfxGpuEmitterBuffersTest, RecordsCounterClearThenSimulationAndSwapsOnlyAf
 
     device.Submit(std::move(commands));
     const auto& recorded = device.GetLastSubmittedCommands();
-    ASSERT_EQ(recorded.size(), 14U);
+    ASSERT_EQ(recorded.size(), 15U);
 
     std::size_t dispatchCount = 0U;
     std::size_t storageBindCount = 0U;
@@ -267,7 +336,7 @@ TEST_F(VfxGpuEmitterBuffersTest, RecordsCounterClearThenSimulationAndSwapsOnlyAf
         }
     }
     EXPECT_EQ(dispatchCount, 2U);
-    EXPECT_EQ(storageBindCount, 10U);
+    EXPECT_EQ(storageBindCount, 11U);
 
     EXPECT_FALSE(buffers.RecordStep(*device.CreateCommandBuffer(), computeSystem,
                                    clearProgram, simulationProgram))
@@ -286,11 +355,11 @@ TEST_F(VfxGpuEmitterBuffersTest, GrownGenerationStaysAliveWhileAnOlderCommandBuf
     ASSERT_TRUE(buffers.EnsureCapacity(65U));
     EXPECT_EQ(buffers.GetCapacity(), 128U);
     EXPECT_NE(buffers.GetCurrentParticleBuffer(), oldParticleBuffer);
-    EXPECT_EQ(device.GetLiveResourceCount(), 18U);
+    EXPECT_EQ(device.GetLiveResourceCount(), 20U);
 
     oldCommands.reset();
-    EXPECT_EQ(device.CollectRetiredBuffers(), 9U);
-    EXPECT_EQ(device.GetLiveResourceCount(), 9U);
+    EXPECT_EQ(device.CollectRetiredBuffers(), 10U);
+    EXPECT_EQ(device.GetLiveResourceCount(), 10U);
 }
 
 TEST_F(VfxGpuEmitterBuffersTest, RefusesGrowthAfterSeedingWithoutLosingGpuOwnedParticles) {
@@ -361,7 +430,8 @@ TEST_F(VfxGpuEmitterBuffersTest, CpuToGpuMigrationUploadsSnapshotBeforeCommittin
         expected.positionY = state.posY[i];
         expected.positionZ = state.posZ[i];
         expected.ageSeconds = state.age[i];
-        expected.lifetimeSeconds = state.lifetime[i];
+        // CPU stores authored total lifetime; the GPU state stores time remaining.
+        expected.lifetimeSeconds = state.lifetime[i] - state.age[i];
         expected.id = state.id[i];
         expected.seed = state.seed[i];
         EXPECT_EQ(uploaded[i], expected);

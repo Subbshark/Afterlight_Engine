@@ -516,6 +516,22 @@ struct AnimationLookAtSteeringState final {
     [[nodiscard]] bool operator==(const AnimationLookAtSteeringState&) const = default;
 };
 
+/// What a type asks the node to play. Returned only when it wants a change; no answer means "keep going".
+struct AnimationExternalPlayback final {
+    Asset::AssetGuid clip{};
+    /// Where in the clip to be, in seconds.
+    double timeSeconds = 0.0;
+    float speed = 1.0F;
+    bool loop = true;
+    /// How long to fade from what was playing (0 cuts).
+    float fadeSeconds = 0.2F;
+    bool rateOnly = false;
+    bool poseSettle = false;
+    bool plantedSettle = false;
+    bool keepSettleFacing = false;
+    [[nodiscard]] bool operator==(const AnimationExternalPlayback&) const = default;
+};
+
 struct AnimationStabilizedBoneState final {
     std::string name;
     std::uint32_t index = 0;
@@ -591,6 +607,10 @@ struct AnimationGraphNodeState final {
     float externalSpeed = 1.0F;
     bool externalLoop = true;
     bool externalStarted = false;
+    /// A requested clip that has not yet supplied a valid asset. Active playback remains untouched.
+    std::optional<AnimationExternalPlayback> externalPending;
+    float externalPendingSeconds = 0.0F;
+    Asset::AssetGuid externalUnavailableClip{};
     /// The animation fading out after a switch, and how far the fade has gone.
     Asset::AssetGuid externalFromClip{};
     double externalFromTimeSeconds = 0.0;
@@ -821,6 +841,21 @@ struct AnimationGraphComponent final {
 
     [[nodiscard]] bool operator==(const AnimationGraphComponent&) const = default;
 };
+
+/// Dynamic clip requests are not authored into graph nodes. Keep their asset handles alive
+/// while a graph can still sample, fade, wait for, or retry them.
+template<class Visitor>
+void VisitAnimationGraphRuntimeClips(const AnimationGraphComponent& graph, Visitor&& visitor) {
+    const auto mark = [&](Asset::AssetGuid guid) { if (guid.value) visitor(guid); };
+    for (const auto& state : graph.nodeStates) {
+        mark(state.externalClip);
+        if (state.externalFadeSeconds > 0.F) mark(state.externalFromClip);
+        if (state.externalPending) mark(state.externalPending->clip);
+        mark(state.externalUnavailableClip);
+    }
+    if (graph.hostClip.playRequested) mark(graph.hostClip.clip);
+    if (graph.hostClip.active) mark(graph.hostClip.playing);
+}
 
 /// Why a graph is malformed, or empty when it is not: exactly one Output, unique non-zero ids, every
 /// input a real node or an empty slot (0), no node used twice or in a cycle, kind-specific input

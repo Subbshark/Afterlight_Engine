@@ -53,6 +53,7 @@ LevelViewport::~LevelViewport() {
         m_engine.SetUIViewportSize(std::nullopt);
         m_engine.SetMouseCursorHandler({});
         m_engine.SetFocusProvider({});
+        m_engine.SetPlayerPointerLookProvider({});
         m_engine.SetQuitGameHandler({});
         m_engine.SetOpenLevelHandler({});
         m_pieCallbacksRegistered = false;
@@ -109,11 +110,14 @@ std::uint64_t LevelViewport::Render(const Math::Vector2& availableSize,
 
     if (isGameMouseCaptured) {
         if (!m_interaction.IsPreviewingCamera()) {
-            UpdatePlayCapturedCamera(overlayState.input);
+            auto cameraInput = overlayState.input;
+            if (!m_playCapturedLastFrame) cameraInput.mouseDelta = {};
+            UpdatePlayCapturedCamera(cameraInput);
         }
     } else {
         m_interaction.UpdateInteraction(overlayState, width, height, false);
     }
+    m_playCapturedLastFrame = isGameMouseCaptured;
     m_interaction.AdvanceCameraAndPublishFocus(overlayState.input);
 
     const bool authoring = levelAuthoring && !lookThroughCamera && !m_interaction.IsPreviewingCamera();
@@ -197,7 +201,7 @@ std::uint64_t LevelViewport::Render(const Math::Vector2& availableSize,
 #endif
         return m_surface.RenderSceneMeshLayer(m_interaction.Camera(), width, height, lookThroughCamera,
                                               gameWorkspaceActive ? std::make_optional(uiExtent) : std::nullopt,
-                                              preview.get());
+                                              preview.get(), editing, gameWorkspaceActive ? &m_engine.GetVfxWorld() : nullptr);
     }();
 
     const bool wantOverlay = !gameWorkspaceActive && !m_interaction.IsPreviewingCamera();
@@ -205,7 +209,8 @@ std::uint64_t LevelViewport::Render(const Math::Vector2& availableSize,
     m_interaction.ExportViewForHost(overlayState, width, height, wantOverlay);
     outUsedSize = Math::Vector2{static_cast<float>(width), static_cast<float>(height)};
 
-    const bool playRibbon = gameWorkspaceActive && m_editor.GetPlayModeState() != Editor::EditorPlayModeState::Edit;
+    const bool playRibbon = gameWorkspaceActive && overlayState.playTrajectoryVisible &&
+        m_editor.GetPlayModeState() != Editor::EditorPlayModeState::Edit;
     UpdatePlayTrajectoryMesh(playRibbon);
     const auto result = renderer && meshResult.colorTextureId ? renderer->LastLevelPreview()
                                                              : Render::Renderer3D::LevelPreviewResult{};
@@ -353,6 +358,11 @@ void LevelViewport::SyncPlayInEditorHooks(const Math::Vector2& uiExtent, const M
     if (!m_engine.HasMouseCursorHandler()) {
         m_engine.SetMouseCursorHandler([this](const bool show) { m_editor.SetGameMouseCaptured(!show); });
         m_engine.SetFocusProvider([this] { return m_editor.IsAnyEditorWindowFocused(); });
+#if !defined(__ANDROID__)
+        m_engine.SetPlayerPointerLookProvider([this] {
+            return m_editor.IsGameMouseCaptured() && m_editor.GetActiveServices().GetWindowManager().IsFocused();
+        });
+#endif
         m_engine.SetQuitGameHandler([this] { m_gameRequest = GameRequest{true, {}}; });
         m_engine.SetOpenLevelHandler([this](const std::string& path) {
             m_gameRequest = GameRequest{false, path};

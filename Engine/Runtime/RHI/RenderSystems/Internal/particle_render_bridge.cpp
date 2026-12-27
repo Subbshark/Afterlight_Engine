@@ -1,6 +1,11 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 
 #include "particle_render_bridge.h"
+#include "vfx_gpu_sprite_sort.h"
+#include "vfx_gpu_sprite_lighting.h"
+#include "vfx_gpu_ribbon.h"
+#include "vfx_flipbook.h"
+#include "vfx_arc_geometry.h"
 
 #include <memory>
 
@@ -9,11 +14,17 @@
 #include "logging_macros.h"
 
 #include <algorithm>
+#include <array>
+#include <bit>
+#include <chrono>
+#include <string_view>
+#include "math_random.h"
 #include <cmath>
 #include <iterator>
 #include <utility>
 #include <limits>
 #include <string>
+#include <tuple>
 #include <unordered_set>
 
 namespace AE::Render {
@@ -68,6 +79,9 @@ bool BuildGpuParticleSeedForAttributes(
     const bool hasSize = VFX::HasVfxAttribute(attributes, VFX::VfxAttributeBit::Size);
     const bool hasRotation = VFX::HasVfxAttribute(attributes, VFX::VfxAttributeBit::Rotation);
     const bool hasSpin = VFX::HasVfxAttribute(attributes, VFX::VfxAttributeBit::Spin);
+    const bool hasSpawnColor = VFX::HasVfxAttribute(attributes, VFX::VfxAttributeBit::SpawnColor);
+    const bool hasSpawnSize = VFX::HasVfxAttribute(attributes, VFX::VfxAttributeBit::SpawnSize);
+    const bool hasFrame = VFX::HasVfxAttribute(attributes, VFX::VfxAttributeBit::Frame);
     // The CPU allocates only the lanes its compiled program asks for. Missing *unrequested*
     // lanes are valid and receive the same defaults as CPU spawning; a requested lane must
     // still be complete so corrupt snapshots cannot change ownership.
@@ -79,6 +93,9 @@ bool BuildGpuParticleSeedForAttributes(
         !validLanes(hasColor, state.colR, state.colG, state.colB, state.colA) ||
         !validLanes(hasSize, state.sizeX, state.sizeY) ||
         !validLanes(hasRotation, state.rotation) || !validLanes(hasSpin, state.spin) ||
+        !validLanes(hasSpawnColor, state.spawnColR, state.spawnColG, state.spawnColB, state.spawnColA) ||
+        !validLanes(hasSpawnSize, state.spawnSizeX, state.spawnSizeY) ||
+        !validLanes(hasFrame, state.frame) ||
         !hasCount(state.age) || !hasCount(state.lifetime) ||
         !hasCount(state.id) || !hasCount(state.seed)) {
         return reject("CPU VFX emitter has an incomplete SoA lane; GPU ownership was not transferred.");
@@ -97,13 +114,21 @@ bool BuildGpuParticleSeedForAttributes(
         particle.velocityX = hasVelocity ? state.velX[index] : 0.0F;
         particle.velocityY = hasVelocity ? state.velY[index] : 0.0F;
         particle.velocityZ = hasVelocity ? state.velZ[index] : 0.0F;
-        particle.lifetimeSeconds = state.lifetime[index];
+        // CPU stores total lifetime; resident GPU ABI stores time remaining.
+        particle.lifetimeSeconds = state.lifetime[index]-state.age[index];
         particle.colorR = hasColor ? state.colR[index] : 1.0F;
         particle.colorG = hasColor ? state.colG[index] : 1.0F;
         particle.colorB = hasColor ? state.colB[index] : 1.0F;
         particle.colorA = hasColor ? state.colA[index] : 1.0F;
         particle.sizeX = hasSize ? state.sizeX[index] : 1.0F;
         particle.sizeY = hasSize ? state.sizeY[index] : 1.0F;
+        particle.spawnColorR = hasSpawnColor ? state.spawnColR[index] : particle.colorR;
+        particle.spawnColorG = hasSpawnColor ? state.spawnColG[index] : particle.colorG;
+        particle.spawnColorB = hasSpawnColor ? state.spawnColB[index] : particle.colorB;
+        particle.spawnColorA = hasSpawnColor ? state.spawnColA[index] : particle.colorA;
+        particle.spawnSizeX = hasSpawnSize ? state.spawnSizeX[index] : particle.sizeX;
+        particle.spawnSizeY = hasSpawnSize ? state.spawnSizeY[index] : particle.sizeY;
+        particle.frame = hasFrame ? state.frame[index] : 0.F;
         // The CPU VFX ABI stores rotation and spin in degrees (see VfxAttributeBit),
         // while the GPU particle ABI stores both values in radians.
         constexpr float kDegreesToRadians = 0.01745329251994329577F;
@@ -118,11 +143,13 @@ bool BuildGpuParticleSeedForAttributes(
             particle.velocityX, particle.velocityY, particle.velocityZ, particle.lifetimeSeconds,
             particle.colorR, particle.colorG, particle.colorB, particle.colorA,
             particle.sizeX, particle.sizeY, particle.rotationRadians, particle.spinRadiansPerSecond,
+            particle.spawnColorR, particle.spawnColorG, particle.spawnColorB, particle.spawnColorA,
+            particle.spawnSizeX, particle.spawnSizeY, particle.frame,
         };
         const bool finite = std::all_of(std::begin(values), std::end(values),
                                         [](const float value) { return std::isfinite(value); });
         if (!finite || particle.ageSeconds < 0.0F || particle.lifetimeSeconds <= 0.0F ||
-            particle.sizeX < 0.0F || particle.sizeY < 0.0F ||
+            particle.sizeX < 0.0F || particle.sizeY < 0.0F || particle.spawnSizeX < 0.F || particle.spawnSizeY < 0.F || particle.frame < 0.F ||
             particle.id == std::numeric_limits<std::uint32_t>::max() ||
             !uniqueIds.insert(particle.id).second) {
             return reject("CPU VFX emitter contains invalid particle attributes or duplicate IDs.");
@@ -140,8 +167,182 @@ bool ParticleRenderBridge::BuildGpuParticleSeed(
     const VFX::VfxEmitterState& state,
     std::vector<VfxGpuParticleState>& outParticles,
     std::string* const outError) {
-    return BuildGpuParticleSeedForAttributes(state, kFullGpuSeedAttributes, outParticles, outError);
+    auto attributes=kFullGpuSeedAttributes;
+    if (!state.spawnColR.empty()) attributes |= VFX::ToMask(VFX::VfxAttributeBit::SpawnColor);
+    if (!state.spawnSizeX.empty()) attributes |= VFX::ToMask(VFX::VfxAttributeBit::SpawnSize);
+    if (!state.frame.empty()) attributes |= VFX::ToMask(VFX::VfxAttributeBit::Frame);
+    return BuildGpuParticleSeedForAttributes(state, attributes, outParticles, outError);
 }
+
+namespace {
+[[nodiscard]] bool Literal(const VFX::VfxCompiledFloatInput& v) {
+    return v.kind==Asset::ParticleValueKind::Constant && v.parameterIndex==VFX::kInvalidVfxParameterIndex &&
+           v.wireNode==0U && std::isfinite(v.constant);
+}
+[[nodiscard]] bool Literal(const VFX::VfxCompiledVectorInput& v) {
+    return v.kind==Asset::ParticleValueKind::Constant && v.parameterIndex==VFX::kInvalidVfxParameterIndex &&
+           v.wireNode==0U && Math::IsFinite(v.constant);
+}
+[[nodiscard]] bool Literal(const VFX::VfxCompiledColorInput& v) {
+    return v.kind==Asset::ParticleValueKind::Constant && v.parameterIndex==VFX::kInvalidVfxParameterIndex &&
+           std::isfinite(v.constant.r) && std::isfinite(v.constant.g) && std::isfinite(v.constant.b) &&
+           std::isfinite(v.alpha);
+}
+[[nodiscard]] bool AgeScalar(const VFX::ParticleProgram& p, const VFX::VfxCompiledFloatInput& v) {
+    return Literal(v) || (v.kind == Asset::ParticleValueKind::Curve &&
+        v.parameterIndex == VFX::kInvalidVfxParameterIndex && v.wireNode == 0U &&
+        v.curveTableIndex < p.curveTables.size());
+}
+[[nodiscard]] bool AgeColor(const VFX::ParticleProgram& p, const VFX::VfxCompiledColorInput& v) {
+    return Literal(v) || (v.kind == Asset::ParticleValueKind::Gradient &&
+        v.parameterIndex == VFX::kInvalidVfxParameterIndex && v.gradientTableIndex < p.gradientTables.size());
+}
+[[nodiscard]] float ScalarSample(const VFX::ParticleProgram& p, const VFX::VfxCompiledFloatInput& v, std::size_t i) {
+    return v.kind == Asset::ParticleValueKind::Curve ? p.curveTables[v.curveTableIndex].samples[i] : v.constant;
+}
+[[nodiscard]] VFX::VfxLinearColorAlpha ColorSample(const VFX::ParticleProgram& p,
+    const VFX::VfxCompiledColorInput& v, std::size_t i) {
+    return v.kind == Asset::ParticleValueKind::Gradient ? p.gradientTables[v.gradientTableIndex].samples[i]
+        : VFX::VfxLinearColorAlpha{v.constant,v.alpha};
+}
+[[nodiscard]] bool ApplyConstantGpuSpawn(const VFX::ParticleProgram& program,VfxGpuSimulationParams& out) {
+    constexpr float degreesToRadians=3.14159265358979323846F/180.0F;
+    for (const auto& op:program.particleSpawnOps) {
+        switch (op.type) {
+            case Asset::ParticleModuleType::ShapePoint:
+                if (!Literal(op.normalSpeed) || op.normalSpeed.constant!=0.0F) return false;
+                break;
+            case Asset::ParticleModuleType::InitialVelocity:
+                if (!Literal(op.vecA)) return false;
+                out.spawnVelocityX=op.vecA.constant.x; out.spawnVelocityY=op.vecA.constant.y;
+                out.spawnVelocityZ=op.vecA.constant.z; break;
+            case Asset::ParticleModuleType::InitialLifetime:
+                if (!Literal(op.floatA) || op.floatA.constant<=0.0F) return false;
+                out.spawnLifetimeSeconds=op.floatA.constant; break;
+            case Asset::ParticleModuleType::InitialColor:
+                if (!Literal(op.colorA)) return false;
+                out.spawnColorR=op.colorA.constant.r; out.spawnColorG=op.colorA.constant.g;
+                out.spawnColorB=op.colorA.constant.b; out.spawnColorA=op.colorA.alpha; break;
+            case Asset::ParticleModuleType::InitialSize:
+                if (!Literal(op.floatA) || !Literal(op.vecA)) return false;
+                out.spawnSizeX=op.floatA.constant*op.vecA.constant.x;
+                out.spawnSizeY=op.floatA.constant*op.vecA.constant.y;
+                if (!std::isfinite(out.spawnSizeX) || !std::isfinite(out.spawnSizeY) ||
+                    out.spawnSizeX<0.0F || out.spawnSizeY<0.0F) return false;
+                break;
+            case Asset::ParticleModuleType::InitialRotation:
+                if (!Literal(op.floatA)) return false;
+                out.spawnRotationRadians=op.floatA.constant*degreesToRadians; break;
+            case Asset::ParticleModuleType::InitialSpin:
+                if (!Literal(op.floatA)) return false;
+                out.spawnSpinRadiansPerSecond=op.floatA.constant*degreesToRadians; break;
+            default:return false;
+        }
+    }
+    return true;
+}
+// Compile in source order: random calls must consume the same PCG stream as CPU birth.
+[[nodiscard]] bool BuildGpuSpawnOps(const VFX::ParticleProgram& program,
+    std::array<VfxGpuSpawnOp,kVfxGpuSpawnMaxOps>& out) {
+    using Opcode=VfxGpuSpawnOpcode;
+    using Module=Asset::ParticleModuleType;
+    using Kind=Asset::ParticleValueKind;
+    if (program.particleSpawnOps.size()>out.size()) return false;
+    const auto scalar=[](const VFX::VfxCompiledFloatInput& v,float& lo,float& hi,
+                         std::uint32_t& bits,std::uint32_t bit) {
+        if (Literal(v)) {lo=hi=v.constant;return true;}
+        if (v.kind!=Kind::RandomRange || v.parameterIndex!=VFX::kInvalidVfxParameterIndex ||
+            v.wireNode!=0U || !std::isfinite(v.min)||!std::isfinite(v.max)||
+            !std::isfinite(v.max-v.min)||v.min>v.max) return false;
+        lo=v.min;hi=v.max;bits|=bit;return true;
+    };
+    const auto vector=[&](const VFX::VfxCompiledVectorInput& v,VfxGpuSpawnOp& op) {
+        if (Literal(v)) {
+            op.low[0]=op.high[0]=v.constant.x;op.low[1]=op.high[1]=v.constant.y;
+            op.low[2]=op.high[2]=v.constant.z;return true;
+        }
+        if(v.kind!=Kind::RandomRange||v.parameterIndex!=VFX::kInvalidVfxParameterIndex||
+           v.wireNode!=0U||!Math::IsFinite(v.min)||!Math::IsFinite(v.max)||
+           !Math::IsFinite(v.max-v.min)||v.min.x>v.max.x||v.min.y>v.max.y||v.min.z>v.max.z)
+            return false;
+        op.low[0]=v.min.x;op.low[1]=v.min.y;op.low[2]=v.min.z;
+        op.high[0]=v.max.x;op.high[1]=v.max.y;op.high[2]=v.max.z;op.meta[1]|=2U;
+        return true;
+    };
+    const auto geometry=[](const VFX::VfxCompiledFloatInput& v) {
+        return Literal(v) && v.constant>=0.F && v.constant<=10000.F;
+    };
+    for(std::size_t i=0;i<program.particleSpawnOps.size();++i) {
+        const auto& src=program.particleSpawnOps[i];
+        VfxGpuSpawnOp op;
+        auto code=[&](Opcode value){op.meta[0]=static_cast<std::uint32_t>(value);};
+        switch(src.type) {
+            case Module::ShapePoint: code(Opcode::Point);break;
+            case Module::ShapeSphere:
+                code(Opcode::Sphere);
+                if(!geometry(src.floatA))return false;
+                op.low[0]=src.floatA.constant;break;
+            case Module::ShapeBox:
+                code(Opcode::Box);
+                if(!Literal(src.vecA)||src.vecA.constant.x<0.F||src.vecA.constant.y<0.F||
+                    src.vecA.constant.z<0.F||src.vecA.constant.x>10000.F||
+                    src.vecA.constant.y>10000.F||src.vecA.constant.z>10000.F)return false;
+                op.low[0]=src.vecA.constant.x;op.low[1]=src.vecA.constant.y;op.low[2]=src.vecA.constant.z;break;
+            case Module::ShapeCone:
+                code(Opcode::Cone);
+                if(!geometry(src.floatA)||src.floatA.constant>89.F||
+                    !geometry(src.floatB)||!geometry(src.floatC))return false;
+                op.low[0]=src.floatA.constant;op.low[1]=src.floatB.constant;op.low[2]=src.floatC.constant;break;
+            case Module::ShapeCylinder: case Module::ShapeTorus:
+                code(src.type==Module::ShapeCylinder?Opcode::Cylinder:Opcode::Torus);
+                if(!geometry(src.floatA)||!geometry(src.floatB))return false;
+                op.low[0]=src.floatA.constant;op.low[1]=src.floatB.constant;break;
+            case Module::InitialVelocity:
+                code(Opcode::Velocity);if(!vector(src.vecA,op))return false;break;
+            case Module::InitialLifetime:
+                code(Opcode::Lifetime);
+                if(!scalar(src.floatA,op.low[0],op.high[0],op.meta[1],1U)||op.low[0]<=0.F)return false;
+                break;
+            case Module::InitialColor:
+                code(Opcode::Color);
+                if(Literal(src.colorA)) {
+                    op.low=op.high={src.colorA.constant.r,src.colorA.constant.g,src.colorA.constant.b,src.colorA.alpha};
+                } else {
+                    const auto& v=src.colorA;
+                    if(v.kind!=Kind::RandomRange||v.parameterIndex!=VFX::kInvalidVfxParameterIndex)return false;
+                    op.low={v.minColor.r,v.minColor.g,v.minColor.b,v.alpha};
+                    op.high={v.maxColor.r,v.maxColor.g,v.maxColor.b,v.alpha};
+                    for(std::size_t j=0;j<4;++j)
+                        if(!std::isfinite(op.low[j])||!std::isfinite(op.high[j])||
+                           !std::isfinite(op.high[j]-op.low[j]))return false;
+                    op.meta[1]=1U;
+                } break;
+            case Module::InitialSize:
+                code(Opcode::Size);
+                if(!scalar(src.floatA,op.low[3],op.high[3],op.meta[1],1U)||!vector(src.vecA,op)||
+                   op.low[3]<0.F||op.low[0]<0.F||op.low[1]<0.F||
+                   !std::isfinite(op.high[3]*op.high[0])||!std::isfinite(op.high[3]*op.high[1]))return false;
+                break;
+            case Module::InheritOwnerVelocity:
+                code(Opcode::InheritOwnerVelocity);
+                if(!scalar(src.floatA,op.low[0],op.high[0],op.meta[1],1U))return false;
+                break;
+            case Module::InitialRotation: case Module::InitialSpin:
+                code(src.type==Module::InitialRotation?Opcode::Rotation:Opcode::Spin);
+                if(!scalar(src.floatA,op.low[0],op.high[0],op.meta[1],1U))return false;
+                break;
+            default:return false;
+        }
+        if(op.meta[0]<=static_cast<std::uint32_t>(Opcode::Torus)) {
+            if(!Literal(src.normalSpeed))return false;
+            op.low[3]=src.normalSpeed.constant;
+            op.meta[2]=src.surface!=0;op.meta[3]=src.hemisphere!=0;
+        }
+        out[i]=op;
+    }
+    return true;
+}
+} // namespace
 
 bool IsVfxGpuEmitterProgramCompatible(
     const VFX::ParticleProgram& program, std::string* const outError) {
@@ -155,12 +356,13 @@ bool IsVfxGpuEmitterProgramCompatible(
         outError->clear();
     }
 
-    // GPU spawn currently uses the ABI's default point-spawn record. Do not accept shape,
-    // velocity, lifetime, color, size, or other particle-spawn modules until their exact CPU
-    // sampling/RNG order is represented by the GPU kernel.
-    if (!program.enabled || program.space != Asset::ParticleSimSpace::World ||
-        !program.particleSpawnOps.empty()) {
-        return reject("GPU VFX currently accepts only enabled world-space emitters with default point-spawn attributes; particle-spawn modules must remain on CPU.");
+    if (!program.enabled || program.space != Asset::ParticleSimSpace::World) {
+        return reject("GPU VFX requires an enabled world-space emitter.");
+    }
+    VfxGpuSimulationParams defaults;
+    std::array<VfxGpuSpawnOp,kVfxGpuSpawnMaxOps> spawnOps{};
+    if (!ApplyConstantGpuSpawn(program,defaults) && !BuildGpuSpawnOps(program,spawnOps)) {
+        return reject("Unsupported particle-spawn module, input, or range; keep this emitter on CPU.");
     }
     for (const VFX::VfxEmitterUpdateOp& op : program.emitterUpdateOps) {
         if (op.type != Asset::ParticleModuleType::SpawnRate &&
@@ -169,7 +371,10 @@ bool IsVfxGpuEmitterProgramCompatible(
         }
     }
 
-    // Only constant Gravity and Drag are represented by VfxGpuSimulationParams today.
+    std::uint32_t seen=0U;
+    bool flipbook=false;
+    bool collision=false;
+    // Restrict the kernel to exact supported semantics; duplicate force modules retain CPU ordering.
     for (const VFX::VfxParticleUpdateOp& op : program.particleUpdateOps) {
         if (op.type == Asset::ParticleModuleType::Gravity) {
             if (op.vecA.kind != Asset::ParticleValueKind::Constant ||
@@ -187,25 +392,116 @@ bool IsVfxGpuEmitterProgramCompatible(
             }
             continue;
         }
-        return reject("GPU VFX does not yet implement every particle-update module in this program; keep the emitter on CPU.");
+        if(op.type==Asset::ParticleModuleType::EventOnCollision||op.type==Asset::ParticleModuleType::EventOnDeath)continue;
+        std::uint32_t flag=0U;
+        bool valid=false;
+        switch(op.type) {
+            case Asset::ParticleModuleType::ColorOverLife:
+                flag=kVfxGpuColorOverLife; valid=AgeColor(program,op.colorA); break;
+            case Asset::ParticleModuleType::SizeOverLife:
+                flag=kVfxGpuSizeOverLife; valid=AgeScalar(program,op.floatA); break;
+            case Asset::ParticleModuleType::RotationRate:
+                flag=kVfxGpuRotationRate; valid=AgeScalar(program,op.floatA); break;
+            case Asset::ParticleModuleType::CurlNoise:
+                flag=kVfxGpuCurlNoise; valid=Literal(op.floatA)&&Literal(op.floatB)&&Literal(op.floatC); break;
+            case Asset::ParticleModuleType::Wind:
+                flag=kVfxGpuWind; valid=Literal(op.vecA)&&Literal(op.floatA); break;
+            case Asset::ParticleModuleType::ObjectWake:
+                flag=kVfxGpuObjectWake; valid=Literal(op.floatA)&&Literal(op.floatB)&&Literal(op.floatC); break;
+            case Asset::ParticleModuleType::FluidFlow:
+                flag=kVfxGpuFluidFlow;
+                valid=Literal(op.vecA)&&Literal(op.floatA)&&Literal(op.floatB)&&Literal(op.floatC)&&Literal(op.floatD);
+                break;
+            case Asset::ParticleModuleType::CollisionPlane:
+            case Asset::ParticleModuleType::CollisionPhysics:
+                valid=!collision&&Literal(op.floatA)&&Literal(op.floatB)&&Literal(op.floatC)&&
+                    (op.type==Asset::ParticleModuleType::CollisionPlane
+                        ? Literal(op.vecA)&&Literal(op.vecB):Literal(op.floatD));
+                collision=true;break;
+            case Asset::ParticleModuleType::SpriteFlipbook:
+                valid=!flipbook && op.intA>0 && op.intB>0 &&
+                    static_cast<std::int64_t>(op.intA)*op.intB<=65536 &&
+                    (op.intC!=1 || AgeScalar(program,op.floatA));
+                flipbook=true; break;
+            default: break;
+        }
+        if(!valid || (flag&seen)!=0U)
+            return reject("GPU VFX update module or value is unsupported; keep the emitter on CPU.");
+        seen |= flag;
     }
 
-    constexpr VFX::VfxAttributeMask unsupportedAttributes =
-        VFX::ToMask(VFX::VfxAttributeBit::Frame) |
+    VfxGpuEventRoutes eventRoutes;
+    if(!BuildVfxGpuEventRoutes(program,eventRoutes)||(eventRoutes.collisionCount&&!collision))
+        return reject("GPU event source requires bounded valid routes and a collision operation for impact events.");
+    if((seen&kVfxGpuFluidFlow)!=0U&&
+       (eventRoutes.Enabled()||program.maxParticles==0U||program.maxParticles>kVfxGpuFluidMaxParticles))
+        return reject("GPU Fluid Flow requires at most 4096 particle slots and no event source routes.");
+    const bool connectedRibbon=program.renderers.size()==1U&&program.renderers.front().type==Asset::ParticleModuleType::RibbonRenderer;
+    const VFX::VfxAttributeMask unsupportedAttributes =
         VFX::ToMask(VFX::VfxAttributeBit::Mass) |
-        VFX::ToMask(VFX::VfxAttributeBit::PrevPosition) |
-        VFX::ToMask(VFX::VfxAttributeBit::SpawnColor) |
-        VFX::ToMask(VFX::VfxAttributeBit::SpawnSize) |
-        VFX::ToMask(VFX::VfxAttributeBit::SpawnOrigin);
-    if ((program.attributeMask & unsupportedAttributes) != 0U) {
+        ((collision||connectedRibbon)?0U:VFX::ToMask(VFX::VfxAttributeBit::PrevPosition)) |
+        VFX::ToMask(VFX::VfxAttributeBit::SpawnOrigin) |
+        VFX::ToMask(VFX::VfxAttributeBit::SpawnOrientation);
+    if ((program.attributeMask & unsupportedAttributes) != 0U ||
+        (VFX::HasVfxAttribute(program.attributeMask,VFX::VfxAttributeBit::Frame) && !flipbook)) {
         return reject("GPU VFX particle attributes include data not represented by the current GPU particle ABI; keep the emitter on CPU.");
     }
 
     if (program.renderers.size() != 1U ||
-        program.renderers.front().type != Asset::ParticleModuleType::SpriteRenderer) {
-        return reject("GPU VFX currently supports exactly one Sprite Renderer; ribbon, mesh, light, and multi-renderer programs must remain on CPU.");
+        (program.renderers.front().type != Asset::ParticleModuleType::SpriteRenderer&&
+         program.renderers.front().type != Asset::ParticleModuleType::RibbonRenderer)) {
+        return reject("GPU VFX requires one Sprite or Ribbon Renderer; other or multi-renderer programs remain on CPU.");
     }
+    const auto& renderer=program.renderers.front();
+    const bool ribbon=renderer.type==Asset::ParticleModuleType::RibbonRenderer;
+    if(ribbon&&(program.maxParticles==0U||program.maxParticles>kVfxGpuRibbonMaxCapacity||
+        !Literal(renderer.width)||!Literal(renderer.tileLength)||renderer.perParticle!=0||renderer.ribbonMode!=0))
+        return reject("GPU ribbons require bounded capacity and literal width/tile length.");
+    if (renderer.lighting<0 || renderer.lighting>3)
+        return reject("Unknown sprite lighting mode.");
+    if(renderer.lighting==3&&(!Literal(renderer.volumeDensity)||!Literal(renderer.volumeAnisotropy)||
+        !Literal(renderer.volumeShadowStrength)))return reject("Varying local volume controls require CPU evaluation.");
+    if (renderer.lighting!=0 && (program.maxParticles==0U || program.maxParticles>kVfxGpuLightingMaxCapacity))
+        return reject("Smoke lighting exceeds the bounded GPU sprite capacity; keep this emitter on CPU.");
+    if (!ribbon&&renderer.blend==1 && (program.maxParticles==0U || program.maxParticles>kVfxGpuAlphaSortMaxCapacity))
+        return reject("Alpha sorting exceeds the bounded GPU sprite capacity; keep this emitter on CPU.");
+    if (!Literal(renderer.stretchScale) || !Literal(renderer.alphaCutoff) ||
+        !Literal(renderer.softDistance) || !Literal(renderer.cameraFadeNear) ||
+        !Literal(renderer.cameraFadeFar) || !Literal(renderer.emissive) || !Literal(renderer.axis))
+        return reject("Varying sprite appearance requires CPU evaluation.");
     return true;
+}
+
+bool BuildVfxGpuLifetimeTables(const VFX::ParticleProgram& program, VfxGpuLifetimeTables& out) {
+    static_assert(kVfxGpuLifetimeSamples==VFX::kVfxLookupTableSize);
+    if (!IsVfxGpuEmitterProgramCompatible(program)) return false;
+    VfxGpuLifetimeTables candidate;
+    VfxGpuSimulationParams constants;
+    if(!ApplyConstantGpuSpawn(program,constants) && !BuildGpuSpawnOps(program,candidate.spawnOps)) return false;
+    for (std::size_t i=0;i<kVfxGpuLifetimeSamples;++i) {
+        candidate.color[i]={1.F,1.F,1.F,1.F};
+        candidate.dynamics[i]={1.F,0.F,0.F,0.F};
+        for(const auto& op:program.particleUpdateOps) {
+            switch(op.type) {
+                case Asset::ParticleModuleType::ColorOverLife: {
+                    const auto g=ColorSample(program,op.colorA,i);
+                    candidate.color[i]={g.color.r,g.color.g,g.color.b,g.alpha}; break;
+                }
+                case Asset::ParticleModuleType::SizeOverLife:
+                    candidate.dynamics[i][0]=ScalarSample(program,op.floatA,i); break;
+                case Asset::ParticleModuleType::RotationRate:
+                    candidate.dynamics[i][1]=ScalarSample(program,op.floatA,i)*0.01745329251994329577F; break;
+                case Asset::ParticleModuleType::SpriteFlipbook:
+                    if(op.intC==1) candidate.dynamics[i][2]=ScalarSample(program,op.floatA,i);
+                    break;
+                default: break;
+            }
+        }
+        for(float v:candidate.color[i]) if(!std::isfinite(v)) return false;
+        for(float v:candidate.dynamics[i]) if(!std::isfinite(v)) return false;
+        if(candidate.dynamics[i][0]<0.F) return false;
+    }
+    out=candidate; return true;
 }
 
 namespace {
@@ -456,7 +752,58 @@ bool BuildVfxGpuSimulationParams(
             candidate.accelerationZ += op.vecA.constant.z;
         } else if (op.type == Asset::ParticleModuleType::Drag) {
             candidate.dragCoefficient += op.floatA.constant;
+        } else {
+            switch(op.type) {
+            case Asset::ParticleModuleType::ColorOverLife: candidate.updateFlags |= kVfxGpuColorOverLife; break;
+            case Asset::ParticleModuleType::SizeOverLife: candidate.updateFlags |= kVfxGpuSizeOverLife; break;
+            case Asset::ParticleModuleType::RotationRate: candidate.updateFlags |= kVfxGpuRotationRate; break;
+            case Asset::ParticleModuleType::CurlNoise:
+                candidate.updateFlags |= kVfxGpuCurlNoise; candidate.curlStrength=op.floatA.constant;
+                candidate.curlFrequency=op.floatB.constant; candidate.curlSpeed=op.floatC.constant; break;
+            case Asset::ParticleModuleType::Wind:
+                candidate.updateFlags |= kVfxGpuWind; candidate.windX=op.vecA.constant.x;
+                candidate.windY=op.vecA.constant.y; candidate.windZ=op.vecA.constant.z;
+                candidate.windTurbulence=op.floatA.constant; break;
+            case Asset::ParticleModuleType::ObjectWake:
+                candidate.updateFlags |= kVfxGpuObjectWake;
+                candidate.wakeControls={std::clamp(op.floatA.constant,0.F,20.F),
+                    std::clamp(op.floatB.constant,0.F,20.F),std::clamp(op.floatC.constant,0.F,100.F),0.F};
+                break;
+            case Asset::ParticleModuleType::FluidFlow:{
+                candidate.updateFlags|=kVfxGpuFluidFlow;
+                auto wind=op.vecA.constant;const float speed2=Math::LengthSquared(wind);
+                if(speed2>400.F)wind=wind*(20.F/std::sqrt(speed2));
+                candidate.fluidWindCoupling={wind.x,wind.y,wind.z,std::clamp(op.floatA.constant,0.F,20.F)};
+                candidate.fluidControls={std::clamp(op.floatB.constant,-10.F,10.F),
+                    std::clamp(op.floatC.constant,0.F,8.F),std::clamp(op.floatD.constant,0.F,20.F),0.F};
+                break;
+            }
+            case Asset::ParticleModuleType::CollisionPlane:
+            case Asset::ParticleModuleType::CollisionPhysics: {
+                candidate.collisionMode=op.type==Asset::ParticleModuleType::CollisionPlane?1U:2U;
+                candidate.collisionKill=op.intA!=0?1U:0U;
+                candidate.collisionHasSize=VFX::HasVfxAttribute(program.attributeMask,VFX::VfxAttributeBit::Size)?1U:0U;
+                candidate.collisionCoefficients={std::clamp(op.floatA.constant,0.F,1.F),
+                    std::clamp(op.floatB.constant,0.F,1.F),std::max(0.F,op.floatC.constant),
+                    std::clamp(op.floatD.constant,0.05F,1.F)};
+                if(candidate.collisionMode==1U) {
+                    candidate.collisionPlanePoint={op.vecA.constant.x,op.vecA.constant.y,op.vecA.constant.z,0.F};
+                    auto n=op.vecB.constant;const float len=Math::LengthSquared(n);
+                    n=len>1e-8F?n*(1.F/std::sqrt(len)):Math::Vector3{0.F,1.F,0.F};
+                    candidate.collisionPlaneNormal={n.x,n.y,n.z,0.F};
+                }
+                break;
+            }
+            case Asset::ParticleModuleType::SpriteFlipbook:
+                candidate.flipbookMode=op.intC==1 ? 3U : 2U;
+                candidate.flipbookFrames=static_cast<std::uint32_t>(op.intA*op.intB); break;
+            default: break;
+            }
         }
+    }
+    if(VFX::ParseBuiltinFlipbook(program.renderers.front().texturePath)!=VFX::BuiltinFlipbook::None) {
+        candidate.flipbookMode=1U;
+        candidate.flipbookFrames=VFX::kBuiltinFlipbookGrid*VFX::kBuiltinFlipbookGrid;
     }
     if (!std::isfinite(candidate.accelerationX) ||
         !std::isfinite(candidate.accelerationY) ||
@@ -468,6 +815,18 @@ bool BuildVfxGpuSimulationParams(
 
     if (spawnCount > program.maxParticles) {
         return reject("GPU VFX scheduled spawn count exceeds the emitter's configured capacity.");
+    }
+    if (!ApplyConstantGpuSpawn(program,candidate)) {
+        // A failed constant probe may have written a prefix. Restore safe direct defaults;
+        // the ordered immutable program supplies all birth values in the shader.
+        VfxGpuSimulationParams defaults;
+        candidate.spawnLifetimeSeconds=defaults.spawnLifetimeSeconds;
+        candidate.spawnSizeX=defaults.spawnSizeX;candidate.spawnSizeY=defaults.spawnSizeY;
+        candidate.spawnRotationRadians=defaults.spawnRotationRadians;
+        candidate.spawnVelocityX=0.F;candidate.spawnVelocityY=0.F;candidate.spawnVelocityZ=0.F;
+        candidate.spawnSpinRadiansPerSecond=0.F;
+        candidate.spawnColorR=1.F;candidate.spawnColorG=1.F;candidate.spawnColorB=1.F;candidate.spawnColorA=1.F;
+        candidate.spawnOpCount=static_cast<std::uint32_t>(program.particleSpawnOps.size());
     }
     candidate.spawnCount = spawnCount;
     outParams = candidate;
@@ -504,12 +863,32 @@ bool ParticleRenderBridge::MigrateEmitterToGpu(
         return false;
     }
     const VFX::ParticleProgram& program = instance.GetProgram(emitterIndex);
+    VfxGpuEventRoutes routes;
+    if(!BuildVfxGpuEventRoutes(program,routes)||(routes.Enabled()!=gpuBuffers.HasEvents())||routes!=gpuBuffers.GetEventRoutes())
+        return reject("GPU event resources must be preflighted before migration.");
+    const bool fluid=std::ranges::any_of(program.particleUpdateOps,[](const auto& op){
+        return op.type==Asset::ParticleModuleType::FluidFlow;});
+    if(fluid!=gpuBuffers.HasFluid())return reject("GPU Fluid Flow resources must be preflighted before migration.");
     if (gpuBuffers.HasSeedState()) {
         return reject("GPU migration requires an unseeded resource set; refusing to overwrite GPU-owned particle state.");
     }
     if (program.maxParticles == 0U || program.maxParticles > kVfxGpuMaximumParticleCapacity ||
         !gpuBuffers.EnsureCapacity(static_cast<std::size_t>(program.maxParticles))) {
         return reject("GPU migration could not reserve the emitter's full particle capacity; CPU ownership was retained.");
+    }
+    if(!instance.CanReserveGpuCapacity(emitterIndex,gpuBuffers.GetCapacity()))
+        return reject("GPU reservation exceeds the instance particle budget.");
+    const auto& renderer=program.renderers.front();
+    if(renderer.type==Asset::ParticleModuleType::RibbonRenderer){
+        if(!gpuBuffers.EnsureRibbon(outError))return false;
+    }else{
+        if(renderer.blend==1&&!gpuBuffers.EnsureAlphaSort(outError))return false;
+        if(renderer.lighting!=0&&!gpuBuffers.EnsureLighting(outError))return false;
+    }
+    if(!gpuBuffers.HasLifetimeTables()) {
+        VfxGpuLifetimeTables tables;
+        if(!BuildVfxGpuLifetimeTables(program,tables)||!gpuBuffers.UploadLifetimeTables(tables))
+            return reject("GPU lifetime tables are invalid or unavailable; CPU ownership retained.");
     }
     if (!instance.BeginEmitterSimulationTransfer(
             emitterIndex, VFX::VfxSimulationOwner::Gpu, transferSerial)) {
@@ -526,7 +905,7 @@ bool ParticleRenderBridge::MigrateEmitterToGpu(
         (void)instance.AbortEmitterSimulationTransfer(emitterIndex, transferSerial);
         return reject("GPU particle buffer allocation or initial-state upload failed; CPU ownership was retained.");
     }
-    if (!instance.CompleteEmitterSimulationTransfer(emitterIndex, transferSerial, true)) {
+    if (!instance.CompleteEmitterSimulationTransfer(emitterIndex, transferSerial, true,gpuBuffers.GetCapacity())) {
         (void)instance.AbortEmitterSimulationTransfer(emitterIndex, transferSerial);
         return reject("GPU upload completed, but ownership commit failed; the emitter was not switched to GPU simulation.");
     }
@@ -534,7 +913,49 @@ bool ParticleRenderBridge::MigrateEmitterToGpu(
 }
 
 
-VfxGpuEmitterResourceStore::~VfxGpuEmitterResourceStore() = default;
+VfxGpuEmitterResourceStore::~VfxGpuEmitterResourceStore() { SetProfilingEnabled(false); }
+
+void VfxGpuEmitterResourceStore::ClearProfileSlot(ProfileSlot& slot) noexcept {
+    // Native desktop GL deletes query names safely after submitted commands.
+    for (auto& pair : slot.pairs) {
+        if (pair.begin.value) (void)m_device.DestroyQuery(pair.begin);
+        if (pair.end.value) (void)m_device.DestroyQuery(pair.end);
+    }
+    slot = {};
+}
+
+void VfxGpuEmitterResourceStore::SetProfilingEnabled(bool enabled) noexcept {
+    if (m_profiling == enabled) return;
+    m_profiling = enabled;
+    m_profile = {};
+    if (!enabled) for (auto& slot : m_profileRing) ClearProfileSlot(slot);
+}
+
+void VfxGpuEmitterResourceStore::HarvestProfile() noexcept {
+    for (auto& slot : m_profileRing) {
+        if (slot.count == 0U) continue;
+        bool pending = false;
+        bool complete = slot.valid;
+        double nanoseconds = 0.0;
+        for (std::size_t i=0; i<slot.count && complete; ++i) {
+            RenderQueryResult begin{}, end{};
+            const auto r0 = m_device.GetQueryResult(slot.pairs[i].begin,begin,false);
+            const auto r1 = m_device.GetQueryResult(slot.pairs[i].end,end,false);
+            if (r0 == RenderOperationResult::NotReady || r1 == RenderOperationResult::NotReady) {
+                pending = true; break;
+            }
+            complete = r0 == RenderOperationResult::Success && r1 == RenderOperationResult::Success && end.value >= begin.value;
+            if (complete) nanoseconds += static_cast<double>(end.value-begin.value);
+        }
+        if (pending) continue;
+        if (slot.frame >= m_profile.resolvedFrame) {
+            m_profile.resolvedFrame = slot.frame;
+            m_profile.simulationMs = complete ? static_cast<float>(nanoseconds/1.e6) : -1.F;
+            m_profile.timedDispatches = complete ? slot.count : 0U;
+        }
+        ClearProfileSlot(slot);
+    }
+}
 
 VfxGpuEmitterResourceStore::Entry* VfxGpuEmitterResourceStore::FindEntry(
     const VFX::VfxHandle handle, const std::size_t emitterIndex) noexcept {
@@ -600,9 +1021,55 @@ bool VfxGpuEmitterResourceStore::MigrateEmitter(
         }
         return false;
     }
+    const auto roundedCapacity=std::min(kVfxGpuMaximumParticleCapacity,std::bit_ceil(requestedCapacity));
+    const auto totalCharge=world.GetBudgetParticleCount();
+    const auto* sourceOwner=instance->GetSimulationOwnership().TryGet(emitterIndex);
+    if(!sourceOwner||!sourceOwner->CanSimulateCpu())return false;
+    const auto otherCharge=totalCharge-instance->GetEmitterState(emitterIndex).liveCount;
+    const auto budget=world.GetEffectiveParticleBudget();
+    std::size_t reserved=0U;
+    for(const auto& entry:m_entries)if(entry.buffers)reserved+=entry.buffers->GetCapacity();
+    if(otherCharge>budget||roundedCapacity>budget-otherCharge||
+       reserved>budget||roundedCapacity>budget-reserved||
+       !instance->CanReserveGpuCapacity(emitterIndex,roundedCapacity)){
+        world.CountDeniedGpuReservation();
+        if(outError)*outError="Combined CPU/GPU particle budget";
+        return false;
+    }
     const std::size_t initialCapacity = requestedCapacity;
     if (!provisional.simulation->Initialize(initialCapacity, outError)) {
         return false;
+    }
+
+    VfxGpuEventRoutes routes;
+    if(!BuildVfxGpuEventRoutes(instance->GetProgram(emitterIndex),routes))return false;
+    for(std::size_t i=0;i<instance->GetEmitterCount();++i)for(const auto& op:instance->GetProgram(i).particleUpdateOps)
+        if((op.type==Asset::ParticleModuleType::EventOnCollision||op.type==Asset::ParticleModuleType::EventOnDeath)&&
+           op.targetEmitterIndex==emitterIndex){
+            if(outError)*outError="Event recipients remain CPU-owned.";return false;
+        }
+    if(routes.Enabled()){
+        const auto validTarget=[&](std::uint32_t target,std::uint32_t count){
+            if(!count)return true;
+            const auto* state=instance->GetSimulationOwnership().TryGet(target);
+            return target<instance->GetEmitterCount()&&target!=emitterIndex&&state&&state->CanSimulateCpu();};
+        if(!validTarget(routes.collisionTarget,routes.collisionCount)||!validTarget(routes.deathTarget,routes.deathCount)){
+            if(outError)*outError="GPU event route requires a valid CPU receiver.";return false;
+        }
+        const auto eventSources=std::ranges::count_if(m_entries,[](const auto& e){return e.buffers&&e.buffers->HasEvents();});
+        if(eventSources>=kVfxGpuEventSourcesPerWorld){
+            if(outError)*outError="GPU event bridge world budget reached.";return false;
+        }
+        if(!provisional.simulation->EnableEvents(routes,outError))return false;
+    }
+
+    if(std::ranges::any_of(instance->GetProgram(emitterIndex).particleUpdateOps,[](const auto& op){
+        return op.type==Asset::ParticleModuleType::FluidFlow;})){
+        const auto fields=std::ranges::count_if(m_entries,[](const auto& e){return e.buffers&&e.buffers->HasFluid();});
+        if(fields>=kVfxGpuFluidMaxSourcesPerWorld){
+            if(outError)*outError="Resident GPU fluid field allocation budget reached.";return false;
+        }
+        if(!provisional.simulation->EnableFluid(outError))return false;
     }
 
     // GPU compute programs and persistent buffers must both be ready before CPU ownership
@@ -614,7 +1081,143 @@ bool VfxGpuEmitterResourceStore::MigrateEmitter(
         m_entries.pop_back();
         return false;
     }
+    instance->SetEmitterBackendStatus(emitterIndex,"GPU (resident)");
     return true;
+}
+
+void VfxGpuEmitterResourceStore::TickWorld(VFX::VfxWorld& world,float dt,const VFX::VfxFrameView& view) {
+    static_cast<void>(RetireInvalid(world));
+    ProfileSlot* profileSlot = nullptr;
+    if (m_profiling) {
+        m_profile.observedFrame = m_worldFrame + 1U;
+        m_profile.eventReadbackMs = 0.0;
+        m_profile.eventReadbacks = m_profile.eventRecords = 0U;
+        if (m_device.IsUsable() && m_device.GetBackendName().starts_with("OpenGL") &&
+            m_device.GetCapabilities().timestampQueries == RenderFeatureSupport::Native) {
+            HarvestProfile();
+            auto& slot = m_profileRing[m_worldFrame % kProfileRingFrames];
+            if (slot.count == 0U) { slot.frame = m_worldFrame + 1U; profileSlot = &slot; }
+        }
+    }
+    world.Tick(dt,view,[&](VFX::VfxHandle handle,VFX::VfxInstance& instance,float step,
+                          const VFX::VfxOwner& owner,float scale,std::span<const VFX::VfxColliderVolume> colliders) {
+        for (std::size_t i=0;i<instance.GetEmitterCount();++i) {
+            const auto& program=instance.GetProgram(i);
+            if (!program.enabled) continue;
+            auto* ownership=instance.GetSimulationOwnership().TryGet(i);
+            if (!ownership) continue;
+            if (ownership->CanSimulateCpu() && instance.NeedsEmitterBackendSelection(i)) {
+                std::string reason;
+                bool eventTarget=false;
+                for (std::size_t j=0;j<instance.GetEmitterCount();++j) {
+                    for (const auto& op:instance.GetProgram(j).particleUpdateOps) {
+                        if ((op.type==Asset::ParticleModuleType::EventOnCollision ||
+                             op.type==Asset::ParticleModuleType::EventOnDeath) &&
+                            op.targetEmitterIndex==i) eventTarget=true;
+                    }
+                }
+                std::size_t reserved=0U;
+                for (const auto& e:m_entries) if (e.buffers) reserved+=e.buffers->GetCapacity();
+                const std::size_t budget=world.GetEffectiveParticleBudget();
+                const auto roundedCapacity=std::min(kVfxGpuMaximumParticleCapacity,
+                    std::bit_ceil(static_cast<std::size_t>(program.maxParticles)));
+                if (owner.qualityLevel==0U) reason="Compatibility profile";
+                else if (eventTarget) reason="receives CPU sub-emission events";
+                else if (reserved>budget || roundedCapacity>budget-reserved) {reason="GPU capacity budget";world.CountDeniedGpuReservation();}
+                else if (!IsVfxGpuEmitterProgramCompatible(program,&reason)) {}
+                else if (m_computeSystem.GetQueuedDispatchCount()!=0U) reason="compute queue busy";
+                else {
+                    auto serial=m_autoTransferSerial++;
+                    if (serial==0U) serial=m_autoTransferSerial++;
+                    (void)MigrateEmitter(world,handle,i,serial,&reason);
+                }
+                ownership=instance.GetSimulationOwnership().TryGet(i);
+                if (!ownership || !ownership->CanSimulateGpu()) {
+                    instance.SetEmitterBackendStatus(i,"CPU fallback: "+(reason.empty()?std::string("GPU setup failed"):reason));
+                    AE_INFO("VFX emitter {}: {}",program.emitterName,instance.GetEmitterBackendStatus(i));
+                    continue;
+                }
+                AE_INFO("VFX emitter {}: GPU resident simulation",program.emitterName);
+            }
+            if (!ownership->CanSimulateGpu()) continue;
+            auto* simulation=TryGetSimulation(handle,i);
+            // Submit every real CPU-clock substep. Parameter ring and buffer roles must not
+            // be reused across unsubmitted dispatches; never advance from render-only views.
+            auto commands=m_device.CreateCommandBuffer();
+            std::string error;
+            ProfilePair* stamp = nullptr;
+            if (commands && simulation && profileSlot && profileSlot->valid) {
+                if (profileSlot->count == kProfileMaxDispatches) profileSlot->valid = false;
+                else {
+                    auto& pair = profileSlot->pairs[profileSlot->count++];
+                    if (m_device.CreateQuery(RenderQueryKind::Timestamp,pair.begin) == RenderOperationResult::Success &&
+                        m_device.CreateQuery(RenderQueryKind::Timestamp,pair.end) == RenderOperationResult::Success &&
+                        commands->WriteTimestamp(pair.begin) == RenderOperationResult::Recorded) stamp = &pair;
+                    else profileSlot->valid = false;
+                }
+            }
+            if (!commands || !simulation || !simulation->StepScheduled(*commands,instance,i,step,scale,&error,&owner,colliders)) {
+                if (profileSlot) profileSlot->valid = false;
+                instance.FailGpuEmitter(i,"GPU unavailable: "+(error.empty()?std::string("dispatch failed"):error));
+                AE_WARNING("VFX resident emitter {} failed closed: {}",program.emitterName,error);
+                continue;
+            }
+            if (stamp && commands->WriteTimestamp(stamp->end) != RenderOperationResult::Recorded) profileSlot->valid = false;
+            m_device.Submit(std::move(commands));
+            instance.SetGpuFluidCells(i,simulation->GetActiveFluidCellCount());
+            auto* buffers=TryGetBuffers(handle,i);
+            if(buffers&&buffers->HasEvents()){
+                std::vector<VFX::VfxSubEmitEvent> events;
+                const auto started = m_profiling ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+                const bool drained = buffers->DrainEvents(events);
+                if (m_profiling) {
+                    m_profile.eventReadbackMs += std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
+                    ++m_profile.eventReadbacks;
+                    m_profile.eventRecords += events.size();
+                }
+                if(!drained||!instance.QueueGpuSubEmits(i,events)){
+                    instance.FailGpuEmitter(i,"GPU unavailable: event bridge failed");
+                    AE_WARNING("VFX resident event source {} failed closed",program.emitterName);
+                }
+            }
+        }
+    });
+    if (profileSlot && profileSlot->count == 0U && m_profile.resolvedFrame != 0U) {
+        m_profile.simulationMs = -1.F; m_profile.timedDispatches = 0U;
+        m_profile.resolvedFrame = m_worldFrame + 1U;
+    }
+    static_cast<void>(SynchronizeCompletedEmitters(world,++m_worldFrame));
+    static_cast<void>(RetireInvalid(world));
+}
+
+void VfxGpuEmitterResourceStore::AppendWorldDrawBatches(const VFX::VfxWorld& world,VfxDrawList& drawList) {
+    std::vector<VFX::VfxActiveInstanceRef> active;
+    world.CollectActiveInstances(active);
+    for (const auto& ref:active) {
+        if (!ref.instance || !ref.instance->IsInitialized()) continue;
+        for (std::size_t i=0;i<ref.instance->GetEmitterCount();++i) {
+            const auto* ownership=ref.instance->GetSimulationOwnership().TryGet(i);
+            if (!ownership || !ownership->CanSimulateGpu()) continue;
+            auto* simulation=TryGetSimulation(ref.handle,i);
+            if(!simulation)continue;
+            const auto& program=ref.instance->GetProgram(i);
+            if(program.renderers.size()!=1U)continue;
+            const auto& desc=program.renderers.front();
+            if(desc.type==Asset::ParticleModuleType::RibbonRenderer){
+                VfxGpuRibbonBatch ribbon;
+                if(!ParticleRenderBridge::BuildGpuSpriteAppearance(*ref.instance,i,ref.attachEntityKey,ribbon.appearance,true))continue;
+                const auto& parameters=ref.instance->GetParameters();
+                ribbon.width=VFX::EvaluateCompiledFloatInput(desc.width,0.F,nullptr,program.curveTables,parameters);
+                ribbon.tileLength=VFX::EvaluateCompiledFloatInput(desc.tileLength,0.F,nullptr,program.curveTables,parameters);
+                ribbon.trailLength=static_cast<std::uint32_t>(std::max(desc.trailLength,2));
+                static_cast<void>(simulation->AppendRibbonBatch(drawList,std::move(ribbon)));
+            }else{
+                VfxSpriteBatch appearance;
+                if(ParticleRenderBridge::BuildGpuSpriteAppearance(*ref.instance,i,ref.attachEntityKey,appearance))
+                    static_cast<void>(simulation->AppendDrawBatch(drawList,std::move(appearance)));
+            }
+        }
+    }
 }
 
 VfxGpuEmitterBuffers* VfxGpuEmitterResourceStore::TryGetBuffers(
@@ -716,7 +1319,7 @@ std::size_t VfxGpuEmitterResourceStore::RetireInvalid(VFX::VfxWorld& world) noex
             // stale CPU arrays would be incorrect, while retaining GPU ownership would keep the
             // instance alive forever. Fail closed: retire this emitter's particles and resources.
             if (ownership != nullptr && ownership->CanSimulateGpu()) {
-                static_cast<void>(instance->UpdateGpuEmitterLiveCount(entry.emitterIndex, 0U, true));
+                instance->FailGpuEmitter(entry.emitterIndex,"GPU unavailable: device lost");
                 AE_WARNING("VFX GPU emitter {} on instance {} was retired after render-device loss; live GPU particles could not be recovered.",
                            entry.emitterIndex, entry.handle.index);
             }
@@ -752,14 +1355,14 @@ bool ParticleRenderBridge::BuildGpuSpriteAppearance(
     const VFX::VfxInstance& instance,
     const std::size_t emitterIndex,
     const std::uint64_t attachEntityKey,
-    VfxSpriteBatch& outAppearance) {
+    VfxSpriteBatch& outAppearance,const bool ribbon) {
     if (!instance.IsInitialized() || emitterIndex >= instance.GetEmitterCount()) {
         return false;
     }
     const VFX::ParticleProgram& program = instance.GetProgram(emitterIndex);
     const auto renderer = std::find_if(program.renderers.begin(), program.renderers.end(),
-        [](const VFX::VfxRendererDesc& desc) {
-            return desc.type == Asset::ParticleModuleType::SpriteRenderer;
+        [ribbon](const VFX::VfxRendererDesc& desc) {
+            return desc.type==(ribbon?Asset::ParticleModuleType::RibbonRenderer:Asset::ParticleModuleType::SpriteRenderer);
         });
     if (renderer == program.renderers.end()) {
         return false;
@@ -774,6 +1377,14 @@ bool ParticleRenderBridge::BuildGpuSpriteAppearance(
     candidate.rows = std::max(desc.rows, 1);
     candidate.cols = std::max(desc.cols, 1);
     candidate.frameBlend = desc.frameBlend != 0 ? 1 : 0;
+    candidate.lighting = std::clamp(desc.lighting,0,3);
+    const auto volumeValue=[&](const VFX::VfxCompiledFloatInput& input,float fallback,float lo,float hi){
+        const auto value=VFX::EvaluateCompiledFloatInput(input,sampleAge,nullptr,program.curveTables,parameters);
+        return std::isfinite(value)?std::clamp(value,lo,hi):fallback;
+    };
+    candidate.volumeDensity=volumeValue(desc.volumeDensity,1.6F,0.F,8.F);
+    candidate.volumeAnisotropy=volumeValue(desc.volumeAnisotropy,0.25F,-0.8F,0.8F);
+    candidate.volumeShadowStrength=volumeValue(desc.volumeShadowStrength,0.85F,0.F,1.F);
     candidate.stretchScale = std::max(0.0F, VFX::EvaluateCompiledFloatInput(
         desc.stretchScale, sampleAge, nullptr, program.curveTables, parameters));
     candidate.alphaCutoff = std::clamp(VFX::EvaluateCompiledFloatInput(
@@ -794,8 +1405,12 @@ bool ParticleRenderBridge::BuildGpuSpriteAppearance(
     }
     candidate.axis = axis;
     candidate.texturePath = desc.texturePath;
+    if(VFX::ParseBuiltinFlipbook(candidate.texturePath)!=VFX::BuiltinFlipbook::None) {
+        candidate.rows=candidate.cols=VFX::kBuiltinFlipbookGrid;
+    }
     candidate.materialPath = desc.materialPath;
     candidate.attachEntityKey = attachEntityKey;
+    if(ribbon){candidate.facing=0;candidate.rows=candidate.cols=1;candidate.frameBlend=0;candidate.lighting=0;}
     outAppearance = std::move(candidate);
     return true;
 }
@@ -858,6 +1473,81 @@ void ParticleRenderBridge::ExtractVfx(
         Math::IsFinite(cameraPosition) ? cameraPosition : Math::Vector3{};
     constexpr float kDegToRad = 3.14159265358979323846F / 180.0F;
 
+    struct RankedHeat {
+        VfxHeatInstance candidate;
+        float angularDistance{};
+        float distanceSquared{};
+    };
+    const auto heatLess = [](const RankedHeat& a, const RankedHeat& b) {
+        const auto key=[](const RankedHeat& h) {
+            const auto& c=h.candidate;
+            return std::tuple{h.angularDistance,h.distanceSquared,c.position.x,c.position.y,c.position.z,
+                              c.radius,c.intensity,c.turbulence,c.phase,c.opacity,c.softDistance};
+        };
+        return key(a)<key(b);
+    };
+    std::vector<RankedHeat> heatHeap;
+    const auto retainHeat = [&](const VfxHeatInstance& candidate) {
+        const auto relative=candidate.position-safeCameraPos;
+        const float distanceSquared=Math::LengthSquared(relative);
+        if (!std::isfinite(distanceSquared)) return;
+        float angularDistance=0.0F;
+        if (hasValidForward) {
+            const float depth=Math::Dot(relative,safeForward);
+            const float radial=std::sqrt(std::max(0.0F,distanceSquared-depth*depth));
+            // A large radius near the axis can overlap the view even if its center does not.
+            // Projection/aspect are unavailable here; final frustum rejection is in the renderer.
+            const float reach=depth+candidate.radius;
+            angularDistance=reach>0.0F
+                ? std::max(0.0F,radial-candidate.radius)/std::max(0.02F,reach)
+                : std::numeric_limits<float>::max();
+        }
+        const RankedHeat ranked{candidate,angularDistance,distanceSquared};
+        if (heatHeap.size()<kMaximumVfxHeatCandidatesPerFrame) {
+            heatHeap.push_back(ranked);
+            std::push_heap(heatHeap.begin(),heatHeap.end(),heatLess);
+        } else {
+            ++outDrawList.stats.heatCandidatesTruncated;
+            if (heatLess(ranked,heatHeap.front())) {
+                std::pop_heap(heatHeap.begin(),heatHeap.end(),heatLess);
+                heatHeap.back()=ranked;
+                std::push_heap(heatHeap.begin(),heatHeap.end(),heatLess);
+            }
+        }
+    };
+
+    struct RankedArc {
+        VfxArcGeometryDesc geometry;
+        bool beam{};
+        std::string_view texture,material;
+        std::uint64_t attach{};
+        std::int32_t blend{};
+        float emissive{},softDistance{},rank{},distance{};
+        std::uint64_t sequence{};
+    };
+    const auto quality=std::min<std::uint8_t>(world.GetQualityLevel(),2U);
+    constexpr std::array<std::size_t,3> arcCaps{24U,40U,64U};
+    constexpr std::array<int,3> segmentCaps{24,48,72};
+    std::uint64_t arcSequence=0;
+    std::vector<RankedArc> arcHeap;
+    arcHeap.reserve(arcCaps[quality]);
+    const auto arcLess=[](const RankedArc& a,const RankedArc& b){return std::tuple{a.rank,a.distance,a.sequence}<std::tuple{b.rank,b.distance,b.sequence};};
+    const auto retainArc=[&](RankedArc arc) {
+        const auto midpoint=arc.beam
+            ? arc.geometry.center+Math::RotateVector(arc.geometry.frameRotation,Math::Normalize(arc.geometry.axis))*arc.geometry.radius*0.5F
+            : arc.geometry.center;
+        const auto delta=midpoint-safeCameraPos;
+        arc.distance=Math::LengthSquared(delta);
+        if(!std::isfinite(arc.distance))return;
+        const float depth=Math::Dot(delta,safeForward),r=(arc.beam?arc.geometry.radius*0.5F:arc.geometry.radius)+arc.geometry.width;
+        const float radial=std::sqrt(std::max(0.F,arc.distance-depth*depth));
+        const float reach=depth+r;
+        arc.rank=hasValidForward?(reach>0.F?std::max(0.F,radial-r)/std::max(0.02F,reach):std::numeric_limits<float>::max()):0.F;
+        arc.sequence=arcSequence++;
+        if(arcHeap.size()<arcCaps[quality]) {arcHeap.push_back(arc);std::push_heap(arcHeap.begin(),arcHeap.end(),arcLess);}
+        else if(arcLess(arc,arcHeap.front())) {std::pop_heap(arcHeap.begin(),arcHeap.end(),arcLess);arcHeap.back()=arc;std::push_heap(arcHeap.begin(),arcHeap.end(),arcLess);}
+    };
+
     for (const VFX::VfxActiveInstanceRef& activeRef : activeRefs) {
         if (activeRef.instance == nullptr || !activeRef.instance->IsInitialized()) {
             continue;
@@ -900,6 +1590,47 @@ void ParticleRenderBridge::ExtractVfx(
             const bool isLocalSpace = program.space == Asset::ParticleSimSpace::Local;
 
             for (const VFX::VfxRendererDesc& rendererDesc : program.renderers) {
+                if (rendererDesc.type==Asset::ParticleModuleType::ArcRenderer ||
+                    rendererDesc.type==Asset::ParticleModuleType::BeamRenderer) {
+                    if(!hasPos) continue;
+                    for(std::size_t i=0;i<state.liveCount;++i) {
+                        const float age=state.lifetime[i]>1e-6F?std::clamp(state.age[i]/state.lifetime[i],0.F,1.F):1.F;
+                        Math::Random rng(VFX::HashVfxSeed(state.seed[i],rendererDesc.moduleId),static_cast<std::uint64_t>(emitterIdx));
+                        const auto f=[&](const VFX::VfxCompiledFloatInput& in){return VFX::EvaluateCompiledFloatInput(in,age,&rng,program.curveTables,parameters);};
+                        RankedArc a;
+                        a.beam=rendererDesc.type==Asset::ParticleModuleType::BeamRenderer;
+                        a.geometry.center={state.posX[i],state.posY[i],state.posZ[i]};
+                        a.geometry.axis=VFX::EvaluateCompiledVectorInput(rendererDesc.axis,&rng,parameters);
+                        if(isLocalSpace){
+                            a.geometry.center=ownerPosition+Math::RotateVector(ownerRotation,a.geometry.center);
+                            if (rendererDesc.arcAxisSpace == 1) {
+                                a.geometry.frameRotation = ownerRotation;
+                            } else {
+                                a.geometry.axis = Math::RotateVector(ownerRotation,a.geometry.axis);
+                            }
+                        } else if (rendererDesc.arcAxisSpace == 1 &&
+                                   VFX::HasVfxAttribute(mask, VFX::VfxAttributeBit::SpawnOrientation) &&
+                                   i < state.spawnOrientation.size()) {
+                            a.geometry.frameRotation = state.spawnOrientation[i];
+                        }
+                        a.geometry.radius=f(rendererDesc.radius);a.geometry.width=f(rendererDesc.width);
+                        a.geometry.arcDegrees=a.beam?360.F:f(rendererDesc.arcDegrees);a.geometry.noise=f(rendererDesc.arcNoise);
+                        a.geometry.noisePhase=state.age[i]*f(rendererDesc.arcNoiseSpeed);
+                        a.geometry.rotationDegrees=hasRot?state.rotation[i]:0.F;
+                        a.geometry.tint=hasCol?Math::Vector3{state.colR[i],state.colG[i],state.colB[i]}:Math::Vector3{1,1,1};
+                        a.geometry.alpha=hasCol?state.colA[i]:1.F;
+                        a.geometry.coreTint=VFX::EvaluateCompiledVectorInput(rendererDesc.arcCoreTint,&rng,parameters);
+                        // Three beam strips share the same tessellation budget as an arc.
+                        a.geometry.segments=std::min(rendererDesc.arcSegments,a.beam?segmentCaps[quality]/3:segmentCaps[quality]);
+                        a.texture=rendererDesc.texturePath;a.material=rendererDesc.materialPath;a.attach=activeRef.attachEntityKey;
+                        a.blend=rendererDesc.blend;a.emissive=std::clamp(f(rendererDesc.emissive),0.F,12.F);a.softDistance=std::clamp(f(rendererDesc.softDistance),0.F,2.F);
+                        if(!Math::IsFinite(a.geometry.center)||!Math::IsFinite(a.geometry.axis)||!std::isfinite(a.geometry.radius)||!std::isfinite(a.geometry.width)||!std::isfinite(a.geometry.alpha)||!std::isfinite(a.geometry.arcDegrees)||!std::isfinite(a.emissive)||!std::isfinite(a.softDistance)||a.geometry.radius<=0||a.geometry.width<=0||a.geometry.alpha<=0||a.geometry.arcDegrees==0)continue;
+                        if(Math::LengthSquared(a.geometry.axis)<=1e-8F) continue;
+                        a.geometry.radius=std::min(a.geometry.radius,30.F);a.geometry.width=std::min(a.geometry.width,6.F);
+                        retainArc(a);
+                    }
+                    continue;
+                }
                 if (rendererDesc.type == Asset::ParticleModuleType::RibbonRenderer) {
                     if (state.liveCount < 2U || !hasPos) {
                         continue;
@@ -925,6 +1656,7 @@ void ParticleRenderBridge::ExtractVfx(
                     }
 
                     VfxRibbonBatch ribbon;
+                    ribbon.connectedTrail=true;
                     ribbon.blend = std::clamp(rendererDesc.blend, 0, 2);
                     ribbon.alphaCutoff = std::clamp(
                         VFX::EvaluateCompiledFloatInput(
@@ -1010,6 +1742,31 @@ void ParticleRenderBridge::ExtractVfx(
                         outDrawList.stats.ribbonVerticesExtracted += ribbon.vertices.size();
                         ++outDrawList.stats.ribbonBatchesExtracted;
                         outDrawList.ribbonBatches.push_back(std::move(ribbon));
+                    }
+                    continue;
+                }
+                if (rendererDesc.type == Asset::ParticleModuleType::HeatDistortionRenderer) {
+                    if (!hasPos) continue;
+                    const auto value=[&](const VFX::VfxCompiledFloatInput& input){
+                        return VFX::EvaluateCompiledFloatInput(input,emitterNormAge,nullptr,program.curveTables,parameters);
+                    };
+                    const float radius=value(rendererDesc.radius), intensity=value(rendererDesc.intensity);
+                    const float turbulence=value(rendererDesc.heatTurbulence), speed=value(rendererDesc.heatSpeed);
+                    const float softDistance=value(rendererDesc.softDistance);
+                    if (!std::isfinite(radius) || !(radius>0.0F) || !std::isfinite(intensity) || !(intensity>0.0F) ||
+                        !std::isfinite(turbulence) || !std::isfinite(speed) || !std::isfinite(softDistance)) continue;
+                    for (std::size_t i=0; i<state.liveCount; ++i) {
+                        Math::Vector3 position{state.posX[i],state.posY[i],state.posZ[i]};
+                        if (isLocalSpace) position=ownerPosition+Math::RotateVector(ownerRotation,position);
+                        const float alpha=hasCol?state.colA[i]:1.0F;
+                        if (!Math::IsFinite(position) || !std::isfinite(alpha) || alpha<=0.0F) continue;
+                        const float age=i<state.age.size()?state.age[i]:0.0F;
+                        if (!std::isfinite(age)) continue;
+                        const float phase=age*std::clamp(speed,0.0F,10.0F);
+                        retainHeat(VfxHeatInstance{
+                            position,std::clamp(radius,0.02F,5.0F),std::clamp(intensity,0.0F,20.0F),
+                            std::clamp(turbulence,0.05F,12.0F),phase,std::clamp(alpha,0.0F,1.0F),
+                            std::clamp(softDistance,0.0F,3.0F)});
                     }
                     continue;
                 }
@@ -1176,6 +1933,14 @@ void ParticleRenderBridge::ExtractVfx(
                 batch.rows = std::max(rendererDesc.rows, 1);
                 batch.cols = std::max(rendererDesc.cols, 1);
                 batch.frameBlend = rendererDesc.frameBlend != 0 ? 1 : 0;
+                batch.lighting = rendererDesc.lighting;
+                const auto volumeValue = [&](const VFX::VfxCompiledFloatInput& input,float fallback,float lo,float hi) {
+                    const auto value=VFX::EvaluateCompiledFloatInput(input,emitterNormAge,nullptr,program.curveTables,parameters);
+                    return std::isfinite(value)?std::clamp(value,lo,hi):fallback;
+                };
+                batch.volumeDensity=volumeValue(rendererDesc.volumeDensity,1.6F,0.F,8.F);
+                batch.volumeAnisotropy=volumeValue(rendererDesc.volumeAnisotropy,0.25F,-0.8F,0.8F);
+                batch.volumeShadowStrength=volumeValue(rendererDesc.volumeShadowStrength,0.85F,0.F,1.F);
                 batch.stretchScale = std::max(
                     0.0F, VFX::EvaluateCompiledFloatInput(
                               rendererDesc.stretchScale, emitterNormAge, nullptr, program.curveTables, parameters));
@@ -1204,6 +1969,7 @@ void ParticleRenderBridge::ExtractVfx(
                 }
                 batch.axis = axis;
                 batch.texturePath = rendererDesc.texturePath;
+                const auto builtinFlipbook = VFX::ParseBuiltinFlipbook(batch.texturePath);
                 batch.materialPath = rendererDesc.materialPath;
                 batch.attachEntityKey = activeRef.attachEntityKey;
 
@@ -1250,7 +2016,9 @@ void ParticleRenderBridge::ExtractVfx(
                     const float rotRad = (hasRot && std::isfinite(state.rotation[i]))
                         ? (state.rotation[i] * kDegToRad)
                         : 0.0F;
-                    const float frame = (hasFrame && std::isfinite(state.frame[i])) ? state.frame[i] : 0.0F;
+                    const float frame = builtinFlipbook != VFX::BuiltinFlipbook::None
+                        ? VFX::BuiltinFlipbookFrame(state.normalizedAge[i])
+                        : ((hasFrame && std::isfinite(state.frame[i])) ? state.frame[i] : 0.0F);
 
                     batch.instances.push_back(MakeVfxSpriteGpuInstance(
                         pos, rotRad, vel, frame, size, colR, colG, colB, colA));
@@ -1275,7 +2043,20 @@ void ParticleRenderBridge::ExtractVfx(
             }
         }
     }
+    // Alpha arcs draw back-to-front, additive arcs are order-independent. Retention uses
+    // view relevance first; the cap bounds vertex memory and draw count on every profile.
+    std::sort(arcHeap.begin(),arcHeap.end(),[](const RankedArc& a,const RankedArc& b){return a.distance==b.distance?a.sequence<b.sequence:a.distance>b.distance;});
+    for(const auto& arc:arcHeap) {
+        VfxRibbonBatch batch;batch.blend=arc.blend;batch.emissive=arc.emissive;batch.softDistance=arc.softDistance;
+        batch.texturePath=arc.texture;batch.materialPath=arc.material;batch.attachEntityKey=arc.attach;
+        if (arc.beam) AppendVfxBeamGeometry(arc.geometry,batch.vertices);
+        else AppendVfxArcGeometry(arc.geometry,batch.vertices);
+        if(!batch.vertices.empty()) {outDrawList.stats.ribbonVerticesExtracted+=batch.vertices.size();++outDrawList.stats.ribbonBatchesExtracted;outDrawList.ribbonBatches.push_back(std::move(batch));}
+    }
+    std::sort_heap(heatHeap.begin(),heatHeap.end(),heatLess);
+    outDrawList.heatCandidates.reserve(heatHeap.size());
+    for (const auto& ranked : heatHeap) outDrawList.heatCandidates.push_back(ranked.candidate);
+    outDrawList.stats.heatCandidatesExtracted=outDrawList.heatCandidates.size();
 }
 
 } // namespace AE::Render
-

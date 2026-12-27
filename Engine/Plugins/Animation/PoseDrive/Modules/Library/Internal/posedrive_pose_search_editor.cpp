@@ -1262,6 +1262,10 @@ void PoseSearchEditor::RefreshLiveTrace() {
                                  TraceName(frame->activeDatabase) + "  (requested → active)" : "");
     m_tracePlaying.Text(frame ? "Playing  " + (frame->playingClip == 0U ? "—" : std::to_string(frame->playingClip) +
                                               " @ " + TimeText(frame->playingTimeSeconds)) +
+                                (frame->playingDurationSeconds > 0.0 ? " / " + TimeText(frame->playingDurationSeconds) : "") +
+                                (frame->playingAtEnd ? " · Ended" : "") +
+                                (frame->pendingClip ? " · Loading " + std::to_string(frame->pendingClip) : "") +
+                                (frame->unavailableClip ? " · Unavailable " + std::to_string(frame->unavailableClip) : "") +
                                 " · Candidates " + std::to_string(frame->candidatesConsidered) +
                                 " · Evaluated " + std::to_string(frame->rowsEvaluated) : "");
     m_traceRows.Rows(frame ? 3 : 0).Refresh();

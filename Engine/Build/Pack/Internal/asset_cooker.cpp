@@ -29,6 +29,7 @@
 #include "montage_library_asset.h"
 #include "data_table_asset.h"
 #include "particle_system_asset.h"
+#include "vfx_flipbook.h"
 #include "asset_resident_size.h"
 #include "texture_mipmap.h"
 #include "texture_compression.h"
@@ -95,8 +96,13 @@ void CheckGuid(Asset::AssetGuid guid, const Asset::AssetDatabase& db) {
         throw std::runtime_error("GUID dependency references authoring source; import a native asset first");
 }
 void CheckParticleDependency(const std::string& ref, const std::filesystem::path& sourcePath,
-                             const Asset::AssetDatabase& db, const std::string& contentPrefix) {
+                             const Asset::AssetDatabase& db, const std::string& contentPrefix,
+                             std::string_view dependencyKind) {
     if (ref.empty()) return;
+    if (ref.starts_with("builtin://")) {
+        if (dependencyKind == "Texture" && VFX::ParseBuiltinFlipbook(ref) != VFX::BuiltinFlipbook::None) return;
+        throw std::runtime_error("Invalid built-in particle dependency: " + ref);
+    }
     const bool isHexGuid = ref.size() == 16U && std::all_of(ref.begin(), ref.end(), [](unsigned char c) {
         return std::isxdigit(c) != 0;
     });
@@ -214,6 +220,7 @@ bool Validate(const std::filesystem::path& path, Asset::AssetDatabase& db, const
         Asset::PoseDatabaseAsset v;
         if (!Asset::LoadPoseDatabaseAsset(path,v)) return false;
         if (v.animationLibrary != Asset::kInvalidAssetGuid) CheckGuid(v.animationLibrary,db);
+        if (v.schemaAsset != Asset::kInvalidAssetGuid) CheckGuid(v.schemaAsset,db);
         for (const auto& rule : v.clipRules) CheckGuid(rule.clip,db);
         return true;
     }
@@ -256,7 +263,7 @@ bool Validate(const std::filesystem::path& path, Asset::AssetDatabase& db, const
                 for (const auto& mod : *stage) {
                     for (const char* key : {"Texture", "Mesh", "Material"}) {
                         if (const auto it = mod.strings.find(key); it != mod.strings.end()) {
-                            CheckParticleDependency(it->second, path, db, contentPrefix);
+                            CheckParticleDependency(it->second, path, db, contentPrefix, key);
                         }
                     }
                 }

@@ -44,6 +44,20 @@ PoseSchema Schema(const ChannelKind kind) {
     return schema;
 }
 
+TEST(PoseDriveFeatureVectorTest, SchemaPickerOffersExactReferenceNamesAndRejectsDuplicates) {
+    const std::vector<ClipBone> bones{
+        {"AE_Hips_CE", -1, {}}, {"AE_Foot_LE", 0, {}}, {"CustomToe", 1, {}},
+        {"", 0, {}}, {"Duplicate", 0, {}}, {"Duplicate", 0, {}}};
+    EXPECT_EQ(SchemaJointChoices(bones), (std::vector<std::string>{"AE_Foot_LE", "AE_Hips_CE", "CustomToe"}));
+    const auto hip = FindSchemaJoint(bones, "Hips");
+    ASSERT_TRUE(hip);
+    EXPECT_EQ(bones[*hip].name, "AE_Hips_CE");
+    std::string problem;
+    EXPECT_FALSE(FindSchemaJoint(bones, "Duplicate", &problem));
+    EXPECT_NE(problem.find("more than once"), std::string::npos);
+    EXPECT_FALSE(FindSchemaJoint(bones, "Unknown", &problem));
+}
+
 TEST(PoseDriveFeatureVectorTest, SampleCountsDoNotRepeatTheSeamOfALoop) {
     EXPECT_EQ(SampleCountFor(3.0, 10.0F, false), 31U);
     EXPECT_EQ(SampleCountFor(3.0, 10.0F, true), 30U);

@@ -15,10 +15,8 @@
 
 #include <algorithm>
 #include <filesystem>
-#include <fstream>
 #include <map>
 #include <memory>
-#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -479,38 +477,7 @@ bool OpenEnvironmentInWindow(const std::string& path) {
     return true;
 }
 
-// ------------------------------------------------------------------------------------------------ entity editors
-
-std::string LinkFile(const std::string& entityAsset) {
-    return entityAsset + ".posedrive";
-}
-
-std::string RouterLinkFile(const std::string& entityAsset) {
-    return entityAsset + ".poserouter";
-}
-
-/// What PoseDrive adds to one open Entity Editor: a slot beside the entity's tab to pick the database, and the
-/// database's workspace as a tab of the row.
-struct EntityState final {
-    explicit EntityState(ae::EntitySession entity) : session(std::move(entity)) {}
-    ae::EntitySession session;
-    ae::Widget slot;
-    std::shared_ptr<DatabaseEditor> editor;
-    ae::Widget body;      // the editor's widgets, made once
-    ae::Workspace workspace;
-    std::string linked;   // absolute
-    // The Pose Router of the same entity, the same way: a slot, and its workspace as a tab.
-    ae::Widget routerSlot;
-    std::shared_ptr<RouterEditor> routerEditor;
-    ae::Widget routerBody;
-    ae::Workspace routerWorkspace;
-    std::string routerLinked;   // absolute
-};
-
-std::map<AeEntitySession, std::shared_ptr<EntityState>>& Entities() {
-    static std::map<AeEntitySession, std::shared_ptr<EntityState>> entities;
-    return entities;
-}
+// ------------------------------------------------------------------------------------------------ search launcher
 
 std::string ContentPath(const std::string& relative) {
     return ae::ContentRoot() + "/" + relative;
@@ -541,10 +508,7 @@ void LaunchPoseSearch() {
     const auto open = [](const std::string& relative) {
         const auto path = ContentPath(relative);
         const auto database = Windows().find(path);
-        bool dirty = database != Windows().end() && database->second.editor->Dirty();
-        for (const auto& [id, state] : Entities()) {
-            if (state->linked == path && state->editor && state->editor->Dirty()) dirty = true;
-        }
+        const bool dirty = database != Windows().end() && database->second.editor->Dirty();
         if (dirty) {
             ae::ShowDialog("Pose Search", ae::Label("Save your open Pose Database before opening it in Pose Search."),
                            {{"Close", true, {}}});
@@ -565,375 +529,7 @@ void LaunchPoseSearch() {
         }}});
 }
 
-void UpdateLabel(EntityState& state) {
-    state.slot.Text(state.linked.empty() ? "Pose Database" : "Pose Database: " + PathToUtf8(PathFromUtf8(state.linked).stem()));
-}
-
-void ShowInTab(const std::shared_ptr<EntityState>& state) {
-    ae::WorkspaceSpec spec;
-    spec.id = state->linked;
-    spec.name = PathToUtf8(PathFromUtf8(state->linked).stem());
-    spec.icon = "pose_database";
-    if (!state->body) {
-        state->body = state->editor->Body(true);
-    }
-    spec.body = state->body;
-    const std::weak_ptr<EntityState> weak = state;
-    const std::weak_ptr<DatabaseEditor> weakEditor = state->editor;
-    spec.onFrame = [weakEditor](const bool shown) {
-        if (shown) {
-            if (const auto editor = weakEditor.lock()) {
-                editor->Frame();
-            }
-        }
-    };
-    spec.onSave = [weakEditor] {
-        if (const auto editor = weakEditor.lock()) {
-            editor->Save();
-        }
-    };
-    spec.onCloseRequested = [weak, weakEditor] {
-        const auto editor = weakEditor.lock();
-        if (!editor) {
-            return;
-        }
-        editor->RequestClose([weak] {
-            if (const auto state = weak.lock()) {
-                state->workspace.Close();
-                Closed().push_back(std::move(state->editor));
-                state->body = ae::Widget{};
-                state->workspace = ae::Workspace{};
-                UpdateLabel(*state);
-            }
-        });
-    };
-    state->workspace = state->session.AddWorkspace(std::move(spec));
-    state->editor->OnDirtyChanged([weak](const bool dirty) {
-        if (const auto s = weak.lock()) {
-            s->workspace.SetDirty(dirty);
-        }
-    });
-}
-
-/// Shows the database as a tab. `link` writes the choice beside the entity.
-void OpenInEntity(const std::shared_ptr<EntityState>& state, const std::string& path, const bool link) {
-    if (state->editor && state->editor->Path() == path) {
-        ShowInTab(state);   // an id that is open already shows that tab
-        return;
-    }
-    if (state->editor && state->editor->Dirty()) {
-        // Its own prompt: save, discard or keep it. The pick is made again afterwards.
-        const std::weak_ptr<EntityState> weak = state;
-        state->editor->RequestClose([weak] {
-            if (const auto s = weak.lock()) {
-                s->workspace.Close();
-                Closed().push_back(std::move(s->editor));
-                s->body = ae::Widget{};
-                s->workspace = ae::Workspace{};
-            }
-        });
-        return;
-    }
-    if (state->editor) {
-        state->workspace.Close();
-        Closed().push_back(std::move(state->editor));
-        state->body = ae::Widget{};
-    }
-    auto editor = std::make_shared<DatabaseEditor>(path);
-    if (!editor->Start()) {
-        ae::Plugin::Log(AE_LOG_ERROR, "PoseDrive", editor->Error());
-        return;
-    }
-    state->editor = std::move(editor);
-    state->linked = path;
-    if (link) {
-        std::error_code ec;
-        const std::filesystem::path relative = std::filesystem::relative(PathFromUtf8(path), PathFromUtf8(ae::ContentRoot()), ec);
-        WriteEntityDatabaseLink(state->session.Path(), ec ? std::string{} : PathToUtf8(relative));
-    }
-    ShowInTab(state);
-    UpdateLabel(*state);
-}
-
-void Unlink(const std::shared_ptr<EntityState>& state) {
-    if (state->editor && state->editor->Dirty()) {
-        const std::weak_ptr<EntityState> weak = state;
-        state->editor->RequestClose([weak] {
-            if (const auto s = weak.lock()) {
-                s->workspace.Close();
-                Closed().push_back(std::move(s->editor));
-                s->body = ae::Widget{};
-                s->workspace = ae::Workspace{};
-            }
-        });
-        return;
-    }
-    if (state->editor) {
-        state->workspace.Close();
-        Closed().push_back(std::move(state->editor));
-    }
-    state->body = ae::Widget{};
-    state->workspace = ae::Workspace{};
-    state->linked.clear();
-    WriteEntityDatabaseLink(state->session.Path(), {});
-    UpdateLabel(*state);
-}
-
-void UpdateRouterLabel(EntityState& state) {
-    state.routerSlot.Text(state.routerLinked.empty() ? "Pose Router" : "Pose Router: " + PathToUtf8(PathFromUtf8(state.routerLinked).stem()));
-}
-
-void DropRouter(EntityState& state) {
-    state.routerWorkspace.Close();
-    if (state.routerEditor) {
-        ClosedRouters().push_back(std::move(state.routerEditor));
-    }
-    state.routerBody = ae::Widget{};
-    state.routerWorkspace = ae::Workspace{};
-}
-
-void ShowRouterInTab(const std::shared_ptr<EntityState>& state) {
-    ae::WorkspaceSpec spec;
-    spec.id = state->routerLinked;
-    spec.name = PathToUtf8(PathFromUtf8(state->routerLinked).stem());
-    spec.icon = "pose_router";
-    if (!state->routerBody) {
-        state->routerBody = state->routerEditor->Body(true);
-    }
-    spec.body = state->routerBody;
-    const std::weak_ptr<EntityState> weak = state;
-    const std::weak_ptr<RouterEditor> weakEditor = state->routerEditor;
-    spec.onFrame = [weakEditor](const bool shown) {
-        if (shown) {
-            if (const auto editor = weakEditor.lock()) {
-                editor->Frame();
-            }
-        }
-    };
-    spec.onSave = [weakEditor] {
-        if (const auto editor = weakEditor.lock()) {
-            editor->Save();
-        }
-    };
-    spec.onCloseRequested = [weak, weakEditor] {
-        const auto editor = weakEditor.lock();
-        if (!editor) {
-            return;
-        }
-        editor->RequestClose([weak] {
-            if (const auto s = weak.lock()) {
-                DropRouter(*s);
-                UpdateRouterLabel(*s);
-            }
-        });
-    };
-    state->routerWorkspace = state->session.AddWorkspace(std::move(spec));
-    state->routerEditor->OnDirtyChanged([weak](const bool dirty) {
-        if (const auto s = weak.lock()) {
-            s->routerWorkspace.SetDirty(dirty);
-        }
-    });
-}
-
-/// Shows the router as a tab. `link` writes the choice beside the entity.
-void OpenRouterInEntity(const std::shared_ptr<EntityState>& state, const std::string& path, const bool link) {
-    if (state->routerEditor && state->routerEditor->Path() == path) {
-        ShowRouterInTab(state);
-        return;
-    }
-    if (state->routerEditor && state->routerEditor->Dirty()) {
-        const std::weak_ptr<EntityState> weak = state;
-        state->routerEditor->RequestClose([weak] {
-            if (const auto s = weak.lock()) {
-                DropRouter(*s);
-            }
-        });
-        return;
-    }
-    DropRouter(*state);
-    auto editor = std::make_shared<RouterEditor>(path);
-    if (!editor->Start()) {
-        ae::Plugin::Log(AE_LOG_ERROR, "PoseDrive", editor->Error());
-        return;
-    }
-    state->routerEditor = std::move(editor);
-    state->routerLinked = path;
-    if (link) {
-        std::error_code ec;
-        const std::filesystem::path relative = std::filesystem::relative(PathFromUtf8(path), PathFromUtf8(ae::ContentRoot()), ec);
-        WriteEntityRouterLink(state->session.Path(), ec ? std::string{} : PathToUtf8(relative));
-    }
-    ShowRouterInTab(state);
-    UpdateRouterLabel(*state);
-}
-
-void UnlinkRouter(const std::shared_ptr<EntityState>& state) {
-    if (state->routerEditor && state->routerEditor->Dirty()) {
-        const std::weak_ptr<EntityState> weak = state;
-        state->routerEditor->RequestClose([weak] {
-            if (const auto s = weak.lock()) {
-                DropRouter(*s);
-            }
-        });
-        return;
-    }
-    DropRouter(*state);
-    state->routerLinked.clear();
-    WriteEntityRouterLink(state->session.Path(), {});
-    UpdateRouterLabel(*state);
-}
-
-void ShowRouterMenu(const std::shared_ptr<EntityState>& state) {
-    std::vector<ae::MenuItem> items;
-    if (!state->routerLinked.empty()) {
-        items.push_back(ae::MenuItem::Item("Open " + PathToUtf8(PathFromUtf8(state->routerLinked).filename()),
-                                           [state] {
-                                               const std::string path = state->routerLinked;
-                                               OpenRouterInEntity(state, path, true);
-                                           }, "", "pose_router"));
-        items.push_back(ae::MenuItem::Item("Clear", [state] { UnlinkRouter(state); }, "", "close"));
-        items.push_back(ae::MenuItem::Sep());
-    }
-    std::vector<ae::ProjectFile> routerFiles;
-    for (const ae::ProjectFile& file : ae::ListFiles(".asset")) {
-        if (ae::ReadAssetFile(ContentPath(file.path), kPoseRouterKind).has_value()) routerFiles.push_back(file);
-    }
-    bool any = false;
-    for (const ae::ProjectFile& file : routerFiles) {
-        any = true;
-        const std::string absolute = ContentPath(file.path);
-        items.push_back(ae::MenuItem::Item(file.path, [state, absolute] { OpenRouterInEntity(state, absolute, true); }, "", "pose_router"));
-    }
-    if (!any) {
-        items.push_back(ae::MenuItem::Item("No Pose Router in the project. Create one from + Add > Animation.", {}).Disabled());
-    }
-    ae::ShowSearchMenu(items, state->routerSlot, "Search pose routers");
-}
-
-void ShowEntityMenu(const std::shared_ptr<EntityState>& state) {
-    std::vector<ae::MenuItem> items;
-    if (!state->linked.empty()) {
-        items.push_back(ae::MenuItem::Item("Open " + PathToUtf8(PathFromUtf8(state->linked).filename()),
-                                           [state] {
-                                               const std::string path = state->linked;
-                                               OpenInEntity(state, path, true);
-                                           }, "", "pose_database"));
-        items.push_back(ae::MenuItem::Item("Clear", [state] { Unlink(state); }, "", "close"));
-        items.push_back(ae::MenuItem::Sep());
-    }
-    std::vector<ae::ProjectFile> databaseFiles;
-    for (const ae::ProjectFile& file : ae::ListFiles(".asset")) {
-        if (ae::ReadAssetFile(ContentPath(file.path), kPoseDatabaseKind).has_value()) databaseFiles.push_back(file);
-    }
-    bool any = false;
-    for (const ae::ProjectFile& file : databaseFiles) {
-        any = true;
-        const std::string absolute = ContentPath(file.path);
-        items.push_back(ae::MenuItem::Item(file.path, [state, absolute] { OpenInEntity(state, absolute, true); }, "", "pose_database"));
-    }
-    if (!any) {
-        items.push_back(ae::MenuItem::Item("No Pose Database in the project. Create one from + Add > Animation.", {}).Disabled());
-    }
-    ae::ShowSearchMenu(items, state->slot, "Search pose databases");
-}
-
-void EntityOpened(ae::EntitySession& session) {
-    auto state = std::make_shared<EntityState>(session);
-    state->slot = ae::Button("", "pose_database");
-    state->routerSlot = ae::Button("", "pose_router");
-    state->slot.Style(3).Tooltip("The Pose Database this entity searches: pick one, or open the linked one");
-    state->routerSlot.Style(3).Tooltip("The Pose Router that picks the database: pick one, or open the linked one");
-    Entities()[session.Id()] = state;
-    const std::weak_ptr<EntityState> weak = state;
-    state->slot.OnClick([weak] {
-        if (const auto s = weak.lock()) {
-            ShowEntityMenu(s);
-        }
-    });
-    state->routerSlot.OnClick([weak] {
-        if (const auto s = weak.lock()) {
-            ShowRouterMenu(s);
-        }
-    });
-    UpdateLabel(*state);
-    UpdateRouterLabel(*state);
-    ae::Widget slots = ae::HBox(4.0);
-    slots.Add(state->slot);
-    slots.Add(state->routerSlot);
-    session.SetSlot(slots);
-    const auto restore = [&](const std::string& link, const bool router) {
-        if (link.empty()) {
-            return;
-        }
-        const std::string absolute = ContentPath(link);
-        std::error_code ec;
-        if (std::filesystem::exists(PathFromUtf8(absolute), ec)) {
-            if (router) {
-                OpenRouterInEntity(state, absolute, false);
-            } else {
-                OpenInEntity(state, absolute, false);
-            }
-        }
-    };
-    restore(ReadEntityDatabaseLink(session.Path()), false);
-    restore(ReadEntityRouterLink(session.Path()), true);
-}
-
 } // namespace
-
-// ------------------------------------------------------------------------------------------------ the entity link file
-
-std::string EntityDatabaseLinkPath(const std::string& entityAsset) {
-    return LinkFile(entityAsset);
-}
-
-std::string ReadEntityDatabaseLink(const std::string& entityAsset) {
-    std::ifstream in(PathFromUtf8(LinkFile(entityAsset)));
-    std::string line;
-    if (!in || !std::getline(in, line)) {
-        return {};
-    }
-    while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) {
-        line.pop_back();
-    }
-    return line;
-}
-
-bool WriteEntityDatabaseLink(const std::string& entityAsset, const std::string& relative) {
-    const std::filesystem::path file = PathFromUtf8(LinkFile(entityAsset));
-    std::error_code ec;
-    if (relative.empty()) {
-        std::filesystem::remove(file, ec);
-        return !ec;
-    }
-    std::ofstream out(file, std::ios::trunc);
-    out << relative << '\n';
-    return static_cast<bool>(out);
-}
-
-std::string ReadEntityRouterLink(const std::string& entityAsset) {
-    std::ifstream in(PathFromUtf8(RouterLinkFile(entityAsset)));
-    std::string line;
-    if (!in || !std::getline(in, line)) {
-        return {};
-    }
-    while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) {
-        line.pop_back();
-    }
-    return line;
-}
-
-bool WriteEntityRouterLink(const std::string& entityAsset, const std::string& relative) {
-    const std::filesystem::path file = PathFromUtf8(RouterLinkFile(entityAsset));
-    std::error_code ec;
-    if (relative.empty()) {
-        std::filesystem::remove(file, ec);
-        return !ec;
-    }
-    std::ofstream out(file, std::ios::trunc);
-    out << relative << '\n';
-    return static_cast<bool>(out);
-}
 
 // ------------------------------------------------------------------------------------------------ registration
 
@@ -1010,10 +606,9 @@ bool RegisterEditor() {
     if (!ae::RegisterAssetType(std::move(environment))) {
         return false;
     }
-    if (!ae::AddMenuItem("Window/Pose Search...", LaunchPoseSearch, {}, "search")) return false;
-    // The entity's session ends with its Entity Editor; the tab and the slot go with it.
-    return ae::RegisterEntitySessions([](ae::EntitySession& session) { EntityOpened(session); },
-                                      [](const AeEntitySession id) { Entities().erase(id); });
+    // Database and router are standalone, reusable assets; the Animation Graph owns its asset
+    // selections. Do not add duplicate workspaces or slots to Entity Editor sessions.
+    return ae::AddMenuItem("Window/Pose Search...", LaunchPoseSearch, {}, "search");
 }
 
 void ShutdownEditor() {
@@ -1048,7 +643,6 @@ void ShutdownEditor() {
     }
     EnvironmentWindows().clear();
     ClosedEnvironments().clear();
-    Entities().clear();
     Closed().clear();
 }
 

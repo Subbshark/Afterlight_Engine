@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 
 #include "vfx_program.h"
+#include "vfx_flipbook.h"
 #include "vfx_templates.h"
 
 #include <algorithm>
@@ -37,6 +38,45 @@ using namespace Asset;
     return std::any_of(msgs.begin(), msgs.end(), [&](const ParticleCompileMessage& msg) {
         return msg.severity == sev && (!matchId || msg.moduleId == moduleId);
     });
+}
+
+TEST(VfxProgramTest, NativeShaderMaterialExtensionWorksOnEveryParticleSurface) {
+    const auto dir=::AE::Tests::MakeTestCaseDirectory("vfx-native-material");
+    const auto content=dir/"Content";
+    ASSERT_TRUE(std::filesystem::create_directories(content));
+    std::ofstream(dir/"Flow.astd")<<"root shadow fixture";
+    std::ofstream(content/"Flow.astd")<<"material fixture";
+    std::ofstream(content/"Flow.aetex")<<"texture fixture";
+    for(auto type:{ParticleModuleType::SpriteRenderer,ParticleModuleType::RibbonRenderer,
+                   ParticleModuleType::ArcRenderer,ParticleModuleType::BeamRenderer}){
+        auto system=MakeCompilableBaseSystem();
+        auto renderer=MakeDefaultParticleModule(33,type);
+        renderer.strings["Material"]="Flow.astd";
+        renderer.strings["Texture"]="Flow.aetex";
+        system.emitters[0].render={renderer};
+        ParticleProgram program;std::vector<ParticleCompileMessage> messages;
+        ASSERT_TRUE(CompileParticleEmitter(system,0,VfxCompileContext{dir,content},program,messages));
+        ASSERT_EQ(program.renderers.size(),1U);
+        EXPECT_EQ(program.renderers[0].materialPath,(content/"Flow.astd").generic_string());
+        EXPECT_EQ(program.renderers[0].texturePath,(content/"Flow.aetex").generic_string());
+        EXPECT_EQ(system.emitters[0].render[0].strings.at("Material"),"Flow.astd");
+    }
+}
+TEST(VfxProgramTest, CompilesFluidFlowSharedInputsAndRejectsDuplicate) {
+    auto sys=MakeCompilableBaseSystem();
+    auto flow=MakeDefaultParticleModule(4U,ParticleModuleType::FluidFlow);
+    flow.floats["Buoyancy"].constant=2.5F;
+    flow.vectors["WindVelocity"].constant={2,0,1};
+    sys.emitters[0].particleUpdate.push_back(flow);
+    ParticleProgram program;std::vector<ParticleCompileMessage> messages;
+    ASSERT_TRUE(CompileParticleEmitter(sys,0U,program,messages));
+    ASSERT_EQ(program.particleUpdateOps.size(),1U);
+    EXPECT_EQ(program.particleUpdateOps[0].type,ParticleModuleType::FluidFlow);
+    EXPECT_FLOAT_EQ(program.particleUpdateOps[0].floatB.constant,2.5F);
+    EXPECT_FLOAT_EQ(program.particleUpdateOps[0].vecA.constant.x,2.F);
+    flow.id=5U;sys.emitters[0].particleUpdate.push_back(flow);
+    EXPECT_FALSE(CompileParticleEmitter(sys,0U,program,messages));
+    EXPECT_TRUE(HasSeverity(messages,ParticleCompileMessage::Severity::Error,5U,true));
 }
 
 TEST(VfxProgramTest, RejectsEmptyAndDuplicateEmitterNames) {
@@ -94,6 +134,25 @@ TEST(VfxProgramTest, RejectsDuplicateModuleIdsAcrossStagesAndDetachedNodes) {
     }
 }
 
+TEST(VfxProgramTest, SmokeVolumeModeAndSoftIntersectionAreAuthoredAndBackwardCompatible) {
+    auto system = MakeCompilableBaseSystem();
+    auto& renderer = system.emitters[0].render[0];
+    for (const int mode : {0, 1, 2, 3}) {
+        renderer.ints["Lighting"] = mode;
+        ParticleProgram program;
+        std::vector<ParticleCompileMessage> messages;
+        ASSERT_TRUE(CompileParticleEmitter(system, 0U, program, messages));
+        ASSERT_EQ(program.renderers.size(),1U);
+        EXPECT_EQ(program.renderers.front().lighting,mode);
+        EXPECT_FLOAT_EQ(program.renderers.front().volumeDensity.constant,1.6F);
+        EXPECT_FLOAT_EQ(program.renderers.front().volumeAnisotropy.constant,0.25F);
+    }
+    const auto smoke = CreateParticleTemplate(ParticleTemplateKind::Smoke);
+    ASSERT_EQ(smoke.emitters.size(),1U);
+    const auto& sprite = smoke.emitters.front().render.front();
+    EXPECT_EQ(sprite.ints.at("Lighting"),2);
+    EXPECT_GT(sprite.floats.at("SoftDistance").constant,0.4F);
+}
 TEST(VfxProgramTest, EveryStarterTemplateIsValidAndCompilesAllEmitters) {
     const auto& templates = GetParticleTemplates();
     ASSERT_FALSE(templates.empty());
@@ -302,6 +361,7 @@ TEST(VfxProgramTest, FailedCompilePreservesLastGoodProgram) {
     invalidSystem.emitters[0].name = "Broken";
     invalidSystem.emitters[0].target = Asset::ParticleSimTarget::Gpu;
     invalidSystem.emitters[0].render.clear();
+    invalidSystem.emitters[0].maxParticles=0U;
 
     EXPECT_FALSE(CompileParticleEmitter(invalidSystem, 0U, program, messages));
     EXPECT_FALSE(messages.empty());
@@ -370,23 +430,22 @@ TEST(VfxProgramTest, ReportsAllRequiredCompileWarnings) {
     }
 }
 
-TEST(VfxProgramTest, RejectsUnavailableGpuAndRendererBackends) {
+TEST(VfxProgramTest, PreservesAuthoredGpuAndAutoForRuntimeBackendSelection) {
     ParticleProgram program;
     std::vector<ParticleCompileMessage> messages;
 
     {
         auto sys = MakeCompilableBaseSystem();
         sys.emitters[0].target = ParticleSimTarget::Gpu;
-        EXPECT_FALSE(CompileParticleEmitter(sys, 0U, program, messages));
-        EXPECT_TRUE(HasSeverity(messages, ParticleCompileMessage::Severity::Error));
+        ASSERT_TRUE(CompileParticleEmitter(sys, 0U, program, messages));
+        EXPECT_EQ(program.target,ParticleSimTarget::Gpu);
     }
 
     {
         auto sys = MakeCompilableBaseSystem();
         sys.emitters[0].target = ParticleSimTarget::Auto;
         ASSERT_TRUE(CompileParticleEmitter(sys, 0U, program, messages));
-        EXPECT_EQ(program.target, ParticleSimTarget::Cpu);
-        EXPECT_TRUE(HasSeverity(messages, ParticleCompileMessage::Severity::Warning));
+        EXPECT_EQ(program.target, ParticleSimTarget::Auto);
     }
 
 }
@@ -430,13 +489,32 @@ TEST(VfxProgramTest, CompilesMeshRendererAndRetainsAssetAndOrientationSettings) 
     ASSERT_TRUE(CompileParticleEmitter(sys, 0U, VfxCompileContext{dir}, program, messages));
     ASSERT_EQ(program.renderers.size(), 1U);
     EXPECT_EQ(program.renderers[0].type, ParticleModuleType::MeshRenderer);
-    EXPECT_EQ(program.renderers[0].meshPath, "particle.aemodel");
+    EXPECT_EQ(program.renderers[0].meshPath, (dir / "particle.aemodel").generic_string());
     EXPECT_EQ(program.renderers[0].orient, 1);
     EXPECT_TRUE(HasVfxAttribute(program.attributeMask, VfxAttributeBit::Position));
     EXPECT_TRUE(HasVfxAttribute(program.attributeMask, VfxAttributeBit::Velocity));
     EXPECT_TRUE(messages.empty());
 
     std::filesystem::remove_all(dir);
+}
+
+TEST(VfxProgramTest, BuiltinGasAtlasValidatesOnlyKnownSpritePaths) {
+    auto sys = MakeCompilableBaseSystem();
+    auto& renderer = sys.emitters[0].render[0];
+    renderer.strings["Texture"] = std::string(kSmokeFlipbookPath);
+    renderer.ints["FrameBlend"] = 1;
+    ParticleProgram program;
+    std::vector<ParticleCompileMessage> messages;
+    ASSERT_TRUE(CompileParticleEmitter(sys,0U,program,messages));
+    ASSERT_EQ(program.renderers.size(),1U);
+    EXPECT_EQ(program.renderers[0].rows,kBuiltinFlipbookGrid);
+    EXPECT_EQ(program.renderers[0].cols,kBuiltinFlipbookGrid);
+    EXPECT_EQ(program.renderers[0].frameBlend,1);
+    renderer.strings["Texture"] = "builtin://vfx/unknown";
+    EXPECT_FALSE(CompileParticleEmitter(sys,0U,program,messages));
+    renderer = MakeDefaultParticleModule(3U,ParticleModuleType::RibbonRenderer);
+    renderer.strings["Texture"] = std::string(kFireFlipbookPath);
+    EXPECT_FALSE(CompileParticleEmitter(sys,0U,program,messages));
 }
 
 TEST(VfxProgramTest, AllocatesMinimalAttributeMaskAndValidatesExistingTexture) {

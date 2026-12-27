@@ -799,8 +799,8 @@ public:
     [[nodiscard]] std::string Explain() const override {
         std::string text;
         if (m_settings.automatic) {
-            text = m_auto.valid ? "Auto: Player Controller detected" :
-                "Auto: waiting for a supported stock Player physics step";
+            text = m_auto.valid ? "Auto: Player Controller detected" : m_previewContext ?
+                "Auto: stationary authoring preview" : "Auto: waiting for a supported stock Player physics step";
             if (!m_settings.startDistance && !m_settings.stopEntry && !m_settings.movementPivot && m_settings.turnProfiles.empty())
                 text += m_settings.controllerHistory ? " (generating the controller trajectory)" :
                     " (no movement clips selected)";
@@ -946,6 +946,7 @@ private:
         bool enteringStart = false, enteringStop = false;
     };
     AutoState m_auto{};
+    bool m_previewContext = false;
     SwingTrajectory::State m_swingState{};
     using SwingSlots=std::array<std::vector<std::uint32_t>,5>;
     struct SwingQuery final {
@@ -1413,6 +1414,7 @@ private:
         return {static_cast<float>(DotXZ(vector,lateral)),0.F,static_cast<float>(DotXZ(vector,motion.forward))};
     }
     [[nodiscard]] std::optional<Playback> StepAutomatic(const StepInput& context) {
+        m_previewContext = context.preview;
         if (!std::isfinite(context.deltaSeconds) || context.deltaSeconds <= 0.F) return std::nullopt;
         const auto& sample = context.controllerMotion;
         const auto finite = [](const Math::Vector3& v) {
@@ -1431,9 +1433,11 @@ private:
             std::optional<Playback> cmd;
             if (m_clock.clip != 0U && m_clock.clip == context.playingClip && context.supportsRateOnly)
                 cmd = Playback{m_clock.clip,0.0,m_clock.nominalRate,false,0.0F,true};
+            const bool leavingMotion = m_auto.valid || m_clock.clip != 0U || m_auto.active != AutoAction::None;
             m_clock = {};
             m_auto.active = AutoAction::None;
-            m_sinceSearch = m_settings.searchInterval;
+            // Losing a valid controller wakes one search. An absent sample in Preview is normal.
+            if (leavingMotion) m_sinceSearch = m_settings.searchInterval;
             return cmd;
         };
         if (!valid) {
@@ -1798,6 +1802,10 @@ private:
             m_trace->requestedDatabase.clear();
             m_trace->playingClip = context.playing ? context.playingClip : 0U;
             m_trace->playingTimeSeconds = context.playing ? context.playingTimeSeconds : 0.0;
+            m_trace->pendingClip = context.pendingClip;
+            m_trace->unavailableClip = context.unavailableClip;
+            m_trace->playingDurationSeconds = context.playingDurationSeconds;
+            m_trace->playingAtEnd = context.playingAtEnd;
         }
         m_sinceSearch += context.deltaSeconds;
         m_sinceSwitch += context.deltaSeconds;
@@ -1944,6 +1952,12 @@ private:
         // A requested GUID appears before the async clip loader produces a
         // pose. Keep the original entry frame and fade through that window.
         // Explicit movement edges above may still supersede this selection.
+        if (context.hasPlaybackStatus && m_pendingStart.clip && context.pendingClip == m_pendingStart.clip &&
+            !m_direction.ready) {
+            if (m_trace || m_decision.reason != PoseSearchReason::KeepCurrent)
+                Decide(PoseSearchReason::KeepCurrent, "waiting for selected clip asset to become ready");
+            return std::nullopt;
+        }
         if (!context.playing && m_pendingStart.clip && context.playingClip==m_pendingStart.clip &&
             std::isfinite(context.deltaSeconds) && context.deltaSeconds>=0.F) {
             m_pendingStart.wait+=context.deltaSeconds;
@@ -1969,12 +1983,14 @@ private:
                 playingRow = entry->NearestRow(clip, playingRowTime);
                 if (playingRow >= 0 && !database.Clips()[clip].looping) {
                     const double lastTime = static_cast<double>(database.Sample(entry->clipEndRow[clip] - 1U).time);
-                    clipEnded = playingRowTime > lastTime + 1.0 / static_cast<double>(database.Schema().sampleRate);
+                    clipEnded = context.hasPlaybackStatus && context.playingDurationSeconds > 0.0
+                        ? context.playingAtEnd
+                        : playingRowTime > lastTime + 1.0 / static_cast<double>(database.Schema().sampleRate);
                 }
             }
         }
-        auto swing = PrepareSwing(*entry);
         const bool urgentDirection = m_direction.ready && context.playing && playingRow>=0;
+        auto swing = PrepareSwing(*entry, urgentDirection);
         const bool mustSearch = !context.playing || playingRow < 0 || clipEnded || urgentDirection;
         if (urgentDirection) ConsumeDirection();
         if (!mustSearch && m_sinceSearch < m_settings.searchInterval) {
@@ -1992,6 +2008,15 @@ private:
             }
         }
         std::string notes;
+        const bool stationaryPreview = context.preview && m_settings.automatic && !m_auto.valid &&
+            m_settings.predictVelocity.empty() && m_settings.pathTarget.empty();
+        const bool stationaryLive = m_settings.automatic && m_auto.valid && m_auto.previous.grounded &&
+            Speed(m_auto.previous.actual) <= .05 && Speed(m_auto.previous.desired) <= .05;
+        const bool stationaryBoot = (playingRow < 0 || clipEnded) && (stationaryPreview || stationaryLive);
+        if (stationaryBoot) {
+            FillStationaryBoot(*entry, query);
+            notes = stationaryPreview ? "stationary authoring preview" : "stationary controller entry";
+        }
         FillBound(*entry, context, query, notes, {}, urgentDirection);
         if (swing) FillSwing(database,*swing,query);
         Native::SearchFilter filter = m_filter;
@@ -2066,6 +2091,9 @@ private:
         // A pose the filter now refuses (the category changed) is left at once, whatever it would cost to switch.
         // A clip can only be played where its requirements hold.
         const auto feasible = [&](const std::uint32_t clip) {
+            if (clip >= entry->clipGuids.size() || entry->clipGuids[clip] == 0U ||
+                (context.hasPlaybackStatus && context.unavailableClip && entry->clipGuids[clip] == context.unavailableClip))
+                return false;
             if ((m_settings.databaseMotion && IsContextClip(*entry,clip)) || IsAutoClip(database.Clips()[clip].id) ||
                 (m_settings.movementPivot && m_settings.movementPivot->IsPivot(database.Clips()[clip].id))) return false;
             if (std::ranges::any_of(m_settings.explicitTurnProfiles, [&](const auto& p) {
@@ -2103,6 +2131,7 @@ private:
         // Clips whose requirements do not hold here never reach the search, so they cannot crowd out the ones that do.
         std::uint32_t infeasible = 0U;
         if (entry->hasRequirements || entry->hasMirrored || traversal.active || m_settings.movementPivot ||
+            (context.hasPlaybackStatus && context.unavailableClip != 0U) ||
             !m_settings.explicitTurnProfiles.empty() ||
             (m_settings.automatic && (m_settings.startDistance || m_settings.stopEntry || !m_settings.turnProfiles.empty() ||
                                       !m_namedTransitionClips.empty()))) {
@@ -2126,6 +2155,7 @@ private:
                        static_cast<double>(m_settings.neighborhood);
         };
         auto staged=StagedSearch::Result{};
+        bool directionExcluded = false;
         SearchOutcome outcome;
         if (swing && !traversal.active) {
             const auto read = [&](std::uint32_t row,std::span<float> values) {
@@ -2139,7 +2169,52 @@ private:
                     return false;
                 return database.ReadRow(row,values);
             };
-            staged=StagedSearch::Search(database.SampleCount(),query,swing->slots,read,[](std::uint32_t){return 0.F;});
+            StagedSearch::RowPriority priority;
+            const auto& motion = m_auto.previous;
+            const auto desired = DatabaseLocal(motion, motion.desired);
+            const auto wantedSpeed = Speed(desired);
+            // Direction is taken from authored feature data, never the clip name.
+            // The near samples can still preserve current momentum at a turn.
+            if (m_auto.hasIntent && !motion.blocked && wantedSpeed > m_settings.autoMinSpeed) {
+                const auto actualSpeed = Speed(motion.actual);
+                const bool steady = actualSpeed >= .7 * wantedSpeed &&
+                    actualSpeed <= 1.3 * wantedSpeed && SameHeading(motion.actual, motion.desired, kCommitHeadingCos);
+                const bool fromRest = actualSpeed <= std::min<double>(m_settings.autoMinSpeed, .2*wantedSpeed);
+                const std::array<std::size_t,3> sampleSlots{0U,3U,4U};
+                std::array<std::uint32_t,6> indices{};
+                std::array<DatabaseDimension,6> normalization{};
+                bool usable = true;
+                for (std::size_t i=0; i<sampleSlots.size(); ++i) {
+                    for (std::size_t axis=0; axis<2; ++axis) {
+                        const auto at=i*2+axis;
+                        indices[at]=swing->slots[sampleSlots[i]][axis];
+                        normalization[at]=database.Dimension(indices[at]);
+                        usable=usable && normalization[at].weight>0.F;
+                    }
+                }
+                if (usable) {
+                    const auto nearSeconds=swing->seconds.front();
+                    const auto tailSeconds=swing->seconds.back()-swing->seconds[3];
+                    priority = [&, indices, normalization, desired, steady, fromRest, nearSeconds, tailSeconds](
+                        std::uint32_t row, std::span<const float> values) {
+                        const auto raw=[&](std::size_t i) {
+                            const auto& dim=normalization[i];
+                            return values[indices[i]]*dim.std/dim.weight+dim.mean;
+                        };
+                        const bool decelerating=fromRest && StagedSearch::DeceleratingEntry(raw(0),raw(1),nearSeconds,
+                            raw(2),raw(3),raw(4),raw(5),tailSeconds,desired.x,desired.z);
+                        return StagedSearch::DirectionPriority(raw(4),raw(5),desired.x,desired.z,steady,
+                            database.Clips()[database.Sample(row).clip].looping,decelerating);
+                    };
+                }
+            }
+            staged=StagedSearch::Search(database.SampleCount(),query,swing->slots,read,[](std::uint32_t){return 0.F;},priority);
+            if (priority && playingRow >= 0 && staged.Winner()) {
+                std::vector<float> current(database.Dimensions());
+                directionExcluded = database.ReadRow(static_cast<std::uint32_t>(playingRow), current) &&
+                    priority(static_cast<std::uint32_t>(playingRow), current) > staged.priority;
+                if (directionExcluded) notes += "; continuing pose is in a weaker direction tier";
+            }
             outcome.code=SearchCode::Ok;
             outcome.stats.rowsEvaluated=database.SampleCount();
             if (const auto winner=staged.Winner()) {
@@ -2152,14 +2227,16 @@ private:
                 };
                 // The scored #1 trajectory leader is useful for inspection even when it
                 // cannot replace its own playback. Re-run only then, on legal challengers.
-                if ((clipEnded || !playingAllowed) && !canChallenge(database.Sample(winner->row))) {
+                if ((clipEnded || !playingAllowed || directionExcluded) && !canChallenge(database.Sample(winner->row))) {
                     const auto readChallenger = [&](std::uint32_t row,std::span<float> values) {
                         return canChallenge(database.Sample(row)) && read(row,values);
                     };
-                    const auto challenger = StagedSearch::Search(database.SampleCount(),query,swing->slots,
-                        readChallenger,[](std::uint32_t){return 0.F;}).Winner();
+                    const auto alternatives = StagedSearch::Search(database.SampleCount(),query,swing->slots,
+                        readChallenger,[](std::uint32_t){return 0.F;},priority);
+                    const auto challenger = alternatives.Winner();
                     outcome.stats.rowsEvaluated += database.SampleCount();
-                    if (challenger) hits[0]={challenger->row,challenger->score};
+                    if (challenger && (clipEnded || !playingAllowed || alternatives.priority == staged.priority))
+                        hits[0]={challenger->row,challenger->score};
                     else outcome.found=0;
                 }
             }
@@ -2180,7 +2257,38 @@ private:
                 context.publishTrajectory(swing->trace,past,count,stages);
             }
             notes+=(notes.empty() ? "" : "; ")+std::string{"Swing 5-to-1 trajectory scored"};
-        } else outcome = m_cache.Search(database,request,hits,m_frame);
+        } else {
+            // The source clock ended: old frames of that same one-shot cannot be
+            // a continuation. Exclude them before ranking, not after a small top-K.
+            if (clipEnded && context.playingClip != 0U) {
+                if (request.filter.allowedClips.empty())
+                    m_allowedClips.assign(database.Clips().size(), 1U);
+                for (std::size_t clip = 0; clip < m_allowedClips.size(); ++clip)
+                    if (entry->clipGuids[clip] == context.playingClip) m_allowedClips[clip] = 0U;
+                request.filter.allowedClips = m_allowedClips;
+            }
+            // A stationary entry should prefer a legal, sustainable loop. The mask is a
+            // preference, not a hard restriction: a bank of only one-shots is still usable.
+            if (stationaryBoot && !traversal.active) {
+                const auto original = request.filter.allowedClips;
+                std::vector<std::uint8_t> loops(database.Clips().size(), 0U);
+                for (std::size_t clip = 0; clip < loops.size(); ++clip) {
+                    loops[clip] = database.Clips()[clip].looping && !database.Clips()[clip].mirrored &&
+                        entry->clipGuids[clip] && feasible(static_cast<std::uint32_t>(clip)) &&
+                        (original.empty() || original[clip] != 0U) ? 1U : 0U;
+                }
+                if (std::ranges::any_of(loops, [](std::uint8_t flag) { return flag != 0U; })) {
+                    request.filter.allowedClips = loops;
+                    outcome = m_cache.Search(database, request, hits, m_frame);
+                    request.filter.allowedClips = original;
+                    if (outcome.IsOk() && outcome.found > 0U) {
+                        notes += "; preferred eligible looping entry";
+                    } else if (outcome.IsOk()) {
+                        outcome = m_cache.Search(database, request, hits, m_frame);
+                    }
+                } else outcome = m_cache.Search(database, request, hits, m_frame);
+            } else outcome = m_cache.Search(database, request, hits, m_frame);
+        }
         if (!outcome.IsOk()) {
             Decide(PoseSearchReason::InvalidSettings, outcome.message, playingRow, true);
             return std::nullopt;
@@ -2235,7 +2343,7 @@ private:
         } else if (clipEnded) {
             decision.reason = PoseSearchReason::ClipEnded;
             take = true;
-        } else if (!playingAllowed) {
+        } else if (!playingAllowed || directionExcluded) {
             decision.reason = PoseSearchReason::FilterExcludesPlaying;
             take = true;
         } else if ((m_sinceSwitch >= m_settings.minimumSwitch ||
@@ -2519,6 +2627,9 @@ private:
         std::string requestedDatabase;
         ClipGuid playingClip = 0U;
         double playingTimeSeconds = 0.0;
+        ClipGuid pendingClip = 0U, unavailableClip = 0U;
+        double playingDurationSeconds = 0.0;
+        bool playingAtEnd = false;
         std::vector<float> rowScratch;
     };
 
@@ -2658,6 +2769,10 @@ private:
         frame.activeDatabase = m_databaseName;
         frame.playingClip = m_trace->playingClip;
         frame.playingTimeSeconds = m_trace->playingTimeSeconds;
+        frame.pendingClip = m_trace->pendingClip;
+        frame.unavailableClip = m_trace->unavailableClip;
+        frame.playingDurationSeconds = m_trace->playingDurationSeconds;
+        frame.playingAtEnd = m_trace->playingAtEnd;
         frame.continuing = TraceRow(continuing);
         frame.candidate = TraceRow(candidate);
         frame.selected = TraceRow(m_decision.row);
@@ -2738,6 +2853,27 @@ private:
     }
 
     /// Overwrites the query's dimensions for every bound block whose parameter the graph has.
+    // Unknown pose positions stay at their normalized mean until there is a continuing
+    // pose. Physical stationary motion, however, is known and must be normalized from
+    // raw zero (or forward facing), not confused with an all-zero normalized query.
+    static void FillStationaryBoot(const LibraryEntry& entry, std::vector<float>& query) {
+        for (const ChannelSpan& span : entry.spans) {
+            switch (span.kind) {
+                case ChannelKind::RootVelocity: case ChannelKind::JointVelocity:
+                case ChannelKind::JointAcceleration: case ChannelKind::AngularVelocity:
+                case ChannelKind::TrajectoryPosition: case ChannelKind::TrajectoryFacing:
+                case ChannelKind::FacingAngle: break;
+                default: continue;
+            }
+            for (std::uint32_t d = 0; d < span.dimensions; ++d) {
+                const auto i = span.firstDimension + d;
+                const float raw = span.kind == ChannelKind::TrajectoryFacing && d == 1U ? 1.F : 0.F;
+                const auto dimension = entry.database->Dimension(i);
+                query[i] = ((raw - dimension.mean) / dimension.std) * dimension.weight;
+            }
+        }
+    }
+
     void FillBound(const LibraryEntry& entry, const StepInput& context, std::vector<float>& query,
                    std::string& notes, const std::optional<Math::Vector3>& requestedExit = {},
                    bool urgentDirection = false) const {
@@ -3022,7 +3158,7 @@ private:
         }
     }
 
-    std::optional<SwingQuery> PrepareSwing(const LibraryEntry& entry) {
+    std::optional<SwingQuery> PrepareSwing(const LibraryEntry& entry, bool urgentDirection) {
         if (!m_settings.swingTrajectory || !m_auto.valid || !m_auto.previous.grounded ||
             !m_settings.predictVelocity.empty() || !m_settings.pathTarget.empty() || !entry.database) return {};
         const auto& channels=entry.database->Schema().channels;
@@ -3058,7 +3194,7 @@ private:
         const float yaw=std::atan2(-motion.forward.x,-motion.forward.z);
         result.samples=SwingTrajectory::Predict(m_swingState,
             {{motion.actual.x,motion.actual.z},yaw},{{desired.x,desired.z},yaw},
-            result.seconds,m_settings.predictHalflife,motion.seconds);
+            result.seconds,urgentDirection ? std::min(m_settings.predictHalflife,.06F) : m_settings.predictHalflife,motion.seconds);
         return result;
     }
 
@@ -3113,7 +3249,12 @@ private:
                 input.currentVelocity = {v.x,v.z};
             } else input.currentVelocity = input.desiredVelocity;
         }
-        static_cast<void>(read(m_settings.predictFacing, input.desiredFacing));
+        if (!read(m_settings.predictFacing, input.desiredFacing) && m_settings.automatic && m_auto.valid &&
+            m_settings.predictVelocity.empty() && m_settings.pathTarget.empty()) {
+            // Controller travel is not facing intent: strafing and backpedalling
+            // maintain the actor's facing until the controller actually rotates.
+            input.desiredFacing = {0.F,1.F};
+        }
         const PoseDatabase& database = *entry.database;
         for (const ChannelSpan& span : entry.spans) {
             if (span.kind != ChannelKind::TrajectoryPosition && span.kind != ChannelKind::TrajectoryFacing) {

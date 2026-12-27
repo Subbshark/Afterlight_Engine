@@ -78,6 +78,17 @@ public:
         input.playing = step.playing != 0;
         input.playingClip = step.playingClip;
         input.playingTimeSeconds = step.playingTimeSeconds;
+        input.preview = step.structSize >= offsetof(AeGraphStep, isLive) + sizeof(step.isLive) && step.isLive == 0;
+        if (ae::Plugin::Graph()->header.version >= AE_GRAPH_PLAYBACK_STATUS_VERSION &&
+            step.structSize >= offsetof(AeGraphStep, playbackStatus) + sizeof(step.playbackStatus) &&
+            step.playbackStatus && step.playbackStatus->structSize >= sizeof(AeGraphPlaybackStatus)) {
+            const auto& status = *step.playbackStatus;
+            input.hasPlaybackStatus = true;
+            input.pendingClip = status.pendingClip;
+            input.unavailableClip = status.unavailableClip;
+            input.playingDurationSeconds = status.durationSeconds;
+            input.playingAtEnd = status.atEnd != 0U;
+        }
         input.supportsRateOnly = step.structSize >= offsetof(AeGraphStep, playbackCapabilities) + sizeof(step.playbackCapabilities) &&
             (step.playbackCapabilities & AE_GRAPH_PLAYBACK_RATE_ONLY) != 0U &&
             out.structSize >= offsetof(AeGraphPlayback, flags) + sizeof(out.flags);
@@ -230,6 +241,13 @@ ae::GraphField ChoiceField(std::string name, std::string label, std::string tool
     return field;
 }
 
+ae::GraphField DatabaseField(std::string name, std::string label, std::string tooltip) {
+    RefreshProjectDatabasesIfStale();
+    auto field = ChoiceField(std::move(name), std::move(label), std::move(tooltip), LoadedDatabases()->Ids());
+    field.choiceLabels = ProjectDatabaseLabels(field.choices);
+    return field;
+}
+
 ae::GraphField NumberField(std::string name, std::string label, std::string tooltip, const double minimum, const double maximum, const double value) {
     ae::GraphField field;
     field.kind = ae::GraphField::Kind::Number;
@@ -373,7 +391,7 @@ public:
                 fields.push_back(TextField(name, label, tooltip, {}));
                 break;
             case SearchFieldKind::Database:
-                fields.push_back(ChoiceField(name, label, tooltip, LoadedDatabases()->Ids()));
+                fields.push_back(DatabaseField(name, label, tooltip));
                 break;
             case SearchFieldKind::Router:
                 fields.push_back(ChoiceField(name, label, tooltip, LoadedRouters()->Ids()));
@@ -474,7 +492,7 @@ public:
                                       {"Player Controller", "Graph Velocity"});
         trajectory.defaultText = "Player Controller";
         return {
-            ChoiceField("database", "Pose Database", "Built database of searchable locomotion frames.", LoadedDatabases()->Ids()),
+            DatabaseField("database", "Pose Database", "Built database of searchable locomotion frames."),
             std::move(trajectory),
             NumberField("predict.halflife", "Trajectory Response (s)", "Time for the velocity error to halve.", .01, 5., .30),
             NumberField("blend", "Blend Time (s)", "Blend from the continuing pose when a new frame wins.", 0., 2., .20),

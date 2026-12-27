@@ -280,6 +280,7 @@ Editor::AnimationGraphPanelView Editor::SyncAnimationGraphView() {
         const bool paused = view.previewPaused;
         const float rate = view.previewRate;
         auto clips = std::move(view.clips);
+        auto clipRetryAfter = std::move(view.clipRetryAfter);
         const EditorLoadSessionId loadSession = view.loadSession;
         view = AnimationGraphViewState{};
         view.loadSession = loadSession;
@@ -291,6 +292,7 @@ Editor::AnimationGraphPanelView Editor::SyncAnimationGraphView() {
         view.previewPaused = paused;
         view.previewRate = rate;
         view.clips = std::move(clips);
+        view.clipRetryAfter = std::move(clipRetryAfter);
     }
     out.tree = tree;
     if (tree == Scene::kInvalidEntity) {
@@ -340,7 +342,12 @@ const Asset::AnimationClipAsset* Editor::AnimationGraphPreviewClip(const Asset::
     }
     auto found = m_animGraph.clips.find(guid.value);
     if (found != m_animGraph.clips.end()) {
-        return found->second.get();
+        if (found->second) return found->second.get();
+        const auto retry = m_animGraph.clipRetryAfter.find(guid.value);
+        if (retry == m_animGraph.clipRetryAfter.end() || std::chrono::steady_clock::now() < retry->second)
+            return nullptr; // still loading, or a bounded pause after failure
+        m_animGraph.clipRetryAfter.erase(retry);
+        m_animGraph.clips.erase(found);
     }
 
     // Insert the placeholder before submitting so repeated preview steps cannot queue duplicates.
@@ -351,6 +358,7 @@ const Asset::AnimationClipAsset* Editor::AnimationGraphPreviewClip(const Asset::
     const std::filesystem::path path = m_services->GetAssetDatabase().Resolve(guid);
     if (path.empty()) {
         m_animGraph.status = "Could not locate an animation clip used by this graph.";
+        m_animGraph.clipRetryAfter[guid.value] = std::chrono::steady_clock::now() + std::chrono::seconds(1);
         return nullptr;
     }
 
@@ -384,14 +392,17 @@ const Asset::AnimationClipAsset* Editor::AnimationGraphPreviewClip(const Asset::
                 m_animGraph.status = result.error.empty()
                     ? "An Animation Graph clip could not be loaded."
                     : result.error;
+                m_animGraph.clipRetryAfter[clipKey] = std::chrono::steady_clock::now() + std::chrono::seconds(1);
                 return;
             }
             current->second = std::make_shared<Asset::AnimationClipAsset>(std::move(payload->clip));
+            m_animGraph.clipRetryAfter.erase(clipKey);
             m_animGraph.previewRefreshHeld = true;
             m_animGraph.status.clear();
         });
     if (request == 0U) {
         m_animGraph.status = "Could not queue an Animation Graph clip load.";
+        m_animGraph.clipRetryAfter[guid.value] = std::chrono::steady_clock::now() + std::chrono::seconds(1);
     }
     return nullptr;
 }

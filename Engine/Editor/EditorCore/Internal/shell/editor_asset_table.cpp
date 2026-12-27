@@ -2508,6 +2508,9 @@ void EditorAssetTable::ShowItemMenu(const std::size_t entryIndex, const prism::V
         add(prism::MenuItem::Item("Open Interaction", [this, entryIndex] { OpenEntry(entryIndex); }, "", prism::Icon::PoseRouter));
     }
     if (type == ItemType::ParticleSystem) {
+        add(prism::MenuItem::Item("Place in Scene",[this,rel=entry.relativePath] {
+            static_cast<void>(m_editor.PlaceParticleSystemAsset(rel));
+        },"",prism::Icon::Plus),allowed);
         add(prism::MenuItem::Item("Open in Particle System Editor", [this, entryIndex] { OpenEntry(entryIndex); }, "",
                                   prism::Icon::Light));
     }
