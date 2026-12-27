@@ -1253,3 +1253,25 @@ saved the level, closed/reopened the Editor and confirmed the selected asset
 persisted. Forward+ Play showed continuing fire and the concurrent scene
 effects in captures five seconds apart. Linux software OpenGL only; Windows,
 native GPU timing and retired format migration were not visually verified.
+
+### Android release gate: native window chrome isolation
+The fork's Android arm64 Editor link caught desktop-only GLFW monitor/work
+area and input-mode queries in the new native window resize implementation.
+Android uses a single activity surface and logical editor pages; it must
+never enter native OS window creation, resizing, or caption dragging. Compile
+those three paths only for desktop; preserve Android floating-page resize
+and touch dispatch, and keep the desktop geometry policy intact. The existing
+Android arm64/x86_64 link and ELF-symbol gates remain mandatory; validate
+desktop resize tests and the full Linux build/checks before submission.
+
+Verification: compiled the real editor host translation unit with the Android
+preprocessor selection using the local host compiler and GLES headers, then
+compared undefined symbols before/after. All four offending desktop GLFW
+references disappeared; the Android branch compiled without warnings.
+This is a host-ABI symbol regression, not an Android NDK build. The five
+focused resize/picker tests and all 7,247 Linux Debug tests passed (320
+skipped, zero failures); AEditor and all five project checks passed.
+In the actual Linux editor, dragged the main window corner from 1280x720
+to 1112x649, opened the stock VFX asset in its secondary native window,
+resized it from 1280x720 to 1080x625 and played the preview successfully.
+Full arm64/x86_64 Android linking and device behavior remain to be verified.

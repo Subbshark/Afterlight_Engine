@@ -277,6 +277,10 @@ struct EditorHost::Window final {
     int hoverResizeEdges = 0;
     bool resizeSuppressed = false;
     [[nodiscard]] bool CanResize() const noexcept {
+#if defined(__ANDROID__)
+        // Android pages resize logically; the Activity surface is not an OS window.
+        return false;
+#else
         return !page && !resizeSuppressed && window != nullptr &&
             CanResizeEditorWindow(glfwGetWindowAttrib(window,GLFW_DECORATED)!=0,
                                   glfwGetWindowAttrib(window,GLFW_RESIZABLE)!=0,
@@ -284,6 +288,7 @@ struct EditorHost::Window final {
                                   glfwGetWindowMonitor(window)!=nullptr,
                                   glfwGetWindowAttrib(window,GLFW_ICONIFIED)!=0,
                                   glfwGetInputMode(window,GLFW_CURSOR)==GLFW_CURSOR_DISABLED);
+#endif
     }
     [[nodiscard]] prism::Ref<prism::Widget> WithResizeGrip(prism::Ref<prism::Widget> root) {
         if (!root || page || kSingleSurface) return root;
@@ -950,6 +955,7 @@ struct EditorHost::Chain final {
 
 namespace {
 
+#if !defined(__ANDROID__)
 /// A secondary window's callbacks: its GLFW user pointer is its Window.
 using HostWindow = EditorHost::Window;
 [[nodiscard]] HostWindow* Owner(GLFWwindow* w) {
@@ -997,6 +1003,7 @@ void SecondaryFocus(GLFWwindow* w, const int focused) {
         else { o->clickSequence.Cancel(); o->CancelResize(); }
     }
 }
+#endif
 
 } // namespace
 
@@ -1305,6 +1312,12 @@ int EditorHost::OpenWindow(prism::Ref<prism::Widget> root, const std::string& ti
         ShowPage(id);
         return id;
     }
+#if defined(__ANDROID__)
+    // No native secondary windows or monitor work areas exist on the single surface.
+    static_cast<void>(width);
+    static_cast<void>(height);
+    return 0;
+#else
     GLFWwindow* const main = m_main->window;
     // The same kind of context as the main window, sharing its objects: textures rendered there
     // (the UI, the engine views) are drawn here.
@@ -1394,6 +1407,7 @@ int EditorHost::OpenWindow(prism::Ref<prism::Widget> root, const std::string& ti
     m_app->windowResize(id, w->uiWidth, w->uiHeight);
     m_windows.emplace(id, std::move(w));
     return id;
+#endif
 }
 
 void EditorHost::CloseWindow(const int id) {
@@ -2257,6 +2271,7 @@ void EditorHost::OnMouseButton(Window& w, const int button, const int action, co
             }
         }
 
+#if !defined(__ANDROID__)
         // Window chrome: edge resize, or a move from the title strip (single click only; a
         // double click toggles maximize inside PRISM's title bar).
         if (!w.page && button == GLFW_MOUSE_BUTTON_LEFT && glfwGetWindowAttrib(w.window, GLFW_DECORATED) == 0 &&
@@ -2331,6 +2346,7 @@ void EditorHost::OnMouseButton(Window& w, const int button, const int action, co
                 }
             }
         }
+#endif
         if (prismButton != prism::MouseButton::None) {
             m_app->windowMouseButton(w.id, w.mouse, prismButton, true, clicks);
         }
