@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "editor_plugins_window.h"
+#include "prism/EditorSurface.h"
 
 #include "editor.h"
 #include "extension_catalog.h"
@@ -361,7 +362,7 @@ public:
                 c.blitBlend(m_made.pixels.data(), m_made.width, m_made.height, m_made.width, r);
             }
         } else {
-            c.fillRoundRect(r, radius, t.field);
+            prism::editor_surface::recess(c, r, t, radius);
             c.strokeRoundRect(r, radius, t.frame, 1);
             std::string letter = m_name.empty() ? std::string("?") : m_name.substr(0U, 1U);
             for (char& ch : letter) {
@@ -616,7 +617,14 @@ struct EditorPluginsWindow::Impl {
             const int id = nextId++;
             treeScopes[id] = node.scope;
             prism::TreeNode* parent = node.section && node.scope.source.empty() ? nullptr : (node.section ? nullptr : section);
-            prism::TreeNode* made = tree->addNode(parent, node.label, node.section ? prism::Icon::Folder : prism::Icon::Layers, id);
+            using prism::Icon;
+            const Icon sectionIcon = node.scope.source.empty() ? Icon::Layers :
+                node.scope.source == "engine" ? Icon::Settings : Icon::Bundle;
+            const Icon icon = node.section ? sectionIcon :
+                node.label == "Animation" ? Icon::AnimGraph :
+                node.label == "Graphics" ? Icon::Shaded :
+                node.label == "Editor" ? Icon::LayoutViewport : Icon::Layers;
+            prism::TreeNode* made = tree->addNode(parent, node.label, icon, id);
             made->badge = std::to_string(node.count);
             made->toggles = false;
             made->hasTint = true;

@@ -158,7 +158,7 @@ bool IsMontageNotifyActionValid(const MontageNotifyAction& action) noexcept {
             // The editor picker checks the envelope under the content root; VfxWorld checks it again on load.
             return !action.asset.empty() && action.asset.size() <= kMaximumMontageAssetPathBytes &&
                    action.asset.find('\0') == std::string::npos &&
-                   (HasExtension(action.asset, ".asset") || HasExtension(action.asset, ".avfx") ||
+                   (HasExtension(action.asset, ".afx") || HasExtension(action.asset, ".asset") || HasExtension(action.asset, ".avfx") ||
                     HasExtension(action.asset, ".aefx")) && action.bone.size() <= kMaximumMontageNameBytes &&
                    VectorOk(action.offset) && VectorOk(action.rotationDegrees);
         case MontageNotifyKind::Sound:

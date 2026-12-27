@@ -3,6 +3,10 @@
 #pragma once
 
 #include <cstddef>
+#include <vector>
+#include "skeleton_3d.h"
+#include "animation_graph.h"
+#include "transform_component.h"
 
 #include "entity.h"
 
@@ -51,5 +55,44 @@ struct BoneAttachmentPassReport final {
 /// authored with, `bound` is cleared, and `resolvedBoneIndex` stays the sentinel.
 [[nodiscard]] BoneAttachmentPassReport SyncBoneAttachment3DObjects(IEntityManager& entityManager,
                                                                          const ISceneGraph& sceneGraph);
+
+/// Overlay receipts restore only values still owned by this pass, before the next evaluation.
+struct SocketBindingOverlay final {
+    Entity holder = kInvalidEntity;
+    std::vector<SkeletonBone> bones;
+    std::vector<SkeletonBonePose> base;
+    std::vector<SkeletonBonePose> written;
+    bool receivingTransfer = false;
+};
+using SocketBindingPassState = std::vector<SocketBindingOverlay>;
+
+struct LocalSocketTransformOverlay final {
+    Entity source = kInvalidEntity;
+    TransformComponent base;
+    TransformComponent written;
+};
+using LocalSocketTransformState = std::vector<LocalSocketTransformOverlay>;
+void RestoreLocalSocketTransforms(IEntityManager& entities, LocalSocketTransformState& state);
+
+/// A shared claim pipeline for dynamic graph-driven and explicit local bindings.
+struct SocketBindingRequest final {
+    Entity source = kInvalidEntity;
+    Entity holder = kInvalidEntity;
+    std::vector<AnimationSocketTrack> tracks;
+    bool position = true;
+    bool rotation = true;
+    bool scale = true;
+};
+/// Evaluate explicit local clips and align the source socket after shared transfer.
+void SyncLocalSocketBindings(IEntityManager& entities, const ISceneGraph& graph,
+    const AnimationClipResolver& clipFor, float delta, bool running,
+    SocketBindingPassState& poses, LocalSocketTransformState& transforms,
+    const std::function<void(const std::vector<Entity>&)>& finalizePoses = {});
+
+void RestoreSocketBindings(IEntityManager& entities, SocketBindingPassState& state);
+/// Resolve the current explicit BoneAttachment owner, never a world-wide bone-name search.
+[[nodiscard]] std::size_t ApplySocketBindings(IEntityManager& entities, const ISceneGraph& graph,
+                                             SocketBindingPassState& state,
+                                             const std::vector<SocketBindingRequest>& local = {}, bool includeGlobal = true);
 
 } // namespace AE::Scene

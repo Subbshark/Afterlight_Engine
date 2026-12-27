@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "prism/WindowChrome.h"
+#include "prism/EditorSurface.h"
 #include "prism/Application.h"
 #include "prism/Containers.h"
 #include "prism/Layouts.h"
@@ -38,11 +39,11 @@ public:
   void paint(Canvas& c) override {
     const Theme& t = theme();
     const bool active = !Application::exists() || Application::get().activeWindow() == m_id;
-    c.fillRect(m_rect, t.header);
+    editor_surface::band(c, m_rect, t, t.header);
     c.fillRect(Rect{m_rect.x, m_rect.bottom() - 1.0f, m_rect.w, 1.0f}, t.border);
     float tr = tabRight();
     Rect hatch{tr + 16.0f, m_rect.y + 8.0f, std::max(0.0f, buttonsLeft() - tr - 26.0f), m_rect.h - 16.0f};
-    if (hatch.w > 4) {
+    if (hatch.w > 4 && !editor_surface::enabled()) {
       c.pushClip(hatch);
       for (float x = hatch.x - hatch.h; x < hatch.right(); x += 6.0f)
         c.line(Vec2(x, hatch.bottom()), Vec2(x + hatch.h, hatch.y), Color(255, 255, 255, active ? 12 : 7), 1.0f);

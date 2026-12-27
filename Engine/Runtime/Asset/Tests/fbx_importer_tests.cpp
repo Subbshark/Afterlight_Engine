@@ -341,36 +341,26 @@ TEST_F(FbxImporterTest, FbxImportIsIdempotentAcrossReimport) {
 }
 
 } // namespace
-TEST_F(FbxImporterTest, ARiggedModelPublishesItsRigBesideIt) {
-    // Engines split a Skeletal Mesh from its Skeleton for a reason: one rig, shared. The published
-    // `.arig` has to name the same joints, in the same order, with the same rest pose the model
-    // carries - otherwise a clip made for one and played on the other finds nothing.
+TEST_F(FbxImporterTest, RiggedModelReopensWithEmbeddedSkeletonAndNoSidecar) {
     const std::filesystem::path source = Scratch("hero.fbx");
-    const std::filesystem::path destination = Scratch("hero.asset");
+    const std::filesystem::path destination = Scratch("hero.amodel");
     WriteFixture(source, MakeFbx(std::string(kFloorGeometry) + std::string(kSkinnedFloor),
                                        std::string(kFloorConnections) + std::string(kSkinnedFloorConnections)));
 
-    ASSERT_NE(importer.Import(source, destination, database), kInvalidAssetGuid);
-
-    const std::filesystem::path skeletonPath = Scratch("hero.arig");
-    ASSERT_TRUE(std::filesystem::is_regular_file(skeletonPath)) << "a rigged model publishes its rig";
-
-    SkeletonAsset skeleton;
-    ASSERT_TRUE(LoadSkeletonAsset(skeletonPath, skeleton));
-    EXPECT_EQ(skeleton.skeletonId, "hero");
-    ASSERT_EQ(skeleton.joints.size(), 1U);
+    const AssetGuid first = importer.Import(source, destination, database);
+    ASSERT_NE(first, kInvalidAssetGuid);
+    EXPECT_EQ(importer.Import(source, destination, database), first);
+    EXPECT_FALSE(std::filesystem::exists(Scratch("hero.arig")));
 
     MeshAsset mesh;
     ASSERT_TRUE(LoadMeshAsset(destination, mesh));
-    ASSERT_EQ(mesh.joints.size(), skeleton.joints.size()) << "the rig and the model cannot disagree on bones";
-    EXPECT_EQ(mesh.joints[0].name, skeleton.joints[0].name);
-    EXPECT_EQ(skeleton.joints[0].parent, -1);
-    EXPECT_NEAR(skeleton.joints[0].position.y, 2.0F, 1.0e-3F) << "the bone's own rest position, in metres";
-
-    // Registered, so a clip or another mesh can point at it by GUID without a path.
-    const AssetGuid skeletonGuid = database.Register(skeletonPath);
-    ASSERT_NE(skeletonGuid, kInvalidAssetGuid);
-    EXPECT_EQ(database.Resolve(skeletonGuid), skeletonPath);
+    EXPECT_TRUE(mesh.IsSkinned());
+    EXPECT_TRUE(IsMeshSkinningDataValid(mesh));
+    ASSERT_EQ(mesh.joints.size(), 1U);
+    ASSERT_FALSE(mesh.joints[0].name.empty());
+    ASSERT_EQ(mesh.authoredJointRest.size(), 1U);
+    EXPECT_NEAR(mesh.authoredJointRest[0].position.y, 2.0F, 1.0e-3F);
+    EXPECT_NEAR(mesh.joints[0].inverseBindMatrix.m[1][3], 0.0F, 1.0e-3F);
 }
 
 TEST_F(FbxImporterTest, AStaticModelPublishesNoRig) {
@@ -384,27 +374,26 @@ TEST_F(FbxImporterTest, AStaticModelPublishesNoRig) {
     EXPECT_FALSE(std::filesystem::exists(Scratch("crate.arig")));
 }
 
-TEST_F(FbxImporterTest, ARigsReimportKeepsTheSameSkeletonFile) {
-    // The rig is rewritten in place, not duplicated, so its GUID survives - the property every clip
-    // that points at it depends on.
-    const std::filesystem::path source = Scratch("hero.fbx");
-    const std::filesystem::path destination = Scratch("hero.asset");
+TEST_F(FbxImporterTest, ReimportLeavesExplicitLegacySkeletonUntouched) {
+    const auto source = Scratch("hero.fbx");
+    const auto destination = Scratch("hero.asset");
+    const auto rig = Scratch("hero.arig");
     WriteFixture(source, MakeFbx(std::string(kFloorGeometry) + std::string(kSkinnedFloor),
-                                       std::string(kFloorConnections) + std::string(kSkinnedFloorConnections)));
-
+                                 std::string(kFloorConnections) + std::string(kSkinnedFloorConnections)));
+    SkeletonAsset shared;
+    shared.skeletonId = "explicit-shared-rig";
+    SkeletonJoint root;
+    root.name = "Root";
+    shared.joints.push_back(root);
+    ASSERT_TRUE(SaveSkeletonAsset(shared, rig));
+    const auto rigGuid = database.Register(rig);
+    ASSERT_NE(rigGuid, kInvalidAssetGuid);
     ASSERT_NE(importer.Import(source, destination, database), kInvalidAssetGuid);
-    const AssetGuid first = database.Register(Scratch("hero.arig"));
-    ASSERT_NE(importer.Import(source, destination, database), kInvalidAssetGuid);
-    const AssetGuid second = database.Register(Scratch("hero.arig"));
-    EXPECT_EQ(first, second);
 
-    std::size_t skeletonCount = 0U;
-    for (const auto& entry : std::filesystem::directory_iterator(kScratchDirectory)) {
-        if (entry.path().extension() == ".arig") {
-            ++skeletonCount;
-        }
-    }
-    EXPECT_EQ(skeletonCount, 1U) << "one rig per model, however many times it is imported";
+    SkeletonAsset reopened;
+    ASSERT_TRUE(LoadSkeletonAsset(rig, reopened));
+    EXPECT_EQ(database.Resolve(rigGuid), rig);
+    EXPECT_EQ(reopened.skeletonId, shared.skeletonId);
 }
 
 } // namespace AE::Asset::Tests

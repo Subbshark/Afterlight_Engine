@@ -51,6 +51,10 @@ TEST(EditorViewportUi, RetainedOverlayMatchesFullRedraw) {
         }
         canvas.pushClip({0, 0, 32, 120});
         canvas.blitBlend(icon.data(), 4, 4, 4, {6, 30, 16, 16});
+        // Cross multiple retained blocks inside a clip with a mutable image.
+        for (int row = 0; row < 72; ++row) {
+            canvas.fillCircle({22, 2.0F + 2.0F * static_cast<float>(row)}, 1, prism::Color(100, 80, 160));
+        }
         canvas.popClip();
         canvas.pushClip({32, 10, frame == 5 ? 90.0F : width, height});
         canvas.fillCircle({frame < 2 ? 54.0F : 78.0F, 80}, 16, prism::Color(90, 130, 255, 170));

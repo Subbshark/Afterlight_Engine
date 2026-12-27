@@ -45,6 +45,7 @@
 #include "ui_checkbox_component.h"
 #include "ui_dropdown_component.h"
 #include "ui_image_component.h"
+#include "ui_virtual_control_component.h"
 #include "ui_layout_container_component.h"
 #include "ui_progress_bar_component.h"
 #include "scene_capture_component.h"
@@ -228,8 +229,8 @@ void AddValidated(std::vector<TypeMetadataEntry>& entries, TypeMetadataEntry ent
     Add<ComponentT>(entries, std::move(entry));
 }
 
-[[nodiscard]] bool IsMontageSequencerComponentValid(const MontageSequencerComponent&) noexcept {
-    return true;
+[[nodiscard]] bool IsMontageSequencerComponentValid(const MontageSequencerComponent& component) {
+    return component.HasValidLibrary();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2312,27 +2313,13 @@ void DeclareAnimation(std::vector<TypeMetadataEntry>& entries) {
 
     // MontageSequencer: the montages its script can play, by file name.
     using MP = MontageSequencerComponent;
-    const auto montageSlot = [](auto property, const char* tip) {
-        return WithTooltip(WithCustomDrawer(std::move(property), "asset:motion-montage"), tip);
-    };
-    constexpr const char* kMontageTip =
-        "An Motion Montage this object can play. Its script plays it by the file's name: "
-        "montage.play(\"Attack\") plays Attack.acast.";
     AddValidated<MontageSequencerComponent, &IsMontageSequencerComponentValid>(
         entries,
         MakeEntry("component.montage_sequencer", "MontageSequencerComponent", "MontageSequencer", kSectionOrderTypeSpecific,
             {
-                InGroup(montageSlot(Declare<&MP::montage1>("montage1", "Montage 1", kPropertyTypeAssetGuid), kMontageTip), "Montages"),
-                InGroup(montageSlot(Declare<&MP::montage2>("montage2", "Montage 2", kPropertyTypeAssetGuid), kMontageTip), "Montages"),
-                InGroup(montageSlot(Declare<&MP::montage3>("montage3", "Montage 3", kPropertyTypeAssetGuid), kMontageTip), "Montages"),
-                InGroup(montageSlot(Declare<&MP::montage4>("montage4", "Montage 4", kPropertyTypeAssetGuid), kMontageTip), "Montages"),
-                InGroup(montageSlot(Declare<&MP::montage5>("montage5", "Montage 5", kPropertyTypeAssetGuid), kMontageTip), "Montages"),
-                InGroup(montageSlot(Declare<&MP::montage6>("montage6", "Montage 6", kPropertyTypeAssetGuid), kMontageTip), "Montages"),
-                InGroup(montageSlot(Declare<&MP::montage7>("montage7", "Montage 7", kPropertyTypeAssetGuid), kMontageTip), "Montages"),
-                InGroup(montageSlot(Declare<&MP::montage8>("montage8", "Montage 8", kPropertyTypeAssetGuid), kMontageTip), "Montages"),
                 WithTooltip(WithCustomDrawer(Declare<&MP::libraryRef>("libraryRef", "Library", kPropertyTypeAssetGuid),
                                                    "asset:montage-library"),
-                               "A .acast whose montages this player also plays by name, live: editing the file changes "
+                               "Link a Montage Library or use Montage Timeline to add owned montages. Editing the linked file changes "
                                "what it offers."),
                 InGroup(DeclareRuntimeState<&MP::playingName>("playingName", "Playing", kPropertyTypeString), "State"),
             }));
@@ -2537,6 +2524,46 @@ void DeclareMediaAndUI(std::vector<TypeMetadataEntry>& entries) {
                                                  0.0, 8.0, 0.5),
                                     "Effects"),
                      }));
+
+    using VC = UIVirtualControlComponent;
+    const auto whenControl = [](TypeMetadataProperty property, bool (*rule)(const void*)) {
+        property.isVisible = rule;
+        return property;
+    };
+    const auto joystick = +[](const void* c) { return static_cast<const VC*>(c)->kind == VirtualControlKind::Joystick; };
+    const auto button = +[](const void* c) { return static_cast<const VC*>(c)->kind == VirtualControlKind::Button; };
+    const auto look = +[](const void* c) { return static_cast<const VC*>(c)->kind == VirtualControlKind::LookRegion; };
+    const auto action = +[](const void* c) { return static_cast<const VC*>(c)->kind != VirtualControlKind::LookRegion; };
+    const auto direction = +[](const void* c) { return static_cast<const VC*>(c)->kind != VirtualControlKind::Button; };
+    const auto custom = +[](const void* c) {
+        const auto* v = static_cast<const VC*>(c);
+        return v->kind == VirtualControlKind::Button && v->shape == VirtualButtonShape::CustomImage;
+    };
+    AddValidated<VC, &IsUIVirtualControlComponentValid>(
+        entries,
+        MakeEntry("component.ui_virtual_control", "UIVirtualControlComponent", "Virtual Control", kSectionOrderTypeSpecific,
+                  {
+                      DeclareEnum<&VC::kind>("kind", "Control", {{0, "Joystick"}, {1, "Button"}, {2, "Touch Look Region"}}),
+                      Declare<&VC::enabled>("enabled", "Enabled", kPropertyTypeBool),
+                      whenControl(WithTooltip(WithCustomDrawer(Declare<&VC::action>("action", "Action", kPropertyTypeString),
+                                  "virtual-input:action"), "Named project action, not a simulated keyboard key"), action),
+                      whenControl(WithCustomDrawer(Declare<&VC::verticalAction>("verticalAction", "Vertical Action", kPropertyTypeString),
+                                  "virtual-input:action"), joystick),
+                      whenControl(WithRange(Declare<&VC::deadzone>("deadzone", "Deadzone", kPropertyTypeFloat),
+                                0.0, 0.95, 0.01), joystick),
+                      whenControl(Declare<&VC::invertX>("invertX", "Invert X", kPropertyTypeBool), direction),
+                      whenControl(Declare<&VC::invertY>("invertY", "Invert Y", kPropertyTypeBool), direction),
+                      whenControl(WithRange(Declare<&VC::lookSensitivity>("lookSensitivity", "Sensitivity", kPropertyTypeFloat),
+                                0.05, 8.0, 0.05), look),
+                      whenControl(WithTooltip(Declare<&VC::blueprintOnly>("blueprintOnly", "Blueprint Only", kPropertyTypeBool),
+                                  "Get Touch Look Delta provides movement without turning the built-in camera"), look),
+                      whenControl(DeclareEnum<&VC::shape>("buttonShape", "Shape", {{0, "Circle"}, {1, "Rounded Rectangle"}, {2, "Custom Image"}}), button),
+                      whenControl(WithCustomDrawer(Declare<&VC::normalImage>("buttonImageGuid", "Normal Image", kPropertyTypeAssetGuid),
+                                  "asset:texture"), custom),
+                      whenControl(WithCustomDrawer(Declare<&VC::pressedImage>("buttonPressedImageGuid", "Pressed Image", kPropertyTypeAssetGuid),
+                                  "asset:texture"), custom),
+                      whenControl(Declare<&VC::showActionLabel>("buttonShowActionLabel", "Show Action Label", kPropertyTypeBool), button),
+                  }));
 
     AddValidated<UIImageComponent, &IsUIImageComponentValid>(
         entries,
@@ -2984,6 +3011,15 @@ void DeclareGameplay(std::vector<TypeMetadataEntry>& entries) {
         "The object that look turns: the camera pivot, with the spring arm and the camera under it. Unset, look "
         "drives the player's own spring arm or camera child.");
     playerCameraRoot.flags = TypeMetadataPropertyFlags::EntityReference;
+    auto cameraLookTarget = WithTooltip(
+        Declare<&PlayerComponent::cameraLookTarget>("cameraLookTarget", "Camera Look Target", kPropertyTypeEntity),
+        "Assign a plain Object3D from the Outliner. Play updates it to follow the current view direction.");
+    cameraLookTarget.flags = TypeMetadataPropertyFlags::EntityReference;
+    auto cameraGimbalAnchor = WithTooltip(
+        Declare<&PlayerComponent::cameraGimbalAnchor>("cameraGimbalAnchor", "Camera Gimbal Anchor", kPropertyTypeEntity),
+        "A separate BoneAttachment3D. Its socket position drives the Camera Root, which must be a direct Player child. "
+        "The socket does not rotate the camera.");
+    cameraGimbalAnchor.flags = TypeMetadataPropertyFlags::EntityReference;
     AddValidated<PlayerComponent, &IsPlayer3DObjectComponentValid>(
         entries,
         MakeEntry("component.player", "PlayerComponent", "Player3D", kSectionOrderTypeSpecific,
@@ -3012,6 +3048,12 @@ void DeclareGameplay(std::vector<TypeMetadataEntry>& entries) {
                                             "Highest look pitch, in degrees."),
                              -89.0, 89.0, 1.0),
                 playerCameraRoot,
+                cameraLookTarget,
+                WithRange(Declare<&PlayerComponent::cameraLookDistance>("cameraLookDistance", "Look Target Distance",
+                                                                       kPropertyTypeFloat), 0.01, 10000.0, 0.1),
+                cameraGimbalAnchor,
+                WithRange(Declare<&PlayerComponent::cameraGimbalHalfLife>("cameraGimbalHalfLife", "Gimbal Half-Life",
+                                                                         kPropertyTypeFloat), 0.0, 1.0, 0.01),
                 WithRange(WithTooltip(Declare<&PlayerComponent::cameraYawLimitDegrees>(
                                                 "cameraYawLimitDegrees", "Camera Yaw Limit", kPropertyTypeFloat),
                                             "Third person: how far the camera root may turn from where the body faces "
@@ -3609,6 +3651,33 @@ void DeclareBoneAttachment(std::vector<TypeMetadataEntry>& entries) {
                 InGroup(DeclareRuntimeState<&A::resolvedBoneIndex>("resolvedBoneIndex", "Resolved Bone",
                                                                          kPropertyTypeUInt32),
                            "State"),
+            }));
+}
+
+void DeclareLocalSocketBinding(std::vector<TypeMetadataEntry>& entries) {
+    using A = LocalSocketBinding3DComponent;
+    const auto reference = [](TypeMetadataProperty p) {
+        p.flags = TypeMetadataPropertyFlags::EntityReference;
+        return p;
+    };
+    AddValidated<A, &IsLocalSocketBinding3DComponentValid>(entries,
+        MakeEntry("component.local_socket_binding_3d", "LocalSocketBinding3DComponent", "Local Socket Binding",
+            kSectionOrderTypeSpecific, {
+                reference(Declare<&A::holder>("holder", "Character Skeleton", kPropertyTypeEntity)),
+                WithCustomDrawer(Declare<&A::holderBone>("holderBone", "Character Socket", kPropertyTypeString), "local-socket-holder"),
+                reference(Declare<&A::source>("source", "Prop Skeleton", kPropertyTypeEntity)),
+                WithCustomDrawer(Declare<&A::sourceBone>("sourceBone", "Source Socket", kPropertyTypeString), "local-socket-source"),
+                Declare<&A::useSourceRestFrame>("useSourceRestFrame", "Preserve Source Socket Motion", kPropertyTypeBool),
+                WithCustomDrawer(Declare<&A::holderMaskRoot>("holderMaskRoot", "Transfer Mask Root", kPropertyTypeString), "local-socket-holder"),
+                WithCustomDrawer(Declare<&A::clip>("clip", "Animation", kPropertyTypeAssetGuid), "asset:animation"),
+                Declare<&A::enabled>("enabled", "Enabled", kPropertyTypeBool),
+                Declare<&A::autoplay>("autoplay", "Auto Play", kPropertyTypeBool),
+                Declare<&A::loop>("loop", "Loop", kPropertyTypeBool),
+                WithRange(Declare<&A::speed>("speed", "Playback Speed", kPropertyTypeFloat), 0.0, 100.0, 0.05),
+                Declare<&A::offsetPosition>("offsetPosition", "Position Offset", kPropertyTypeVector3),
+                Declare<&A::offsetRotation>("offsetRotation", "Rotation Offset", kPropertyTypeQuaternion),
+                InGroup(DeclareRuntimeState<&A::bound>("bound", "Bound", kPropertyTypeBool), "State"),
+                InGroup(DeclareRuntimeState<&A::matchedTracks>("matchedTracks", "Matched Tracks", kPropertyTypeUInt32), "State"),
             }));
 }
 
@@ -4300,6 +4369,7 @@ void DeclareObjectCommon(std::vector<TypeMetadataEntry>& entries) {
     DeclareRenderInstanceObjects(entries);
     DeclareSkeleton(entries);
     DeclareBoneAttachment(entries);
+    DeclareLocalSocketBinding(entries);
     DeclareTwoBoneIK(entries);
     DeclareRagdoll3D(entries);
     DeclareObjectCommon(entries);

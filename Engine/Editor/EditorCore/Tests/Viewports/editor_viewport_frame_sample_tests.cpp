@@ -51,6 +51,8 @@ TEST(ViewportFrameSample, UsesTotalElapsedTimeAndInterpolatesSlowFrames) {
     const auto result = sample.Observe(now + 175ms);
     ASSERT_TRUE(result);
     EXPECT_DOUBLE_EQ(result->fps, 100.0 / 8.0);
+    EXPECT_DOUBLE_EQ(result->p50Milliseconds, 75.0);
+    EXPECT_DOUBLE_EQ(result->p99Milliseconds, 175.0);
     EXPECT_NEAR(result->p95Milliseconds, 80.0, 1.0e-6);
 }
 

@@ -15,7 +15,7 @@ namespace {
 TEST(SceneObjectRegistryTest, BuiltInDescriptors_AreStableUniqueAndRuntimeBound) {
     const std::span<const SceneObjectDescriptor> descriptors = GetSceneObjectDescriptors();
     // 53 kinds: the 51 an object list offers plus the document's own two structural rows.
-    ASSERT_EQ(descriptors.size(), 52U);
+    ASSERT_EQ(descriptors.size(), 53U);
 
     std::unordered_set<std::string_view> ids;
     for (const SceneObjectDescriptor& descriptor : descriptors) {
@@ -104,6 +104,7 @@ TEST(SceneObjectRegistryTest, PlacementSeparatesTheLevelFromEntityParts) {
     EXPECT_EQ(GetSceneObjectPlacement(SceneObjectKind::AnimationGraph), SceneObjectPlacement::Entity);
     EXPECT_EQ(GetSceneObjectPlacement(SceneObjectKind::Hitbox3D), SceneObjectPlacement::Entity);
     EXPECT_EQ(GetSceneObjectPlacement(SceneObjectKind::Ragdoll3D), SceneObjectPlacement::Entity);
+    EXPECT_EQ(GetSceneObjectPlacement(SceneObjectKind::LocalSocketBinding3D), SceneObjectPlacement::Entity);
 }
 
 } // namespace AE::Scene::Objects::Tests

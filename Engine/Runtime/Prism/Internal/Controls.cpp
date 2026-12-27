@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "prism/Controls.h"
+#include "InspectorSurface.h"
 #include "prism/AccessibilityBridge.h"
 #include "prism/Application.h"
 #include "prism/Containers.h"
@@ -96,8 +97,14 @@ void Button::paint(Canvas& c) {
     if (m_checked && en) fg = t.textBright;
     break;
   }
-  if (bg.a) c.fillRoundRect(m_rect, 3, bg);
-  if (border.a) c.strokeRoundRect(m_rect, 3, border);
+  if (m_style == ButtonStyle::Default && inspector_surface::appliesTo(*this)) {
+    inspector_surface::well(c, m_rect, en, hot, focused() || down || m_checked);
+  } else {
+    if (bg.a && m_style == ButtonStyle::Toolbar && m_checked && editor_surface::enabled())
+      editor_surface::raised(c, m_rect, t, bg, 4.f);
+    else if (bg.a) c.fillRoundRect(m_rect, 3, bg);
+    if (border.a) c.strokeRoundRect(m_rect, 3, border);
+  }
   Color ic = m_hasIconColor ? m_iconColor.get() : fg;
   if (!en) ic = t.textDisabled;
   if (m_checked && m_style == ButtonStyle::Toolbar && en && !m_hasIconColor) ic = t.textBright;
@@ -171,8 +178,11 @@ void CheckBox::paint(Canvas& c) {
     c.fillRoundRect(b, 3, m_hovered ? t.highlight.lighten(0.1f) : t.highlight);
     drawIcon(c, Icon::Check, b.inflated(-1), t.window, 1.7f);
   } else {
-    c.fillRoundRect(b, 3, t.field);
-    c.strokeRoundRect(b, 3, m_hovered && en ? t.textDim : t.borderStrong);
+    if (editor_surface::enabled()) inspector_surface::well(c, b, en, m_hovered, focused());
+    else {
+      c.fillRoundRect(b, 3, t.field);
+      c.strokeRoundRect(b, 3, m_hovered && en ? t.textDim : t.borderStrong);
+    }
     if (m_checked) drawIcon(c, Icon::Check, b.inflated(-1), t.textDisabled, 1.7f);
   }
   if (!m_label.empty())
@@ -311,7 +321,8 @@ bool Slider::onMouseUp(const MouseEvent&) {
 void Slider::paint(Canvas& c) {
   const Theme& t = theme();
   bool en = enabled();
-  c.fillRoundRect(m_rect, 3, t.field);
+  if (editor_surface::enabled()) inspector_surface::well(c, m_rect, en, m_hovered, m_drag || focused());
+  else c.fillRoundRect(m_rect, 3, t.field);
   float f = (m_value - m_min) / std::max(1e-6f, m_max - m_min);
   Rect fill{m_rect.x + 1, m_rect.y + 1, std::floor((m_rect.w - 2) * f), m_rect.h - 2};
   if (fill.w > 0 && en) {
@@ -319,7 +330,8 @@ void Slider::paint(Canvas& c) {
     c.fillRoundRect({m_rect.x + 1, m_rect.y + 1, m_rect.w - 2, m_rect.h - 2}, 2, (m_hovered || m_drag) ? t.highlight.alpha(0.75f) : t.highlight.alpha(0.6f));
     c.popClip();
   }
-  c.strokeRoundRect(m_rect, 3, m_drag ? t.highlight : (m_hovered && en ? t.borderStrong : t.borderSoft));
+  if (!editor_surface::enabled())
+    c.strokeRoundRect(m_rect, 3, m_drag ? t.highlight : (m_hovered && en ? t.borderStrong : t.borderSoft));
   c.textIn(*t.ui, m_rect, fmtNum(m_value, m_dec, m_suffix), en ? t.textBright : t.textDisabled, HAlign::Center);
   drawFocusRing(c, *this, m_rect);
 }
@@ -329,9 +341,9 @@ namespace {
 class ListPopup : public Widget {
 public:
   ListPopup(std::vector<std::string> items, int sel, float minW, std::function<void(int)> pick,
-            std::vector<bool> disabled = {})
+            std::vector<bool> disabled = {}, bool inspector = false)
       : m_items(std::move(items)), m_disabled(std::move(disabled)), m_sel(sel), m_hover(sel), m_minW(minW),
-        m_pick(std::move(pick)) {}
+        m_inspector(inspector), m_pick(std::move(pick)) {}
   float rowH() const { return std::max(20.f, theme().rowH + 2); }
   float contentH() const { return float(m_items.size()) * rowH(); }
   Vec2 measure(Vec2 avail) override {
@@ -362,8 +374,13 @@ public:
       Rect r = rowRect(i);
       const bool off = disabled(i);
       bool hot = i == m_hover && !off;
-      if (hot) c.fillRoundRect(r, 3, t.rowSelected);
-      if (i == m_sel) drawIcon(c, Icon::Check, {r.x + 4, r.y + (r.h - 14.f) * 0.5f, 14, 14}, t.highlight);
+      if (m_inspector && i == m_sel) {
+        inspector_surface::well(c, r.deflated(Margin(1.f)), !off, hot, true);
+      } else if (hot) {
+        c.fillRoundRect(r, 3, m_inspector ? t.popup.mix(t.textDim, 0.12f) : t.rowSelected);
+      }
+      if (i == m_sel) drawIcon(c, Icon::Check, {r.x + 4, r.y + (r.h - 14.f) * 0.5f, 14, 14},
+                               m_inspector ? t.textDim : t.highlight);
       c.textIn(*t.ui, {r.x + 24, r.y, r.w - 28, r.h}, m_items[size_t(i)], off ? t.textDisabled : hot ? t.textBright : t.text);
     }
     c.popClip();
@@ -480,6 +497,7 @@ private:
   float m_scroll = 0.f;
   bool m_touchArmed = false;
   bool m_touchDragged = false;
+  bool m_inspector = false;
   float m_touchStartY = 0.f, m_touchLastY = 0.f;
   VScrollbar m_bar;
   std::function<void(int)> m_pick;
@@ -505,8 +523,12 @@ Vec2 ComboBox::measure(Vec2) {
 void ComboBox::paint(Canvas& c) {
   const Theme& t = theme();
   bool en = enabled();
-  c.fillRoundRect(m_rect, 3, m_hovered && en ? t.controlHover : t.control);
-  c.strokeRoundRect(m_rect, 3, m_open ? t.highlight : (m_hovered && en ? t.borderStrong : t.borderSoft));
+  if (inspector_surface::appliesTo(*this)) {
+    inspector_surface::well(c, m_rect, en, m_hovered, m_open || focused());
+  } else {
+    c.fillRoundRect(m_rect, 3, m_hovered && en ? t.controlHover : t.control);
+    c.strokeRoundRect(m_rect, 3, m_open ? t.highlight : (m_hovered && en ? t.borderStrong : t.borderSoft));
+  }
   c.textIn(*t.ui, {m_rect.x + 8, m_rect.y, m_rect.w - 28, m_rect.h}, text(), en ? t.text : t.textDisabled);
   drawIcon(c, Icon::ChevronDown, {m_rect.right() - 20, m_rect.y + (m_rect.h - 16) * 0.5f, 16, 16}, en ? t.textDim : t.textDisabled, 1.4f);
   drawFocusRing(c, *this, m_rect);
@@ -538,7 +560,8 @@ bool ComboBox::onMouseDown(const MouseEvent& e) {
   bool s = m_suppress;
   m_suppress = false;
   if (s && app.popupJustDismissed()) return true;
-  auto pop = make<ListPopup>(m_items, m_sel, m_rect.w, [this](int i) { setSelected(i, true); }, m_disabled);
+  auto pop = make<ListPopup>(m_items, m_sel, m_rect.w, [this](int i) { setSelected(i, true); },
+                             m_disabled, inspector_surface::appliesTo(*this));
   PopupOptions o;
   o.placement = PopupPlacement::Below;
   o.anchor = {m_rect.x, m_rect.bottom() + 2, m_rect.w, 0};

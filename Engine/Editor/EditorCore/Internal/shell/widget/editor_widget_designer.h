@@ -5,9 +5,11 @@
 #include "editor_widget_canvas_view.h"
 #include "editor_widget_icons.h"
 #include "editor_widget_image.h"
+#include "editor_widget_mobile_preview.h"
 #include "editor_widget_safe_zone.h"
 #include "editor_widget_snap.h"
 #include "entity.h"
+#include "ui_virtual_control_component.h"
 #include "prism/Theme.h"
 #include "prism/DragDrop.h"
 #include "prism/Widget.h"
@@ -47,6 +49,9 @@ public:
         /// A Button's colours when the pointer is over it and when it is pressed.
         /// An Image's picture (already tinted), or none: it is then a flat colour.
         std::shared_ptr<const WidgetImagePixels> picture;
+        std::shared_ptr<const WidgetImagePixels> pressedPicture;
+        Scene::VirtualButtonShape virtualShape = Scene::VirtualButtonShape::Circle;
+        bool virtualAvailable = true;
         prism::Color hoverColor{255, 255, 255};
         prism::Color pressedColor{255, 255, 255};
         float fontSize = 16.0F;
@@ -88,8 +93,22 @@ public:
     [[nodiscard]] float Width() const noexcept { return m_designW; }
     [[nodiscard]] float Height() const noexcept { return m_designH; }
 
+    /// View-only phone framing. Preserves the authored view (including its zoom and pan).
+    bool SetPhonePreview(WidgetPhonePreview preset);
+    [[nodiscard]] WidgetPhonePreview PhonePreview() const noexcept { return m_phonePreview; }
+    void SetPhoneGuide(bool enabled);
+    [[nodiscard]] bool PhoneGuide() const noexcept { return m_phoneGuide; }
+    std::function<void()> onPhonePreviewChanged;
+
     /// A widget clicked (kInvalidEntity: the empty canvas).
     std::function<void(Scene::Entity)> onPicked;
+    std::function<void(Scene::Entity)> onSimulationButton;
+    void SetSimulating(bool active) {
+        if (m_simulating == active) return;
+        m_simulating = active;
+        m_simulationPress = m_hover = Scene::kInvalidEntity;
+        invalidate();
+    }
     /// The selection changed (a click, a toggle, a marquee), the primary one last.
     std::function<void(const std::vector<Scene::Entity>&)> onSelectionChanged;
     /// A picture from the Content Browser dropped on the canvas: its content path, and where (design
@@ -136,6 +155,7 @@ public:
     void paint(prism::Canvas& c) override;
     bool onMouseDown(const prism::MouseEvent& e) override;
     bool onMouseMove(const prism::MouseEvent& e) override;
+    void onMouseLeave() override;
     bool onMouseUp(const prism::MouseEvent& e) override;
     bool onMouseWheel(const prism::MouseEvent& e) override;
     bool onKeyDown(const prism::KeyEvent& e) override;
@@ -149,11 +169,18 @@ public:
     prism::Cursor cursor() const override;
 
 private:
+    [[nodiscard]] Scene::Entity SimulatedButtonAt(prism::Vec2 position) const;
+    bool m_simulating = false;
+    Scene::Entity m_simulationPress = Scene::kInvalidEntity;
     /// The part of the view the canvas lives in (below the title strip).
     [[nodiscard]] prism::Rect Viewport() const;
     /// Where the design canvas sits in the view, and its scale.
     [[nodiscard]] prism::Rect CanvasRect() const;
     [[nodiscard]] float Scale() const;
+    [[nodiscard]] prism::Rect PhoneFrame() const;
+    [[nodiscard]] prism::Vec2 ViewSize() const;
+    [[nodiscard]] WidgetCanvasView& ActiveView() noexcept;
+    [[nodiscard]] const WidgetCanvasView& ActiveView() const noexcept;
     [[nodiscard]] prism::Rect ToView(const prism::Rect& design) const;
     [[nodiscard]] Scene::Entity Hit(prism::Vec2 p) const;
 
@@ -197,6 +224,9 @@ private:
     prism::Vec2 m_marqueeNow{};
     std::vector<Scene::Entity> m_marqueeBase;
     WidgetCanvasView m_view;
+    WidgetCanvasView m_phoneView;
+    WidgetPhonePreview m_phonePreview = WidgetPhonePreview::Off;
+    bool m_phoneGuide = true;
     WidgetSafeZone m_safeZone = WidgetSafeZone::Off;
     PreviewState m_previewState = PreviewState::Normal;
     bool m_snapping = true;

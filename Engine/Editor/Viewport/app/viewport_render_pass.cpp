@@ -270,14 +270,8 @@ void ViewportRenderPass::RenderGrid(const OrbitCamera& camera,
                                        int framebufferWidth,
                                        int framebufferHeight) const {
     if (framebufferWidth <= 0 || framebufferHeight <= 0 || !settings_.viewGrid) return;
-    // The grid depth-tests (infinite_grid.frag writes real gl_FragDepth) but does
-    // not write depth, so scene geometry already in this buffer correctly occludes
-    // it, while the grid never occludes anything drawn after it.
-    //
-    // The vertical Y axis line is drawn inside the grid's own shader now (InfiniteGridRenderer /
-    // infinite_grid.frag) rather than as a separate GizmoRenderer pass, so it shares the exact
-    // same per-pixel anti-aliasing and distance fade as the X/Z axis lines instead of visibly
-    // seaming against them.
+    // Both the analytic grid and the mobile lines test scene depth without
+    // writing it. Later overlays retain the original mesh depth.
     grid_.Draw(camera, framebufferWidth, framebufferHeight);
 }
 

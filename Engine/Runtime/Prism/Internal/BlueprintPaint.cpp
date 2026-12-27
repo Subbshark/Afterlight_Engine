@@ -261,7 +261,7 @@ static void paintCategoryFade(Canvas& c, Rect title, float radius, const Chrome&
 }
 
 // Value wells are controls, not extra pins: paint inside the existing hit rectangle.
-static void paintInlineValue(Canvas& c, Rect b, PT type, const std::string& value, float s) {
+static void paintInlineValue(Canvas& c, Rect b, PT type, const std::string& value, float s, bool placeholder) {
   const float radius = std::min({5.5f * s, b.h * .5f, b.w * .5f});
   const Color matte(28, 29, 30);
   const Color stroke(91, 91, 90);
@@ -294,7 +294,7 @@ static void paintInlineValue(Canvas& c, Rect b, PT type, const std::string& valu
   const Rect text{b.x + padding, b.y, b.w - 2.f * padding, b.h};
   const bool numeric = type == PT::Float || type == PT::Int;
   c.textIn(font(kLabelPx - 1, numeric ? Weight::Medium : Weight::Regular, s), text, value,
-           Color(236, 234, 229), numeric ? HAlign::Right : HAlign::Left, true);
+           placeholder ? theme().textDim : Color(236, 234, 229), numeric ? HAlign::Right : HAlign::Left, true);
 }
 
 // ---------------------------------------------------------------------------- nodes
@@ -479,7 +479,7 @@ void BlueprintPaint::node(const BlueprintGraph& g, Canvas& c, const BlueprintNod
         Rect lb = g.defaultBoxLocal(n, i);
         Vec2 o = g.worldToScreen(n.pos);
         const Rect box{o.x + lb.x * s, o.y + lb.y * s, lb.w * s, lb.h * s};
-        paintInlineValue(c, box, t, p.defaultValue, s);
+        paintInlineValue(c, box, t, p.displayedValue(), s, p.defaultValue.empty() && !p.valuePlaceholder.empty());
       }
     }
   }
@@ -835,7 +835,7 @@ void BlueprintGraph::paintToolbar(Canvas& c) {
   button("diff", "Diff", false, "Compare with the saved file", {}, 0, true, Icon::Duplicate);
   sep();
   button("classsettings", "", false, "Class Settings", {}, 0, true, Icon::Settings);
-  button("classdefaults", "", false, "Class Defaults", {}, 0, true, Icon::Properties);
+  button("classdefaults", "", false, "Class Defaults", {}, 0, true, Icon::BlueprintClass);
   sep();
   button("layout", "", false, "Auto Layout: arrange nodes left-to-right (selection only if 2+ are selected)", {}, 0, true, Icon::Grid);
   button("variables", "", false, "Variables panel: add variables, drop Get / Set nodes", {}, 0, true, Icon::Script);

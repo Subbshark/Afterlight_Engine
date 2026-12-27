@@ -75,7 +75,7 @@ FolderKind FolderKindForExtension(const std::string_view extension) noexcept {
         {".arig", FolderKind::Animation}, {".acast", FolderKind::Animation},
         {".astd", FolderKind::Materials}, {".aorm", FolderKind::Textures},
         {".ashd", FolderKind::Shaders}, {".acpp", FolderKind::Blueprints},
-        {".plugin", FolderKind::Plugins},
+        {".plugin", FolderKind::Plugins}, {".aplug", FolderKind::Plugins},
         {".cpp", FolderKind::Code}, {".cc", FolderKind::Code}, {".cxx", FolderKind::Code},
         {".h", FolderKind::Code}, {".hpp", FolderKind::Code}, {".inl", FolderKind::Code},
         {".cs", FolderKind::Code}, {".py", FolderKind::Code}, {".lua", FolderKind::Code},

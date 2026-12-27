@@ -22,6 +22,33 @@ EditorViewportInput PressInside() {
     return input;
 }
 
+TEST(PreviewOrbitInputTest, TouchPressAndSecondFingerDoNotWarpTheCamera) {
+    EditorViewportInput input{};
+    using Button = EditorViewportInput::Button;
+    const auto left = EditorViewportInput::Index(Button::Left);
+    const auto middle = EditorViewportInput::Index(Button::Middle);
+    input.touchNavigation = true;
+    input.down[left] = input.clicked[left] = true;
+    input.pressPos[left] = {410.0F, 180.0F};
+    input.mousePos = {416.0F, 184.0F};
+    input.mouseDelta = {380.0F, 150.0F};
+    input.RebaseTouchMotion();
+    EXPECT_FLOAT_EQ(input.mouseDelta.x, 6.0F);
+    EXPECT_FLOAT_EQ(input.mouseDelta.y, 4.0F);
+
+    input.down[middle] = input.clicked[middle] = true;
+    input.pressPos[middle] = input.mousePos;
+    input.RebaseTouchMotion();
+    EXPECT_FLOAT_EQ(input.mouseDelta.x, 0.0F);
+    EXPECT_FLOAT_EQ(input.mouseDelta.y, 0.0F);
+
+    input.touchNavigation = false;
+    input.mouseDelta = {9.0F, 11.0F};
+    input.RebaseTouchMotion();
+    EXPECT_FLOAT_EQ(input.mouseDelta.x, 9.0F);
+    EXPECT_FLOAT_EQ(input.mouseDelta.y, 11.0F);
+}
+
 TEST(PreviewOrbitInputTest, MouseDragRequiresAPressInsideAndDoesNotUseTheWarp) {
     PreviewOrbitInput orbit;
     auto input = PressInside();

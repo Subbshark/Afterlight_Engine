@@ -99,7 +99,45 @@ void InputSystem::SetMouseScrollDelta(const float delta) {
     }
 }
 
+void InputSystem::SetVirtualActionFrame(const std::span<const VirtualActionValue> values, const Math::Vector2 touchLook) {
+    m_pendingVirtual.clear();
+    m_pendingTouchLook = std::isfinite(touchLook.x) && std::isfinite(touchLook.y) ? touchLook : Math::Vector2{};
+    // The platform supports ten contacts and each supplies at most two gameplay axes.
+    constexpr std::size_t kMaximumVirtualValues = 20U;
+    for (const auto& entry : values.first(std::min(values.size(), kMaximumVirtualValues))) {
+        if (entry.name.empty() || entry.name.size() > kMaximumInputActionNameBytes ||
+            !std::isfinite(entry.value) || entry.value == 0.0F ||
+            (entry.type != InputActionType::Button && entry.type != InputActionType::Axis1D)) continue;
+        const auto action = m_actions.find(std::string(entry.name));
+        if (action == m_actions.end() || action->second.type != entry.type || !IsContextEnabled(action->second.context)) continue;
+        const float value = entry.type == InputActionType::Button
+            ? (entry.value > 0.0F ? 1.0F : 0.0F) : std::clamp(entry.value, -1.0F, 1.0F);
+        if (value != 0.0F) m_pendingVirtual.push_back({action->first, entry.type, value, entry.pulse && entry.type == InputActionType::Button});
+    }
+}
+
+bool InputSystem::HasVirtualPulse(const InputAction& action) const noexcept {
+    return action.type == InputActionType::Button && std::ranges::any_of(m_currentVirtual, [&](const auto& entry) {
+        return entry.pulse && entry.name == action.name;
+    });
+}
+
+float InputSystem::VirtualValueFor(const InputAction& action, const bool previous) const noexcept {
+    const auto& frame = previous ? m_previousVirtual : m_currentVirtual;
+    float total = 0.0F;
+    for (const auto& entry : frame) {
+        if (entry.pulse || entry.type != action.type || entry.name != action.name) continue;
+        if (entry.type == InputActionType::Button) return entry.value;
+        total += entry.value;
+    }
+    return total;
+}
+
 void InputSystem::Update() {
+    m_currentTouchLook = std::exchange(m_pendingTouchLook, Math::Vector2{});
+    m_previousVirtual.swap(m_currentVirtual);
+    m_currentVirtual.swap(m_pendingVirtual);
+    m_pendingVirtual.clear();
     {
         const std::lock_guard<std::mutex> lock(m_liveStateMutex);
         // Shift the old "current" (last frame's committed snapshot) into "previous" *before*
@@ -137,7 +175,7 @@ void InputSystem::Update() {
         if (action.type == InputActionType::Button) {
             const bool isDownNow = IsActionDownOnSnapshot(action, false);
             const bool wasDownBefore = IsActionDownOnSnapshot(action, true);
-            if (isDownNow && !wasDownBefore) {
+            if ((isDownNow || HasVirtualPulse(action)) && !wasDownBefore) {
                 m_eventSystem->QueueEvent(
                     InputActionTriggeredEvent{name, InputActionType::Button, 0.0F});
             }
@@ -337,6 +375,7 @@ bool InputSystem::IsBindingConsumedForAction(
 
 bool InputSystem::IsActionDownOnSnapshot(const InputAction& action,
                                          const bool previous) const noexcept {
+    if (action.type == InputActionType::Button && VirtualValueFor(action, previous) > 0.0F) return true;
     const auto& keyState = previous ? m_previousKeyState : m_currentKeyState;
     const auto& mouseState = previous ? m_previousMouseButtonState : m_currentMouseButtonState;
     for (const InputBinding& binding : action.positiveBindings) {
@@ -368,7 +407,8 @@ float InputSystem::GetActionAxisOnSnapshot(const InputAction& action,
         return sum;
     };
     return std::clamp(SumBindingValues(action.positiveBindings) -
-                          SumBindingValues(action.negativeBindings),
+                          SumBindingValues(action.negativeBindings) +
+                          VirtualValueFor(action, previous),
                       -1.0F, 1.0F);
 }
 
@@ -379,7 +419,7 @@ bool InputSystem::IsActionTriggered(std::string_view actionName) const {
     }
     const bool isDownNow = IsActionDownOnSnapshot(it->second, false);
     const bool wasDownBefore = IsActionDownOnSnapshot(it->second, true);
-    return isDownNow && !wasDownBefore;
+    return (isDownNow || HasVirtualPulse(it->second)) && !wasDownBefore;
 }
 
 bool InputSystem::IsActionHeld(std::string_view actionName) const {
@@ -397,7 +437,7 @@ bool InputSystem::IsActionReleased(std::string_view actionName) const {
     }
     const bool isDownNow = IsActionDownOnSnapshot(it->second, false);
     const bool wasDownBefore = IsActionDownOnSnapshot(it->second, true);
-    return !isDownNow && wasDownBefore;
+    return !isDownNow && (wasDownBefore || HasVirtualPulse(it->second));
 }
 
 bool InputSystem::HasAction(std::string_view actionName) const {

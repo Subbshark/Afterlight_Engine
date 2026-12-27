@@ -13,7 +13,7 @@
 namespace AE::Asset {
 
 /// A Widget Blueprint's file extension.
-inline constexpr std::string_view kWidgetBlueprintExtension = ".acpp";
+inline constexpr std::string_view kWidgetBlueprintExtension = ".awg";
 
 /// Whether `path` names a Widget Blueprint (`.acpp`).
 [[nodiscard]] bool IsWidgetBlueprintPath(std::string_view path) noexcept;

@@ -1011,7 +1011,8 @@ const std::vector<EditorSettingBinding>& Editor::GetSettingBindings() {
              editor.m_extendedPreferences.gridFollowsCamera = std::get<bool>(value);
              return true;
          }},
-        {Config::MakeFloatSetting(SettingKey(Id::kGizmoSizePx), 96.0, 40.0, 200.0, "Gizmo Size (px)",
+        {Config::MakeFloatSetting(SettingKey(Id::kGizmoSizePx), EditorExtendedPreferences::kDefaultGizmoSizePx,
+                                     40.0, 200.0, "Gizmo Size (px)",
                                      "Editor/Viewport/Gizmo"),
          [](const Editor& editor) -> SettingValue { return editor.m_extendedPreferences.gizmoSizePx; },
          [](Editor& editor, const SettingValue& value) {

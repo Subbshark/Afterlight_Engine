@@ -2,6 +2,7 @@
 
 
 #include "asset_database.h"
+#include "model_animations.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -200,14 +201,18 @@ std::size_t AssetDatabase::RelocateMovedContent(const std::filesystem::path& con
         if (storedPath.empty() || !storedPath.is_absolute()) {
             continue;
         }
-        const bool present = std::filesystem::exists(storedPath, error);
+        std::filesystem::path backing;
+        std::string take;
+        const bool embedded = SplitEmbeddedClipPath(storedPath, backing, take);
+        if (!embedded) backing = storedPath;
+        const bool present = std::filesystem::exists(backing, error);
         if (present || error) {
             error.clear(); // present, or unknowable (permission): not "moved"
             continue;
         }
         // The tail after the LAST folder named like the content root: "D:/Old/MyGame/Content/Props/a.asset"
         // becomes "Props/a.asset" under today's content root.
-        std::vector<std::filesystem::path> parts(storedPath.begin(), storedPath.end());
+        std::vector<std::filesystem::path> parts(backing.begin(), backing.end());
         std::size_t anchorIndex = parts.size();
         for (std::size_t index = 0U; index < parts.size(); ++index) {
             if (parts[index] == rootName) {
@@ -224,6 +229,7 @@ std::size_t AssetDatabase::RelocateMovedContent(const std::filesystem::path& con
         if (!std::filesystem::is_regular_file(candidate, error)) {
             continue;
         }
+        if (embedded) candidate = MakeEmbeddedClipPath(candidate, take);
         const std::string newKey = AssetPathIdentityKey(candidate.lexically_normal());
         // Another GUID already owns the file at its current place: leave this one alone rather than
         // make two GUIDs name one file.
@@ -254,13 +260,25 @@ bool AssetDatabase::RootPaths(const std::filesystem::path& root) {
     if (error) return false;
     auto candidate = m_impl->guidToPath;
     std::unordered_map<std::string, AssetGuid> reverse;
+    std::unordered_map<std::filesystem::path, std::vector<ModelAnimationEntry>> embeddedIndex;
     for (auto& [guid, path] : candidate) {
-        if (guid.value == 0 || path.empty() || path.is_absolute()) return false;
-        const auto resolved = std::filesystem::canonical(canonicalRoot / path, error);
+        if (guid.value == 0 || path.empty() || path.has_root_path()) return false;
+        std::filesystem::path backing;
+        std::string take;
+        const bool embedded = SplitEmbeddedClipPath(path, backing, take);
+        if (!embedded) backing = path;
+        const auto resolved = std::filesystem::canonical(canonicalRoot / backing, error);
         if (error || !std::filesystem::is_regular_file(resolved, error) || error) return false;
         const auto relative = resolved.lexically_relative(canonicalRoot);
         if (relative.empty() || *relative.begin() == "..") return false;
-        path = resolved;
+        if (embedded) {
+            auto [it, inserted] = embeddedIndex.try_emplace(resolved);
+            if (inserted) it->second = ListModelAnimations(resolved);
+            if (std::none_of(it->second.begin(), it->second.end(), [&take](const auto& entry) {
+                    return entry.name == take;
+                })) return false;
+        }
+        path = embedded ? MakeEmbeddedClipPath(resolved, take) : resolved;
         const auto key = AssetPathIdentityKey(path);
         if (const auto it = reverse.find(key); it == reverse.end() || guid.value < it->second.value)
             reverse.insert_or_assign(key, guid);

@@ -74,6 +74,14 @@ TEST(EditorTest, AnimationAddNodePaletteRefreshesWhenPluginTypesChange) {
             });
         };
         EXPECT_EQ(pluginNodeCount(), 0);
+        const auto socket = std::ranges::find_if(graph->nodeLibrary(), [](const auto& spec) {
+            return spec.name == "Socket Binding";
+        });
+        ASSERT_NE(socket, graph->nodeLibrary().end());
+        EXPECT_EQ(socket->category, "Bones");
+        const auto created = socket->make();
+        EXPECT_EQ(created.inputs.size(), 1U);
+        EXPECT_EQ(created.outputs.size(), 1U);
         auto& registry = Scene::AnimationExternalNodes();
         ASSERT_TRUE(registry.Register(std::make_shared<TestNode>()));
         panel.Refresh(0.0, true);

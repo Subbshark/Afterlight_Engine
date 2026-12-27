@@ -493,14 +493,15 @@ void CollectPluginViews(Editor::Editor& editor, Editor::EditorHost& host, const 
         if (rect.w < 1.0F || rect.h < 1.0F) {
             continue;
         }
-        const Editor::EditorViewportInput input = host.CaptureViewInput(window, rect);
+        Editor::EditorViewportInput input = host.CaptureViewInput(window, rect);
         const float scale =
             std::isfinite(input.dpiScale) && input.dpiScale > 0.0F ? std::clamp(input.dpiScale, 0.25F, 8.0F) : 1.0F;
         Math::Vector2 used{0.0F, 0.0F};
         view->session.overlay.studioInfiniteFloor = view->replay != nullptr;
         view->session.overlay.studioFollowOffset = view->replay ? view->replay->followOffset : std::array<float, 3>{};
+        if (view->replay) host.RequestLivePreview();
         const std::uint64_t texture = editor.RenderStudioPreview(
-            view->session, Math::Vector2{std::max(1.0F, std::floor(rect.w * scale)), std::max(1.0F, std::floor(rect.h * scale))},
+            view->session, Editor::EditorHost::PreviewSize(rect, scale, &input),
             used, input, view->replay ? ReplayBones(*view->replay) : view->bones,
             view->replay ? ReplayTrajectories(*view->replay, view->lines) : view->lines,
             [view](Core::EngineServices& services) {
@@ -509,7 +510,7 @@ void CollectPluginViews(Editor::Editor& editor, Editor::EditorHost& host, const 
         host.ApplyViewCursor(window, input);
         if (texture != 0U && used.x > 0.0F && used.y > 0.0F) {
             Editor::EditorHost::ViewImage image{};
-            image.rect = prism::Rect{std::floor(rect.x), std::floor(rect.y), used.x / scale, used.y / scale};
+            image.rect = prism::Rect{std::floor(rect.x), std::floor(rect.y), rect.w, rect.h};
             image.texture = static_cast<std::uint32_t>(texture);
             image.usedWidth = used.x;
             image.usedHeight = used.y;

@@ -14,6 +14,7 @@ class MobileInputSystem final : public IMobileInputSystem {
 public:
     void SetTouchState(std::size_t touchSlot, bool active, std::uint64_t identifier,
                           Math::Vector2 position, float pressure) override;
+    void DiscardPendingTouchTaps() override;
     void SetGyroscopeRotationRate(Math::Vector3 rotationRate) override;
     void Update() override;
 
@@ -27,6 +28,7 @@ private:
 
     mutable std::mutex m_liveStateMutex;
     MobileInputSnapshot m_liveState{};
+    std::array<TouchPointState, kMaximumTouchCount> m_touchStarts{};
     MobileInputSnapshot m_currentState{};
     MobileInputSnapshot m_previousState{};
 };

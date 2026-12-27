@@ -17,6 +17,7 @@ namespace AE::App {
 /// runs the editor in its own process (engine_install.h, kEditorAndroidEntryPoint) and passes the
 /// activity's surface, the engine package's data folders and a step that drives the activity.
 struct EditorPlatform final {
+    enum class FrameMode { Realtime, Editing, IdleEligible };
     /// The surface to draw into instead of a window of the editor's own (Android).
     void* nativeSurface = nullptr;
     /// PRISM's fonts, themes and locales; empty: prism_assets beside the executable.
@@ -30,7 +31,7 @@ struct EditorPlatform final {
     /// Safe area insets {left, top, right, bottom} in PRISM logical units (cutouts + soft keyboard).
     std::function<std::array<float, 4>()> safeArea;
     /// Runs before every frame; returning false closes the editor.
-    std::function<bool(Core::EngineCore&)> beforeFrame;
+    std::function<bool(Core::EngineCore&, FrameMode)> beforeFrame;
 };
 
 /// Runs the editor until it closes and returns the process exit code. `argv[0]` names the editor

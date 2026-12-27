@@ -201,7 +201,9 @@ bool StateMachineView::TransitionSegment(const Node& machine, const std::size_t 
 
 int StateMachineView::TransitionAt(const Node& machine, const prism::Vec2 screen) const {
     int best = -1;
-    float bestDistance = 7.0F;
+    const bool finger = prism::Application::exists() &&
+        prism::Application::get().pointerKind() == prism::PointerKind::Touch;
+    float bestDistance = finger ? 13.0F : 7.0F;
     for (std::size_t i = 0U; i < machine.transitions.size(); ++i) {
         prism::Vec2 a;
         prism::Vec2 b;

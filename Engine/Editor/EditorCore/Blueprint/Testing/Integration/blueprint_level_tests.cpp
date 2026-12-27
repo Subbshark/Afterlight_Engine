@@ -13,6 +13,7 @@
 #include "player_3d.h"
 #include "collider_component.h"
 #include "i_input_system.h"
+#include "i_timer.h"
 #include "scene_root.h"
 #include "name_component.h"
 #include "transform_component.h"
@@ -100,6 +101,70 @@ TEST(LevelBlueprintTest, DuplicateNamesDoNotRetargetAfterReparentSaveReloadOrDel
     EXPECT_TRUE(em.IsAlive(sentinel));
 }
 
+TEST(LevelBlueprintTest, ReloadRunsOnlyTheSavedActiveSlotAndRejectsAFifthGraph) {
+    EngineConfig config{};
+    config.headless = true;
+    config.enableConsoleLogging = false;
+    config.threadPoolWorkerCount = 2;
+    EngineCore engine(config);
+    engine.Init();
+    ASSERT_TRUE(engine.Load());
+    ASSERT_TRUE(engine.SetSimulationExecutionMode(SimulationExecutionMode::Paused));
+    auto& em = engine.GetServices().GetEntityManager();
+    auto& scene = engine.GetServices().GetSceneGraph();
+    auto& serializer = engine.GetServices().GetSceneSerializer();
+    const auto root = em.CreateEntity();
+    Scene::ApplySceneRootObjectDefinition(em, root, Scene::SceneRootObjectDefinition{});
+    const auto makeTarget = [&] {
+        const auto entity = em.CreateEntity();
+        scene.AttachTransform(em, entity, Scene::TransformComponent{});
+        scene.SetParent(em, entity, root);
+        return entity;
+    };
+    const auto first = makeTarget();
+    const auto second = makeTarget();
+    const auto makeGraph = [](const char* ref) {
+        ::AE::Tests::TestGraph graph("Level");
+        const auto destroy = graph.Node("destroy_object");
+        graph.Exec(graph.Node("event_level_start"), destroy);
+        graph.Wire(graph.Node("level_object_reference", {"Target"}, ref), 0, destroy, 1);
+        return Asset::SerializeBlueprintAsset(graph.Graph());
+    };
+    Scene::LevelBlueprintComponent level{makeGraph("1"), {{"1", first}, {"2", second}}};
+    level.extraGraphs.push_back({makeGraph("2"), "Second", "Logic/Second.aebp"});
+    level.extraGraphs.push_back({makeGraph("1"), "Third", "Logic/Third.aebp"});
+    level.extraGraphs.push_back({makeGraph("1"), "Fourth", "Logic/Fourth.aebp"});
+    level.activeGraph = 1;
+    ASSERT_TRUE(Scene::IsLevelBlueprintComponentValid(level));
+    auto tooMany = level;
+    tooMany.extraGraphs.push_back({makeGraph("1"), "Fifth", "Logic/Fifth.aebp"});
+    EXPECT_FALSE(Scene::IsLevelBlueprintComponentValid(tooMany));
+    auto invalidActive = level;
+    invalidActive.activeGraph = 4;
+    EXPECT_FALSE(Scene::IsLevelBlueprintComponentValid(invalidActive));
+    em.AddComponent<Scene::LevelBlueprintComponent>(root, level);
+    const auto snapshot = serializer.Capture(em, {root}, Asset::AssetKind::Scene);
+    ASSERT_TRUE(snapshot);
+    const auto loaded = serializer.Restore(em, *snapshot);
+    ASSERT_EQ(loaded.size(), 1U);
+    const auto savedRoot = loaded.front();
+    const auto& saved = em.GetComponent<Scene::LevelBlueprintComponent>(savedRoot);
+    ASSERT_EQ(saved.GraphCount(), 4U);
+    EXPECT_EQ(saved.activeGraph, 1U);
+    EXPECT_EQ(saved.Name(1), "Second");
+    EXPECT_EQ(saved.ContentPath(1), "Logic/Second.aebp");
+    const auto savedFirst = Scene::ResolveLevelBlueprintReference(em, savedRoot, "1");
+    const auto savedSecond = Scene::ResolveLevelBlueprintReference(em, savedRoot, "2");
+    ASSERT_NE(savedFirst, Scene::kInvalidEntity);
+    ASSERT_NE(savedSecond, Scene::kInvalidEntity);
+    ASSERT_TRUE(engine.SetSimulationExecutionMode(SimulationExecutionMode::Running));
+    engine.TickFrame();
+    EXPECT_TRUE(em.IsAlive(first));
+    EXPECT_FALSE(em.IsAlive(second));
+    EXPECT_TRUE(em.IsAlive(savedFirst));
+    EXPECT_FALSE(em.IsAlive(savedSecond));
+}
+
 TEST(LevelBlueprintTest, ExactSwitchKeepsStateAcrossFramesAndTimersFollowPlayLifecycle) {
     using namespace std::chrono_literals;
     EngineConfig config{};
@@ -157,9 +222,21 @@ TEST(LevelBlueprintTest, ExactSwitchKeepsStateAcrossFramesAndTimersFollowPlayLif
         input.SetKeyState(code, down);
         engine.TickFrame();
     };
-    const auto waitTicks = [&](const std::chrono::milliseconds span) {
-        const auto end = std::chrono::steady_clock::now() + span;
-        do { std::this_thread::sleep_for(5ms); engine.TickFrame(); } while (std::chrono::steady_clock::now() < end);
+    // Level timers use simulation time, not wall-clock time. The engine clamps each
+    // frame's delta (e.g. a scheduled-out CI process or slow mobile frame). Wait for
+    // the same accumulated frame time the game sees; the wall clock is a watchdog
+    // only. While paused, the frame clock still advances, but game timers must not.
+    const auto waitTicks = [&](const std::chrono::milliseconds span,
+                               const std::chrono::milliseconds step = 5ms) {
+        const double required = std::chrono::duration<double>(span).count();
+        const auto watchdog = std::chrono::steady_clock::now() + 10s;
+        double advanced = 0.0;
+        do {
+            std::this_thread::sleep_for(step);
+            engine.TickFrame();
+            advanced += engine.GetFrameStats().deltaTimeSeconds;
+        } while (advanced < required && std::chrono::steady_clock::now() < watchdog);
+        return advanced >= required;
     };
     ASSERT_TRUE(engine.SetTransientSimulationSessionActive(true));
     engine.TickFrame();
@@ -167,7 +244,7 @@ TEST(LevelBlueprintTest, ExactSwitchKeepsStateAcrossFramesAndTimersFollowPlayLif
     ASSERT_EQ(Scene::FindFocusedInteractionArea(em), wrongSwitch);
     key(Input::KeyCode::F, true); // same name, but wrong switch and intended switch out of range
     key(Input::KeyCode::F, false);
-    waitTicks(300ms);
+    ASSERT_TRUE(waitTicks(300ms));
     EXPECT_TRUE(em.IsAlive(barricade));
     EXPECT_TRUE(em.IsAlive(canceledTarget));
 
@@ -178,13 +255,13 @@ TEST(LevelBlueprintTest, ExactSwitchKeepsStateAcrossFramesAndTimersFollowPlayLif
     ASSERT_EQ(Scene::FindFocusedInteractionArea(em), rightSwitch);
     key(Input::KeyCode::E, true); // legacy key must not bypass the project remap
     key(Input::KeyCode::E, false);
-    waitTicks(300ms);
+    ASSERT_TRUE(waitTicks(300ms));
     ASSERT_TRUE(em.IsAlive(barricade));
 
     key(Input::KeyCode::F, true);
     ASSERT_TRUE(em.IsAlive(barricade));
     ASSERT_TRUE(engine.SetSimulationExecutionMode(SimulationExecutionMode::Paused));
-    waitTicks(320ms);
+    ASSERT_TRUE(waitTicks(320ms));
     EXPECT_TRUE(em.IsAlive(barricade));
     ASSERT_TRUE(engine.SetSimulationExecutionMode(SimulationExecutionMode::Running));
     engine.TickFrame();
@@ -195,12 +272,18 @@ TEST(LevelBlueprintTest, ExactSwitchKeepsStateAcrossFramesAndTimersFollowPlayLif
     ASSERT_TRUE(engine.SetTransientSimulationSessionActive(false));
     ASSERT_TRUE(engine.SetTransientSimulationSessionActive(true));
     ASSERT_TRUE(engine.SetSimulationExecutionMode(SimulationExecutionMode::Running));
-    waitTicks(300ms); // F stayed held: neither old timer nor a replayed input may destroy it
+    ASSERT_TRUE(waitTicks(300ms)); // F stayed held: neither old timer nor a replayed input may destroy it
     ASSERT_TRUE(em.IsAlive(barricade));
     key(Input::KeyCode::F, false);
     key(Input::KeyCode::F, true);
     ASSERT_TRUE(em.IsAlive(barricade));
-    waitTicks(330ms);
+    // Force a reproducible clamped-frame scenario: 20 ms sleeps with a 10 ms
+    // maximum simulation delta. A 330 ms wall-clock wait would advance only
+    // about 170 ms of game time, less than the authored 250 ms timer.
+    engine.GetServices().GetTimer().SetMaxDeltaTime(0.01);
+    ASSERT_TRUE(waitTicks(100ms, 20ms));
+    EXPECT_TRUE(em.IsAlive(barricade)) << "The level timer fired before 250 ms of game time";
+    ASSERT_TRUE(waitTicks(230ms, 20ms));
     EXPECT_FALSE(em.IsAlive(barricade));
     EXPECT_TRUE(em.IsAlive(canceledTarget));
 }

@@ -20,6 +20,8 @@ inline constexpr std::size_t kMaximumAnimationAssetSamples = 32768U;
 inline constexpr std::size_t kMaximumAnimationAssetEvents = 1024U;
 inline constexpr std::size_t kMaximumAnimationAssetIdentifierBytes = 128U;
 inline constexpr std::size_t kMaximumAnimationAssetBones = 256U;
+/// A composite clip may address two independent rigs without changing either rig's joint limit.
+inline constexpr std::size_t kMaximumAnimationAssetBoneTracks = 2U * kMaximumAnimationAssetBones;
 /// How many blend-shape tracks one clip may carry. A facial clip drives ONE mesh (the head) and
 /// occasionally a second (eyes as a separate mesh), so 32 is far past what content needs while
 /// still bounding the per-frame work of a clip that was built to be hostile.

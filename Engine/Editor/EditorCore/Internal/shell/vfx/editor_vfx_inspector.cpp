@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "editor_vfx_inspector.h"
+#include "prism/EditorSurface.h"
 
 #include "editor.h"
 #include "editor_chrome.h"
@@ -610,7 +611,7 @@ void VfxCurveEditWidget::NotifyChanged() {
 
 void VfxCurveEditWidget::paint(prism::Canvas& c) {
     const prism::Theme& t = prism::theme();
-    c.fillRoundRect(m_rect, 4.0F, t.field);
+    prism::editor_surface::recess(c, m_rect, t, 4.0F);
     c.strokeRoundRect(m_rect, 4.0F, focused() ? t.highlight : t.border, 1.0F);
 
     const prism::Rect plot = PlotRect();

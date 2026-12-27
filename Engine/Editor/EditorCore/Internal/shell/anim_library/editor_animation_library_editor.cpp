@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "editor_animation_library_editor.h"
+#include "prism/EditorSurface.h"
 
 #include "editor.h"
 #include "editor_chrome.h"
@@ -102,10 +103,10 @@ std::size_t AnimationLibraryGrid::Hit(const prism::Vec2 p) const {
 
 void AnimationLibraryGrid::paint(prism::Canvas& c) {
     const prism::Theme& t = prism::theme();
-    c.fillRect(rect(), t.window);
+    prism::editor_surface::panel(c, rect(), t);
     if (m_tiles.empty()) {
         c.textIn(*t.ui, prism::Rect{rect().x, rect().y + rect().h * 0.4F, rect().w, 22.0F},
-                 "No clips yet: + Add Animation, or drop .acast files here from the Asset Table.", t.textDim,
+                 "No clips yet: + Add Animation, or drop animation clips here from the Asset Table.", t.textDim,
                  prism::HAlign::Center, true);
     }
     for (std::size_t i = 0U; i < m_tiles.size(); ++i) {
@@ -114,7 +115,7 @@ void AnimationLibraryGrid::paint(prism::Canvas& c) {
         const bool picked = tile.entry == m_selected;
         const bool hovered = i == m_hover;
         c.shadow(r, 6.0F, 4, prism::Color(0, 0, 0, 90));
-        c.fillRoundRect(r, 6.0F, hovered ? t.controlHover : t.panel);
+        prism::editor_surface::raised(c, r, t, hovered ? t.controlHover : t.panel, 6.0F);
         // The icon on a deep backdrop, as a thumbnail is shown in the Asset Table.
         // The picture edge to edge across the tile, in the icon's own shape.
         const prism::Rect art{r.x + 1.0F, r.y + 1.0F, r.w - 2.0F, std::floor((r.w - 2.0F) * 128.0F / 152.0F)};
@@ -239,7 +240,10 @@ bool AnimationLibraryGrid::onDragOver(const prism::DragDropEvent& e) {
     const std::string* path = e.operation && e.operation->tag() == EditorAssetTable::kDragTag
                                   ? e.operation->getPayload<std::string>()
                                   : nullptr;
-    const bool accepts = path != nullptr && std::filesystem::path{*path}.extension() == ".acast";
+    const auto extension = path == nullptr ? std::string{} :
+        Asset::NormalizeAssetPathExtension(std::filesystem::path{*path});
+    // The destination resolves the project-relative path and checks the Animation envelope.
+    const bool accepts = extension == "acast" || extension == "asset";
     if (accepts != m_dropHot) {
         m_dropHot = accepts;
         invalidate();

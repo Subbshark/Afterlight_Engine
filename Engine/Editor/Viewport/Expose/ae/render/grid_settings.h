@@ -20,6 +20,7 @@
 namespace ae::render {
 
 struct GridColor {
+    bool operator==(const GridColor&) const = default;
     float r = 0.f, g = 0.f, b = 0.f;
 };
 
@@ -46,6 +47,7 @@ enum class GridPlane {
 }
 
 struct GridSettings {
+    bool operator==(const GridSettings&) const = default;
     // Finest spacing the grid will ever draw, in world units. 1.0 with a
     // metre-scale engine means the tightest visible cell is 1 m; the LOD
     // only ever multiplies this by powers of ten.
@@ -85,6 +87,7 @@ struct GridSettings {
     float opacity = 1.0f;
 
     GridPlane plane = GridPlane::XZ;
+    bool mobileLines = false;
 };
 
 struct GridLod {

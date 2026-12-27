@@ -85,7 +85,8 @@ bool EditorMeshLayer::SyncHeadlight(const ae::camera::OrbitCamera& camera) {
 
     // "The scene has a light" is the renderer's answer, not the document's: a light it drops for
     // any reason must not take the panel's only light down with it.
-    const bool sceneHasItsOwnLight = HasContributingSceneLight(entityManager);
+    // An explicit preview frame already resolved the sun. Avoid a second full light extraction.
+    const bool sceneHasItsOwnLight = !previewLightingSet_ && HasContributingSceneLight(entityManager);
 
     AE::Scene::LightComponent& headlight =
         entityManager.GetComponent<AE::Scene::LightComponent>(headlightEntity_);
@@ -146,7 +147,16 @@ bool EditorMeshLayer::SyncHeadlight(const ae::camera::OrbitCamera& camera) {
     return true;
 }
 
+void EditorMeshLayer::SwapMotionTarget() {
+    std::swap(colorTarget_, inactiveColor_);
+    std::swap(targetWidth_, inactiveWidth_);
+    std::swap(targetHeight_, inactiveHeight_);
+}
+
 EditorMeshLayer::~EditorMeshLayer() {
+    SwapMotionTarget();
+    DestroyTargets();
+    SwapMotionTarget();
     DestroyTargets();
     AE::Scene::IEntityManager& entityManager = services_.GetEntityManager();
     if (cameraEntity_ != AE::Scene::kInvalidEntity) {

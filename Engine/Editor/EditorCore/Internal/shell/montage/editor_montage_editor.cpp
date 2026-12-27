@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "editor_montage_editor.h"
+#include "prism/Frames.h"
 #include "editor_layout_store.h"
 #include "editor_fit_width.h"
 
@@ -92,7 +93,7 @@ void EditorMontageEditor::RefreshClipCatalogue() {
         std::string extension = entry.relativePath.extension().string();
         std::transform(extension.begin(), extension.end(), extension.begin(),
                        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        if (extension != ".acast" && extension != ".aeanim" && extension != ".aanm") {
+        if (extension != ".acast" && extension != ".asset" && extension != ".aeanim" && extension != ".aanm") {
             continue;
         }
         const auto absolute = snapshot.contentRoot / entry.relativePath;
@@ -309,7 +310,9 @@ void EditorMontageEditor::Sync() {
     const auto now = std::chrono::steady_clock::now();
     const double dt = m_lastTick.time_since_epoch().count() == 0 ? 0.0 : std::chrono::duration<double>(now - m_lastTick).count();
     m_lastTick = now;
-    if (session->playing || session->previewVfxDrainSeconds > 0.0F) m_editor.TickMontageEditor(std::min(dt, 0.1));
+    if (session->playing || session->previewVfxDrainSeconds > 0.0F || session->previewAudio.HasVoices()) {
+        m_editor.TickMontageEditor(std::min(dt, 0.1));
+    }
     m_host.App().runInWindow(m_window, [this] { Refresh(); });
 }
 
@@ -365,7 +368,13 @@ prism::Ref<prism::Widget> EditorMontageEditor::Build() {
     timelinePane->add(diagnostics);
     timelinePane->add(timelineScroll, prism::Slot{1.0F});
     auto centre = prism::make<prism::Splitter>(prism::Orientation::Vertical);
-    centre->add(m_viewport, prism::Splitter::Pane{480.0F, 160.0F, 1e9F, true});
+    auto viewTools = prism::hbox(4.0F);
+    viewTools->setPadding(prism::Margin(6.0F, 1.0F));
+    m_previewButton = ToolButton(prism::Icon::PreviewCharacter, "The character the motion montage is previewed on", "Preview");
+    m_previewButton->onClick = [this] { ShowPreviewMenu(); };
+    viewTools->add(m_previewButton, Centre());
+    centre->add(FrameEditorViewport(m_viewport, WrapViewportToolbar(viewTools)),
+                prism::Splitter::Pane{480.0F, 160.0F, 1e9F, true});
     centre->add(Panel(timelinePane), prism::Splitter::Pane{230.0F, 140.0F, 1e9F, false});
     EditorLayoutStore::Instance().BindSplitter("montage.centre", *centre);
 
@@ -515,10 +524,6 @@ prism::Ref<prism::Widget> EditorMontageEditor::BuildToolbar() {
         if (m_clipSearch) prism::Application::get().setFocus(m_clipSearch.get());
     };
     row->add(addClip, Centre());
-    row->add(HSeparator(), Centre());
-    m_previewButton = ToolButton(prism::Icon::PreviewCharacter, "The character the motion montage is previewed on", "Preview");
-    m_previewButton->onClick = [this] { ShowPreviewMenu(); };
-    row->add(m_previewButton, Centre());
     row->add(HSeparator(), Centre());
     m_playButton = ToolButton(prism::Icon::Play, "Play from the playhead's section (Space)");
     m_playButton->onClick = [this] { m_editor.PlayMontagePreview(); };
@@ -782,8 +787,8 @@ void EditorMontageEditor::RebuildDetails() {
     };
     const auto actionRows = [this, &grid, changeAction, projectFiles](const int category, const Asset::MontageNotifyAction& action,
                                                                          const ActionPicker& pick, const bool isState) {
-        static const std::vector<std::string> kEffectFiles{".asset", ".avfx", ".aefx"};
-        static const std::vector<std::string> kSoundFiles{".wav", ".ogg", ".mp3", ".flac"};
+        static const std::vector<std::string> kEffectFiles{".afx", ".asset", ".avfx", ".aefx"};
+        static const std::vector<std::string> kSoundFiles{".audio", ".wav", ".ogg", ".mp3", ".flac"};
         auto kind = prism::make<prism::ComboBox>(std::vector<std::string>{"Event only", "Play Effect", "Play Sound", "Camera Shake"},
                                                  static_cast<int>(action.kind));
         kind->onChange = [this, changeAction, projectFiles, pick,
@@ -1228,21 +1233,24 @@ void EditorMontageEditor::Render() {
     if (m_window == 0 || m_editor.MontageEditSessionPtr() == nullptr) {
         return;
     }
-    std::vector<EditorHost::ViewImage> views;
+    m_host.RenderWindowWithViews(m_window, [this](auto& views) { CollectPreviewViews(views); });
+}
+
+void EditorMontageEditor::CollectPreviewViews(std::vector<EditorHost::ViewImage>& views) {
     if (m_viewport && m_viewport->visible()) {
         const prism::Rect rect = m_viewport->rect();
         if (rect.w >= 1.0F && rect.h >= 1.0F) {
-            const EditorViewportInput input = m_host.CaptureViewInput(m_window, rect);
+            if (m_editor.MontageEditSessionPtr()->playing) m_host.RequestLivePreview();
+            EditorViewportInput input = m_host.CaptureViewInput(m_window, rect);
             const float dpiScale = PixelsPerUnit(input.dpiScale);
             Math::Vector2 used{0.0F, 0.0F};
             const std::uint64_t texture = m_editor.RenderMontagePreview(
-                Math::Vector2{std::max(1.0F, std::floor(rect.w * dpiScale)), std::max(1.0F, std::floor(rect.h * dpiScale))},
+                EditorHost::PreviewSize(rect, dpiScale, &input),
                 used, input);
             m_host.ApplyViewCursor(m_window, input);
             if (texture != 0U && used.x > 0.0F && used.y > 0.0F) {
-                const float invScale = 1.0F / dpiScale;
                 EditorHost::ViewImage view{};
-                view.rect = prism::Rect{std::floor(rect.x), std::floor(rect.y), used.x * invScale, used.y * invScale};
+                view.rect = prism::Rect{std::floor(rect.x), std::floor(rect.y), rect.w, rect.h};
                 view.texture = static_cast<std::uint32_t>(texture);
                 view.usedWidth = used.x;
                 view.usedHeight = used.y;
@@ -1252,7 +1260,6 @@ void EditorMontageEditor::Render() {
             }
         }
     }
-    m_host.RenderWindow(m_window, views);
 }
 
 } // namespace AE::Editor

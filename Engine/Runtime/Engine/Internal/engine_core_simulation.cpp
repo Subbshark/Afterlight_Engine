@@ -170,6 +170,7 @@
 #include "nav_obstacle_3d.h"
 #include "physical_bone_3d.h"
 #include "player_3d.h"
+#include "player_camera_gimbal.h"
 #include "character_3d.h"
 #include "kinematic_3d.h"
 #include "level_streamer_3d.h"
@@ -1061,8 +1062,8 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep,
                     const std::string wanted = lower(player.requestMontage);
                     // Its slots, then its linked library's montages (by the library's name or the file's).
                     std::vector<std::pair<Asset::AssetGuid, std::string>> offered;
-                    for (std::size_t i = 0U; i < 8U; ++i) {
-                        offered.emplace_back(player.MontageAt(i), std::string{});
+                    for (const auto guid : player.library) {
+                        offered.emplace_back(guid, std::string{});
                     }
                     if (player.libraryRef != Asset::AssetGuid{}) {
                         Asset::MontageLibraryAsset library;
@@ -1074,11 +1075,10 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep,
                         }
                     }
                     for (const auto& [guid, libraryName] : offered) {
+                        if (guid == Asset::kInvalidAssetGuid ||
+                            (lower(m_assetDatabase->Resolve(guid).stem().string()) != wanted && lower(libraryName) != wanted)) continue;
                         const Asset::MotionMontageAsset* const montage = montageFor(guid);
-                        if (montage == nullptr || (lower(m_assetDatabase->Resolve(guid).stem().string()) != wanted &&
-                                                   lower(libraryName) != wanted)) {
-                            continue;
-                        }
+                        if (montage == nullptr) continue;
                         if (player.IsPlaying() && player.playing != guid) {
                             player.playback = Scene::MontagePlayback{};   // another montage takes over
                         }
@@ -1140,6 +1140,15 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep,
                             Scene::AnimationGraphSlotPose slot;
                             slot.slot = montage->slot;
                             slot.weight = frame.weight;
+                            if (std::ranges::any_of(graph.nodes, [](const auto& node) {
+                                return node.kind == Scene::AnimationGraphNodeKind::SocketBinding;
+                            })) {
+                                if (auto tracks = Scene::SampleMontageSocketTracks(*montage, player.playback.time,
+                                    clipFor, m_entityManager->GetComponent<Scene::Skeleton3DComponent>(skeletonEntity))) {
+                                    slot.socketTrackProvenance = true;
+                                    slot.socketTracks = std::move(*tracks);
+                                }
+                            }
                             for (const Scene::SkeletonBonePose& bone : frame.pose) {
                                 slot.bones.push_back(Scene::AnimationGraphSlotBone{bone.position, bone.rotation, bone.scale});
                             }
@@ -1653,6 +1662,8 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep,
                 }
                 const bool posed = Scene::StepSkeletalAnimationGraph(tree,clipFor,
                     poseStep.deltaSeconds,skeleton,traversalMixer,liveOwner,resolvePrimitive);
+                if (posed && !tree.socketTracks.empty()) tree.socketSource = skeletonEntity;
+                if (posed && !tree.adaptivePoseChannels.empty()) tree.adaptivePoseSource = skeletonEntity;
                 if (posed && usingMantle && !v.mantleRoute.empty() && v.mantleRootBone < skeleton.pose.size()) {
                     // The checked capsule route already consumed this channel.
                     skeleton.pose[v.mantleRootBone].position = v.mantleRootRest;
@@ -1759,8 +1770,15 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep,
             // even when the graph has no Foot Plant modifier.
             const auto rigFrame = controllerMotion && !groundFrame ? currentWorld(skeletonEntity) : std::nullopt;
             const auto* rigRotation = groundFrame ? &groundFrame->rotation : rigFrame ? &rigFrame->worldRotation : nullptr;
+            if (liveOwner != Scene::kInvalidEntity) {
+                Scene::BindPlayerCameraLookParameter(*m_entityManager,
+                    Scene::ResolvePossessedPlayer(*m_entityManager), skeletonEntity, tree);
+            }
+            Scene::ResolveAnimationGraphObjectTargets(*m_entityManager, skeletonEntity, tree);
             const bool posed = Scene::StepControllerAnimationGraph(tree, clipFor, animDeltaSeconds * mixer.speedScale,
                 skeleton, mixer, liveOwner, resolvePrimitive, groundFrame ? &*groundFrame : nullptr, controllerMotion, rigRotation);
+            if (posed && !tree.socketTracks.empty()) tree.socketSource = skeletonEntity;
+            if (posed && !tree.adaptivePoseChannels.empty()) tree.adaptivePoseSource = skeletonEntity;
             if (posed && posedSkeletonSet.insert(skeletonEntity).second) {
                 posedSkeletons.push_back(skeletonEntity);
             }
@@ -1937,8 +1955,8 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep,
                     }
                 };
                 markMontage(player.playing);
-                for (std::size_t i = 0U; i < 8U; ++i) {
-                    markMontage(player.MontageAt(i));
+                for (const auto guid : player.library) {
+                    markMontage(guid);
                 }
             });
         std::erase_if(m_animationClips, [&referenced](const auto& entry) { return !referenced.contains(entry.first); });

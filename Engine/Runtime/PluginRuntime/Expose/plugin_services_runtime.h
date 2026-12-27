@@ -3,6 +3,9 @@
 #pragma once
 
 #include "plugin_service_registry.h"
+#include "ae_virtualinput.h"
+
+#include <cstdint>
 
 #include <string>
 #include <vector>
@@ -27,6 +30,10 @@ namespace AE::PluginRuntime {
 /// one of them is registered already (nothing is left half registered).
 [[nodiscard]] bool RegisterRuntimePluginServices(Plugins::PluginServiceRegistry& registry);
 void UnregisterRuntimePluginServices(Plugins::PluginServiceRegistry& registry);
+
+/// Main-thread only. The returned view is borrowed until plugin unload; do not retain it.
+[[nodiscard]] const AeVirtualInputProfile* ActiveVirtualInputProfile() noexcept;
+[[nodiscard]] std::uint64_t VirtualInputProfileRevision() noexcept;
 
 /// Says which project `ae.project.v1` answers for (the engine's file index and asset database; both must outlive every
 /// plugin). File enumeration primes an uninitialized index when no editor has refreshed it yet.

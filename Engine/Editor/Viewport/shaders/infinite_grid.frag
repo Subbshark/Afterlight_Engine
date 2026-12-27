@@ -220,7 +220,17 @@ void main() {
     float spacing2 = spacing1 * 10.0;
     float spacing3 = spacing2 * 10.0;
 
-    float cov0 = GridCoverage(worldPos.xz, spacing0, worldPerPixel, uLineWidthPixels);
+    vec2 halfLine = max(worldPerPixel * (uLineWidthPixels * 0.5), vec2(1e-9));
+    vec2 fineDistance = abs(fract(worldPos.xz / spacing0 - 0.5) - 0.5) * spacing0;
+    // Every coarser line is also a fine line. Reject empty fragments before
+    // evaluating three more tiers and blending. Keep a rounding guard for
+    // non-binary spacings and distant coordinates. All derivatives are above.
+    if (axisXAlpha == 0.0 && axisYAlpha == 0.0 && axisZAlpha == 0.0) {
+        vec2 guard = (abs(worldPos.xz) + spacing3) * 2.0e-6;
+        if (all(greaterThan(fineDistance, halfLine + guard))) discard;
+    }
+    vec2 fineCoverage = 1.0 - clamp(fineDistance / halfLine, 0.0, 1.0);
+    float cov0 = max(fineCoverage.x, fineCoverage.y);
     float cov1 = GridCoverage(worldPos.xz, spacing1, worldPerPixel, uLineWidthPixels);
     float cov2 = GridCoverage(worldPos.xz, spacing2, worldPerPixel, uLineWidthPixels);
     float cov3 = GridCoverage(worldPos.xz, spacing3, worldPerPixel, uLineWidthPixels);

@@ -175,6 +175,10 @@ private:
                                                        const ObjectWorldFrame& skeletonWorldFrame,
                                                        ObjectWorldFrame& outFrame) noexcept;
 
+/// Resolves only the authored rest transforms, independently of the evaluated animation pose.
+[[nodiscard]] bool TryResolveSkeletonBoneRestWorldFrame(const Skeleton3DComponent& skeleton,
+    std::uint32_t boneIndex, const ObjectWorldFrame& skeletonWorldFrame, ObjectWorldFrame& outFrame) noexcept;
+
 /// Applies only an explicit authored/imported skeleton asset payload. This function deliberately
 /// rejects an empty asset or empty hierarchy so retarget metadata cannot hydrate a Skeleton3D object.
 [[nodiscard]] inline bool TryBindExplicitSkeleton3DAsset(

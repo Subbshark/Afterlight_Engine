@@ -79,8 +79,8 @@ constexpr std::uint64_t kMaximumWavImporterSourceBytes = 64ULL * 1024ULL * 1024U
                                       const std::filesystem::path& destinationPath,
                                       const Asset::AssetImportSettings& /*settings*/) {
     try {
-        if (destinationPath.extension() != ".aeaudio" && destinationPath.extension() != ".aaud") {
-            AE_ERROR("WavImporter: destination \"{}\" must use the .aeaudio extension",
+        if (destinationPath.extension() != ".audio" && destinationPath.extension() != ".aeaudio" && destinationPath.extension() != ".aaud") {
+            AE_ERROR("WavImporter: destination \"{}\" must use the .audio extension (legacy .aeaudio and .aaud also accepted)",
                       destinationPath.string());
             return false;
         }

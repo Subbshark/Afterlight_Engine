@@ -44,7 +44,7 @@ namespace {
     // For FBX model assets, verify that the companion authored object hierarchy
     // derived artifact exists beside the model. If an older cache lacks it, invalidate the
     // cache record so the importer re-runs and produces the authored hierarchy automatically.
-    if (request.destinationPath.extension() == ".asset") {
+    if (request.destinationPath.extension() == ".asset" || request.destinationPath.extension() == ".amodel") {
         const std::string ext = request.sourcePath.extension().string();
         const bool isFbx = (ext == ".fbx" || ext == ".FBX");
         if (isFbx) {

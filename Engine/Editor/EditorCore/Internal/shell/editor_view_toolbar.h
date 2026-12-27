@@ -2,11 +2,15 @@
 #pragma once
 
 #include "editor_viewport_frame_sample.h"
+#include "editor_display_timing.h"
+#include "vector2.h"
 #include "prism/Widget.h"
 
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace prism {
 class Button;
@@ -31,7 +35,9 @@ public:
     [[nodiscard]] prism::Ref<prism::Widget> Build(bool gizmoOnly = false, prism::Ref<prism::Widget> extra = {});
     /// Re-reads the overlay state (call with the strip's document active).
     void Refresh();
-    void ObserveLevelFrame(ViewportFrameSample::Clock::time_point frameStart, bool authoring);
+    void ObserveLevelFrame(ViewportFrameSample::Clock::time_point frameStart, bool authoring, bool ready);
+    bool Measuring() const { return m_frameSample.has_value(); }
+    void RecordLevelWork(Math::Vector2 size, double cpuMs, float gpuMs, const EditorDisplayTiming& timing);
 
 private:
     void ShowSnapLevels();
@@ -41,7 +47,13 @@ private:
     Editor& m_editor;
     std::optional<ViewportFrameSample> m_frameSample;
     std::string m_sampleProfile;
-    std::string m_sampleResult;
+    std::vector<std::pair<std::string, std::string>> m_sampleRows;
+    struct Work final {
+        Math::Vector2 size{};
+        float hz = 0;
+        double cpu = 0, gpu = 0, present = 0;
+        unsigned frames = 0, gpuSamples = 0, presents = 0, reused = 0;
+    } m_work;
     std::shared_ptr<prism::Segmented> m_gizmoModes;
     std::shared_ptr<prism::Button> m_snapButton;
     std::shared_ptr<prism::Button> m_snapLevelButton;

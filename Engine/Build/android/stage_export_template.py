@@ -94,7 +94,7 @@ def stage(sdk: Path, native: Path, output_root: Path, already_stripped: bool = F
                     raise ValueError(f"Cannot stage a linked plugin bundle: {folder}")
                 if not folder.is_dir():
                     continue
-                descriptors = sorted(folder.glob("*.plugin"))
+                descriptors = sorted([*folder.glob("*.aplug"), *folder.glob("*.plugin")])
                 if not descriptors:
                     continue
                 if len(descriptors) != 1:

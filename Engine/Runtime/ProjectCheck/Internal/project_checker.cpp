@@ -6,11 +6,14 @@
 #include <exception>
 #include <string_view>
 #include <system_error>
+#include <unordered_map>
+#include <unordered_set>
 
 #include "asset_database.h"
 #include "asset_type_registry.h"
 #include "ae_file_envelope.h"
 #include "material_graph_asset.h"
+#include "model_animations.h"
 
 namespace AE::ProjectCheck {
 namespace {
@@ -83,17 +86,33 @@ ProjectCheckReport ProjectChecker::Run(const ProjectCheckOptions& options) const
                "Create or restore the registry when registered asset identity is required.");
     }
 
-    std::vector<std::filesystem::path> registeredPaths;
+    std::unordered_set<std::filesystem::path> registeredPaths;
+    std::unordered_map<std::filesystem::path, std::vector<Asset::ModelAnimationEntry>> takesByModel;
     for (const Asset::AssetRecord& record : database.GetRegisteredAssets()) {
-        const std::filesystem::path path = record.path.is_absolute() ? record.path.lexically_normal()
-                                                                       : (report.projectRoot / record.path).lexically_normal();
-        registeredPaths.push_back(path);
+        const auto path = record.path.is_absolute() ? record.path.lexically_normal()
+                                                       : (report.projectRoot / record.path).lexically_normal();
+        std::filesystem::path backing;
+        std::string take;
+        const bool embedded = Asset::SplitEmbeddedClipPath(path, backing, take);
+        if (!embedded) backing = path;
         std::error_code statusError;
-        const std::filesystem::file_status status = std::filesystem::symlink_status(path, statusError);
+        const auto status = std::filesystem::symlink_status(backing, statusError);
         if (statusError || !std::filesystem::is_regular_file(status)) {
             Add(report, ProjectCheckSeverity::Error, "registry.path.missing", record.path,
                    "Registered asset does not resolve to an ordinary readable file.",
                    "Restore the file or fix the registry record explicitly.");
+            continue;
+        }
+        registeredPaths.insert(backing);
+        if (embedded) {
+            auto [found, inserted] = takesByModel.try_emplace(backing);
+            if (inserted) found->second = Asset::ListModelAnimations(backing);
+            if (std::none_of(found->second.begin(), found->second.end(),
+                    [&take](const auto& animation) { return animation.name == take; })) {
+                Add(report, ProjectCheckSeverity::Error, "registry.take.missing", record.path,
+                    "The registered animation take is missing from its model.",
+                    "Reimport the matching source or repair the clip reference.");
+            }
         }
     }
 
@@ -141,7 +160,7 @@ ProjectCheckReport ProjectChecker::Run(const ProjectCheckOptions& options) const
                         "Use the correct extension or re-export with the correct asset kind.");
                 }
             }
-            if (std::find(registeredPaths.begin(), registeredPaths.end(), path) == registeredPaths.end()) {
+            if (!registeredPaths.contains(path)) {
                 Add(report, ProjectCheckSeverity::Warning, "registry.file.unregistered", path,
                        "Supported asset file is not represented in the current registry snapshot.",
                        "Register the asset through the project asset workflow if GUID identity is needed.");

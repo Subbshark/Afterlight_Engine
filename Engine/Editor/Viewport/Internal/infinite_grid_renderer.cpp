@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "ae/render/grid_shader_sources.h"
+#include "mobile_grid_shaders.h"
 
 namespace ae::render {
 
@@ -30,6 +31,8 @@ InfiniteGridRenderer::~InfiniteGridRenderer() { Destroy(); }
 InfiniteGridRenderer::InfiniteGridRenderer(InfiniteGridRenderer&& other) noexcept
     : program_(std::move(other.program_)),
       uniforms_(other.uniforms_),
+      lineProgram_(std::move(other.lineProgram_)),
+      lineUniforms_(other.lineUniforms_),
       vao_(std::exchange(other.vao_, 0)),
       vbo_(std::exchange(other.vbo_, 0)),
       settings_(other.settings_) {}
@@ -39,6 +42,8 @@ InfiniteGridRenderer& InfiniteGridRenderer::operator=(InfiniteGridRenderer&& oth
         Destroy();
         program_ = std::move(other.program_);
         uniforms_ = other.uniforms_;
+        lineProgram_ = std::move(other.lineProgram_);
+        lineUniforms_ = other.lineUniforms_;
         vao_ = std::exchange(other.vao_, 0);
         vbo_ = std::exchange(other.vbo_, 0);
         settings_ = other.settings_;
@@ -51,6 +56,32 @@ void InfiniteGridRenderer::Destroy() noexcept {
     if (vao_ != 0) { glDeleteVertexArrays(1, &vao_); vao_ = 0; }
 }
 
+InfiniteGridRenderer::CachedUniforms InfiniteGridRenderer::FindUniforms(const ShaderProgram& program) {
+    CachedUniforms locations;
+    locations.viewProj = program.UniformLocation("uViewProj");
+    locations.invViewProj = program.UniformLocation("uInvViewProj");
+    locations.cameraPos = program.UniformLocation("uCameraPos");
+    locations.baseSpacing = program.UniformLocation("uBaseSpacing");
+    locations.targetCellPixels = program.UniformLocation("uTargetCellPixels");
+    locations.lineWidthPixels = program.UniformLocation("uLineWidthPixels");
+    locations.axisWidthPixels = program.UniformLocation("uAxisWidthPixels");
+    locations.thinColor = program.UniformLocation("uThinColor");
+    locations.midColor = program.UniformLocation("uMidColor");
+    locations.thickColor = program.UniformLocation("uThickColor");
+    locations.thinIntensity = program.UniformLocation("uThinIntensity");
+    locations.midIntensity = program.UniformLocation("uMidIntensity");
+    locations.thickIntensity = program.UniformLocation("uThickIntensity");
+    locations.axisColorX = program.UniformLocation("uAxisColorX");
+    locations.axisColorY = program.UniformLocation("uAxisColorY");
+    locations.axisColorZ = program.UniformLocation("uAxisColorZ");
+    locations.fadeStart = program.UniformLocation("uFadeStart");
+    locations.fadeEnd = program.UniformLocation("uFadeEnd");
+    locations.opacity = program.UniformLocation("uOpacity");
+    locations.gridPlane = program.UniformLocation("uGridPlane");
+    locations.gridLod = program.UniformLocation("uGridLod");
+    return locations;
+}
+
 std::optional<InfiniteGridRenderer> InfiniteGridRenderer::Create(std::string_view vertexSource,
                                                                  std::string_view fragmentSource,
                                                                  std::string& outError) {
@@ -59,26 +90,7 @@ std::optional<InfiniteGridRenderer> InfiniteGridRenderer::Create(std::string_vie
 
     InfiniteGridRenderer renderer;
     renderer.program_ = std::move(*program);
-    renderer.uniforms_.viewProj = renderer.program_.UniformLocation("uViewProj");
-    renderer.uniforms_.invViewProj = renderer.program_.UniformLocation("uInvViewProj");
-    renderer.uniforms_.cameraPos = renderer.program_.UniformLocation("uCameraPos");
-    renderer.uniforms_.baseSpacing = renderer.program_.UniformLocation("uBaseSpacing");
-    renderer.uniforms_.targetCellPixels = renderer.program_.UniformLocation("uTargetCellPixels");
-    renderer.uniforms_.lineWidthPixels = renderer.program_.UniformLocation("uLineWidthPixels");
-    renderer.uniforms_.axisWidthPixels = renderer.program_.UniformLocation("uAxisWidthPixels");
-    renderer.uniforms_.thinColor = renderer.program_.UniformLocation("uThinColor");
-    renderer.uniforms_.midColor = renderer.program_.UniformLocation("uMidColor");
-    renderer.uniforms_.thickColor = renderer.program_.UniformLocation("uThickColor");
-    renderer.uniforms_.thinIntensity = renderer.program_.UniformLocation("uThinIntensity");
-    renderer.uniforms_.midIntensity = renderer.program_.UniformLocation("uMidIntensity");
-    renderer.uniforms_.thickIntensity = renderer.program_.UniformLocation("uThickIntensity");
-    renderer.uniforms_.axisColorX = renderer.program_.UniformLocation("uAxisColorX");
-    renderer.uniforms_.axisColorY = renderer.program_.UniformLocation("uAxisColorY");
-    renderer.uniforms_.axisColorZ = renderer.program_.UniformLocation("uAxisColorZ");
-    renderer.uniforms_.fadeStart = renderer.program_.UniformLocation("uFadeStart");
-    renderer.uniforms_.fadeEnd = renderer.program_.UniformLocation("uFadeEnd");
-    renderer.uniforms_.opacity = renderer.program_.UniformLocation("uOpacity");
-    renderer.uniforms_.gridPlane = renderer.program_.UniformLocation("uGridPlane");
+    renderer.uniforms_ = FindUniforms(renderer.program_);
 
     glGenVertexArrays(1, &renderer.vao_);
     glBindVertexArray(renderer.vao_);
@@ -100,7 +112,17 @@ std::optional<InfiniteGridRenderer> InfiniteGridRenderer::Create(std::string_vie
 }
 
 std::optional<InfiniteGridRenderer> InfiniteGridRenderer::CreateWithBuiltinShaders(std::string& outError) {
-    return Create(shaders::kInfiniteGridVertexSource, shaders::kInfiniteGridFragmentSource, outError);
+    auto grid = Create(shaders::kInfiniteGridVertexSource, shaders::kInfiniteGridFragmentSource, outError);
+#if defined(__ANDROID__)
+    if (grid) {
+        std::string diagnostic;
+        if (auto lines = ShaderProgram::Build(shaders::kMobileGridVertex, shaders::kMobileGridFragment, diagnostic)) {
+            grid->lineUniforms_ = FindUniforms(*lines);
+            grid->lineProgram_ = std::move(*lines);
+        }
+    }
+#endif
+    return grid;
 }
 
 void InfiniteGridRenderer::Draw(const GridFrameParams& frame) const {
@@ -115,37 +137,45 @@ void InfiniteGridRenderer::Draw(const GridFrameParams& frame) const {
     // Foundation WP6: test against the scene, never occlude it - as data, applied table-driven.
     ApplyOverlayRasterState(kInfiniteGridState);
 
-    program_.Use();
-    if (uniforms_.viewProj >= 0) glUniformMatrix4fv(uniforms_.viewProj, 1, GL_FALSE, frame.viewProjection.Data());
-    if (uniforms_.invViewProj >= 0) glUniformMatrix4fv(uniforms_.invViewProj, 1, GL_FALSE, frame.inverseViewProjection.Data());
-    if (uniforms_.cameraPos >= 0) glUniform3f(uniforms_.cameraPos, frame.cameraPosition.x, frame.cameraPosition.y, frame.cameraPosition.z);
+    const bool lines = settings_.mobileLines && lineProgram_.Valid() && frame.worldPerPixel > 0.f;
+    const auto& loc = lines ? lineUniforms_ : uniforms_;
+    (lines ? lineProgram_ : program_).Use();
+    if (loc.viewProj >= 0) glUniformMatrix4fv(loc.viewProj, 1, GL_FALSE, frame.viewProjection.Data());
+    if (loc.invViewProj >= 0) glUniformMatrix4fv(loc.invViewProj, 1, GL_FALSE, frame.inverseViewProjection.Data());
+    if (loc.cameraPos >= 0) glUniform3f(loc.cameraPos, frame.cameraPosition.x, frame.cameraPosition.y, frame.cameraPosition.z);
 
-    if (uniforms_.baseSpacing >= 0) glUniform1f(uniforms_.baseSpacing, settings_.baseSpacing);
-    if (uniforms_.targetCellPixels >= 0) glUniform1f(uniforms_.targetCellPixels, settings_.targetCellPixels);
-    if (uniforms_.lineWidthPixels >= 0) glUniform1f(uniforms_.lineWidthPixels, settings_.lineWidthPixels);
-    if (uniforms_.axisWidthPixels >= 0) glUniform1f(uniforms_.axisWidthPixels, settings_.axisWidthPixels);
+    if (loc.baseSpacing >= 0) glUniform1f(loc.baseSpacing, settings_.baseSpacing);
+    if (loc.targetCellPixels >= 0) glUniform1f(loc.targetCellPixels, settings_.targetCellPixels);
+    if (loc.lineWidthPixels >= 0) glUniform1f(loc.lineWidthPixels, settings_.lineWidthPixels);
+    if (loc.axisWidthPixels >= 0) glUniform1f(loc.axisWidthPixels, settings_.axisWidthPixels);
 
-    if (uniforms_.thinColor >= 0) glUniform3f(uniforms_.thinColor, settings_.thinColor.r, settings_.thinColor.g, settings_.thinColor.b);
-    if (uniforms_.midColor >= 0) glUniform3f(uniforms_.midColor, settings_.midColor.r, settings_.midColor.g, settings_.midColor.b);
-    if (uniforms_.thickColor >= 0) glUniform3f(uniforms_.thickColor, settings_.thickColor.r, settings_.thickColor.g, settings_.thickColor.b);
-    if (uniforms_.thinIntensity >= 0) glUniform1f(uniforms_.thinIntensity, settings_.thinIntensity);
-    if (uniforms_.midIntensity >= 0) glUniform1f(uniforms_.midIntensity, settings_.midIntensity);
-    if (uniforms_.thickIntensity >= 0) glUniform1f(uniforms_.thickIntensity, settings_.thickIntensity);
+    if (loc.thinColor >= 0) glUniform3f(loc.thinColor, settings_.thinColor.r, settings_.thinColor.g, settings_.thinColor.b);
+    if (loc.midColor >= 0) glUniform3f(loc.midColor, settings_.midColor.r, settings_.midColor.g, settings_.midColor.b);
+    if (loc.thickColor >= 0) glUniform3f(loc.thickColor, settings_.thickColor.r, settings_.thickColor.g, settings_.thickColor.b);
+    if (loc.thinIntensity >= 0) glUniform1f(loc.thinIntensity, settings_.thinIntensity);
+    if (loc.midIntensity >= 0) glUniform1f(loc.midIntensity, settings_.midIntensity);
+    if (loc.thickIntensity >= 0) glUniform1f(loc.thickIntensity, settings_.thickIntensity);
 
-    if (uniforms_.axisColorX >= 0) glUniform3f(uniforms_.axisColorX, settings_.axisColorX.r, settings_.axisColorX.g, settings_.axisColorX.b);
-    if (uniforms_.axisColorY >= 0) glUniform3f(uniforms_.axisColorY, settings_.axisColorY.r, settings_.axisColorY.g, settings_.axisColorY.b);
-    if (uniforms_.axisColorZ >= 0) glUniform3f(uniforms_.axisColorZ, settings_.axisColorZ.r, settings_.axisColorZ.g, settings_.axisColorZ.b);
+    if (loc.axisColorX >= 0) glUniform3f(loc.axisColorX, settings_.axisColorX.r, settings_.axisColorX.g, settings_.axisColorX.b);
+    if (loc.axisColorY >= 0) glUniform3f(loc.axisColorY, settings_.axisColorY.r, settings_.axisColorY.g, settings_.axisColorY.b);
+    if (loc.axisColorZ >= 0) glUniform3f(loc.axisColorZ, settings_.axisColorZ.r, settings_.axisColorZ.g, settings_.axisColorZ.b);
 
     const float reference = frame.referenceDistance > 1e-4f ? frame.referenceDistance : 1e-4f;
     const float fadeStart = reference * settings_.fadeStartDistanceScale;
     const float fadeEnd = std::max(fadeStart + 0.5f, reference * settings_.fadeEndDistanceScale);
-    if (uniforms_.fadeStart >= 0) glUniform1f(uniforms_.fadeStart, fadeStart);
-    if (uniforms_.fadeEnd >= 0) glUniform1f(uniforms_.fadeEnd, fadeEnd);
-    if (uniforms_.opacity >= 0) glUniform1f(uniforms_.opacity, settings_.opacity);
-    if (uniforms_.gridPlane >= 0) glUniform1f(uniforms_.gridPlane, static_cast<float>(settings_.plane));
+    if (loc.fadeStart >= 0) glUniform1f(loc.fadeStart, fadeStart);
+    if (loc.fadeEnd >= 0) glUniform1f(loc.fadeEnd, fadeEnd);
+    if (loc.opacity >= 0) glUniform1f(loc.opacity, settings_.opacity);
+    if (loc.gridPlane >= 0) glUniform1f(loc.gridPlane, static_cast<float>(settings_.plane));
 
     glBindVertexArray(vao_);
-    glDrawArrays(GL_TRIANGLES, 0, 3);
+    if (lines) {
+        const auto lod = ComputeGridLod(frame.worldPerPixel, settings_);
+        glUniform2f(loc.gridLod, lod.finestSpacing, lod.fade);
+        glDrawArraysInstanced(GL_LINES, 0, 2, shaders::kMobileGridInstances);
+    } else {
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+    }
     glBindVertexArray(0);
 
     // ---- put it back ------------------------------------------------------
@@ -163,7 +193,10 @@ void InfiniteGridRenderer::Draw(const ae::camera::OrbitCamera& camera,
 
     GridFrameParams frame;
     frame.viewProjection = camera.ViewProjection(aspect);
-    frame.inverseViewProjection = camera.InverseViewProjection(aspect);
+    if (settings_.mobileLines && lineProgram_.Valid()) {
+        frame.worldPerPixel = WorldPerPixelAtPivot(camera, framebufferHeight);
+    }
+    if (!(frame.worldPerPixel > 0.f)) frame.inverseViewProjection = camera.InverseViewProjection(aspect);
     frame.cameraPosition = camera.Eye();
     frame.referenceDistance = camera.Distance();
     Draw(frame);

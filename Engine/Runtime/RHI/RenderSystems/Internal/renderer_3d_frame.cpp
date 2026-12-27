@@ -1271,7 +1271,8 @@ void Renderer3D::RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity
     const bool sunDiscActive = m_impl->sunEnergy > 0.0F &&
                                m_impl->sunDiscAngularDiameterDegrees > 0.0F &&
                                m_impl->sunDiscIntensity > 0.0F;
-    const bool skyActive = !m_impl->captureTransparentBackground &&
+    const auto preview = capturingProbe ? Renderer3D::LevelPreviewOptions{} : m_impl->levelPreview;
+    const bool skyActive = !preview.skipSky && !m_impl->captureTransparentBackground &&
                            (m_impl->environmentFrame.hasEnvironment || sunDiscActive) &&
                            m_impl->proceduralSkyProgram && m_impl->proceduralSkyProgram->IsValid();
 
@@ -1906,7 +1907,13 @@ void Renderer3D::RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity
     const bool environmentAllowsPost = !hasPostOverride || m_impl->environmentFrame.postProcessingEnabled;
     const bool environmentBloom = !hasPostOverride || m_impl->environmentFrame.bloomEnabled;
     const bool environmentSsao = !hasPostOverride || m_impl->environmentFrame.ssaoEnabled;
-    const bool ssaoActive = !capturingProbe && environmentAllowsPost && environmentSsao &&
+    // An empty document can still have preview lighting. Require empty queues too:
+    // particles and effects may outlive the entities that spawned them.
+    const bool emptyPreview = preview.active && preview.emptyDocument && !floorActive &&
+        queue.opaqueItems.empty() && queue.transparentItems.empty() && m_impl->primitiveItems.empty() &&
+        m_impl->particleDrawRecording.commands.empty() && !m_impl->vfxSpriteRenderer.HasOpaqueBatches() &&
+        !m_impl->vfxSpriteRenderer.HasTranslucentBatches() && !m_impl->vfxDrawListForFrame;
+    const bool ssaoActive = !emptyPreview && !preview.skipPost && !capturingProbe && environmentAllowsPost && environmentSsao &&
                             m_impl->postProcessSettings.ssaoEnabled &&
                             m_impl->ssaoTarget != kInvalidTextureHandle && projectionInvertible &&
                             m_impl->ssaoProgram != nullptr && m_impl->ssaoProgram->IsValid();
@@ -1915,7 +1922,7 @@ void Renderer3D::RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity
                                 m_impl->ssaoBlurProgram != nullptr && m_impl->ssaoBlurProgram->IsValid();
     const bool bloomBaseProgramsReady = m_impl->bloomBrightPassProgram && m_impl->bloomBrightPassProgram->IsValid() &&
                                         m_impl->bloomBlurProgram && m_impl->bloomBlurProgram->IsValid();
-    const bool bloomRequested = !capturingProbe && environmentAllowsPost && environmentBloom &&
+    const bool bloomRequested = !preview.skipPost && !capturingProbe && environmentAllowsPost && environmentBloom &&
                                 m_impl->postProcessSettings.bloomEnabled;
     std::uint32_t bloomMipCountUsed = 0U;
     if (bloomRequested && bloomTargetsValid && bloomBaseProgramsReady) {
@@ -2148,7 +2155,7 @@ void Renderer3D::RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity
         contactShadowSettings,
         sunDirectionInViewLengthSquared > 1.0e-8F ? Math::Normalize(sunDirectionInView)
                                                   : Math::Vector3{0.0F, 0.0F, 0.0F}};
-    const bool contactShadowActive = !capturingProbe && environmentAllowsPost &&
+    const bool contactShadowActive = !emptyPreview && !capturingProbe && environmentAllowsPost &&
                                      effectiveProfile != Platform::RendererProfile::Compatibility &&
                                      contactShadowSettings.enabled &&
                                      m_impl->contactShadowTarget != kInvalidTextureHandle && projectionInvertible &&
@@ -2215,7 +2222,7 @@ void Renderer3D::RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity
         SceneColorTargetFormat(m_impl->renderDevice, effectiveProfile) == TextureFormat::RGBA16Float;
     const bool ssrFragmentReady =
         m_impl->ssrProgram != nullptr && m_impl->ssrProgram->IsValid();
-    const bool ssrActive = !capturingProbe && environmentAllowsPost &&
+    const bool ssrActive = !emptyPreview && !capturingProbe && environmentAllowsPost &&
                            m_impl->postProcessSettings.ssrEnabled &&
                            m_impl->ssrTarget != kInvalidTextureHandle && projectionInvertible &&
                            (ssrComputeReady || ssrFragmentReady);
@@ -2745,7 +2752,7 @@ void Renderer3D::RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity
         std::span<const RenderGraphResourceUse>{toneMappingResources.data(), toneMappingResourceCount},
         [this, toneMappingColorTexture, inverseProjection, previousMotionBlurViewProjection, motionBlurHistoryReady,
          leanToneMapping, toneMappingReadsShadows, isOrthographic, orthoHalfHeight,
-         sunDiscActive, capturingProbe, hasPostOverride,
+         sunDiscActive, capturingProbe, hasPostOverride, preview,
          ssaoActive, contactShadowActive, ssrActive, bloomActive, froxelFogActive,
          depthNdcScale, depthNdcBias, projA, projB, invProjX, invProjY, fastDepthReconstruct,
          &lightSpaceMatrices, &cascadeSplits](
@@ -2894,8 +2901,8 @@ void Renderer3D::RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity
             if (!leanToneMapping)
                 toneMappingProgram->SetFloat("uFogSkyAffect", m_impl->environmentFrame.fogSkyAffect);
             toneMappingProgram->SetInt(
-                "uSkyCovers", m_impl->environmentFrame.hasEnvironment && !m_impl->captureTransparentBackground &&
-                                  !m_impl->externalEditorBackdrop ? 1 : 0);
+                "uSkyCovers", !preview.skipSky && m_impl->environmentFrame.hasEnvironment &&
+                                  !m_impl->captureTransparentBackground && !m_impl->externalEditorBackdrop ? 1 : 0);
             toneMappingProgram->SetInt("uOrthographic", isOrthographic ? 1 : 0);
             if (!leanToneMapping)
                 toneMappingProgram->SetFloat("uOrthoHalfHeight", orthoHalfHeight);
@@ -2957,7 +2964,7 @@ void Renderer3D::RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity
             toneMappingProgram->SetVector3("uSunDirection", m_impl->sunDirection);
             if (!leanToneMapping)
                 toneMappingProgram->SetVector3("uSunColor", m_impl->sunColor);
-            toneMappingProgram->SetFloat("uSunEnergy", m_impl->sunEnergy);
+            toneMappingProgram->SetFloat("uSunEnergy", preview.skipSky ? 0.0F : m_impl->sunEnergy);
             toneMappingProgram->SetFloat(
                 "uSunAngularDiameter", sunDiscActive ? m_impl->sunDiscAngularDiameterDegrees : 0.0F);
             if (!leanToneMapping)
@@ -3363,6 +3370,17 @@ void Renderer3D::RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity
         ++m_impl->gpuTimingFrame;
         m_impl->lastFrameDiagnostics.lastGpuFrameMs = m_impl->lastResolvedGpuFrameMs;
         m_impl->lastFrameDiagnostics.gpuTimedPassesCount = m_impl->lastResolvedGpuPassCount;
+    }
+    if (preview.active && graphExecuted && m_impl->lastFrameDiagnostics.toneMappingPassRecorded) {
+        const auto& d = m_impl->lastFrameDiagnostics;
+        auto& result = m_impl->lastLevelPreview;
+        result.skyCovers = skyActive && m_impl->environmentFrame.hasEnvironment && !m_impl->externalEditorBackdrop;
+        result.empty = emptyPreview && !d.terrainDrawCallsRecorded && !d.waterDrawCallsRecorded &&
+                       !d.decalDrawCallsRecorded && !d.vfxPassRecorded;
+        result.cacheable = result.empty && usingPreviewEnvironment && result.skyCovers && !taaActive &&
+                           !m_impl->environmentFrame.cloudsEnabled && m_impl->environmentFrame.filmGrainIntensity == 0 &&
+                           !d.pendingAssetLoads && !d.primitiveMaterialPending && !d.meshUploadsDeferred &&
+                           (!bloomRequested || d.bloomPassRecorded);
     }
     if (!capturingProbe && graphExecuted) {
         constexpr std::uint32_t kHiZWidth = 64U;

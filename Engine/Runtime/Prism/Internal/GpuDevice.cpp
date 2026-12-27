@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "prism/GpuDevice.h"
+#include <cstring>
 
 namespace prism {
 
@@ -14,9 +15,14 @@ DeviceBackend::~DeviceBackend() {
 void DeviceBackend::submit(const DrawList& list) {
   m_stats = {};
   if (!m_dev) return;
-  m_frame.clear();
-  buildGpuFrame(list, m_atlas, m_frame);
+  buildGpuFrame(list, m_atlas, m_frame, 1.0f, &m_geometry);
   // glyph atlas: one R8 texture, re-uploaded only when glyphs were added (or the atlas was reset)
+  if (m_atlasTex && m_atlasSize != m_atlas.size) {
+    m_dev->destroyTexture(m_atlasTex);
+    m_atlasTex = 0;
+    m_atlasVersion = 0;
+  }
+  m_atlasSize = m_atlas.size;
   if (!m_atlasTex) m_atlasTex = m_dev->createTexture(m_atlas.size, m_atlas.size, GpuTextureFormat::R8);
   if (m_atlasVersion != m_atlas.version) {
     m_dev->updateTexture(m_atlasTex, m_atlas.size, m_atlas.size, GpuTextureFormat::R8, m_atlas.pixels.data());
@@ -30,9 +36,20 @@ void DeviceBackend::submit(const DrawList& list) {
     const GpuImage& src = m_frame.images[i];
     PooledImage& dst = m_images[i];
     if (!src.argb || src.width <= 0 || src.height <= 0) continue;
-    if (dst.tex && (dst.w != src.width || dst.h != src.height)) { m_dev->destroyTexture(dst.tex); dst.tex = 0; }
+    if (dst.tex && (dst.w != src.width || dst.h != src.height)) {
+      m_dev->destroyTexture(dst.tex);
+      dst.tex = 0;
+      dst.pixels.clear();
+    }
     if (!dst.tex) { dst.tex = m_dev->createTexture(src.width, src.height, GpuTextureFormat::ARGB8); dst.w = src.width; dst.h = src.height; }
+    // Only mirror small icons/thumbnails, up to 1 MiB total per backend.
+    // Large live images stay on the streaming path.
+    const size_t count = size_t(src.width) * size_t(src.height);
+    const bool mirror = dst.tex && i < 64 && count <= 64 * 64;
+    if (mirror && dst.pixels.size() == count &&
+        std::memcmp(dst.pixels.data(), src.argb, count * sizeof(uint32_t)) == 0) continue;
     m_dev->updateTexture(dst.tex, src.width, src.height, GpuTextureFormat::ARGB8, src.argb);
+    if (mirror) dst.pixels.assign(src.argb, src.argb + count);
     m_stats.imageUploads++;
   }
   m_dev->beginFrame(m_frame.width, m_frame.height);

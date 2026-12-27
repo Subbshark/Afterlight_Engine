@@ -9,5 +9,6 @@ namespace AE::Editor {
 /// Ctrl/Shift/Alt latches, Delete, Duplicate, Save, Copy and Paste - the keys a phone has no keyboard
 /// for. Always available on Android, even with an external input device. Null on desktop.
 [[nodiscard]] prism::Ref<prism::Widget> MakeTouchControlsButton();
+void RefreshTouchControlsVisibility();
 
 } // namespace AE::Editor

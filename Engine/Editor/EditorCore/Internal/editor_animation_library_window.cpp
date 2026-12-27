@@ -46,11 +46,7 @@ struct AnimationLibraryLoadPayload final {
 }
 
 [[nodiscard]] bool IsAnimClipPath(const std::filesystem::path& path) {
-    const std::string extension = LowerAscii(Utf8GenericString(path.extension()));
-    if (extension != ".acast") {
-        return false;
-    }
-    // Montages and older libraries can share the .acast suffix. Only true clips can be added.
+    // New .acast and legacy generic .asset are equally valid only with an Animation payload.
     return Asset::ExpectedAssetKindForPath(path) == Asset::AssetKind::Animation;
 }
 
@@ -500,7 +496,7 @@ std::optional<std::filesystem::path> Editor::CreateAnimationLibraryFromFolder(
     const std::string rawFolderName =
         normalizedFolder.empty() ? std::string{"Animations"} : Utf8String(relativeFolder.lexically_normal().filename());
     const std::string baseStem = SafeLibraryId(rawFolderName.empty() || rawFolderName == "." ? "Animations" : rawFolderName);
-    const std::filesystem::path libraryPath = MakeUniqueContentPath(folderAbs, baseStem, ".asset");
+    const std::filesystem::path libraryPath = MakeUniqueContentPath(folderAbs, baseStem, ".alib");
 
     Asset::AnimationLibraryAsset library;
     library.libraryId = SafeLibraryId(Utf8String(libraryPath.stem()));

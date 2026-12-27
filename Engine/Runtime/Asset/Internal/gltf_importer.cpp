@@ -2,6 +2,7 @@
 
 
 #include "gltf_importer.h"
+#include "gltf_skeleton.h"
 
 #include <algorithm>
 #include <cctype>
@@ -436,8 +437,8 @@ constexpr std::uint32_t kInvalidGltfMaterialIndex = 0xFFFFFFFFU;
                                        const AssetImportSettings& settings) {
     const MeshImportSettings meshSettings = ResolveMeshImportSettings(settings);
     try {
-        if (destinationPath.extension() != ".asset") {
-            AE_ERROR("GltfImporter: destination \"{}\" must use the .asset extension",
+        if (destinationPath.extension() != ".asset" && destinationPath.extension() != ".amodel") {
+            AE_ERROR("GltfImporter: destination \"{}\" must use the .amodel or .asset extension",
                       destinationPath.string());
             return false;
         }
@@ -459,6 +460,11 @@ constexpr std::uint32_t kInvalidGltfMaterialIndex = 0xFFFFFFFFU;
                                 surfaceMaterialIndices)) {
             AE_ERROR("GltfImporter: source \"{}\" failed bounded mesh conversion", sourcePath.string());
             return false;
+        }
+        if (mesh.IsSkinned()) {
+            if (auto authored = ParseGltfSkeletonDocument(document, mesh.joints.size())) {
+                static_cast<void>(TrySetMeshAuthoredJointRest(mesh, *authored));
+            }
         }
         // Materials and their textures are published BEFORE the mesh so a failure never leaves a
         // .asset pointing at materials that do not exist. An unusable material is not a reason to

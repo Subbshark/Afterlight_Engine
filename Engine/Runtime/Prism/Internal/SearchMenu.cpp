@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "prism/SearchMenu.h"
+#include "prism/EditorSurface.h"
 
 #include "prism/Application.h"
 #include "prism/TextInput.h"
@@ -68,7 +69,7 @@ public:
     const Theme& t = theme();
     const bool compact = isCompact();
     c.shadow(m_rect, 5, 14, Color(0, 0, 0, 150));
-    c.fillRoundRect(m_rect, 5, t.popup);
+    editor_surface::raised(c, m_rect, t, t.popup, 5.f);
     c.strokeRoundRect(m_rect, 5, t.borderStrong, 1);
     m_input->paint(c);
     const Rect list = listRect();
@@ -100,7 +101,7 @@ public:
       }
       const Entry& e = m_entries[size_t(row.entry)];
       const bool hot = int(i) == m_sel && e.item.enabled;
-      if (hot) c.fillRoundRect(rr.deflated(Margin(2, 1)), 3, t.rowSelected);
+      if (hot) editor_surface::raised(c, rr.deflated(Margin(2, 1)), t, t.rowSelected, 3.f);
       const Color fg = !e.item.enabled ? t.textDisabled : (hot ? t.textBright : t.text);
       const Color dim = !e.item.enabled ? t.textDisabled : (hot ? t.text : t.textDim);
       const Rect ic{rr.x + 6, rr.y + (rr.h - iconSz) * 0.5f, iconSz, iconSz};

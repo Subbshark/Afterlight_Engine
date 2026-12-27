@@ -98,6 +98,7 @@
 #include "memory_manager.h"
 #include "scene_graph.h"
 #include "scene_serializer.h"
+#include "animation_graph.h"
 #include "animation_graph_component.h"
 #include "animation_sequencer.h"
 #include "skeleton_3d.h"
@@ -2531,6 +2532,84 @@ TEST(EngineCoreTest, AnimationSequencer_PosesTheSkeletonInsideTheCharacterWithAS
     engine.Shutdown();
 }
 
+TEST(EngineCoreTest, SocketBinding_RealGraphFollowsCurrentHolderAndUnbinds) {
+    const auto scratch = AE::Tests::MakeTestCaseDirectory("socket-binding-runtime");
+    EngineConfig config = MakeTestConfig();
+    config.assetDatabaseFilePath = scratch / "assets.aeassetdb";
+    config.settingsFilePath = scratch / "settings.aesettings";
+    config.projectSettingsFilePath = scratch / "project.aesettings";
+    EngineCore engine(config);
+    engine.Init();
+    ASSERT_TRUE(engine.Load());
+    ASSERT_TRUE(engine.SetSimulationExecutionMode(SimulationExecutionMode::Running));
+    auto& entities = engine.GetServices().GetEntityManager();
+    auto& graph = engine.GetServices().GetSceneGraph();
+    auto& database = engine.GetServices().GetAssetDatabase();
+    const auto skeleton = [&](const std::string& name, float x, const Scene::Entity parent) {
+        const auto e = entities.CreateEntity();
+        Scene::Skeleton3DObjectDefinition def;
+        def.skeleton.bones = {Scene::SkeletonBone{name, -1, {x,0.F,0.F}, {}, {1.F,1.F,1.F}}};
+        Scene::ApplySkeleton3DObjectDefinition(entities, e, def);
+        if (parent != Scene::kInvalidEntity) graph.SetParent(entities, e, parent);
+        return e;
+    };
+    const auto first = skeleton("hand", .5F, Scene::kInvalidEntity);
+    const auto second = skeleton("hand", .75F, Scene::kInvalidEntity);
+    const auto prop = entities.CreateEntity();
+    graph.AttachTransform(entities, prop, {});
+    Scene::BoneAttachment3DComponent attachment;
+    attachment.skeleton = first;
+    attachment.boneName = "hand";
+    entities.AddComponent<Scene::BoneAttachment3DComponent>(prop, attachment);
+    const auto source = skeleton("prop", 0.F, prop);
+    Asset::AnimationClipAsset clip;
+    clip.clipId = "prop-lift";
+    clip.durationSeconds = 1.;
+    Asset::AnimationAssetSample hand;
+    hand.pose.position = {2.F, 0.F, 0.F};
+    Asset::AnimationAssetSample propSample;
+    propSample.pose.position = {0.F,1.F,0.F};
+    clip.bones = {{"hand", {hand}}, {"prop", {propSample}}};
+    const auto path = scratch / "prop-lift.acast";
+    ASSERT_TRUE(Asset::SaveAnimationClipAsset(clip, path));
+    const auto id = database.Register(path);
+    ASSERT_NE(id, Asset::kInvalidAssetGuid);
+    Scene::AnimationGraphComponent tree;
+    tree.nodes[0].inputs = {3U};
+    tree.nodes[1].clip = id;
+    Scene::AnimationGraphNode socket;
+    socket.id = 3U; socket.kind = Scene::AnimationGraphNodeKind::SocketBinding;
+    socket.inputs = {2U};
+    tree.nodes.push_back(socket);
+    const auto player = entities.CreateEntity();
+    Scene::AnimationGraphObjectDefinition definition;
+    definition.tree = tree;
+    definition.mixer.target = source;
+    Scene::ApplyAnimationGraphObjectDefinition(entities, player, definition);
+    ASSERT_TRUE(entities.HasComponent<Scene::HierarchyComponent>(player));
+    graph.SetParent(entities, player, prop);
+    const auto start = std::chrono::steady_clock::now();
+    const auto posedX = [&](const Scene::Entity e) {
+        return Scene::GetSkeletonCurrentPose(entities.GetComponent<Scene::Skeleton3DComponent>(e))[0].position.x;
+    };
+    while (std::chrono::steady_clock::now() - start < std::chrono::seconds(5) && posedX(first) != 2.F) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        engine.TickFrame();
+    }
+    ASSERT_FLOAT_EQ(posedX(first), 2.F);
+    EXPECT_FLOAT_EQ(posedX(second), .75F);
+    EXPECT_FLOAT_EQ(entities.GetComponent<Scene::WorldTransformComponent>(prop).worldPosition.x, 2.F);
+    entities.GetComponent<Scene::BoneAttachment3DComponent>(prop).skeleton = second;
+    engine.TickFrame();
+    EXPECT_FLOAT_EQ(posedX(first), .5F);
+    EXPECT_FLOAT_EQ(posedX(second), 2.F);
+    entities.GetComponent<Scene::BoneAttachment3DComponent>(prop).enabled = false;
+    engine.TickFrame();
+    EXPECT_FLOAT_EQ(posedX(first), .5F);
+    EXPECT_FLOAT_EQ(posedX(second), .75F);
+    engine.Shutdown();
+}
+
 TEST(EngineCoreTest, BoneAttachment3D_RidesThePosedBoneInTheFrameThePoseArrives) {
     EngineCore engine(MakeTestConfig());
     engine.Init();
@@ -2948,7 +3027,13 @@ TEST(EngineCoreTest, MontageSequencer_PlaysAMontageFromTheScriptAndSendsItsNotif
     const Scene::Entity montages = entityManager.CreateEntity();
     sceneGraph.AttachTransform(entityManager, montages, Scene::TransformComponent{});
     Scene::MontageSequencerComponent slots;
-    slots.montage1 = montageGuid;
+    // The desired montage is beyond the old eight-slot limit. Earlier entries are valid assets.
+    for (int i = 0; i < 12; ++i) {
+        const auto other = mountDirectory / ("Other_" + std::to_string(i) + ".aemontage");
+        ASSERT_TRUE(Asset::SaveMotionMontageAsset(montage, other));
+        ASSERT_TRUE(slots.AddMontage(assetDatabase.Register(other)));
+    }
+    ASSERT_TRUE(slots.AddMontage(montageGuid));
     entityManager.AddComponent<Scene::MontageSequencerComponent>(montages, slots);
     sceneGraph.SetParent(entityManager, montages, character);
 
@@ -3037,7 +3122,7 @@ TEST(EngineCoreTest, MontageSequencer_NotifiesPlayEffectsOnABoneAndTheStateEffec
     const Scene::Entity montages = entityManager.CreateEntity();
     sceneGraph.AttachTransform(entityManager, montages, Scene::TransformComponent{});
     Scene::MontageSequencerComponent slots;
-    slots.montage1 = montageGuid;
+    ASSERT_TRUE(slots.AddMontage(montageGuid));
     entityManager.AddComponent<Scene::MontageSequencerComponent>(montages, slots);
     sceneGraph.SetParent(entityManager, montages, character);
 

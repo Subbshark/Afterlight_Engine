@@ -554,7 +554,7 @@ std::optional<HostFunction> BlueprintObjectHost::DescribeFunction(const std::str
     if (name == "input.axis_value") {
         return HostFunction{{Type::Str()}, Type::Float()};
     }
-    if (name == "input.mouse_delta") {
+    if (name == "input.mouse_delta" || name == "input.touch_look_delta") {
         return HostFunction{{}, Type::Vec3()};
     }
     // A character: steering, jumping, speed.
@@ -1408,6 +1408,10 @@ Value BlueprintObjectHost::CallFunction(const std::string_view name, const std::
     }
     if (name.starts_with("relay.")) {
         return RelayCall(name, args);
+    }
+    if (name == "input.touch_look_delta") {
+        const Math::Vector2 delta = m_input != nullptr ? m_input->GetTouchLookDelta() : Math::Vector2{};
+        return ToScript(Math::Vector3{delta.x, delta.y, 0.0F});
     }
     if (m_input == nullptr) {
         if (name == "input.mouse_delta") {

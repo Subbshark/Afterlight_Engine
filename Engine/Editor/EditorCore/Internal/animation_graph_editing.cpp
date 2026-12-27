@@ -148,6 +148,9 @@ const char* AnimationGraphKindLabel(const Kind kind) noexcept {
         case Kind::SavePose: return "Save Pose";
         case Kind::UsePose: return "Use Pose";
         case Kind::External: return "External";
+        case Kind::SocketBinding: return "Socket Binding";
+        case Kind::BodyStabilizer: return "Body Stabilizer (Legacy)";
+        case Kind::AdaptiveBodyStabilizer: return "Body Stabilizer";
     }
     return "?";
 }
@@ -180,6 +183,9 @@ const char* AnimationGraphKindHelp(const Kind kind) noexcept {
             return "Passes its pose on and keeps it under a name, so Use Pose nodes - here or inside a state - can show the same pose.";
         case Kind::UsePose: return "Shows the pose a Save Pose node with the same name kept, without a second wire.";
         case Kind::External: return "A node a plugin supplies: its type picks which animation plays and where in it.";
+        case Kind::SocketBinding: return "Passes the pose through and routes keyed matching bones to the current attachment holder. Connect directly to Output.";
+        case Kind::AdaptiveBodyStabilizer: return "Blends an independent authored upper-body reference over locomotion, with a selectable rigid reference frame. Unselected joints and root motion pass through.";
+        case Kind::BodyStabilizer: return "Gently smooths selected bone rotations or explicit arm chains. Apply to locomotion before independent authored gestures. Unselected bones and root motion pass through.";
     }
     return "";
 }
@@ -194,9 +200,12 @@ std::string AnimationGraphSlotLabel(const Kind kind, const std::size_t slot) {
         case Kind::BlendSpace2D: return "Point " + std::to_string(slot + 1U);
         case Kind::Select: return "Option " + std::to_string(slot);
         case Kind::LayeredBlend: return slot == 0U ? "Base" : "Layer";
+        case Kind::AdaptiveBodyStabilizer: return slot == 0U ? "Base Pose" : "Reference Pose";
         case Kind::BlendByBool: return slot == 0U ? "True" : "False";
         case Kind::TwoBoneIK:
         case Kind::ModifyBone:
+        case Kind::SocketBinding:
+        case Kind::BodyStabilizer:
         case Kind::LookAt: return "Pose";
         default: return "Input";
     }
@@ -204,6 +213,7 @@ std::string AnimationGraphSlotLabel(const Kind kind, const std::size_t slot) {
 
 std::uint32_t AddAnimationGraphNode(std::vector<AnimationGraphNode>& nodes, const Kind kind,
                                        const Math::Vector2 position) {
+    if (kind == Kind::SocketBinding && std::ranges::any_of(nodes, [](const auto& n) { return n.kind == Kind::SocketBinding; })) return 0U;
     if (kind == Kind::Output || nodes.size() >= Scene::kMaximumAnimationGraphNodes) {
         return 0U;
     }
@@ -218,6 +228,7 @@ std::uint32_t AddAnimationGraphNode(std::vector<AnimationGraphNode>& nodes, cons
         case Kind::OneShot:
             added.inputs = {0U, 0U};
             break;
+        case Kind::SocketBinding:
         case Kind::TimeScale:
         case Kind::StateMachine:
             added.inputs = {0U};
@@ -258,6 +269,19 @@ std::uint32_t AddAnimationGraphNode(std::vector<AnimationGraphNode>& nodes, cons
             added.inputs = {0U};
             added.value = 1.0F;
             break;
+        case Kind::AdaptiveBodyStabilizer:
+            added.inputs = {0U,0U};
+            added.value = 1.F;
+            added.valueY = 1.F;
+            added.smoothingSeconds = .065F;
+            added.sync = true;
+            break;
+        case Kind::BodyStabilizer:
+            added.inputs = {0U};
+            added.value = 0.65F;
+            added.smoothingSeconds = 0.12F;
+            added.clampDegrees = 20.0F;
+            break;
         case Kind::LookAt:
             added.inputs = {0U};
             added.value = 1.0F;
@@ -297,6 +321,7 @@ bool CanConnectAnimationGraphNodes(const std::vector<AnimationGraphNode>& nodes,
                                       const std::size_t slot, const std::uint32_t source) {
     const AnimationGraphNode* const to = FindNode(nodes, target);
     const AnimationGraphNode* const from = FindNode(nodes, source);
+    if (from != nullptr && to != nullptr && from->kind == Kind::SocketBinding && to->kind != Kind::Output) return false;
     if (to == nullptr || from == nullptr || slot >= to->inputs.size() || from->kind == Kind::Output ||
         source == target) {
         return false;
@@ -934,7 +959,10 @@ std::optional<AnimationNodeParameter> NodeParameterOf(const Kind kind) {
         case Kind::BlendByBool: return AnimationNodeParameter{&N::parameter, Type::Bool};
         case Kind::TwoBoneIK:
         case Kind::LookAt:
+        case Kind::BodyStabilizer:
+        case Kind::AdaptiveBodyStabilizer:
         case Kind::ModifyBone: return AnimationNodeParameter{&N::alphaParameter, Type::Float};
+        case Kind::SocketBinding:
         case Kind::Output:
         case Kind::SavePose:
         case Kind::UsePose:

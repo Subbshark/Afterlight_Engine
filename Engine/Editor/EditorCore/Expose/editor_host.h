@@ -153,9 +153,14 @@ public:
     /// Input edges are still retired for covered pages and minimized native windows.
     using CollectWindowViews = std::function<void(std::vector<ViewImage>&)>;
     void RenderWindowWithViews(int id, const CollectWindowViews& collect);
+    /// Size an auxiliary preview and map its pointer coordinates to the rounded image.
+    [[nodiscard]] static Math::Vector2 PreviewSize(prism::Rect rect, float dpi, EditorViewportInput* input = nullptr);
+    /// A visible, time-dependent view needs another frame even after user input stops.
+    void RequestLivePreview() noexcept { m_livePreview = true; }
+    [[nodiscard]] bool HasLiveInputOrPreview() const;
     /// Times the GPU work the main context gets between these two calls; the result is read a few
     /// frames later, never waited for. GpuFrameMs: the latest one, negative when unavailable.
-    void BeginGpuTimer(bool requested);
+    void BeginGpuTimer(bool requested, bool measuring = false);
     void EndGpuTimer();
     [[nodiscard]] float GpuFrameMs() const noexcept;
 
@@ -164,6 +169,7 @@ public:
     /// True on single-surface platforms when a full-screen sub-editor/tool page completely covers
     /// the main window (so the Level Editor can skip rendering its occluded 3D viewport).
     [[nodiscard]] bool HasOpaqueFullPage() const;
+    [[nodiscard]] std::optional<prism::Vec2> ViewportTouchPoint(int windowId, float surfaceX, float surfaceY) const;
 
     /// Saves the main window's current frame as PNG (CPU readback of the GL backend).
     bool SaveScreenshot(const std::filesystem::path& path);
@@ -225,6 +231,7 @@ private:
     bool m_singleSurface = false;
     std::vector<int> m_pageOrder;
     bool m_ready = false;
+    bool m_livePreview = false;
     std::function<bool(int, int)> m_keyHook;
     /// The main window's UI was last painted at this paint generation and time (see Render).
     std::uint64_t m_mainPaintedGen = ~0ULL;

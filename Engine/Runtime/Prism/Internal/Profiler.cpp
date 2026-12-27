@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 // PRISM - Profiler implementation.
 #include "prism/Profiler.h"
+#include "prism/EditorSurface.h"
 #include "prism/Theme.h"
 #include "prism/Canvas.h"
 #include "prism/Icons.h"
@@ -121,11 +122,11 @@ int Profiler::frameAt(Vec2 p) const {
 void Profiler::paint(Canvas& c) {
   const Theme& t = theme();
   Layout l = layout();
-  c.fillRect(m_rect, t.panel);
+  editor_surface::panel(c, m_rect, t);
   c.pushClip(m_rect);
 
   // ---- toolbar
-  c.fillRect(l.bar, t.header);
+  editor_surface::band(c, l.bar, t, t.header);
   c.hline(l.bar.x, l.bar.right(), std::min(l.bar.bottom(), m_rect.bottom()) - 1, t.border);
   auto chip = [&](Rect r, const char* label, bool on, bool hot, Color tint) {
     if (r.w < 10.0f) return;
@@ -176,7 +177,7 @@ void Profiler::paint(Canvas& c) {
   for (size_t i = 0; i < l.cards.size(); ++i) {
     const Rect r = l.cards[i];
     if (r.w <= 0.0f || r.h <= 0.0f) continue;
-    c.fillRoundRect(r, 4, t.field);
+    editor_surface::recess(c, r, t, 4.f);
     c.fillRect({r.x, r.y + 3, 3, r.h - 6}, cards[i].col);
     if (r.h > 40.0f) {
       c.textIn(*t.ui, {r.x + 10, r.y + 3, r.w - 14, 14}, cards[i].k, t.textDim);
@@ -198,7 +199,7 @@ void Profiler::paint(Canvas& c) {
   const Rect plot = graphPlot(l);
   if (plot.w <= 0.0f || plot.h <= 0.0f) { c.popClip(); return; }
   const Rect g = l.graph.inflated(-1.0f);
-  c.fillRect(g, t.field);
+  editor_surface::recess(c, g, t);
   float top = std::max(m_targetMs * 2.0f, 8.0f);
   for (auto& fr : m_frames) top = std::max(top, fr.cpuMs * 1.1f);
   auto yOf = [&](float ms) { return plot.bottom() - plot.h * std::min(1.0f, ms / top); };
@@ -246,7 +247,7 @@ void Profiler::paintTimeline(Canvas& c, Rect r, const ProfileFrame& f) {
   auto xOf = [&](float ms) { return area.x + (ms - t0) / span * area.w; };
 
   // ruler
-  c.fillRect({r.x, r.y, r.w, 17}, t.header);
+  editor_surface::band(c, {r.x, r.y, r.w, 17}, t, t.header);
   const float ticks = std::clamp(std::floor(area.w / 50.0f), 1.0f, 12.0f);
   float step = 1.0f;
   while (span / step > ticks) step *= (step < 2 ? 2.0f : (step < 5 ? 2.5f : 2.0f));
@@ -308,7 +309,7 @@ void Profiler::paintTable(Canvas& c, Rect r, const ProfileFrame& f) {
   std::vector<Row> rows; for (auto& kv : m) rows.push_back(kv.second);
   std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.self > b.self; });
   float total = std::max(0.01f, f.cpuMs + std::max(0.0f, f.gpuMs));
-  c.fillRect({r.x, r.y, r.w, 20}, t.header);
+  editor_surface::band(c, {r.x, r.y, r.w, 20}, t, t.header);
   float cx[5] = {r.x + 10, r.x + r.w * 0.46f, r.x + r.w * 0.58f, r.x + r.w * 0.70f, r.x + r.w * 0.80f};
   const char* hd[5] = {"Scope (hot first)", "Self ms", "Total ms", "Calls", "Share"};
   for (int i = 0; i < 5; i++) c.textIn(*t.semibold, Rect{cx[i], r.y, 120, 20}, hd[i], t.textDim);

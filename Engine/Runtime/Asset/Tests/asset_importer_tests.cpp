@@ -130,10 +130,10 @@ TEST_F(AssetImporterTest, ClassifySource_ReportsAuthorityAndRawParserBoundary) {
 }
 
 TEST_F(AssetImporterTest, CanonicalExtensionsIncludeSupportedAliasesButNotRetiredFormats) {
-    constexpr std::array<std::pair<std::string_view, std::string_view>, 9> kFormats{{
+    constexpr std::array<std::pair<std::string_view, std::string_view>, 11> kFormats{{
         {"asset", "asset"}, {"arig", "arig"}, {"acast", "acast"}, {"astd", "astd"},
         {"aorm", "asset"}, {"ashd", "ashd"}, {"acpp", "acpp"},
-        {"aentity", "aentity"}, {"aeprefab", "aentity"},
+        {"aentity", "aentity"}, {"aeprefab", "aentity"}, {"aescene", "aescene"}, {"aebp", "aebp"},
     }};
     for (const auto& [extension, canonical] : kFormats) {
         const auto actual = CanonicalAssetExtensionForExtension(extension);
@@ -141,9 +141,9 @@ TEST_F(AssetImporterTest, CanonicalExtensionsIncludeSupportedAliasesButNotRetire
         EXPECT_EQ(*actual, canonical);
         EXPECT_EQ(CanonicalAssetExtensionForExtension("." + std::string{extension}), canonical);
     }
-    constexpr std::array<std::string_view, 23> kRetired{{
-        "aescene", "aemodel", "aetex", "aemat", "aeshader",
-        "aeanim", "aeskel", "aeanimlib", "aebp", "aewbp", "aefx", "aeaudio",
+    constexpr std::array<std::string_view, 21> kRetired{{
+        "aemodel", "aetex", "aemat", "aeshader",
+        "aeanim", "aeskel", "aeanimlib", "aewbp", "aefx", "aeaudio",
         "aefont", "aetable", "aemontage", "aeposedb", "aeposerouter", "aetraversal",
         "aeenvironment", "aeinteraction", "aetakedown", "aesc", "aemontagelib",
     }};
@@ -662,15 +662,15 @@ TEST_F(AssetImporterTest, Import_ImporterReportsFailure_ReturnsInvalidAndLogsErr
  
 TEST_F(AssetImporterTest, CanonicalAssetExtensionsUseTypedEnvelopeKinds) {
     EXPECT_EQ(CanonicalAssetExtensionForKind(AssetKind::Prefab), "aentity");
-    EXPECT_EQ(CanonicalAssetExtensionForKind(AssetKind::Mesh), "asset");
-    EXPECT_EQ(CanonicalAssetExtensionForKind(AssetKind::Audio), "asset");
-    EXPECT_EQ(CanonicalAssetExtensionForKind(AssetKind::ParticleSystem), "asset");
+    EXPECT_EQ(CanonicalAssetExtensionForKind(AssetKind::Mesh), "amodel");
+    EXPECT_EQ(CanonicalAssetExtensionForKind(AssetKind::Audio), "audio");
+    EXPECT_EQ(CanonicalAssetExtensionForKind(AssetKind::ParticleSystem), "afx");
     EXPECT_EQ(CanonicalAssetExtensionForKind(AssetKind::Skeleton), "arig");
     EXPECT_EQ(CanonicalAssetExtensionForKind(AssetKind::Animation), "acast");
-    EXPECT_EQ(CanonicalAssetExtensionForKind(AssetKind::MotionMontage), "acast");
+    EXPECT_EQ(CanonicalAssetExtensionForKind(AssetKind::MotionMontage), "amcast");
     EXPECT_EQ(CanonicalAssetExtensionForKind(AssetKind::Material), "astd");
     EXPECT_EQ(CanonicalAssetExtensionForKind(AssetKind::Shader), "ashd");
-    EXPECT_EQ(CanonicalAssetExtensionForKind(AssetKind::Blueprint), "acpp");
+    EXPECT_EQ(CanonicalAssetExtensionForKind(AssetKind::Blueprint), "abp");
 
     for (const std::string_view extension : {".asset", ".arig", ".acast", ".astd", ".aorm", ".ashd", ".acpp"}) {
         EXPECT_TRUE(IsCookableNativeEnvelopeExtension(extension));
@@ -683,11 +683,11 @@ TEST_F(AssetImporterTest, CanonicalAssetExtensionsUseTypedEnvelopeKinds) {
         EXPECT_EQ(ExpectedAssetKindForExtension(ext), AssetKind::Prefab);
         EXPECT_EQ(ClassifyImportSourceKindForExtension(ext), AssetImportSourceKind::PrefabEnvelope);
     }
-    constexpr std::array<std::string_view, 46> kRetiredExtensions{{
-        ".aescene", ".aewbp", ".awbp",
+    constexpr std::array<std::string_view, 42> kRetiredExtensions{{
+        ".aewbp", ".awbp",
         ".aemodel", ".amdl", ".aetex", ".atex", ".aemat", ".aematerial", ".amat",
         ".aeshader", ".aeanim", ".aanm", ".aeskel", ".askl", ".aeanimlib", ".aanl",
-        ".aefont", ".afnt", ".aemontage", ".amnt", ".aemontagelib", ".aebp", ".abp",
+        ".afnt", ".aemontage", ".amnt", ".aemontagelib",
         ".aefx", ".avfx", ".aeaudio", ".aaud", ".aetable", ".atbl",
         ".aeposedb", ".apdb", ".aeposerouter", ".aprtr", ".aetraversal", ".atrv",
         ".aeenvironment", ".aenv", ".aeinteraction", ".aint", ".aetakedown",
@@ -712,6 +712,60 @@ TEST_F(AssetImporterTest, GenericAssetAndAnimationExtensionsReadKindFromEnvelope
     EXPECT_EQ(ExpectedAssetKindForPath(animationPath), AssetKind::MotionMontage);
     std::filesystem::remove(genericPath);
     std::filesystem::remove(animationPath);
+}
+
+TEST_F(AssetImporterTest, ExternalGenericAssetKeepsItsTypedContentAndLegacyReaders) {
+    const auto root = std::filesystem::temp_directory_path();
+    const auto file = root / "ae_legacy_external_bundle.asset";
+    for (const auto kind : {AssetKind::Animation, AssetKind::Skeleton, AssetKind::Material,
+                            AssetKind::MotionMontage, AssetKind::Blueprint}) {
+        ASSERT_TRUE(WriteAeFile(file, kind, {}));
+        EXPECT_EQ(ExpectedAssetKindForPath(file), kind);
+    }
+    ASSERT_TRUE(WriteAeFile(file, AssetKind::Save, {}));
+    EXPECT_FALSE(ExpectedAssetKindForPath(file));
+    std::filesystem::remove(file);
+    EXPECT_EQ(ExpectedAssetKindForExtension(".aescene"), AssetKind::Scene);
+    EXPECT_EQ(ExpectedAssetKindForExtension(".aebp"), AssetKind::Blueprint);
+}
+
+TEST_F(AssetImporterTest, CopiesWidgetDocumentWithoutConvertingItToEntity) {
+    const auto root = std::filesystem::temp_directory_path() / "ae_widget_import_formats";
+    const auto source = root / "Hud.acpp";
+    const auto target = root / "Hud.awg";
+    std::filesystem::create_directories(root);
+    const std::string widget = R"({"entities":[],"widgetGraph":"{"parentKind":"Canvas"}"})";
+    const auto* start = reinterpret_cast<const std::byte*>(widget.data());
+    ASSERT_TRUE(WriteAeFile(source, AssetKind::Prefab, {start, start + widget.size()}));
+    AssetImporter widgetImporter;
+    AssetDatabase widgetDatabase;
+    ASSERT_NE(widgetImporter.Import(source, target, widgetDatabase), kInvalidAssetGuid);
+    EXPECT_EQ(ExpectedAssetKindForPath(target), AssetKind::Prefab);
+    EXPECT_FALSE(IsEntityAssetPath(target));
+    EXPECT_EQ(widgetImporter.Import(target, root / "NotAnEntity.aentity", widgetDatabase), kInvalidAssetGuid);
+    std::filesystem::remove_all(root);
+}
+
+TEST_F(AssetImporterTest, NewTypedSuffixesRejectMismatchedEnvelopes) {
+    const auto root = std::filesystem::temp_directory_path();
+    const std::pair<const char*, AssetKind> cases[] = {
+        {".amodel", AssetKind::Mesh}, {".atext", AssetKind::Texture},
+        {".audio", AssetKind::Audio}, {".alib", AssetKind::AnimationLibrary},
+        {".amcast", AssetKind::MotionMontage}, {".amlib", AssetKind::MontageLibrary},
+        {".afx", AssetKind::ParticleSystem}, {".awg", AssetKind::Prefab},
+        {".abp", AssetKind::Blueprint}, {".albp", AssetKind::Blueprint},
+        {".afont", AssetKind::Font}, {".alevel", AssetKind::Scene},
+    };
+    for (const auto& [extension, kind] : cases) {
+        const auto file = root / (std::string("ae_typed_extension_fixture") + extension);
+        SCOPED_TRACE(file.string());
+        EXPECT_TRUE(IsCookableNativeEnvelopeExtension(extension));
+        ASSERT_TRUE(WriteAeFile(file, kind, {}));
+        EXPECT_EQ(ExpectedAssetKindForPath(file), kind);
+        ASSERT_TRUE(WriteAeFile(file, AssetKind::Blob, {}));
+        EXPECT_FALSE(ExpectedAssetKindForPath(file));
+        std::filesystem::remove(file);
+    }
 }
 
 } // namespace

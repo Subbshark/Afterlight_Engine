@@ -1,11 +1,11 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "editor_entity_editor.h"
+#include "prism/Frames.h"
 #include "editor_layout_store.h"
 #include "editor_object_menu.h"
 
 #include "editor.h"
 #include "editor_chrome.h"
-#include "editor_touch_controls.h"
 #include "editor_ui_scale.h"
 #include "editor_viewport_resize.h"
 #include "editor_host.h"
@@ -33,6 +33,7 @@
 #include "prism/SearchMenu.h"
 #include <cctype>
 #include "script_component.h"
+#include "script.h"
 #include "canvas_component.h"
 #include "name_component.h"
 #include "hierarchy_component.h"
@@ -40,6 +41,9 @@
 #include "ui_button_component.h"
 #include "ui_checkbox_component.h"
 #include "ui_image_component.h"
+#include "ui_virtual_control_component.h"
+#include "ui_anchors.h"
+#include "plugin_services_runtime.h"
 #include "ui_progress_bar_component.h"
 #include "ui_slider_component.h"
 #include "ui_text.h"
@@ -88,6 +92,7 @@
 #include <functional>
 #include <string>
 #include <utility>
+#include <unordered_set>
 #include <vector>
 #include <cstddef>
 #include <cstdint>
@@ -293,8 +298,8 @@ void EditorEntityEditor::RequestClose() {
 
 prism::Ref<prism::Widget> EditorEntityEditor::Build() {
     auto window = prism::vbox();
-    window->add(BuildTitleBar());
-    // Beside the gizmo settings: Blueprint - pick one of the entity's objects, open or make its class.
+    // Persistent document actions belong in the command row, not over the viewport.
+    // Blueprint picks an object's class; Simulate always remains reachable.
     m_blueprintButton = prism::make<prism::Button>("Blueprint", prism::Icon::BlueprintClass, prism::ButtonStyle::Toolbar);
     m_blueprintButton->setTooltip("Blueprint Class: open or create the Blueprint of one of this entity's objects");
     m_blueprintButton->onClick = [this] { ShowBlueprintMenu(); };
@@ -308,31 +313,12 @@ prism::Ref<prism::Widget> EditorEntityEditor::Build() {
         } else {
             static_cast<void>(m_editor.StopEntitySimulation());
         }
+        if (m_designer) m_designer->SetSimulating(m_editor.GetEntitySimulationState() == Editor::EntitySimulationState::Running);
     };
-    auto subRowExtra = prism::hbox(4.0F);
-    if (!m_widgetMode) {
-        subRowExtra->add(m_blueprintButton, Centre());
-        subRowExtra->add(HSeparator());
-    }
-    subRowExtra->add(m_playButton, Centre());
-    subRowExtra->add(HSeparator());
-    // Viewport | <folder> > BP_Player > BP_Camera ...: where the centre is, and the Blueprints opened.
-    m_crumbRow = prism::hbox(0.0F);
+    m_crumbRow = prism::hbox(3.0F);
     m_crumbSignature.clear();
     m_openBlueprints.clear();
-    subRowExtra->add(m_crumbRow, Centre());
-    if (m_widgetMode) {
-        // A widget has no 3D gizmos: the sub row is Simulate and Designer | Graph.
-        auto subRow = prism::hbox(4.0F);
-        subRow->setPadding(prism::Margin(6.0F, 3.0F, 6.0F, 3.0F));
-        subRow->add(subRowExtra, Centre());
-        auto bar = prism::make<prism::Border>();
-        bar->setBackground(prism::ThemeColor(&prism::Theme::header));
-        bar->setChild(subRow);
-        window->add(bar);
-    } else {
-        window->add(m_viewToolbar.Build(true, subRowExtra));
-    }
+    window->add(BuildTitleBar());
     // Compile reads the Blueprint being edited, saved or not.
     m_editor.m_openBlueprintProvider = [this](const std::string& path) { return m_blueprintPanel.UnsavedFor(path); };
     m_editor.m_openBlueprintDirty = [this] { return m_blueprintPanel.IsOpen() && m_blueprintPanel.Dirty(); };
@@ -527,10 +513,14 @@ prism::Ref<prism::Widget> EditorEntityEditor::BuildTitleBar() {
         }
     };
     m_tab = prism::make<DocumentTab>();
-    m_tab->setFallbackIcon(prism::Icon::EntityAsset);
+    m_tab->setFallbackIcon(m_widgetMode ? prism::Icon::WidgetGraph : prism::Icon::LayoutViewport);
+    m_tab->setActive(!m_widgetMode);
+    m_tab->setTooltip(m_widgetMode ? "Back to Designer" : "Back to Viewport");
     m_tab->setName(m_editor.GetEntityEditorAssetPath().stem().string());
     m_tab->onClick = [this] {
         ShowWorkspace(-1);
+        if (m_widgetMode) SetWidgetPage(0);
+        else SetBlueprintMode(false);
         const Scene::Entity root = m_editor.GetEntityEditorRoot();
         if (root != Scene::kInvalidEntity) {
             m_editor.SelectEntity(root);
@@ -545,6 +535,7 @@ prism::Ref<prism::Widget> EditorEntityEditor::BuildTitleBar() {
         }
     }
     desc.afterDocumentTab.push_back(m_tabStrip);
+    desc.afterDocumentTab.push_back(WrapDocumentTools(m_crumbRow));
     desc.toolbarRow = BuildToolbarRow();
     desc.onClose = [this] { RequestClose(); };
     desc.menus.push_back({"File", [this] {
@@ -639,6 +630,8 @@ prism::Ref<prism::Widget> EditorEntityEditor::BuildToolbarRow() {
     save->setTooltip("Save the entity (Ctrl+S)");
     save->onClick = [this] { SaveAll(); };
     row->add(save, Centre());
+    row->add(m_playButton, Centre());
+    if (!m_widgetMode) row->add(m_blueprintButton, Centre());
     m_revertButton = prism::make<prism::Button>("Revert", prism::Icon::Undo, prism::ButtonStyle::Toolbar);
     m_revertButton->setTooltip("Throw away the unsaved changes and read the file again");
     m_revertButton->onClick = [this] { static_cast<void>(m_editor.RevertEntityEditor()); };
@@ -676,19 +669,15 @@ prism::Ref<prism::Widget> EditorEntityEditor::BuildToolbarRow() {
         }
     };
     row->add(classSettings, Centre());
-    if (prism::Ref<prism::Widget> controls = MakeTouchControlsButton()) {   // touch screens: Undo, Ctrl, ...
-        row->add(controls, Centre());
-    }
     row->add(HSeparator());
 
-    // Simulate is on the sub row, beside the Blueprint button.
     row->add(prism::make<prism::Spacer>(), prism::Slot{1.0F});
     // A fixed width, so a long message never moves the buttons.
     m_statusLabel = prism::make<prism::Label>("", prism::FontRole::Small);
     m_statusLabel->setColor(prism::ThemeColor(&prism::Theme::textDim));
     m_statusLabel->setAlign(prism::HAlign::Right);
     auto statusBox = prism::make<prism::SizeBox>();
-    statusBox->setWidthOverride(380.0F);
+    statusBox->setWidthOverride(220.0F);
     statusBox->setContent(m_statusLabel);
     row->add(statusBox, prism::Slot{0.0F, {}, prism::HAlign::Right, prism::VAlign::Center});
 
@@ -809,6 +798,9 @@ prism::Ref<prism::Widget> EditorEntityEditor::BuildCentre() {
     m_viewport->mode = prism::EngineView::Mode::Hole;
     m_viewport->onInput = [](const prism::EngineInput&) {};
     m_gizmos = prism::make<EditorViewportGizmos>(m_editor);
+    m_gizmos->SetTouchMapping([this](const float x, const float y) {
+        return m_host.ViewportTouchPoint(m_window, x, y);
+    });
     m_gizmos->SetAnimGraphPanel(&m_animGraphPanel);
     m_cameraScreen = prism::make<CameraScreen>();
     m_cameraScreen->setVisible(false);
@@ -817,6 +809,10 @@ prism::Ref<prism::Widget> EditorEntityEditor::BuildCentre() {
         // A widget is designed flat, at its screen resolution: the Designer, not a 3D view.
         m_viewport->setVisible(false);
         m_designer = prism::make<WidgetDesignerView>();
+        m_designer->onSimulationButton = [this](const Scene::Entity widget) {
+            m_editor.QueueEntitySimulationButton(widget);
+        };
+        m_designer->onPhonePreviewChanged = [this] { m_crumbSignature.clear(); };
         m_designer->onPicked = [this](const Scene::Entity entity) {
             if (entity != Scene::kInvalidEntity) {
                 m_editor.SelectEntity(entity);
@@ -880,7 +876,7 @@ prism::Ref<prism::Widget> EditorEntityEditor::BuildCentre() {
             m_editor.SelectEntity(problem.entity);
         }
         // A Blueprint's problem: its graph, with the node picked.
-        if (problem.scriptPath.ends_with(".aebp") || problem.scriptPath.ends_with(".acpp")) {
+        if (Scene::Script::IsBlueprintPath(problem.scriptPath)) {
             OpenBlueprint(problem.scriptPath, problem.entity);
             m_blueprintPanel.SelectNode(problem.blueprintNode);
         }
@@ -948,10 +944,13 @@ prism::Ref<prism::Widget> EditorEntityEditor::BuildCentre() {
     m_dockVisible = true;
 
     auto centre = prism::make<prism::Splitter>(prism::Orientation::Vertical);
-    centre->add(view, prism::Splitter::Pane{400.0F, 160.0F, 1e9F, true});
+    m_viewportTools = WrapViewportToolbar(m_viewToolbar.Build(true));
+    m_viewportTools->setVisible(!m_widgetMode);
+    auto viewportFrame = FrameEditorViewport(view, m_viewportTools);
+    centre->add(viewportFrame, prism::Splitter::Pane{400.0F, 160.0F, 1e9F, true});
     centre->add(m_dockArea, prism::Splitter::Pane{290.0F, 110.0F, 900.0F, false});
     EditorLayoutStore::Instance().BindSplitter(m_widgetMode ? "widget.centre" : "entity.centre", *centre);
-    m_viewArea = view;
+    m_viewArea = viewportFrame;
     m_centreSplit = centre;
     m_dockFull = false;
     return centre;
@@ -1210,14 +1209,17 @@ void EditorEntityEditor::ShowDockPanel(const int index, const bool forceVisible)
 prism::Ref<prism::Widget> EditorEntityEditor::BuildMontagePage() {
     m_montagePlayer = Scene::kInvalidEntity;
     m_montageIndexRevision = ~std::uint64_t{0};
+    m_montageLibraryWriteTime = std::filesystem::file_time_type::min();
+    m_montageNextLibraryCheck = {};
     m_montageSelected = {};
     m_montagePath.clear();
     m_montageChoices.clear();
+    m_montageChoiceNames.clear();
     m_montageClipLabels.clear();
 
-    m_montagePicker = prism::make<prism::ComboBox>(std::vector<std::string>{"No assigned montage"});
+    m_montagePicker = ToolButton(prism::Icon::AnimMontage, "Search and choose a montage; load, link or export a library", "No montage");
     m_montagePicker->setEnabled(false);
-    m_montagePicker->onChange = [this](int index) { LoadMontageTimeline(index); };
+    m_montagePicker->onClick = [this] { ShowMontageLibraryMenu(); };
     auto pickerBox = prism::make<prism::SizeBox>();
     pickerBox->setWidthOverride(200.0F);
     pickerBox->setContent(m_montagePicker);
@@ -1230,10 +1232,23 @@ prism::Ref<prism::Widget> EditorEntityEditor::BuildMontagePage() {
             m_montageSummary->setText(m_editor.m_contentStatusMessage);
         }
     };
+    m_montageAddButton = ToolButton(prism::Icon::Plus, "Add multiple saved Montage assets", "Add Montages");
+    m_montageAddButton->setEnabled(false);
+    m_montageAddButton->onClick = [this] { ShowAddMontagesDialog(); };
+    m_montageRemoveButton = ToolButton(prism::Icon::Trash, "Remove the selected owned montage from this sequencer (does not delete its asset)", "Remove");
+    m_montageRemoveButton->setEnabled(false);
+    m_montageRemoveButton->onClick = [this] {
+        const auto guid = m_montageSelected;
+        if (EditMontageLibrary(m_montagePlayer, [guid](auto& component) { component.RemoveMontage(guid); })) {
+            RefreshMontagePage();
+        }
+    };
     auto tools = prism::hbox(5.0F);
     tools->add(pickerBox);
+    tools->add(m_montageAddButton);
+    tools->add(m_montageRemoveButton);
     tools->add(m_montageEditButton);
-    m_montageSummary = prism::make<prism::Label>("Assign a montage in Inspector.", prism::FontRole::Small);
+    m_montageSummary = prism::make<prism::Label>("Add Montages or link a Montage Library in Inspector.", prism::FontRole::Small);
     m_montageSummary->setColor(prism::ThemeColor(&prism::Theme::textDim));
 
     m_montageTimeline = prism::make<MontageTimeline>([this](const Asset::AssetGuid clip) {
@@ -1247,7 +1262,219 @@ prism::Ref<prism::Widget> EditorEntityEditor::BuildMontagePage() {
     page->add(tools);
     page->add(m_montageSummary);
     page->add(scroll, prism::Slot{1.0F});
-    return Panel(page);
+    class MontageDrop final : public prism::Border {
+    public:
+        std::function<bool(const std::string&)> accepts;
+        std::function<bool(const std::string&)> dropped;
+        bool onDragOver(const prism::DragDropEvent& event) override {
+            const auto* payload = event.operation && event.operation->tag() == EditorAssetTable::kDragTag
+                ? event.operation->getPayload<std::string>() : nullptr;
+            return payload && accepts && accepts(*payload);
+        }
+        bool onDrop(const prism::DragDropEvent& event) override {
+            return onDragOver(event) && dropped && dropped(*event.operation->getPayload<std::string>());
+        }
+    };
+    auto drop = prism::make<MontageDrop>();
+    drop->accepts = [this](const std::string& relative) {
+        const auto path = std::filesystem::path(relative);
+        if (!m_editor.IsAuthoringCommandAllowed() || m_montagePlayer == Scene::kInvalidEntity || path.empty() || path.is_absolute()) return false;
+        for (const auto& part : path) if (part == "..") return false;
+        const auto kind = Asset::ExpectedAssetKindForPath(m_editor.m_services->GetProjectFileIndex().GetContentRoot() / path);
+        return kind == Asset::AssetKind::MotionMontage || kind == Asset::AssetKind::MontageLibrary;
+    };
+    drop->dropped = [this](const std::string& relative) { return AcceptMontageDrop(relative); };
+    drop->setChild(Panel(page));
+    return drop;
+}
+
+bool EditorEntityEditor::EditMontageLibrary(const Scene::Entity player,
+    const std::function<void(Scene::MontageSequencerComponent&)>& change) {
+    auto& em = m_editor.m_services->GetEntityManager();
+    if (!m_editor.IsAuthoringCommandAllowed() || player == Scene::kInvalidEntity || player != m_montagePlayer ||
+        !em.IsAlive(player) || !em.HasComponent<Scene::MontageSequencerComponent>(player)) return false;
+    const auto* metadata = Scene::GetSceneComponentMetadataRegistry().FindTypeByIndex(
+        std::type_index(typeid(Scene::MontageSequencerComponent)));
+    if (!metadata || !metadata->HasFactory()) return false;
+    auto& component = em.GetComponent<Scene::MontageSequencerComponent>(player);
+    auto candidate = component;
+    change(candidate);
+    if (candidate == component || !candidate.HasValidLibrary()) return false;
+    Core::TypeInstance before = Core::TypeInstance::Clone(*metadata, &component);
+    Core::TypeInstance after = Core::TypeInstance::Clone(*metadata, &candidate);
+    if (!before.IsValid() || !after.IsValid()) return false;
+    const auto selection = m_editor.CaptureSelectionSnapshot();
+    const bool dirtyBefore = m_editor.m_sceneDirty;
+    component = std::move(candidate);
+    m_editor.m_sceneDirty = true;
+    m_editor.RecordHistory(Editor::ComponentPropertyHistoryEntry{player, metadata, std::move(before), std::move(after),
+        selection, selection, dirtyBefore, true});
+    return true;
+}
+
+bool EditorEntityEditor::AcceptMontageDrop(const std::string& relative) {
+    const std::filesystem::path path(relative);
+    if (!m_editor.IsAuthoringCommandAllowed() || m_montagePlayer == Scene::kInvalidEntity || path.empty() || path.is_absolute()) return false;
+    for (const auto& part : path) if (part == "..") return false;
+    const auto absolute = m_editor.m_services->GetProjectFileIndex().GetContentRoot() / path;
+    const auto kind = Asset::ExpectedAssetKindForPath(absolute);
+    auto& db = m_editor.m_services->GetAssetDatabase();
+    if (kind == Asset::AssetKind::MontageLibrary) {
+        Asset::MontageLibraryAsset library;
+        if (!Asset::LoadMontageLibraryAsset(absolute, library)) return false;
+        const auto guid = db.Register(absolute);
+        if (guid == Asset::kInvalidAssetGuid) return false;
+        if (EditMontageLibrary(m_montagePlayer, [guid](auto& c) { c.libraryRef = guid; })) RefreshMontagePage();
+        return true;
+    }
+    if (kind != Asset::AssetKind::MotionMontage) return false;
+    Asset::MotionMontageAsset montage;
+    if (!Asset::LoadMotionMontageAsset(absolute, montage)) return false;
+    const auto guid = db.Register(absolute);
+    if (guid == Asset::kInvalidAssetGuid) return false;
+    if (EditMontageLibrary(m_montagePlayer, [guid](auto& c) { c.AddMontage(guid); })) RefreshMontagePage();
+    const auto found = std::find(m_montageChoices.begin(), m_montageChoices.end(), guid);
+    if (found != m_montageChoices.end()) LoadMontageTimeline(static_cast<int>(found - m_montageChoices.begin()));
+    return found != m_montageChoices.end();
+}
+
+void EditorEntityEditor::ShowMontageLibraryMenu() {
+    if (m_montagePlayer == Scene::kInvalidEntity || !m_montagePicker) return;
+    std::vector<prism::MenuItem> items;
+    for (std::size_t i = 0; i < m_montageChoices.size(); ++i) {
+        const auto guid = m_montageChoices[i];
+        items.push_back(prism::MenuItem::Check(m_montageChoiceNames[i], guid == m_montageSelected, [this, guid] {
+            const auto found = std::find(m_montageChoices.begin(), m_montageChoices.end(), guid);
+            if (found != m_montageChoices.end()) LoadMontageTimeline(static_cast<int>(found - m_montageChoices.begin()));
+        }));
+    }
+    if (items.empty()) items.push_back(prism::MenuItem::Item("No montage", {}).disabled());
+    if (m_editor.IsAuthoringCommandAllowed()) {
+        items.push_back(prism::MenuItem::Sep());
+        items.push_back(prism::MenuItem::Item("Add Montages...", [this] { ShowAddMontagesDialog(); }, "", prism::Icon::Plus));
+        std::vector<prism::MenuItem> libraries;
+        const auto snapshot = m_editor.m_services->GetProjectFileIndex().GetSnapshot();
+        for (const auto& entry : snapshot.entries) {
+            if (entry.kind != Asset::ProjectFileEntryKind::File) continue;
+            const auto ext = Asset::NormalizeAssetPathExtension(entry.relativePath);
+            if ((ext != "amlib" && ext != "acast" && ext != "asset") ||
+                Asset::ExpectedAssetKindForPath(snapshot.contentRoot / entry.relativePath) != Asset::AssetKind::MontageLibrary) continue;
+            libraries.push_back(prism::MenuItem::Item(entry.relativePath.stem().string(), [this, path = entry.relativePath.generic_string()] {
+                static_cast<void>(AcceptMontageDrop(path));
+            }, entry.relativePath.parent_path().generic_string()));
+        }
+        if (libraries.empty()) libraries.push_back(prism::MenuItem::Item("No Montage Library", {}).disabled());
+        items.push_back(prism::MenuItem::Sub("Load Library", std::move(libraries), prism::Icon::MontageLibrary));
+        if (m_montageBindings.libraryRef != Asset::kInvalidAssetGuid) {
+            items.push_back(prism::MenuItem::Item("Unlink Library", [this] {
+                if (EditMontageLibrary(m_montagePlayer, [](auto& component) { component.libraryRef = {}; })) RefreshMontagePage();
+            }));
+        }
+        if (!m_montageChoices.empty()) items.push_back(prism::MenuItem::Item("Export Library...", [this] { ExportMontageLibrary(); }, "", prism::Icon::Save));
+    }
+    prism::showSearchMenu(std::move(items), m_montagePicker->rect(), prism::PopupPlacement::Below, "Search montages");
+}
+
+void EditorEntityEditor::ExportMontageLibrary() {
+    const auto player = m_montagePlayer;
+    EditorSequencerPanel::AskName("Export Montage Library", "Montage Library", [this, player](const std::string& name) {
+        if (!m_editor.IsAuthoringCommandAllowed() || player != m_montagePlayer || name.empty() ||
+            name == "." || name == ".." || name.find_first_of("/\\:*?\"<>|") != std::string::npos || name.back() == '.' || name.back() == ' ' ||
+            name.size() > Asset::kMaximumMontageLibraryIdentifierBytes) return;
+        Asset::MontageLibraryAsset library;
+        library.libraryId = name;
+        for (std::size_t i = 0; i < m_montageChoices.size(); ++i) library.entries.push_back({m_montageChoices[i], m_montageChoiceNames[i]});
+        const auto root = m_editor.m_services->GetProjectFileIndex().GetContentRoot();
+        auto target = root / (name + ".amlib");
+        std::error_code ec;
+        for (int suffix = 2; std::filesystem::exists(target, ec) && !ec && suffix < 10000; ++suffix) {
+            target = root / (name + " " + std::to_string(suffix) + ".amlib");
+        }
+        if (ec || std::filesystem::exists(target, ec) || ec || !Asset::SaveMontageLibraryAsset(library, target)) {
+            m_montageSummary->setText("Could not export library (invalid or oversized list).");
+            return;
+        }
+        auto& db = m_editor.m_services->GetAssetDatabase();
+        static_cast<void>(db.Register(target));
+        static_cast<void>(m_editor.m_services->GetProjectFileIndex().Refresh(db));
+        m_montageSummary->setText("Exported " + target.filename().string());
+    });
+}
+
+void EditorEntityEditor::ShowAddMontagesDialog() {
+    if (!m_editor.IsAuthoringCommandAllowed() || m_montagePlayer == Scene::kInvalidEntity) return;
+    const auto player = m_montagePlayer;
+    const auto snapshot = m_editor.m_services->GetProjectFileIndex().GetSnapshot();
+    struct Entry {
+        std::filesystem::path path;
+        std::string searchable;
+        prism::Ref<prism::CheckBox> check;
+    };
+    const auto lower = [](std::string text) {
+        std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        return text;
+    };
+    auto choices = std::make_shared<std::vector<Entry>>();
+    const std::unordered_set<Asset::AssetGuid> assigned(m_montageChoices.begin(), m_montageChoices.end());
+    auto list = prism::vbox(3.0F);
+    for (const auto& item : snapshot.entries) {
+        if (item.kind != Asset::ProjectFileEntryKind::File) continue;
+        const auto extension = Asset::NormalizeAssetPathExtension(item.relativePath);
+        if ((extension != "amcast" && extension != "acast" && extension != "asset") ||
+            Asset::ExpectedAssetKindForPath(snapshot.contentRoot / item.relativePath) != Asset::AssetKind::MotionMontage) continue;
+        if (item.registeredAssetGuid && assigned.contains(*item.registeredAssetGuid)) continue;
+        const auto label = item.relativePath.generic_string();
+        auto check = prism::make<prism::CheckBox>(label, false);
+        list->add(check);
+        choices->push_back({snapshot.contentRoot / item.relativePath, lower(label), check});
+    }
+    if (choices->empty()) {
+        m_montageSummary->setText("No unassigned Motion Montage assets. Create or import montages first.");
+        return;
+    }
+    auto search = prism::make<prism::TextInput>("", "Search montages...");
+    search->setLeadingIcon(prism::Icon::Search);
+    search->setClearable(true);
+    search->onChanged = [choices, lower](const std::string& input) {
+        const auto query = lower(input);
+        for (auto& choice : *choices) choice.check->setVisible(choice.searchable.find(query) != std::string::npos);
+    };
+    auto all = prism::make<prism::Button>("Select visible", prism::Icon::Plus, prism::ButtonStyle::Flat);
+    all->onClick = [choices] { for (auto& choice : *choices) if (choice.check->visible()) choice.check->setChecked(true); };
+    auto clear = prism::make<prism::Button>("Clear selection", prism::Icon::Close, prism::ButtonStyle::Flat);
+    clear->onClick = [choices] { for (auto& choice : *choices) choice.check->setChecked(false); };
+    auto controls = prism::hbox(4.0F);
+    controls->add(all);
+    controls->add(clear);
+    auto scroll = prism::make<prism::ScrollBox>();
+    scroll->setContent(list);
+    auto size = prism::make<prism::SizeBox>();
+    size->setHeightOverride(300.0F);
+    size->setContent(scroll);
+    auto body = prism::vbox(6.0F);
+    body->add(search);
+    body->add(controls);
+    body->add(size);
+    prism::showDialog("Add Montages", body, {{"Cancel", false, {}}, {"Add Selected", true, [this, choices, player] {
+        if (!m_editor.IsAuthoringCommandAllowed() || player != m_montagePlayer) return;
+        auto& db = m_editor.m_services->GetAssetDatabase();
+        std::vector<Asset::AssetGuid> guids;
+        std::size_t invalid = 0;
+        for (const auto& choice : *choices) {
+            if (!choice.check->checked()) continue;
+            Asset::MotionMontageAsset montage;
+            if (!Asset::LoadMotionMontageAsset(choice.path, montage)) { ++invalid; continue; }
+            const auto guid = db.Register(choice.path);
+            if (guid != Asset::kInvalidAssetGuid) guids.push_back(guid); else ++invalid;
+        }
+        std::size_t added = 0;
+        if (EditMontageLibrary(player, [&](auto& component) {
+            for (const auto guid : guids) if (component.AddMontage(guid)) ++added;
+        })) RefreshMontagePage();
+        m_montageSummary->setText("Added " + std::to_string(added) + " montages" +
+            (invalid ? "; " + std::to_string(invalid) + " invalid or missing" : "") +
+            (guids.size() > added ? "; duplicate or capacity limit skipped" : ""));
+    }}}, 520.0F);
 }
 
 void EditorEntityEditor::RefreshMontagePage() {
@@ -1265,16 +1492,32 @@ void EditorEntityEditor::RefreshMontagePage() {
     const Scene::MontageSequencerComponent emptyBindings;
     const auto& bindings = player == Scene::kInvalidEntity ? emptyBindings
         : em.GetComponent<Scene::MontageSequencerComponent>(player);
-    if (player == m_montagePlayer && bindings == m_montageBindings && revision == m_montageIndexRevision) {
+    const bool editable = player != Scene::kInvalidEntity && m_editor.IsAuthoringCommandAllowed();
+    m_montageAddButton->setEnabled(editable && bindings.library.size() < Scene::MontageSequencerComponent::kMaximumOwnedMontages);
+    m_montageRemoveButton->setEnabled(editable && std::ranges::find(bindings.library, m_montageSelected) != bindings.library.end());
+    bool libraryChanged = false;
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= m_montageNextLibraryCheck || bindings.libraryRef != m_montageBindings.libraryRef) {
+        m_montageNextLibraryCheck = now + std::chrono::milliseconds(250);
+        const auto path = m_editor.m_services->GetAssetDatabase().Resolve(bindings.libraryRef);
+        std::error_code ec;
+        const auto stamp = path.empty() ? std::filesystem::file_time_type::min() : std::filesystem::last_write_time(path, ec);
+        const auto actual = ec ? std::filesystem::file_time_type::min() : stamp;
+        libraryChanged = actual != m_montageLibraryWriteTime;
+        m_montageLibraryWriteTime = actual;
+    }
+    if (!libraryChanged && player == m_montagePlayer && bindings == m_montageBindings && revision == m_montageIndexRevision) {
         // A standalone Montage window can save while this isolated document keeps
         // its own index revision. Check the one displayed file, not the project.
-        const auto now = std::chrono::steady_clock::now();
         if (!m_montagePath.empty() && now >= m_montageNextFileCheck) {
             m_montageNextFileCheck = now + std::chrono::milliseconds(250);
             std::error_code error;
             const auto time = std::filesystem::last_write_time(m_montagePath, error);
             const auto stamp = error ? std::filesystem::file_time_type::min() : time;
-            if (stamp != m_montageWriteTime) LoadMontageTimeline(m_montagePicker->selected());
+            if (stamp != m_montageWriteTime) {
+                const auto selected = std::find(m_montageChoices.begin(), m_montageChoices.end(), m_montageSelected);
+                LoadMontageTimeline(selected == m_montageChoices.end() ? -1 : static_cast<int>(selected - m_montageChoices.begin()));
+            }
         }
         return;
     }
@@ -1285,15 +1528,15 @@ void EditorEntityEditor::RefreshMontagePage() {
     auto& db = m_editor.m_services->GetAssetDatabase();
     m_montageChoices.clear();
     std::vector<std::string> names;
+    std::unordered_set<Asset::AssetGuid> seen;
     const auto add = [&](const Asset::AssetGuid guid, std::string name) {
-        if (guid == Asset::kInvalidAssetGuid ||
-            std::find(m_montageChoices.begin(), m_montageChoices.end(), guid) != m_montageChoices.end()) return;
+        if (guid == Asset::kInvalidAssetGuid || !seen.insert(guid).second) return;
         const auto path = db.Resolve(guid);
         if (name.empty()) name = path.empty() ? "Missing montage" : path.stem().string();
         m_montageChoices.push_back(guid);
         names.push_back(std::move(name));
     };
-    for (std::size_t i = 0; i < 8; ++i) add(bindings.MontageAt(i), {});
+    for (const auto guid : bindings.library) add(guid, {});
     if (const auto path = db.Resolve(bindings.libraryRef); !path.empty()) {
         Asset::MontageLibraryAsset library;
         if (Asset::LoadMontageLibraryAsset(path, library)) {
@@ -1302,9 +1545,8 @@ void EditorEntityEditor::RefreshMontagePage() {
     }
     const auto found = std::find(m_montageChoices.begin(), m_montageChoices.end(), m_montageSelected);
     const int row = found == m_montageChoices.end() ? 0 : static_cast<int>(found - m_montageChoices.begin());
-    m_montagePicker->setItems(names.empty() ? std::vector<std::string>{"No assigned montage"} : std::move(names));
-    m_montagePicker->setEnabled(!m_montageChoices.empty());
-    m_montagePicker->setSelected(row, false);
+    m_montageChoiceNames = std::move(names);
+    m_montagePicker->setEnabled(player != Scene::kInvalidEntity);
     LoadMontageTimeline(row);
 }
 
@@ -1312,13 +1554,18 @@ void EditorEntityEditor::LoadMontageTimeline(const int index) {
     m_montageSelected = {};
     m_montagePath.clear();
     m_montageEditButton->setEnabled(false);
+    m_montageRemoveButton->setEnabled(false);
     m_montageClipLabels.clear();
     if (index < 0 || static_cast<std::size_t>(index) >= m_montageChoices.size()) {
+        m_montagePicker->setText("No montage");
         m_montageTimeline->SetPreviewMontage(std::nullopt);
-        m_montageSummary->setText("Select a Montage Sequencer and assign a montage or library in Inspector.");
+        m_montageSummary->setText("Add Montages or load a Montage Library.");
         return;
     }
     m_montageSelected = m_montageChoices[static_cast<std::size_t>(index)];
+    m_montagePicker->setText(m_montageChoiceNames[static_cast<std::size_t>(index)]);
+    m_montageRemoveButton->setEnabled(m_editor.IsAuthoringCommandAllowed() &&
+        std::ranges::find(m_montageBindings.library, m_montageSelected) != m_montageBindings.library.end());
     auto& db = m_editor.m_services->GetAssetDatabase();
     m_montagePath = db.Resolve(m_montageSelected);
     std::error_code metadataError;
@@ -1342,7 +1589,7 @@ void EditorEntityEditor::LoadMontageTimeline(const int index) {
         const auto path = db.Resolve(segment.clip);
         if (!path.empty()) m_montageClipLabels.try_emplace(segment.clip.value, path.stem().string());
     }
-    m_montageSummary->setText(std::to_string(montage.segments.size()) +
+    m_montageSummary->setText(std::to_string(m_montageChoices.size()) + " montages  |  " + std::to_string(montage.segments.size()) +
         (montage.segments.size() == 1U ? " clip" : " clips") +
         "  |  Scrub here. Use Edit Montage to change clips or preview the character.");
     m_montageTimeline->SetPreviewMontage(std::move(montage));
@@ -1496,7 +1743,7 @@ void EditorEntityEditor::ShowBlueprintMenu() {
         if (em.HasComponent<Scene::ScriptComponent>(entity)) {
             const std::string& path = em.GetComponent<Scene::ScriptComponent>(entity).scriptAssetPath;
             // A file deleted since names nothing: the object gets a new one.
-            if ((path.ends_with(".aebp") || path.ends_with(".acpp")) && BlueprintFileExists(path)) {
+            if (Scene::Script::IsBlueprintPath(path) && BlueprintFileExists(path)) {
                 existing = path;
             }
         }
@@ -1565,7 +1812,7 @@ void EditorEntityEditor::ShowCreateBlueprint(const Scene::Entity target) {
         }
         *made = true;
         const std::filesystem::path dir = folders[static_cast<std::size_t>(std::clamp(f->selected(), 0, static_cast<int>(folders.size()) - 1))];
-        const std::filesystem::path file = Editor::MakeUniqueContentPath(dir, n->text(), ".acpp");
+        const std::filesystem::path file = Editor::MakeUniqueContentPath(dir, n->text(), ".abp");
         const std::string path = m_blueprintPanel.CreateFor(target, file);
         if (path.empty()) {
             m_editor.m_contentStatusMessage = "Could not create the Blueprint.";
@@ -1664,6 +1911,8 @@ void EditorEntityEditor::SyncBlueprintCrumbs() {
                                                                                  : std::string()) + ";";
         }
         signature += std::to_string(static_cast<int>(m_designer ? m_designer->Width() : 0.0F));
+        signature += "#" + std::to_string(PluginRuntime::VirtualInputProfileRevision()) +
+                     (m_openPath == m_editor.PlayHudWidget() && !m_openPath.empty() ? "+" : "-");
     }
     for (const OpenBlueprintEntry& entry : m_openBlueprints) {
         signature += entry.path + ";";
@@ -1673,6 +1922,19 @@ void EditorEntityEditor::SyncBlueprintCrumbs() {
     }
     m_crumbSignature = signature;
     m_crumbRow->clearChildren();
+    const auto pageTab = [](std::string label, prism::Icon icon, bool active, std::string hint,
+                            std::function<void()> choose) {
+        auto tab = prism::make<DocumentTab>();
+        tab->setName(std::move(label));
+        tab->setNominalWidth(76.0F);
+        tab->setFallbackIcon(icon);
+        tab->setConnected(true);
+        tab->setActive(active);
+        tab->setAccessRole(prism::AccessRole::Tab);
+        tab->setTooltip(std::move(hint));
+        tab->onClick = std::move(choose);
+        return tab;
+    };
     if (m_widgetMode) {
         // Designer | Graph: the widget's screen, or its graph.
         // One Designer tab per screen (none: the widget is one screen), then + for another.
@@ -1683,12 +1945,10 @@ void EditorEntityEditor::SyncBlueprintCrumbs() {
             const std::string name = screenEm.HasComponent<Scene::NameComponent>(screen)
                                          ? screenEm.GetComponent<Scene::NameComponent>(screen).name
                                          : std::string("Screen");
-            auto tab = prism::make<prism::Button>(name, prism::Icon::LayoutViewport, prism::ButtonStyle::Toolbar);
-            tab->setCheckable(true);
             const bool active = screen == m_activeScreen;
-            tab->setChecked(designerPage && active);
-            tab->setTooltip("Designer: the " + name + " screen. Click it again to rename or delete it");
-            tab->onClick = [this, screen, active, designerPage] {
+            auto tab = pageTab(name, prism::Icon::LayoutViewport, designerPage && active,
+                               "Designer: the " + name + " screen. Click it again to rename or delete it",
+                               [this, screen, active, designerPage] {
                 if (active && designerPage) {
                     ShowScreenSettings(screen);
                     return;
@@ -1696,16 +1956,12 @@ void EditorEntityEditor::SyncBlueprintCrumbs() {
                 m_activeScreen = screen;
                 m_designerSignature = 0;
                 SetWidgetPage(0);
-            };
+            });
             m_crumbRow->add(tab, Centre());
         }
         if (screens.empty()) {
-            auto designer = prism::make<prism::Button>("Designer", prism::Icon::LayoutViewport, prism::ButtonStyle::Toolbar);
-            designer->setCheckable(true);
-            designer->setChecked(designerPage);
-            designer->setTooltip("Designer: lay out the widget's text, buttons and images");
-            designer->onClick = [this] { SetWidgetPage(0); };
-            m_crumbRow->add(designer, Centre());
+            m_crumbRow->add(pageTab("Designer", prism::Icon::LayoutViewport, designerPage,
+                                    "Designer: lay out the widget", [this] { SetWidgetPage(0); }), Centre());
         }
         auto addScreen = prism::make<prism::Button>("", prism::Icon::Plus, prism::ButtonStyle::Toolbar);
         addScreen->setTooltip("Add a screen: another Designer (Settings, Pause, Credits ...) run by the same Graph");
@@ -1714,21 +1970,32 @@ void EditorEntityEditor::SyncBlueprintCrumbs() {
         auto bar0 = prism::make<prism::Label>("|", prism::FontRole::Small);
         bar0->setColor(prism::ThemeColor(&prism::Theme::textDim));
         m_crumbRow->add(bar0, Centre());
-        auto graph = prism::make<prism::Button>(std::string("Graph") + (m_blueprintPanel.Dirty() ? " *" : ""), prism::Icon::BlueprintClass,
-                                                prism::ButtonStyle::Toolbar);
-        graph->setCheckable(true);
-        graph->setChecked(m_blueprintMode);
-        graph->setTooltip("Graph: what the widget does (On Button Clicked, Set Text ...)");
-        graph->onClick = [this] { OpenWidgetGraph(); };
-        auto stage = prism::make<prism::Button>("Stage", prism::Icon::Cube, prism::ButtonStyle::Toolbar);
-        stage->setCheckable(true);
-        stage->setChecked(!m_blueprintMode && m_stageMode);
-        stage->setTooltip("Stage: the 3D world a 3D View shows its asset in - floor, lights, props, StageCamera, ModelSpot");
-        stage->onClick = [this] { SetWidgetPage(2); };
+        auto graph = pageTab("Graph", prism::Icon::BlueprintClass, m_blueprintMode,
+                             "Graph: what the widget does", [this] { OpenWidgetGraph(); });
+        graph->setDirty(m_blueprintPanel.Dirty());
+        auto stage = pageTab("Stage", prism::Icon::Cube, !m_blueprintMode && m_stageMode,
+                             "Stage: the widget's 3D world", [this] { SetWidgetPage(2); });
         m_crumbRow->add(graph, Centre());
         // The Stage is what a 3D View shows: its tab is there once the widget has a 3D View.
         if (HasWidgetView3D()) {
             m_crumbRow->add(stage, Centre());
+        }
+        if (designerPage && PluginRuntime::ActiveVirtualInputProfile()) {
+            const bool mounted = m_editor.PlayHudWidget() == m_openPath && !m_openPath.empty();
+            auto hud = prism::make<prism::Button>(mounted ? "Play HUD" : "Add to Play HUD", prism::Icon::LayoutViewport, prism::ButtonStyle::Toolbar);
+            hud->setCheckable(true);
+            hud->setChecked(mounted);
+            hud->setTooltip("Mount the saved widget in the next Play session only. Click again to remove it.");
+            hud->onClick = [this, mounted, button = hud.get()] {
+                if (m_openPath.empty() || (!mounted && m_editor.HasEntityEditorUnsavedChanges())) {
+                    button->setChecked(mounted);
+                    m_editor.m_contentStatusMessage = "Save the Widget Blueprint first, then add it to Play HUD.";
+                    return;
+                }
+                m_editor.SetPlayHudWidget(mounted ? std::filesystem::path{} : m_openPath);
+                m_crumbSignature.clear();
+            };
+            m_crumbRow->add(hud, Centre());
         }
         // On a phone the Designer and the Graph are squeezed beside Components and Details: Focus
         // gives them the whole width.
@@ -1746,9 +2013,22 @@ void EditorEntityEditor::SyncBlueprintCrumbs() {
             m_resolutionButton = prism::make<prism::Button>(
                 std::to_string(static_cast<int>(m_designer->Width())) + " x " + std::to_string(static_cast<int>(m_designer->Height())),
                 prism::Icon::LayoutViewport, prism::ButtonStyle::Toolbar);
-            m_resolutionButton->setTooltip("The screen size the Designer shows the widget at");
+            const bool phonePreview = m_designer->PhonePreview() != WidgetPhonePreview::Off;
+            m_resolutionButton->setEnabled(!phonePreview);
+            m_resolutionButton->setTooltip("Authored canvas size. Changing it edits the widget; Mobile Preview does not.");
             m_resolutionButton->onClick = [this] { ShowResolutionMenu(); };
             m_crumbRow->add(m_resolutionButton, Centre());
+            auto mobile = prism::make<prism::Button>("Mobile Preview", prism::Icon::LayoutViewport, prism::ButtonStyle::Toolbar);
+            mobile->setCheckable(true);
+            mobile->setChecked(phonePreview);
+            mobile->setTooltip("Compare phone sizes and approximate safe areas without changing the saved widget");
+            // Check state follows the selected preset, not whether the menu was merely opened.
+            mobile->onClick = [this, button = mobile.get()] {
+                button->setChecked(m_designer->PhonePreview() != WidgetPhonePreview::Off);
+                ShowMobilePreviewMenu();
+            };
+            m_mobilePreviewButton = mobile;
+            m_crumbRow->add(mobile, Centre());
         }
         if (prism::Application::exists()) {
             prism::Application::get().invalidateLayout();
@@ -1756,12 +2036,7 @@ void EditorEntityEditor::SyncBlueprintCrumbs() {
         return;
     }
 
-    auto viewport = prism::make<prism::Button>("Viewport", prism::Icon::LayoutViewport, prism::ButtonStyle::Toolbar);
-    viewport->setCheckable(true);
-    viewport->setChecked(!m_blueprintMode);
-    viewport->setTooltip("The entity's viewport");
-    viewport->onClick = [this] { SetBlueprintMode(false); };
-    m_crumbRow->add(viewport, Centre());
+    // The asset's leading document tab is the return to its viewport.
     if (!m_openBlueprints.empty()) {
         const auto chevron = [this] {
             auto label = prism::make<prism::Label>(">", prism::FontRole::Small);
@@ -1790,12 +2065,10 @@ void EditorEntityEditor::SyncBlueprintCrumbs() {
             chevron();
             const bool isActive = entry.path == active;
             const std::string stem = std::filesystem::path(entry.path).stem().string();
-            auto crumb = prism::make<prism::Button>("Event Graph: " + stem + (isActive && m_blueprintPanel.Dirty() ? " *" : ""), prism::Icon::BlueprintClass,
-                                                    prism::ButtonStyle::Toolbar);
-            crumb->setCheckable(true);
-            crumb->setChecked(isActive);
-            crumb->setTooltip(entry.path + "  (" + m_editor.GetEntityDisplayLabel(entry.target) + ")");
-            crumb->onClick = [this, entry] { OpenBlueprint(entry.path, entry.target); };
+            auto crumb = pageTab(stem, prism::Icon::EventGraph, isActive,
+                                 entry.path + "  (" + m_editor.GetEntityDisplayLabel(entry.target) + ")",
+                                 [this, entry] { OpenBlueprint(entry.path, entry.target); });
+            crumb->setDirty(isActive && m_blueprintPanel.Dirty());
             m_crumbRow->add(crumb, Centre());
             if (isActive) {
                 auto close = ToolButton(prism::Icon::Close, "Close " + stem + " (its edits are saved)");
@@ -1818,6 +2091,7 @@ void EditorEntityEditor::SetBlueprintMode(const bool on) {
         m_dockBar->setVisible(!want);
     }
     m_blueprintMode = want;
+    if (m_tab) m_tab->setActive(!m_widgetMode && m_activeWorkspace < 0 && !want);
     SyncBlueprintTab();
     if (prism::Application::exists()) {
         prism::Application::get().invalidateLayout();
@@ -1859,8 +2133,9 @@ void EditorEntityEditor::ShowWorkspace(const int index) {
         m_dockBar->setVisible(target < 0);
     }
     if (m_tab) {
-        m_tab->setActive(target < 0);
+        m_tab->setActive(!m_widgetMode && target < 0 && !m_blueprintMode);
     }
+    if (m_crumbRow) m_crumbRow->setVisible(target < 0);
     if (m_tabStrip) {
         m_tabStrip->setSelected(target);
     }
@@ -1976,7 +2251,14 @@ void EditorEntityEditor::RefreshDesigner() {
         return;
     }
     Scene::IEntityManager& em = m_editor.m_services->GetEntityManager();
+    const auto virtualRevision = PluginRuntime::VirtualInputProfileRevision();
+    if (m_virtualInputRevision != virtualRevision) {
+        m_virtualInputRevision = virtualRevision;
+        if (m_palettePanel) m_palettePanel->Refresh();
+        m_designerSignature = 0;
+    }
     if (m_dragWidget == Scene::kInvalidEntity) {
+        UI::ResolveUIAnchors(em, DesignResolution());
         // Boxes place their children as the game will, so the Designer shows what the player sees.
         static const UI::UIFontAtlas atlas;
         UI::LayoutUIContainers(em, atlas);
@@ -2074,6 +2356,34 @@ void EditorEntityEditor::RefreshDesigner() {
                 }
                 break;
             }
+            case WidgetKind::VirtualJoystick:
+            case WidgetKind::VirtualButton:
+            case WidgetKind::TouchLookRegion: {
+                const auto& image = em.GetComponent<Scene::UIImageComponent>(entity);
+                const auto& control = em.GetComponent<Scene::UIVirtualControlComponent>(entity);
+                item.rect = fromRect(image.rect);
+                item.virtualAvailable = control.enabled && PluginRuntime::ActiveVirtualInputProfile();
+                item.virtualShape = control.shape;
+                if (*kind == WidgetKind::VirtualButton) {
+                    if (control.showActionLabel) item.text = control.action;
+                    if (control.shape == Scene::VirtualButtonShape::CustomImage) {
+                        const Math::Vector3 white{1.0F, 1.0F, 1.0F};
+                        const Math::Vector3 dimmed{0.72F, 0.72F, 0.72F};
+                        item.picture = WidgetPicture(control.normalImage, white, image.alpha);
+                        item.pressedPicture = WidgetPicture(control.pressedImage, white, image.alpha);
+                        if (!item.pressedPicture && item.picture) item.pressedPicture = WidgetPicture(control.normalImage, dimmed, image.alpha);
+                        Hash(signature, control.normalImage.value);
+                        Hash(signature, control.pressedImage.value);
+                        Hash(signature, item.picture ? item.picture->width : 0U);
+                        Hash(signature, item.pressedPicture ? item.pressedPicture->width : 0U);
+                    }
+                }
+                Hash(signature, static_cast<std::uint64_t>(item.virtualShape));
+                Hash(signature, static_cast<std::uint64_t>(item.virtualAvailable));
+                break;
+            }
+            case WidgetKind::FullRect:
+                continue;
             case WidgetKind::Image:
             case WidgetKind::Border:
             case WidgetKind::Spacer: {
@@ -2623,7 +2933,7 @@ void EditorEntityEditor::AddImageWidget(const std::string& contentPath, const pr
     m_designerSignature = 0;
 }
 
-void EditorEntityEditor::ApplyAnchorPreset(const Scene::UIAnchorPreset preset) {
+void EditorEntityEditor::ApplyAnchorPreset(const Scene::UIAnchorPreset preset, const bool fillParent) {
     if (!m_designer) {
         return;
     }
@@ -2658,7 +2968,13 @@ void EditorEntityEditor::ApplyAnchorPreset(const Scene::UIAnchorPreset preset) {
                 }
             }
         }
-        values.push_back(Scene::MakeUIAnchorForPreset(preset, rect, parentRect));
+        if (fillParent && em.HasComponent<Scene::UIVirtualControlComponent>(entity)) continue;
+        auto anchor = Scene::MakeUIAnchorForPreset(preset, rect, parentRect);
+        if (fillParent) {
+            anchor.offsetMin = {};
+            anchor.offsetMax = {};
+        }
+        values.push_back(anchor);
         targets.push_back(entity);
     }
     std::vector<Editor::ComponentValueEdit> edits;
@@ -2668,6 +2984,8 @@ void EditorEntityEditor::ApplyAnchorPreset(const Scene::UIAnchorPreset preset) {
     if (!edits.empty()) {
         static_cast<void>(m_editor.SetDocumentComponentValues(edits));
         m_designerSignature = 0;
+    } else if (fillParent) {
+        m_editor.m_contentStatusMessage = "Full Rect needs a selected layout widget; no touch input is added.";
     }
 }
 
@@ -2799,6 +3117,32 @@ void EditorEntityEditor::ShowResolutionMenu() {
     }
     prism::showSearchMenu(std::move(items), m_resolutionButton ? m_resolutionButton->rect() : prism::Rect{}, prism::PopupPlacement::Below,
                           "Search sizes");
+}
+
+
+void EditorEntityEditor::ShowMobilePreviewMenu() {
+    if (!m_designer || m_blueprintMode || m_stageMode) return;
+
+    std::vector<prism::MenuItem> items;
+    const WidgetPhonePreview active = m_designer->PhonePreview();
+    const auto select = [this](const WidgetPhonePreview preset) {
+        if (m_designer->SetPhonePreview(preset) && prism::Application::exists()) {
+            prism::Application::get().setFocus(m_designer.get());
+        }
+    };
+    items.push_back(prism::MenuItem::Check("Design canvas (edit)", active == WidgetPhonePreview::Off,
+                                           [select] { select(WidgetPhonePreview::Off); }));
+    items.push_back(prism::MenuItem::Header("PHONE FRAMING  /  PREVIEW ONLY"));
+    for (const auto& preset : kWidgetPhonePresets) {
+        items.push_back(prism::MenuItem::Check(
+            std::string(preset.label) + "  " + std::to_string(static_cast<int>(preset.size.x)) + " x " +
+                std::to_string(static_cast<int>(preset.size.y)),
+            active == preset.id, [select, id = preset.id] { select(id); }));
+    }
+    items.push_back(prism::MenuItem::Sep());
+    items.push_back(prism::MenuItem::Check("Show approximate safe area", m_designer->PhoneGuide(),
+                                           [this] { m_designer->SetPhoneGuide(!m_designer->PhoneGuide()); }));
+    prism::showMenu(std::move(items), m_mobilePreviewButton->rect(), prism::PopupPlacement::Below);
 }
 
 namespace {
@@ -2948,6 +3292,72 @@ std::vector<WidgetPaletteEntry> EditorEntityEditor::BuildPaletteEntries() {
         return component;
     };
 
+    if (const auto* profile = PluginRuntime::ActiveVirtualInputProfile()) {
+        const auto addVirtual = [&](const char* id, const char* label, WidgetKind kind, Scene::VirtualControlKind control,
+                                    Math::Vector2 size, std::string action, std::string vertical) {
+            WidgetPaletteEntry item;
+            item.id = id;
+            item.label = label;
+            item.category = "VIRTUAL INPUT";
+            item.kind = kind;
+            item.create = [this, place, name = std::string(id), size, control,
+                           action = std::move(action), vertical = std::move(vertical)](const std::optional<Math::Vector2>& dropAt) {
+                if (!PluginRuntime::ActiveVirtualInputProfile() ||
+                    (m_designer && m_designer->PhonePreview() != WidgetPhonePreview::Off)) return;
+                place(name, SceneObjectKind::UIImage, size, [control, size, action, vertical, automatic = !dropAt](
+                          Scene::IEntityManager& em, const Scene::Entity e, const Math::Vector2 pos) {
+                    auto& img = em.GetComponent<Scene::UIImageComponent>(e);
+                    img.rect = Math::Rect{pos, size};
+                    img.tintColor = {1.0F, 1.0F, 1.0F};
+                    img.alpha = 1.0F;
+                    if (automatic && em.HasComponent<Scene::HierarchyComponent>(e)) {
+                        const Scene::Entity parent = em.GetComponent<Scene::HierarchyComponent>(e).parent;
+                        if (em.IsAlive(parent) && em.HasComponent<Scene::CanvasComponent>(parent)) {
+                            Scene::UIAnchorComponent anchor;
+                            if (control == Scene::VirtualControlKind::Joystick) {
+                                anchor.anchorMin = anchor.anchorMax = {0.0F, 1.0F};
+                                anchor.offsetMin = {72.0F, -size.y - 72.0F};
+                                anchor.offsetMax = {size.x + 72.0F, -72.0F};
+                            } else if (control == Scene::VirtualControlKind::Button) {
+                                anchor.anchorMin = anchor.anchorMax = {1.0F, 1.0F};
+                                anchor.offsetMin = {-size.x - 72.0F, -size.y - 72.0F};
+                                anchor.offsetMax = {-72.0F, -72.0F};
+                            } else {
+                                anchor.anchorMin = {0.52F, 0.07F};
+                                anchor.anchorMax = {0.94F, 0.93F};
+                            }
+                            if (em.HasComponent<Scene::UIAnchorComponent>(e)) em.GetComponent<Scene::UIAnchorComponent>(e) = anchor;
+                            else em.AddComponent<Scene::UIAnchorComponent>(e, anchor);
+                        }
+                    }
+                    Scene::UIVirtualControlComponent config;
+                    config.kind = control;
+                    config.action = action;
+                    config.verticalAction = vertical;
+                    em.AddComponent<Scene::UIVirtualControlComponent>(e, config);
+                }, dropAt);
+            };
+            entries.push_back(std::move(item));
+        };
+        addVirtual("VirtualJoystick", profile->joystickLabel, WidgetKind::VirtualJoystick, Scene::VirtualControlKind::Joystick,
+                   {210.0F, 210.0F}, profile->horizontalAction, profile->verticalAction);
+        addVirtual("VirtualButton", profile->buttonLabel, WidgetKind::VirtualButton, Scene::VirtualControlKind::Button,
+                   {136.0F, 136.0F}, profile->buttonAction, {});
+        addVirtual("TouchLookRegion", profile->lookLabel, WidgetKind::TouchLookRegion, Scene::VirtualControlKind::LookRegion,
+                   {320.0F, 380.0F}, {}, {});
+        WidgetPaletteEntry fill;
+        fill.id = "FullRect";
+        fill.label = profile->fillLabel;
+        fill.category = "VIRTUAL INPUT";
+        fill.kind = WidgetKind::FullRect;
+        fill.draggable = false;
+        fill.create = [this](const std::optional<Math::Vector2>&) {
+            if (PluginRuntime::ActiveVirtualInputProfile() && m_designer && m_designer->PhonePreview() == WidgetPhonePreview::Off)
+                ApplyAnchorPreset(Scene::UIAnchorPreset::StretchAll, true);
+        };
+        entries.push_back(std::move(fill));
+    }
+
     category = "COMMON";
     entry(WidgetKind::Text, "Text", SceneObjectKind::UIText, {170.0F, 30.0F},
           [](Scene::IEntityManager& entities, const Scene::Entity e, const Math::Vector2 at) {
@@ -3027,6 +3437,13 @@ std::vector<WidgetPaletteEntry> EditorEntityEditor::BuildPaletteEntries() {
               track.rect = Math::Rect{Math::Vector2{at.x + placed.rect.size.x - 12.0F, at.y}, Math::Vector2{12.0F, placed.rect.size.y}};
               entities.AddComponent<Scene::UIScrollbarComponent>(e, track);
           });
+    return entries;
+}
+
+std::vector<WidgetPaletteEntry> EditorEntityPaletteTestAccess::Entries(Editor& editor, EditorHost& host) {
+    EditorEntityEditor temporary(editor, host);
+    auto entries = temporary.BuildPaletteEntries();
+    for (auto& entry : entries) entry.create = {};
     return entries;
 }
 
@@ -3212,6 +3629,7 @@ void EditorEntityEditor::SetWidgetPage(const int page) {
         return;
     }
     m_stageMode = page == 2;
+    if (m_viewportTools) m_viewportTools->setVisible(m_stageMode);
     if (m_stageMode) {
         EnsureWidgetStage();
     }
@@ -3641,8 +4059,12 @@ void EditorEntityEditor::Refresh() {
                           ? 0.0
                           : std::chrono::duration<double>(now - m_lastTick).count();
     m_lastTick = now;
-    if (m_editor.GetEntitySimulationState() == Editor::EntitySimulationState::Running) {
-        m_editor.TickEntitySimulation(dt);
+    const bool simulating = m_editor.GetEntitySimulationState() == Editor::EntitySimulationState::Running;
+    if (m_designer) m_designer->SetSimulating(simulating);
+    if (simulating) {
+        const bool ownsInput = m_host.IsWindowFocused(m_window) && m_host.App().activeWindow() == m_window &&
+            !m_host.App().windowWantsKeyboard(m_window) && !m_host.App().windowHasBlockingPopup(m_window);
+        m_editor.TickEntitySimulation(dt, ownsInput);
     }
     m_host.App().runInWindow(m_window, [this, dt] {
         RefreshComponents();
@@ -3707,7 +4129,13 @@ void EditorEntityEditor::Render() {
         });
         return;
     }
-    std::vector<EditorHost::ViewImage> views;
+    m_host.RenderWindowWithViews(m_window, [this](auto& views) { CollectPreviewViews(views); });
+}
+
+void EditorEntityEditor::CollectPreviewViews(std::vector<EditorHost::ViewImage>& views) {
+    if (m_editor.GetEntitySimulationState() == Editor::EntitySimulationState::Running || m_editor.m_timeline.playing) {
+        m_host.RequestLivePreview();
+    }
     if (m_viewport && m_viewport->visible() && m_editor.m_viewports.entity) {
         const prism::Rect rect = m_viewport->rect();
         if (rect.w >= 1.0F && rect.h >= 1.0F) {
@@ -3788,10 +4216,11 @@ void EditorEntityEditor::Render() {
                 }
             }
             request.stage = m_stageSnapshot;
+            if (request.spinDegreesPerSecond != 0.0F) m_host.RequestLivePreview();
             const float dpiScale = PixelsPerUnit(m_host.App().platform().dpiScale());
             Math::Vector2 used{0.0F, 0.0F};
             const std::uint64_t texture = m_editor.RenderWidgetPreview(
-                request, Math::Vector2{std::max(1.0F, std::floor(rect.w * dpiScale)), std::max(1.0F, std::floor(rect.h * dpiScale))},
+                request, EditorHost::PreviewSize(rect, dpiScale),
                 used);
             if (texture != 0U && used.x > 0.0F && used.y > 0.0F) {
                 EditorHost::ViewImage view{};
@@ -3806,7 +4235,6 @@ void EditorEntityEditor::Render() {
         }
     }
     EditorShell::AppendCameraScreen(m_editor, m_details, m_cameraScreen.get(), views);
-    m_host.RenderWindow(m_window, views);
 }
 
 bool EditorEntityEditor::SaveScreenshot(const std::filesystem::path& path) {

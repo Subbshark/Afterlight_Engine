@@ -21,6 +21,7 @@ public class EditorAndroidModule : ModuleRules
 
         PublicSystemLibraries.AddRange(new string[] {
             "android:android",
+            "android:dl",
             "android:log",
             "android:EGL",
             "android:GLESv3"

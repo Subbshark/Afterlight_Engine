@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "editor_vfx_preview.h"
+#include "prism/EditorSurface.h"
 
 #include "editor.h"
 #include "editor_timeline_draw.h"
@@ -173,7 +174,7 @@ const std::string& VfxTimelineWidget::tooltipAt(const prism::Vec2) const {
 
 void VfxTimelineWidget::paint(prism::Canvas& c) {
     const prism::Theme& t = prism::theme();
-    c.fillRect(m_rect, t.panel);
+    prism::editor_surface::panel(c, m_rect, t);
 
     const Editor::VfxEditSession* const session = m_editor.VfxEditSessionPtr();
     if (session == nullptr || m_rect.w < 4.0F || m_rect.h < 4.0F) {
@@ -192,8 +193,8 @@ void VfxTimelineWidget::paint(prism::Canvas& c) {
     c.pushClip(m_rect);
 
     // 1. Ruler background & track dark studio canvas.
-    c.fillRect(rulerRect, t.header);
-    c.fillRect(trackRect, t.field);
+    prism::editor_surface::band(c, rulerRect, t, t.header);
+    prism::editor_surface::recess(c, trackRect, t);
     c.hline(m_rect.x, m_rect.right(), rulerRect.bottom() - 1.0F, t.border);
 
     // 2. Adaptive major & minor ticks across [0, duration], plus subtle vertical grid lines.
@@ -248,7 +249,7 @@ void VfxTimelineWidget::paint(prism::Canvas& c) {
     const float railY = trackRect.bottom() - 13.0F;
     const float railH = 6.0F;
     const prism::Rect railRect{left, railY, usableW, railH};
-    c.fillRoundRect(railRect, 3.0F, t.control);
+    prism::editor_surface::recess(c, railRect, t, 3.0F);
     c.strokeRoundRect(railRect, 3.0F, t.border, 1);
 
     const float playheadX = std::round(TimeToScreenX(session->playhead));

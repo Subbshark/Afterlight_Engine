@@ -7,6 +7,7 @@ public class PackModule : ModuleRules
     public PackModule(ReadOnlyTargetRules Target) : base(Target)
     {
         Type = ModuleType.StaticLibrary;
+        PublicSystemLibraries.Add("z");
 
         PublicDependencyModuleNames.AddRange(new string[] {
             "Engine",

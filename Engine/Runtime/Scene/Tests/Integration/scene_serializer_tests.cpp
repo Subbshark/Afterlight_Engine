@@ -39,6 +39,7 @@
 #include "vector3.h"
 #include "memory_manager.h"
 #include "animation_sequencer_component.h"
+#include "montage_sequencer_component.h"
 #include "animation_graph_component.h"
 #include "animation_graph.h"
 #include "area_component.h"
@@ -153,6 +154,38 @@ TEST_F(SceneSerializerTest, CaptureThenRestore_NestedHierarchy_RecreatesFreshHan
                 childTransform.localPosition);
     EXPECT_TRUE(entityManager.HasComponent<WorldTransformComponent>(restoredRoot));
     EXPECT_TRUE(entityManager.HasComponent<WorldTransformComponent>(restoredChild));
+}
+
+TEST_F(SceneSerializerTest, CaptureThenRestore_LegacyParentWithoutHierarchyIsVisited) {
+    const Entity sourceRoot = entityManager.CreateEntity();
+    TransformComponent rootTransform{};
+    rootTransform.localPosition = Math::Vector3{3.0F, 0.0F, 0.0F};
+    entityManager.AddComponent<TransformComponent>(sourceRoot, rootTransform);
+    const Entity sourceChild = entityManager.CreateEntity();
+    TransformComponent childTransform{};
+    childTransform.localPosition = Math::Vector3{2.0F, 0.0F, 0.0F};
+    entityManager.AddComponent<TransformComponent>(sourceChild, childTransform);
+    entityManager.AddComponent<HierarchyComponent>(sourceChild, HierarchyComponent{sourceRoot});
+
+    const auto snapshot = serializer.Capture(entityManager, {sourceRoot}, SceneAssetType::Scene);
+    ASSERT_TRUE(snapshot.has_value());
+    const auto roots = serializer.Restore(entityManager, *snapshot);
+    ASSERT_EQ(roots.size(), 1U);
+    ASSERT_TRUE(entityManager.HasComponent<HierarchyComponent>(roots.front()));
+    EXPECT_EQ(entityManager.GetComponent<HierarchyComponent>(roots.front()).parent, kInvalidEntity);
+    Entity restoredChild = kInvalidEntity;
+    entityManager.ForEach<HierarchyComponent>(
+        [&restoredChild, &roots](Entity entity, HierarchyComponent& hierarchy) {
+            if (hierarchy.parent == roots.front()) restoredChild = entity;
+        });
+    ASSERT_NE(restoredChild, kInvalidEntity);
+    // Keep the old noncanonical source out of the update pass.
+    entityManager.DestroyEntity(sourceChild);
+    entityManager.DestroyEntity(sourceRoot);
+    SceneGraph graph;
+    graph.Update(entityManager);
+    EXPECT_EQ(entityManager.GetComponent<WorldTransformComponent>(restoredChild).worldPosition,
+              (Math::Vector3{5.0F, 0.0F, 0.0F}));
 }
 
 TEST_F(SceneSerializerTest, CaptureThenRestore_AllRegisteredComponentTypes_RoundTrip) {
@@ -569,6 +602,44 @@ TEST_F(SceneSerializerTest, BoneAttachmentSkeletonReferenceRoundTripsThroughTheF
     EXPECT_FLOAT_EQ(restored.localPosition.y, 0.25F);
 }
 
+TEST_F(SceneSerializerTest, LocalSocketBindingRemapsBothSkeletonsAndResetsClock) {
+    const Entity holder = entityManager.CreateEntity();
+    const Entity source = entityManager.CreateEntity();
+    const Entity owner = entityManager.CreateEntity();
+    Skeleton3DComponent a, b;
+    a.bones.push_back({"holder_socket", -1, {}, {}, {1.F,1.F,1.F}});
+    b.bones.push_back({"source_socket", -1, {}, {}, {1.F,1.F,1.F}});
+    entityManager.AddComponent<Skeleton3DComponent>(holder, a);
+    entityManager.AddComponent<Skeleton3DComponent>(source, b);
+    LocalSocketBinding3DComponent binding;
+    binding.holder = holder; binding.source = source;
+    binding.holderBone = "holder_socket"; binding.sourceBone = "source_socket";
+    binding.useSourceRestFrame = true;
+    binding.holderMaskRoot = "holder_socket";
+    binding.clip = Asset::AssetGuid{42}; binding.speed = 1.25F;
+    binding.bound = true; binding.timeSeconds = 5.0;
+    entityManager.AddComponent<LocalSocketBinding3DComponent>(owner,binding);
+    const auto snapshot = serializer.Capture(entityManager, {holder, source, owner}, SceneAssetType::Scene);
+    ASSERT_TRUE(snapshot.has_value());
+    EntityManager fresh{memoryManager.GetDefaultAllocator(), eventSystem};
+    const auto roots = serializer.Restore(fresh,*snapshot);
+    ASSERT_EQ(roots.size(),3U);
+    Entity restoredOwner = kInvalidEntity;
+    for (const auto e : roots) if (fresh.HasComponent<LocalSocketBinding3DComponent>(e)) restoredOwner = e;
+    ASSERT_NE(restoredOwner,kInvalidEntity);
+    const auto& restored = fresh.GetComponent<LocalSocketBinding3DComponent>(restoredOwner);
+    ASSERT_TRUE(fresh.HasComponent<Skeleton3DComponent>(restored.holder));
+    ASSERT_TRUE(fresh.HasComponent<Skeleton3DComponent>(restored.source));
+    EXPECT_EQ(fresh.GetComponent<Skeleton3DComponent>(restored.holder).bones[0].name, "holder_socket");
+    EXPECT_EQ(fresh.GetComponent<Skeleton3DComponent>(restored.source).bones[0].name, "source_socket");
+    EXPECT_EQ(restored.clip,binding.clip);
+    EXPECT_TRUE(restored.useSourceRestFrame);
+    EXPECT_EQ(restored.holderMaskRoot, "holder_socket");
+    EXPECT_FLOAT_EQ(restored.speed,1.25F);
+    EXPECT_FALSE(restored.bound);
+    EXPECT_DOUBLE_EQ(restored.timeSeconds,0.0);
+}
+
 TEST_F(SceneSerializerTest, ThePlayersCameraRootRoundTripsThroughTheFileLocalId) {
     const Entity player = entityManager.CreateEntity();
     const Entity pivot = entityManager.CreateEntity();
@@ -596,6 +667,41 @@ TEST_F(SceneSerializerTest, ThePlayersCameraRootRoundTripsThroughTheFileLocalId)
     const PlayerComponent restored = fresh.GetComponent<PlayerComponent>(restoredPlayer);
     EXPECT_EQ(restored.cameraRoot, restoredPivot) << "the camera root is the restored pivot, not the old handle";
     EXPECT_FLOAT_EQ(restored.cameraYawLimitDegrees, 75.0F);
+}
+
+TEST_F(SceneSerializerTest, CameraGimbalOutgoingReferencesRemapAndRuntimeStateDoesNotPersist) {
+    const Entity player = entityManager.CreateEntity();
+    const Entity marker = entityManager.CreateEntity();
+    const Entity anchor = entityManager.CreateEntity();
+    entityManager.AddComponent<NameComponent>(marker, NameComponent{"LookTarget"});
+    entityManager.AddComponent<NameComponent>(anchor, NameComponent{"Gimbal Anchor"});
+    PlayerComponent state;
+    state.cameraLookTarget = marker;
+    state.cameraGimbalAnchor = anchor;
+    state.cameraLookDistance = 18.0F;
+    state.cameraGimbalHalfLife = 0.2F;
+    state.cameraGimbalSeeded = true;
+    entityManager.AddComponent<PlayerComponent>(player, state);
+    const auto snapshot = serializer.Capture(entityManager, {player, marker, anchor}, SceneAssetType::Scene);
+    ASSERT_TRUE(snapshot);
+    EntityManager fresh{memoryManager.GetDefaultAllocator(), eventSystem};
+    static_cast<void>(fresh.CreateEntity()); // force file-local remapping, not a raw entity handle
+    const auto roots = serializer.Restore(fresh, *snapshot);
+    ASSERT_EQ(roots.size(), 3U);
+
+    Entity restoredPlayer = kInvalidEntity;
+    for (const auto entity : roots) {
+        if (fresh.HasComponent<PlayerComponent>(entity)) restoredPlayer = entity;
+    }
+    ASSERT_NE(restoredPlayer, kInvalidEntity);
+    const auto& restored = fresh.GetComponent<PlayerComponent>(restoredPlayer);
+    ASSERT_TRUE(fresh.IsAlive(restored.cameraLookTarget));
+    ASSERT_TRUE(fresh.IsAlive(restored.cameraGimbalAnchor));
+    EXPECT_EQ(fresh.GetComponent<NameComponent>(restored.cameraLookTarget).name, "LookTarget");
+    EXPECT_EQ(fresh.GetComponent<NameComponent>(restored.cameraGimbalAnchor).name, "Gimbal Anchor");
+    EXPECT_FLOAT_EQ(restored.cameraLookDistance, 18.0F);
+    EXPECT_FLOAT_EQ(restored.cameraGimbalHalfLife, 0.2F);
+    EXPECT_FALSE(restored.cameraGimbalSeeded);
 }
 
 TEST_F(SceneSerializerTest, BoneAttachmentPointingOutsideTheSavedSetLoadsInert) {
@@ -1434,6 +1540,15 @@ TEST_F(SceneSerializerTest, Restore_AnimationTargetsRemapToTheRestoredEntities) 
     layered.bones = {"Spine", "LeftShoulder"};
     layered.restart = false;
     blend.nodes.push_back(layered);
+    AnimationGraphNode socket;
+    socket.id = 10U;
+    socket.kind = AnimationGraphNodeKind::SocketBinding;
+    socket.inputs = {3U};
+    blend.nodes[0].inputs = {10U};
+    blend.nodes.push_back(socket);
+    // Live receipts must not survive save/load.
+    blend.socketSource = player;
+    blend.socketTracks = {{"hand", {{1.F,0.F,0.F}, {}, {1.F,1.F,1.F}}, 1.F}};
     AnimationGraphComment note;
     note.title = "Jump";
     note.owner = 3U;
@@ -1458,6 +1573,8 @@ TEST_F(SceneSerializerTest, Restore_AnimationTargetsRemapToTheRestoredEntities) 
     EXPECT_TRUE(restoredManager.GetComponent<AnimationSequencerComponent>(restoredPlayer).HasSameSettings(animations))
         << "the clip and the player's whole animation list, in order";
     EXPECT_TRUE(restoredManager.GetComponent<AnimationGraphComponent>(restoredPlayer).HasSameSettings(blend));
+    EXPECT_TRUE(restoredManager.GetComponent<AnimationGraphComponent>(restoredPlayer).socketTracks.empty());
+    EXPECT_EQ(restoredManager.GetComponent<AnimationGraphComponent>(restoredPlayer).socketSource, kInvalidEntity);
     // A pure Object stays one: no transform appears on the way through the file.
     EXPECT_FALSE(restoredManager.HasComponent<TransformComponent>(restoredPlayer));
 }
@@ -1712,6 +1829,78 @@ TEST_F(SceneSerializerTest, Load_ALegacyRawExclusionListIsDroppedRatherThanMisre
     EXPECT_EQ(CountRayCast3DExclusions(loaded), 0U);
 
     std::filesystem::remove(path);
+}
+
+TEST_F(SceneSerializerTest, SocketGraphTransferSettingsRoundTrip) {
+    const Entity object=entityManager.CreateEntity();
+    AnimationGraphComponent graph;
+    AnimationGraphNode node;node.id=3;node.kind=AnimationGraphNodeKind::SocketBinding;node.inputs={2};
+    graph.nodes[0].inputs={3};graph.nodes.push_back(node);
+    entityManager.AddComponent<AnimationGraphComponent>(object,graph);
+    const auto snapshot=serializer.Capture(entityManager,{object},SceneAssetType::Scene);
+    ASSERT_TRUE(snapshot.has_value());
+    const auto envelope = Asset::DecodeAeFileEnvelope(snapshot->bytes, "socket transfer");
+    ASSERT_TRUE(envelope.has_value());
+    auto payload = nlohmann::json::parse(std::string(
+        reinterpret_cast<const char*>(envelope->second.data()), envelope->second.size()));
+    auto& savedNode = payload.at("entities").at(0).at("components")
+                             .at("AnimationGraphComponent").at("nodes").back();
+    EXPECT_FALSE(savedNode.contains("poseSmoothing"));
+    // Old projects can still load their socket graph. Retired smoothing data is inert.
+    savedNode["poseSmoothing"] = {{"enabled", true}, {"strength", 1.0}, {"root", "Chest"}};
+    const auto text = payload.dump();
+    const auto* bytes = reinterpret_cast<const std::byte*>(text.data());
+    const SceneSnapshot oldSnapshot{Asset::EncodeAeFileEnvelope(SceneAssetType::Scene,
+        std::vector<std::byte>{bytes, bytes + text.size()}), SceneAssetType::Scene};
+    EntityManager fresh{memoryManager.GetDefaultAllocator(),eventSystem};
+    const auto roots=serializer.Restore(fresh,oldSnapshot);
+    ASSERT_EQ(roots.size(),1U);
+    EXPECT_TRUE(fresh.GetComponent<AnimationGraphComponent>(roots[0]).HasSameSettings(graph));
+}
+
+TEST_F(SceneSerializerTest, BodyStabilizerSettingsRoundTripWithoutHistory) {
+    const Entity player=entityManager.CreateEntity();
+    AnimationGraphComponent graph;
+    AnimationGraphNode node;node.id=3;node.kind=AnimationGraphNodeKind::BodyStabilizer;
+    node.inputs={2};node.bones={"Chest","Shoulder"};node.value=.65F;node.smoothingSeconds=.12F;
+    node.clampDegrees=20.F;node.stabilizerEnabled=false;
+    node.stabilizerArmChain=true; node.stabilizerArmBones={"LeftShoulder","LeftHand","RightShoulder","RightHand"};
+    graph.nodes[0].inputs={3};graph.nodes.push_back(node);
+    graph.nodeStates.resize(graph.nodes.size());
+    graph.nodeStates[2].stabilizerSelection=node.bones;
+    entityManager.AddComponent<AnimationGraphComponent>(player,graph);
+    const auto snapshot=serializer.Capture(entityManager,{player},SceneAssetType::Scene);
+    ASSERT_TRUE(snapshot.has_value());
+    EntityManager fresh{memoryManager.GetDefaultAllocator(),eventSystem};
+    const auto roots=serializer.Restore(fresh,*snapshot);
+    ASSERT_EQ(roots.size(),1U);
+    const auto& restored=fresh.GetComponent<AnimationGraphComponent>(roots[0]);
+    EXPECT_TRUE(restored.HasSameSettings(graph));
+    EXPECT_TRUE(restored.nodes[2].stabilizerArmChain);
+    EXPECT_EQ(restored.nodes[2].stabilizerArmBones,node.stabilizerArmBones);
+    for(const auto& state:restored.nodeStates) EXPECT_TRUE(state.stabilizedBones.empty());
+}
+
+TEST_F(SceneSerializerTest, ShoulderFollowSettingsRoundTripWithoutTransientState) {
+    const Entity player=entityManager.CreateEntity();
+    AnimationGraphComponent graph;
+    AnimationGraphNode look;
+    look.id=3U; look.kind=AnimationGraphNodeKind::LookAt; look.name="Look At";
+    look.inputs={2U}; look.bones={"Head","Chest"};
+    look.shoulderFollow=true; look.shoulderFollowYaw=false;
+    look.shoulderBones={"Left","Right"}; look.shoulderPitchWeight=0.8F;
+    look.shoulderPitchLimit=45.F; look.shoulderSmoothness=0.3F;
+    graph.nodes[0].inputs={3U}; graph.nodes.push_back(look);
+    ASSERT_TRUE(IsAnimationGraphComponentValid(graph)) << DescribeAnimationGraphProblem(graph);
+    entityManager.AddComponent<AnimationGraphComponent>(player,graph);
+    const auto snapshot=serializer.Capture(entityManager,{player},SceneAssetType::Scene);
+    ASSERT_TRUE(snapshot.has_value());
+    EntityManager fresh{memoryManager.GetDefaultAllocator(),eventSystem};
+    const auto roots=serializer.Restore(fresh,*snapshot);
+    ASSERT_EQ(roots.size(),1U);
+    EXPECT_TRUE(fresh.GetComponent<AnimationGraphComponent>(roots[0]).HasSameSettings(graph));
+    graph.nodes.back().shoulderPitchWeight=1.5F;
+    EXPECT_FALSE(IsAnimationGraphComponentValid(graph));
 }
 
 TEST_F(SceneSerializerTest, CaptureThenRestore_ExternalGraphNodesKeepTheirTypeAndSettings) {
@@ -3046,6 +3235,45 @@ TEST_F(SceneSerializerTest, SaveThenLoad_AnimationSequencerComponent_RoundTripsE
     EXPECT_EQ(loaded.currentTimeSeconds, 0.0F);
 
     std::filesystem::remove(path);
+}
+
+TEST_F(SceneSerializerTest, MontageSequencerLibrary_RoundTripsMoreThanEightAndDoesNotSaveRuntime) {
+    const Entity entity = entityManager.CreateEntity();
+    MontageSequencerComponent montage;
+    for (std::uint64_t i = 1; i <= 64; ++i) ASSERT_TRUE(montage.AddMontage(Asset::AssetGuid{i}));
+    EXPECT_FALSE(montage.AddMontage(Asset::AssetGuid{1}));
+    EXPECT_FALSE(montage.AddMontage(Asset::kInvalidAssetGuid));
+    ASSERT_TRUE(montage.RemoveMontage(Asset::AssetGuid{2}));
+    montage.libraryRef = Asset::AssetGuid{0x5678U};
+    montage.playing = Asset::AssetGuid{64};
+    montage.playback.phase = MontagePhase::Playing;
+    entityManager.AddComponent<MontageSequencerComponent>(entity, montage);
+    const std::filesystem::path path = "ae_scene_serializer_tests_montage_library.aescene";
+    std::filesystem::remove(path);
+    ASSERT_TRUE(serializer.Save(entityManager, {entity}, path, SceneAssetType::Scene));
+    EntityManager loadedManager(memoryManager.GetDefaultAllocator(), eventSystem);
+    const auto roots = serializer.Load(loadedManager, path);
+    ASSERT_EQ(roots.size(), 1U);
+    const auto& loaded = loadedManager.GetComponent<MontageSequencerComponent>(roots[0]);
+    EXPECT_EQ(loaded, montage);
+    EXPECT_EQ(loaded.library.size(), 63U);
+    EXPECT_EQ(loaded.library.back(), Asset::AssetGuid{64});
+    EXPECT_FALSE(loaded.IsPlaying());
+    EXPECT_EQ(loaded.playing, Asset::kInvalidAssetGuid);
+    std::filesystem::remove(path);
+}
+
+TEST_F(SceneSerializerTest, MontageSequencerLibrary_ExistingEightSlotPayloadPreservesOrder) {
+    const std::string payload = R"({"entities":[{"localId":0,"components":{"MontageSequencerComponent":{"montages":[0,11,0,22,11,0,33,0],"library":99}}}]})";
+    const auto* bytes = reinterpret_cast<const std::byte*>(payload.data());
+    const SceneSnapshot snapshot{Asset::EncodeAeFileEnvelope(SceneAssetType::Scene,
+        std::vector<std::byte>{bytes, bytes + payload.size()}), SceneAssetType::Scene};
+    const auto roots = serializer.Restore(entityManager, snapshot);
+    ASSERT_EQ(roots.size(), 1U);
+    const auto& loaded = entityManager.GetComponent<MontageSequencerComponent>(roots[0]);
+    const std::vector<Asset::AssetGuid> wanted{{11}, {22}, {33}};
+    EXPECT_EQ(loaded.library, wanted);
+    EXPECT_EQ(loaded.libraryRef, Asset::AssetGuid{99});
 }
 
 TEST_F(SceneSerializerTest, SaveThenLoad_Rigid3DAngularState_RoundTripsExactly) {

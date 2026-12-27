@@ -47,6 +47,7 @@ public:
         const Config::SettingsRegistry* registry = nullptr;
         std::function<std::optional<Config::SettingValue>(std::string_view id)> get;
         std::function<bool(std::string_view id, const Config::SettingValue& value)> set;
+        std::function<prism::Ref<prism::Widget>()> projectHeader;
         /// Under the rows: where the changes go.
         std::function<std::string()> note;
         /// A Save button when set (and enabled while `dirty`).

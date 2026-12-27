@@ -13,6 +13,7 @@
 #include "asset_guid.h"
 #include "aabb.h"
 #include "matrix4x4.h"
+#include "quaternion.h"
 #include "vector3.h"
 
 namespace AE::Asset {
@@ -179,6 +180,14 @@ struct MeshContactCacheHook final {
     }
 };
 
+struct MeshJointRest final {
+    Math::Vector3 position{};
+    Math::Quaternion rotation{};
+    Math::Vector3 scale{1.F, 1.F, 1.F};
+};
+
+struct GltfSkeleton;
+
 struct MeshAsset {
     std::vector<MeshVertex> vertices;
     std::vector<std::uint32_t> indices;
@@ -191,6 +200,11 @@ struct MeshAsset {
 
     /// Empty for a static mesh. Parents precede children.
     std::vector<MeshJoint> joints;
+
+    /// Optional authored local rest transforms in joint order. These are not the mesh's
+    /// inverse bind matrices; preserving both avoids losing the editable rest pose when
+    /// a source previously wrote an independent sibling rig.
+    std::vector<MeshJointRest> authoredJointRest;
 
     /// Foundation WP7: the materials this mesh was authored with, one GUID per source material
     /// slot in source order (FBX material order). Empty when the source had no materials or the
@@ -318,6 +332,9 @@ struct MeshAsset {
 /// weights summing to one per vertex, a topologically ordered skeleton, and finite inverse-bind
 /// matrices.
 [[nodiscard]] bool IsMeshSkinningDataValid(const MeshAsset& mesh);
+
+/// Adopts source rest transforms only if joint names, hierarchy and ordering match the skin.
+[[nodiscard]] bool TrySetMeshAuthoredJointRest(MeshAsset& mesh, const GltfSkeleton& skeleton);
 
 /// How many blend shapes one mesh may carry. 512 is far past any production face rig (ARKit's
 /// canonical set is 52, MetaHuman's is around 800 including corrective shapes) while still bounding

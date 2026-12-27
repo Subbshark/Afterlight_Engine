@@ -451,7 +451,7 @@ void BlueprintGraph::showVariables() {
   auto panel = make<VariablesPanel>(weak_from_this());
   FloatingWindowOptions o;
   o.title = "Variables";
-  o.icon = Icon::Properties;
+  o.icon = Icon::NodeSlider;
   o.size = {520, 320};
   o.minSize = {380, 160};
   showFloatingWindow(panel, o);

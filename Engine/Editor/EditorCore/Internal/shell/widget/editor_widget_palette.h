@@ -32,6 +32,16 @@ struct WidgetPaletteEntry {
     std::string label;
     /// Makes the widget: at the given design position (a drop), or where the Designer finds room.
     std::function<void(const std::optional<Math::Vector2>&)> create;
+    bool draggable = true;
+};
+
+class Editor;
+class EditorHost;
+
+/// Headless integration-test metadata snapshot of the real Entity/Widget palette.
+/// Creation callbacks are stripped because the temporary editor window does not outlive this call.
+struct EditorEntityPaletteTestAccess {
+    static std::vector<WidgetPaletteEntry> Entries(Editor& editor, EditorHost& host);
 };
 
 /// Which entries a search shows, in palette order: all of them for an empty query; otherwise those

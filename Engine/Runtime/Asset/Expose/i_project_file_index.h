@@ -31,6 +31,8 @@ struct ProjectFileEntry final {
     std::optional<AssetGuid> registeredAssetGuid;
     /// Header-checked when the index refreshes; menu construction does no per-file reads.
     bool entityPrefab = false;
+    /// A cooked .asset world level (not a texture, material, or prefab sharing its extension).
+    bool sceneLevel = false;
 };
 
 /// A copied, deterministic project-content tree snapshot. A missing content

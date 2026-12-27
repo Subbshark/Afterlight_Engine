@@ -85,7 +85,7 @@ bool EmbeddedClip(const std::filesystem::path& path, std::filesystem::path& mode
     return Asset::SplitEmbeddedClipPath(path, model, take);
 }
 bool RuntimePath(const std::filesystem::path& path) {
-    if (std::filesystem::path model; EmbeddedClip(path, model)) return Extension(model) == ".asset";
+    if (std::filesystem::path model; EmbeddedClip(path, model)) return Extension(model) == ".asset" || Extension(model) == ".amodel";
     return Asset::IsCookableRuntimeExtension(Extension(path));
 }
 void CheckGuid(Asset::AssetGuid guid, const Asset::AssetDatabase& db) {
@@ -141,7 +141,7 @@ void CheckJsonGuids(const Json& json, const Asset::AssetDatabase& db, const std:
     } else if (json.is_array()) {
         for (const auto& value : json) CheckJsonGuids(value,db,key);
     } else if ((key.ends_with("Guid") || key.ends_with("Guids") || key == "clip" || key == "libraryRef" ||
-                key == "library" || key == "clipA" || key == "clipB") && json.is_number_unsigned()) {
+                key == "library" || key == "montages" || key == "clipA" || key == "clipB") && json.is_number_unsigned()) {
         CheckGuid({json.get<std::uint64_t>()},db);
     }
 }
@@ -364,6 +364,15 @@ AssetCookResult CookProjectAssets(const std::filesystem::path& projectFile,
             static_cast<void>(name);
             for (const auto& [size,p] : icons) { static_cast<void>(size); resource(p); }
         }
+        // The editor stores imported models and their typed materials beside its import
+        // cache. Keep those GUIDs and relative paths in the package, but accept nothing
+        // outside Content or the editor-managed Imported subtree. Never ship Import cache
+        // records, arbitrary loose files or a symlink redirect to another directory.
+        const auto derivedImports = root / "DerivedData" / "Imported";
+        const auto isRuntimeLocation = [&content, &derivedImports](const std::filesystem::path& path) {
+            return Relative(path.lexically_relative(content)) ||
+                   Relative(path.lexically_relative(derivedImports));
+        };
         for (const auto& record : db.GetRegisteredAssets()) {
             checkStop();
             // Editor registries can include authoring sources as well as imported outputs.
@@ -373,7 +382,7 @@ AssetCookResult CookProjectAssets(const std::filesystem::path& projectFile,
                 // The take ships inside its model; the catalog names it as the model and the take.
                 if (!model.is_absolute()) model = root/model;
                 model = Contained(root,model);
-                if (!Relative(model.lexically_relative(content))) throw std::runtime_error("Registered asset outside content");
+                if (!isRuntimeLocation(model)) throw std::runtime_error("Registered asset outside content/imports");
                 Asset::AnimationClipAsset clip;
                 if (!Asset::LoadAnimationClipAsset(record.path.is_absolute() ? record.path : root/record.path,clip))
                     throw std::runtime_error("Invalid registered native asset: " + record.path.string());
@@ -388,7 +397,7 @@ AssetCookResult CookProjectAssets(const std::filesystem::path& projectFile,
             if (!source.is_absolute()) source = root/source;
             source = Contained(root,source);
             const auto relative = source.lexically_relative(root);
-            if (!Relative(source.lexically_relative(content))) throw std::runtime_error("Registered asset outside content");
+            if (!isRuntimeLocation(source)) throw std::runtime_error("Registered asset outside content/imports");
             if (!Validate(source,db,package.contentRoot.lexically_normal().generic_string() + "/")) throw std::runtime_error("Invalid registered native asset: " + source.string());
             required.insert(relative);
             char hex[17]; std::snprintf(hex,sizeof(hex),"%016llx",static_cast<unsigned long long>(record.guid.value));

@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "prism/Frames.h"
+#include "prism/EditorSurface.h"
 #include "prism/Application.h"
 #include "prism/Canvas.h"
 #include <algorithm>
@@ -85,7 +86,7 @@ void PanelFrame::arrange(Rect r) {
 
 void PanelFrame::paint(Canvas& c) {
   const Theme& t = theme();
-  if (m_filled) c.fillRoundRect(m_rect, t.radiusPanel, t.panel);
+  if (m_filled) editor_surface::panel(c, m_rect, t, t.radiusPanel);
   paintChildren(c);
   drawFrame(c, m_rect, t.radiusPanel, frameOutline(t, state()), m_corner.get(), true);
 }

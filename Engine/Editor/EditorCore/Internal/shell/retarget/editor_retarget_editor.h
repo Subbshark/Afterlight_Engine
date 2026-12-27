@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #pragma once
 
+#include "editor_host.h"
+
 #include "prism/Widget.h"
 
 #include <cstddef>
@@ -23,7 +25,6 @@ class TextInput;
 namespace AE::Editor {
 
 class Editor;
-class EditorHost;
 class DocumentTab;
 class RetargetSkeletonDiagram;
 
@@ -57,6 +58,7 @@ public:
     [[nodiscard]] int WindowId() const noexcept { return m_window; }
 
 private:
+    void CollectPreviewViews(std::vector<EditorHost::ViewImage>& views);
     [[nodiscard]] prism::Ref<prism::Widget> Build();
     [[nodiscard]] prism::Ref<prism::Widget> BuildTitleBar();
     [[nodiscard]] prism::Ref<prism::Widget> BuildToolbar();
@@ -76,6 +78,8 @@ private:
     std::vector<std::filesystem::path> m_candidates;
     std::vector<std::size_t> m_boneRows;
 
+    std::shared_ptr<prism::Button> m_originalProfile;
+    std::shared_ptr<prism::Button> m_fpsProfile;
     std::shared_ptr<prism::ComboBox> m_character;
     std::shared_ptr<prism::Label> m_legend;
     std::shared_ptr<prism::Button> m_generate;

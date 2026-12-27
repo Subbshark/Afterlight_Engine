@@ -13,8 +13,11 @@
 #include "primary_touch_pointer.h"
 #include "ui_button_component.h"
 #include "ui_image_component.h"
+#include "ui_scroll_container_component.h"
 #include "ui_text_component.h"
 #include "entity_manager.h"
+#include "canvas_component.h"
+#include "hierarchy_component.h"
 #include "localization.h"
 
 namespace AE::UI::Tests {
@@ -44,11 +47,126 @@ protected:
         const UIQuad& b = right.quads[index];
         if (a.rect != b.rect || a.u0 != b.u0 ||
             a.v0 != b.v0 || a.u1 != b.u1 || a.v1 != b.v1 || a.color != b.color || a.alpha != b.alpha ||
-            a.kind != b.kind || a.imageAssetGuid != b.imageAssetGuid) {
+            a.kind != b.kind || a.imageAssetGuid != b.imageAssetGuid || a.roundedShape != b.roundedShape) {
             return false;
         }
     }
     return true;
+}
+
+TEST_F(UIRuntimeTest, MobileHudRoutesThreeTouchesBeforeActionCommitAndRespectsButtonArtAndPause) {
+    runtime.SetViewportSize({1200.0F, 720.0F});
+    runtime.SetCoordinateTransform(UICoordinateTransform{0.5F, 0.5F, 30.0F, 40.0F});
+    const auto canvas = entityManager.CreateEntity();
+    entityManager.AddComponent<Scene::CanvasComponent>(canvas, Scene::CanvasComponent{});
+    const auto add = [&](const Scene::UIVirtualControlComponent& cfg, const Math::Rect& bounds) {
+        const auto entity = entityManager.CreateEntity();
+        Scene::HierarchyComponent hierarchy{};
+        hierarchy.parent = canvas;
+        entityManager.AddComponent<Scene::HierarchyComponent>(entity, hierarchy);
+        Scene::UIImageComponent image{};
+        image.rect = bounds;
+        entityManager.AddComponent<Scene::UIImageComponent>(entity, image);
+        entityManager.AddComponent<Scene::UIVirtualControlComponent>(entity, cfg);
+        return entity;
+    };
+    Scene::UIVirtualControlComponent stick{};
+    stick.kind = Scene::VirtualControlKind::Joystick;
+    stick.action = "MoveHorizontal";
+    stick.verticalAction = "MoveForward";
+    static_cast<void>(add(stick, {{40, 520}, {160, 160}}));
+    Scene::UIVirtualControlComponent look{};
+    look.kind = Scene::VirtualControlKind::LookRegion;
+    const auto lookEntity = add(look, {{620, 0}, {580, 720}});
+    Scene::UIVirtualControlComponent jump{};
+    jump.kind = Scene::VirtualControlKind::Button;
+    jump.shape = Scene::VirtualButtonShape::CustomImage;
+    jump.normalImage = Asset::AssetGuid{22U};
+    jump.pressedImage = Asset::AssetGuid{33U};
+    jump.showActionLabel = false;
+    static_cast<void>(add(jump, {{970, 500}, {130, 140}}));
+    inputSystem.RegisterAction(Input::InputAction{"MoveHorizontal", Input::InputActionType::Axis1D, {}, {}});
+    inputSystem.RegisterAction(Input::InputAction{"MoveForward", Input::InputActionType::Axis1D, {}, {}});
+    inputSystem.RegisterAction(Input::InputAction{"Jump", Input::InputActionType::Button, {Input::KeyBinding(Input::KeyCode::Space)}, {}});
+    const auto touch = [](const std::uint64_t id, const float x, const float y) {
+        return Input::TouchPointState{true, id, {x * 0.5F + 30.0F, y * 0.5F + 40.0F}, {}, 1.0F};
+    };
+    Input::MobileInputSnapshot down{};
+    down.touches[0] = touch(1, 120, 600);
+    down.touches[1] = touch(2, 750, 400);
+    down.touches[2] = touch(3, 975, 504);
+    EXPECT_EQ(runtime.RouteVirtualControls(entityManager, inputSystem, down, {}, true, true), Math::Vector2{});
+    inputSystem.Update();
+    EXPECT_TRUE(inputSystem.IsActionTriggered("Jump"));
+    EXPECT_FALSE(inputSystem.IsKeyDown(Input::KeyCode::Space));
+    runtime.Tick(entityManager, inputSystem);
+    EXPECT_TRUE(std::ranges::any_of(runtime.GetDrawBatch().quads, [](const auto& q) { return q.imageAssetGuid.value == 33U; }));
+
+    auto drag = down;
+    drag.touches[0] = touch(1, 120, 480);
+    drag.touches[1] = touch(2, 768, 390);
+    EXPECT_EQ(runtime.RouteVirtualControls(entityManager, inputSystem, drag, down, true, true), (Math::Vector2{18, -10}));
+    inputSystem.Update();
+    EXPECT_FLOAT_EQ(inputSystem.GetAxisValue("MoveForward"), 1.0F);
+    EXPECT_TRUE(inputSystem.IsActionHeld("Jump"));
+    EXPECT_EQ(inputSystem.GetTouchLookDelta(), Math::Vector2{});
+
+    entityManager.GetComponent<Scene::UIVirtualControlComponent>(lookEntity).blueprintOnly = true;
+    EXPECT_EQ(runtime.RouteVirtualControls(entityManager, inputSystem, down, drag, true, true), Math::Vector2{});
+    inputSystem.Update();
+    EXPECT_EQ(inputSystem.GetTouchLookDelta(), (Math::Vector2{-18, 10}));
+
+    static_cast<void>(runtime.RouteVirtualControls(entityManager, inputSystem, down, down, true, false));
+    inputSystem.Update();
+    EXPECT_TRUE(inputSystem.IsActionReleased("Jump"));
+    EXPECT_EQ(inputSystem.GetTouchLookDelta(), Math::Vector2{});
+    EXPECT_FLOAT_EQ(inputSystem.GetAxisValue("MoveForward"), 0.0F);
+    runtime.Tick(entityManager, inputSystem);
+    EXPECT_TRUE(std::ranges::any_of(runtime.GetDrawBatch().quads, [](const auto& q) { return q.imageAssetGuid.value == 22U; }));
+    static_cast<void>(runtime.RouteVirtualControls(entityManager, inputSystem, down, down, false, false));
+    inputSystem.Update();
+    runtime.Tick(entityManager, inputSystem);
+    EXPECT_TRUE(runtime.GetDrawBatch().quads.empty());
+}
+
+TEST_F(UIRuntimeTest, VirtualControlUsesOneQuadPerFillAndKeepsShapeSpaceWhenClipped) {
+    runtime.SetViewportSize({800.0F, 600.0F});
+    runtime.SetCoordinateTransform(UICoordinateTransform{0.5F, 2.0F, 30.0F, 40.0F});
+    const auto holder = entityManager.CreateEntity();
+    const auto entity = entityManager.CreateEntity();
+    Scene::HierarchyComponent hierarchy{};
+    hierarchy.parent = holder;
+    entityManager.AddComponent<Scene::HierarchyComponent>(entity, hierarchy);
+    Scene::UIImageComponent image{};
+    image.rect = {{60.0F, 80.0F}, {100.0F, 60.0F}};
+    entityManager.AddComponent<Scene::UIImageComponent>(entity, image);
+    Scene::UIVirtualControlComponent control{};
+    control.kind = Scene::VirtualControlKind::Joystick;
+    entityManager.AddComponent<Scene::UIVirtualControlComponent>(entity, control);
+
+    static_cast<void>(runtime.RouteVirtualControls(entityManager, inputSystem, {}, {}, true, true));
+    inputSystem.Update();
+    runtime.Tick(entityManager, inputSystem);
+    const auto& rounded = runtime.GetDrawBatch().quads;
+    ASSERT_EQ(rounded.size(), 3U); // Base edge, base fill and thumb. No raster strips.
+    for (const auto& quad : rounded) EXPECT_EQ(quad.kind, UIDrawItemKind::RoundedRect);
+    EXPECT_EQ(rounded[0].roundedShape, (Math::Vector3{30.0F, 30.0F, 30.0F}));
+    EXPECT_EQ(rounded[0].rect.size, (Math::Vector2{32.0F, 122.0F}));
+    EXPECT_FLOAT_EQ(rounded[0].u0, -32.0F);
+    EXPECT_FLOAT_EQ(rounded[0].v0, -30.5F);
+
+    Scene::UIScrollContainerComponent scroll{};
+    scroll.rect = {{60.0F, 80.0F}, {100.0F, 25.0F}};
+    scroll.padding = 0.0F;
+    entityManager.AddComponent<Scene::UIScrollContainerComponent>(holder, scroll);
+    runtime.Tick(entityManager, inputSystem);
+    ASSERT_FALSE(runtime.GetDrawBatch().quads.empty());
+    const UIQuad& clipped = runtime.GetDrawBatch().quads.front();
+    EXPECT_EQ(clipped.roundedShape, (Math::Vector3{30.0F, 30.0F, 30.0F}));
+    EXPECT_FLOAT_EQ(clipped.rect.position.y, 200.0F);
+    EXPECT_FLOAT_EQ(clipped.rect.size.y, 50.0F);
+    EXPECT_FLOAT_EQ(clipped.v0, -30.0F);
+    EXPECT_FLOAT_EQ(clipped.v1, -5.0F);
 }
 
 TEST_F(UIRuntimeTest, Tick_LocalizingWithNoTableDrawsExactlyWhatWasAuthored) {

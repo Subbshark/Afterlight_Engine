@@ -10,7 +10,9 @@
 #include "prism/Layouts.h"
 #include "prism/Theme.h"
 
+#include <algorithm>
 #include <array>
+#include <vector>
 #include <cmath>
 #include <initializer_list>
 #include <memory>
@@ -61,6 +63,8 @@ public:
 };
 
 std::weak_ptr<prism::Widget> g_panel;
+int g_panelWindow = 0;
+std::vector<std::weak_ptr<prism::Widget>> g_buttons;
 prism::Vec2 g_panelPos{-1.0F, -1.0F};   // where the panel was last left, for the session
 
 /// The panel's title bar: dragging it moves the panel.
@@ -101,7 +105,8 @@ private:
 
 void ClosePanel() {
     if (const auto p = g_panel.lock()) {
-        prism::Application::get().closePopup(p.get());
+        auto& app = prism::Application::get();
+        app.runInWindow(g_panelWindow, [&] { app.closePopup(p.get()); });
     }
     g_panel.reset();
 }
@@ -132,8 +137,11 @@ void OpenPanel(const prism::Rect anchor) {
         auto b = prism::make<PanelButton>(std::move(label), icon, prism::ButtonStyle::Default);
         b->setMinSize(76.0F, 34.0F);
         b->onClick = [key, mods] {
-            prism::Application::get().addTimer(0, [key, mods] {
-                SendChord(key, mods);
+            auto& app = prism::Application::get();
+            const int window = app.activeWindow();
+            app.addTimer(0, [key, mods, window] {
+                if (prism::Application::get().activeWindow() == window && !Window::AndroidGlfwHasHardwareKeyboard())
+                    SendChord(key, mods);
                 return false;
             });
         };
@@ -179,26 +187,40 @@ void OpenPanel(const prism::Rect anchor) {
     o.modal = false;
     o.dismissOnOutside = false;   // it floats: the work goes on under it
     o.onClose = [] { g_panel.reset(); };
-    prism::Application::get().showPopup(root, o);
+    auto& app = prism::Application::get();
+    g_panelWindow = app.activeWindow();
+    app.showPopup(root, o);
     g_panel = root;
 }
 
 } // namespace
 
 prism::Ref<prism::Widget> MakeTouchControlsButton() {
-    // A connected device can coexist with touch and does not guarantee that the user
-    // has a keyboard handy. Keep these actions reachable on every Android editor.
     auto button = prism::make<PanelButton>("", prism::Icon::Dots, prism::ButtonStyle::Toolbar);
     button->setTooltip("Controls: Undo, Redo, Ctrl/Shift/Alt, Delete, Duplicate, Save, Copy, Paste");
     prism::Button* const self = button.get();
     button->onClick = [self] {
-        if (g_panel.lock()) {
-            ClosePanel();
-        } else {
-            OpenPanel(self->rect());
-        }
+        if (Window::AndroidGlfwHasHardwareKeyboard()) return;
+        const int current = prism::Application::get().activeWindow();
+        const bool wasOpenHere = !g_panel.expired() && g_panelWindow == current;
+        ClosePanel();
+        if (!wasOpenHere) OpenPanel(self->rect());
     };
+    button->setVisible(!Window::AndroidGlfwHasHardwareKeyboard());
+    g_buttons.emplace_back(button);
     return button;
+}
+
+void RefreshTouchControlsVisibility() {
+    const bool desktop = Window::AndroidGlfwHasHardwareKeyboard();
+    if (desktop && !g_panel.expired()) ClosePanel();
+    std::erase_if(g_buttons, [desktop](const auto& entry) {
+        if (const auto button = entry.lock()) {
+            button->setVisible(!desktop);
+            return false;
+        }
+        return true;
+    });
 }
 
 #else
@@ -206,6 +228,8 @@ prism::Ref<prism::Widget> MakeTouchControlsButton() {
 prism::Ref<prism::Widget> MakeTouchControlsButton() {
     return nullptr;
 }
+
+void RefreshTouchControlsVisibility() {}
 
 #endif
 

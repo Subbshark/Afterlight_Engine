@@ -338,6 +338,7 @@ struct UIVertex {
     float green = 1.0F;
     float blue = 1.0F;
     float alpha = 1.0F;
+    Math::Vector3 roundedShape{};
 };
 
 /// Why a material's graph could not be applied. Kept as stable strings because they are logged and
@@ -1847,6 +1848,8 @@ struct Renderer3D::Impl {
         BufferHandle transformBuffer = kInvalidBufferHandle;
         BufferHandle normalTransformBuffer = kInvalidBufferHandle;
         std::size_t capacity = 0U;
+        // Mirrors the last successful pair of GL uploads for this pool slot.
+        std::vector<Math::Matrix4x4> residentModels;
     };
     static constexpr std::size_t kMaxInstanceUboBufferSlots = 512U;
     std::vector<InstancePassBuffers> instancePassBuffers;
@@ -1937,7 +1940,10 @@ struct Renderer3D::Impl {
     std::array<std::shared_ptr<Shader::ShaderProgram>, 3U> defaultLitBlendedProgramsByProfile{};
     std::array<std::shared_ptr<Shader::ShaderProgram>, 3U> defaultLitEarlyZProgramsByProfile{};
     std::array<std::shared_ptr<Shader::ShaderProgram>, 3U> defaultDirectionalPrograms{};
+    std::unordered_map<std::uint32_t, std::shared_ptr<Shader::ShaderProgram>> previewLitPrograms;
     std::array<std::shared_ptr<Shader::ShaderProgram>, 3U> pairedDirectionalPrograms{};
+    std::array<std::shared_ptr<Shader::ShaderProgram>, 3U> instancedDirectionalPrograms{};
+    std::array<std::shared_ptr<Shader::ShaderProgram>, 3U> instancedPairedDirectionalPrograms{};
     std::array<std::shared_ptr<Shader::ShaderProgram>, 3U> defaultLitInstancedProgramsByProfile{};
     std::array<std::shared_ptr<Shader::ShaderProgram>, 3U> defaultLitInstancedBlendedProgramsByProfile{};
     std::array<std::shared_ptr<Shader::ShaderProgram>, 3U> defaultLitUboInstancedProgramsByProfile{};
@@ -2237,6 +2243,8 @@ struct Renderer3D::Impl {
 
     const VfxDrawList* vfxDrawListForFrame = nullptr;
     bool externalEditorBackdrop = false;
+    Renderer3D::LevelPreviewOptions levelPreview{};
+    Renderer3D::LevelPreviewResult lastLevelPreview{};
     VfxSpriteRenderer vfxSpriteRenderer;
     VfxSpriteFrameContext vfxFrameContext{};
     std::unordered_map<Asset::AssetGuid, Asset::AssetHandle<Asset::MaterialAsset>> vfxMaterialHandles;
@@ -2448,7 +2456,8 @@ struct Renderer3D::Impl {
     // Specialize the common untextured, opaque default material without changing
     // the shared early-Z program used by assigned materials. Keep the regular
     // program available while the optional variant links, or if linking fails.
-    [[nodiscard]] Shader::ShaderProgram* ResolveDefaultDirectionalProgram(const LightList& lights) {
+    [[nodiscard]] Shader::ShaderProgram* ResolveDefaultDirectionalProgram(
+        const LightList& lights, const bool instanced = false) {
         const auto profile = rendererProfileResolution.effective;
         // A template light (LightComponent) can coexist with the editor sun.
         // Preserve both contributions without paying for local lights and atlas lookups.
@@ -2456,13 +2465,16 @@ struct Renderer3D::Impl {
                             (lights[0].isEditorInternal || lights[1].isEditorInternal) &&
                             lights[0].type == Scene::LightType::Directional &&
                             lights[1].type == Scene::LightType::Directional;
-        if (primitiveItems.empty() || (lights.Size() > 1U && !paired) ||
+        if (primitiveItems.empty() || (levelPreview.active && lights.Size() == 0U) ||
+            (lights.Size() > 1U && !paired) ||
             (lights.Size() == 1U && lights[0].type != Scene::LightType::Directional) ||
             (profile != Platform::RendererProfile::Mobile && profile != Platform::RendererProfile::Compatibility) ||
             renderDevice.GetBackendName() != "OpenGL" || defaultLitStagesDesc.vertexLayout.empty()) {
             return nullptr;
         }
-        auto& programs = paired ? pairedDirectionalPrograms : defaultDirectionalPrograms;
+        auto& programs = instanced
+                             ? (paired ? instancedPairedDirectionalPrograms : instancedDirectionalPrograms)
+                             : (paired ? pairedDirectionalPrograms : defaultDirectionalPrograms);
         auto& program = programs[static_cast<std::size_t>(profile)];
         if (!program) {
             if (std::none_of(primitiveItems.begin(), primitiveItems.end(), [](const PrimitiveRenderItem& item) {
@@ -2473,9 +2485,14 @@ struct Renderer3D::Impl {
             auto desc = MakeLitStagesDescForProfile(profile);
             desc.fragmentSource.extraDefines.emplace_back("AE_EARLY_Z", "1");
             desc.fragmentSource.extraDefines.emplace_back("AE_DEFAULT_DIRECTIONAL", "1");
+            if (instanced) {
+                const bool useUbo = renderDevice.GetCapabilities().storageBuffers == RenderFeatureSupport::Unsupported;
+                desc.vertexSource.extraDefines.emplace_back(useUbo ? "AE_INSTANCED_UBO" : "AE_INSTANCED", "1");
+            }
             if (paired) desc.fragmentSource.extraDefines.emplace_back("AE_SECOND_DIRECTIONAL", "1");
             desc.debugName = (paired ? "BuiltInLit paired directional (" : "BuiltInLit default directional (") +
                              std::string(Platform::GetRendererProfileName(profile)) + ")";
+            if (instanced) desc.debugName += " instanced";
             program = shaderManager.CreateProgramFromStages(desc);
         }
         return program && program->IsValid() ? program.get() : nullptr;
@@ -3644,6 +3661,49 @@ struct Renderer3D::Impl {
         std::shared_ptr<Shader::ShaderProgram> program = shaderManager.CreateProgramFromStages(desc);
         standardLitEarlyZPrograms.emplace(key, program);
         return program;
+    }
+
+    // Keep the original raster state and all BRDF terms. Only opaque built-in
+    // surfaces with neutral maps can omit UV and sampler work.
+    Shader::ShaderProgram* PreviewLitProgram(const Asset::MaterialAsset& material,
+                                              const MaterialGpuResources& resources,
+                                              const FrameUniforms& frame, bool blended) {
+        auto* regular = MeshColorProgram(resources, blended);
+        const auto profile = rendererProfileResolution.effective;
+        if (!levelPreview.active || blended || !regular || regular != resources.earlyZProgram.get() ||
+            profile == Platform::RendererProfile::ForwardPlus || material.useCustomShaderCode ||
+            material.shaderGraph != Asset::kInvalidAssetGuid || Asset::MaterialHasRawShaderPair(material) ||
+            material.albedoTexture != Asset::kInvalidAssetGuid || material.normalTexture != Asset::kInvalidAssetGuid ||
+            material.aoTexture != Asset::kInvalidAssetGuid || material.emissiveTexture != Asset::kInvalidAssetGuid ||
+            material.metallicRoughnessTexture != Asset::kInvalidAssetGuid ||
+            material.metallicTexture != Asset::kInvalidAssetGuid || material.roughnessTexture != Asset::kInvalidAssetGuid ||
+            material.heightTexture != Asset::kInvalidAssetGuid || material.alphaCutoff > 0 || material.alphaHashingEnabled) {
+            return regular;
+        }
+        const bool ambient = frame.lights.Size() == 0;
+        const bool directional = frame.lights.Size() == 1 && frame.lights[0].type == Scene::LightType::Directional;
+        const auto state = ResolveMaterialPipelineState(material);
+        const bool builtin = &resources == &defaultLitMaterialResources;
+        if (builtin && directional && frame.defaultDirectionalProgram) return frame.defaultDirectionalProgram;
+        const std::uint32_t key = (static_cast<std::uint32_t>(profile) << 16U) |
+            (ambient ? 1U << 18U : directional ? 1U << 19U : 0U) | (builtin ? 1U << 20U : state.Pack());
+        auto [entry, first] = previewLitPrograms.try_emplace(key);
+        if (first) {
+            auto desc = MakeLitStagesDescForProfile(profile);
+            if (!builtin) {
+                desc.blendMode = state.blendMode;
+                desc.cullMode = state.cullMode;
+                desc.depthTestEnabled = state.depthTestEnabled;
+                desc.depthWriteEnabled = state.depthWriteEnabled;
+            }
+            desc.fragmentSource.extraDefines.emplace_back("AE_EARLY_Z", "1");
+            desc.fragmentSource.extraDefines.emplace_back(directional ? "AE_DEFAULT_DIRECTIONAL" :
+                ambient ? "AE_PREVIEW_AMBIENT" : "AE_PREVIEW_UNTEXTURED", "1");
+            desc.debugName = "Level lit " + std::to_string(key);
+            entry->second = shaderManager.CreateProgramFromStages(desc);
+        }
+        auto* variant = entry->second.get();
+        return variant && variant->IsValid() ? variant : regular;
     }
 
     [[nodiscard]] const Asset::MaterialAsset* MaterialForShading(
@@ -5170,6 +5230,22 @@ struct Renderer3D::Impl {
         return renderDevice.UpdateBuffer(buffer, std::as_bytes(std::span(instanceUboStaging)));
     }
 
+    // Upload every chunk before the first draw, so allocation failure can safely
+    // fall back to a single unbatched range without drawing a prefix twice.
+    bool PrepareLitUboBatch(const RenderBatch& batch, const std::vector<Math::Matrix4x4>& matrices) {
+        instanceUboBatchScratch.clear();
+        for (std::size_t offset = 0; offset < batch.itemCount; offset += 32U) {
+            const auto buffer = AcquireInstanceUboBuffer();
+            const auto count = std::min<std::size_t>(32U, batch.itemCount - offset);
+            if (!UploadLitInstanceUbo(buffer, matrices, batch.firstItem + offset, count)) {
+                instanceUboBatchScratch.clear();
+                return false;
+            }
+            instanceUboBatchScratch.push_back(buffer);
+        }
+        return true;
+    }
+
     /// Packs only model matrices for the depth-only std140 shadow block.
     [[nodiscard]] bool UploadShadowInstanceUbo(const BufferHandle buffer,
                                                const std::vector<Math::Matrix4x4>& modelMatrices,
@@ -5204,6 +5280,8 @@ struct Renderer3D::Impl {
         }
         InstancePassBuffers& slot = instancePassBuffers[slotIndex];
         const bool needGrow = slot.transformBuffer == kInvalidBufferHandle || slot.capacity < instanceCount;
+        // A shadow pass can overwrite the transform SSBO without the normals.
+        if (needGrow || !needNormals) slot.residentModels.clear();
         if (needGrow) {
             DestroyBufferIfValid(renderDevice, slot.transformBuffer);
             DestroyBufferIfValid(renderDevice, slot.normalTransformBuffer);
@@ -5265,8 +5343,20 @@ struct Renderer3D::Impl {
 
     /// Uploads one pass's instance transforms, TRANSPOSED - Matrix4x4 is row-major and std430
     /// mat4 is column-major. Same convention as mesh_skin.glsl, deliberately: one rule, not two.
-    [[nodiscard]] bool UploadInstanceTransforms(const InstancePassBuffers& passBuffers,
+    [[nodiscard]] bool UploadInstanceTransforms(InstancePassBuffers& passBuffers,
                                                 const std::vector<Math::Matrix4x4>& modelMatrices) {
+        // Only the immediate GL backend can reuse storage across submissions
+        // this way. Bound the mirrors to the first eight slots, 128 KiB each.
+        auto& resident = passBuffers.residentModels;
+        const bool retain = nextInstancePassBufferIndex <= 8U && modelMatrices.size() <= 2048U &&
+                            renderDevice.GetBackendName() == "OpenGL";
+        if (retain && !resident.empty() && resident.size() == modelMatrices.size() &&
+            std::memcmp(resident.data(), modelMatrices.data(), modelMatrices.size() * sizeof(Math::Matrix4x4)) == 0) {
+            lastFrameDiagnostics.instanceTransformBytesReused += 2U * modelMatrices.size() * sizeof(Math::Matrix4x4);
+            return true;
+        }
+        // The first UpdateBuffer may succeed even if the second one fails.
+        resident.clear();
         instanceNormalMatrixStaging.clear();
         instanceNormalMatrixStaging.reserve(modelMatrices.size());
         instanceTransposeStaging.clear();
@@ -5275,10 +5365,13 @@ struct Renderer3D::Impl {
             instanceTransposeStaging.push_back(Math::Transpose(model));
             instanceNormalMatrixStaging.push_back(Math::Transpose(Math::ToMatrix4x4(ComputeNormalMatrix(model))));
         }
-        return renderDevice.UpdateBuffer(passBuffers.transformBuffer,
-                                            std::as_bytes(std::span(instanceTransposeStaging))) &&
-               renderDevice.UpdateBuffer(passBuffers.normalTransformBuffer,
-                                            std::as_bytes(std::span(instanceNormalMatrixStaging)));
+        if (!renderDevice.UpdateBuffer(passBuffers.transformBuffer, std::as_bytes(std::span(instanceTransposeStaging))) ||
+            !renderDevice.UpdateBuffer(passBuffers.normalTransformBuffer, std::as_bytes(std::span(instanceNormalMatrixStaging)))) {
+            return false;
+        }
+        lastFrameDiagnostics.instanceTransformBytesUploaded += 2U * modelMatrices.size() * sizeof(Math::Matrix4x4);
+        if (retain) resident = modelMatrices;
+        return true;
     }
 
     /// Sets every uniform that does not vary per object. Shared verbatim by the per-object and
@@ -5320,8 +5413,11 @@ struct Renderer3D::Impl {
         }
         // Clear slot zero for an empty view and upload both slots for the
         // template light plus preview sun. Other programs retain their full array.
-        const std::size_t slots = &program == frameUniforms.defaultDirectionalProgram
-                                      ? std::max<std::size_t>(1U, activeLightCount) : kMaxLights;
+        const auto profileIndex = static_cast<std::size_t>(rendererProfileResolution.effective);
+        const bool directional = &program == frameUniforms.defaultDirectionalProgram ||
+                                 &program == instancedDirectionalPrograms[profileIndex].get() ||
+                                 &program == instancedPairedDirectionalPrograms[profileIndex].get();
+        const std::size_t slots = directional ? std::max<std::size_t>(1U, activeLightCount) : kMaxLights;
         for (std::size_t lightIndex = 0; lightIndex < slots; ++lightIndex) {
             program.SetInt(uniformNames.lightShadowSlots[lightIndex], frameUniforms.lightShadowSlots[lightIndex]);
             // The shader's light slots are fixed at kMaxLights, but the extracted list only
@@ -5784,31 +5880,9 @@ struct Renderer3D::Impl {
                 continue;
             }
             Shader::ShaderProgram* const program = instancedProgram;
-            BufferHandle uboBuffer = kInvalidBufferHandle;
             BufferHandle baseBuffer = kInvalidBufferHandle;
             if (useUboInstancing) {
-                if (batch.itemCount < 2U) {
-                    drawCalls += RecordItemRangeUnbatched(items, batch.firstItem, batch.itemCount,
-                                                             frameUniforms, commandBuffer,
-                                                             outTrianglesRecorded);
-                    continue;
-                }
-                instanceUboBatchScratch.clear();
-                const std::size_t chunkCount = (batch.itemCount + 31U) / 32U;
-                instanceUboBatchScratch.reserve(std::min(chunkCount, kMaxInstanceUboBufferSlots));
-                bool uploadsReady = true;
-                for (std::size_t offset = 0U; offset < batch.itemCount; offset += 32U) {
-                    uboBuffer = AcquireInstanceUboBuffer();
-                    const std::size_t count = std::min<std::size_t>(32U, batch.itemCount - offset);
-                    if (!UploadLitInstanceUbo(uboBuffer, batchSet.instanceMatrices,
-                                              batch.firstItem + offset, count)) {
-                        uploadsReady = false;
-                        break;
-                    }
-                    instanceUboBatchScratch.push_back(uboBuffer);
-                }
-                if (!uploadsReady || instanceUboBatchScratch.size() != chunkCount) {
-                    instanceUboBatchScratch.clear();
+                if (batch.itemCount < 2U || !PrepareLitUboBatch(batch, batchSet.instanceMatrices)) {
                     drawCalls += RecordItemRangeUnbatched(items, batch.firstItem, batch.itemCount,
                                                              frameUniforms, commandBuffer,
                                                              outTrianglesRecorded);
@@ -5915,8 +5989,9 @@ struct Renderer3D::Impl {
             }
             const Asset::MaterialAsset* const material = MaterialForShading(item.materialHandle);
             const bool blendedVariant = item.opacity < 1.0F || item.overlay;
-            Shader::ShaderProgram* const program = MeshColorProgram(*materialResources, blendedVariant);
-            if (material == nullptr || program == nullptr) {
+            if (material == nullptr) continue;
+            Shader::ShaderProgram* const program = PreviewLitProgram(*material, *materialResources, frameUniforms, blendedVariant);
+            if (program == nullptr) {
                 continue; // Still compiling or invalid: never bind a stale raw material pipeline.
             }
 
@@ -6325,10 +6400,6 @@ struct Renderer3D::Impl {
     /// bucket was sorted into survives.
     void BuildPrimitiveBatches(const std::vector<PrimitiveRenderItem>& items) {
         primitiveBatches.Clear();
-        primitiveBatches.instanceMatrices.reserve(items.size());
-        for (const PrimitiveRenderItem& item : items) {
-            primitiveBatches.instanceMatrices.push_back(item.worldMatrix);
-        }
         const auto sameRun = [](const PrimitiveRenderItem& lhs, const PrimitiveRenderItem& rhs) {
             return lhs.kind == rhs.kind && lhs.materialGuid == rhs.materialGuid &&
                    lhs.meshGuid == rhs.meshGuid && lhs.mesh == rhs.mesh && lhs.skinned == rhs.skinned &&
@@ -6408,7 +6479,7 @@ struct Renderer3D::Impl {
                 Shader::ShaderProgram* program =
                     usesDefaultMaterial && !blendedVariant && frameUniforms.defaultDirectionalProgram != nullptr
                         ? frameUniforms.defaultDirectionalProgram
-                        : MeshColorProgram(*materialResources, blendedVariant);
+                        : PreviewLitProgram(*material, *materialResources, frameUniforms, blendedVariant);
                 // A program that finished compiling and did not link will never be usable: a built-in primitive
                 // falls back too, or it would simply not be drawn (the strict rule is about a program still
                 // compiling, not one that failed).
@@ -6525,14 +6596,17 @@ struct Renderer3D::Impl {
             }
         };
 
+        if (items.empty()) return 0U;
+        const bool ssbo = renderDevice.GetCapabilities().storageBuffers != RenderFeatureSupport::Unsupported;
+        const bool previewUbo = levelPreview.active && !ssbo && renderDevice.GetBackendName() == "OpenGL" &&
+                                defaultLitMaterialResources.instancedUboProgram;
+        if (items.size() == 1U || items.size() > activeMaxInstancesPerFrame || (!ssbo && !previewUbo)) {
+            recordRange(0U, items.size());
+            return drawCalls;
+        }
         BuildPrimitiveBatches(items);
-        const bool primitiveSsboInstancingAvailable =
-            renderDevice.GetCapabilities().storageBuffers != RenderFeatureSupport::Unsupported;
         bool anyBatchableInstanced = false;
         for (const RenderBatch& batch : primitiveBatches.batches) {
-            if (!primitiveSsboInstancingAvailable) {
-                break;
-            }
             if (batch.itemCount < 2U) {
                 continue;
             }
@@ -6553,13 +6627,15 @@ struct Renderer3D::Impl {
                 }
             }
         }
-        InstancePassBuffers* const passBuffers =
-            (anyBatchableInstanced && primitiveBatches.instanceMatrices.size() <= activeMaxInstancesPerFrame)
-                ? AcquireInstancePassBuffers(primitiveBatches.instanceMatrices.size(), true)
-                : nullptr;
-        const bool instancingUsable =
-            passBuffers != nullptr &&
-            UploadInstanceTransforms(*passBuffers, primitiveBatches.instanceMatrices);
+        if (!anyBatchableInstanced) {
+            recordRange(0U, items.size());
+            return drawCalls;
+        }
+        primitiveBatches.instanceMatrices.reserve(items.size());
+        for (const auto& item : items) primitiveBatches.instanceMatrices.push_back(item.worldMatrix);
+        InstancePassBuffers* const passBuffers = ssbo ? AcquireInstancePassBuffers(items.size(), true) : nullptr;
+        const bool instancingUsable = previewUbo ||
+            (passBuffers && UploadInstanceTransforms(*passBuffers, primitiveBatches.instanceMatrices));
         for (const RenderBatch& batch : primitiveBatches.batches) {
             if (batch.itemCount < 2U || !instancingUsable) {
                 recordRange(batch.firstItem, batch.itemCount);
@@ -6590,17 +6666,35 @@ struct Renderer3D::Impl {
                 }
             }
             const bool blendedVariant = representative.opacity < 1.0F || representative.overlay;
-            Shader::ShaderProgram* program =
-                material != nullptr && materialResources != nullptr
-                    ? MeshColorInstancedProgram(*materialResources, blendedVariant)
-                    : nullptr;
+            // A second identical primitive should not switch the editor back
+            // to the general local-light fragment shader. Reuse the existing
+            // directional eligibility checks and only change vertex inputs.
+            Shader::ShaderProgram* program = nullptr;
+            if (usesDefaultMaterial && !blendedVariant && frameUniforms.defaultDirectionalProgram &&
+                !probeCaptureViewActive && (externalEditorBackdrop || levelShadowPreview != LevelShadowPreview::Inactive)) {
+                program = ResolveDefaultDirectionalProgram(frameUniforms.lights, true);
+            }
+            const bool directionalBatch = program != nullptr;
+            if (!program && material && materialResources) {
+                program = previewUbo ? MeshColorInstancedUboProgram(*materialResources, blendedVariant)
+                                     : MeshColorInstancedProgram(*materialResources, blendedVariant);
+            }
             if (program == nullptr || !materialResources->supportsInstancing) {
                 recordRange(batch.firstItem, batch.itemCount);
                 continue;
             }
-            const BufferHandle baseBuffer =
-                AcquireInstanceBaseBuffer(static_cast<std::int32_t>(batch.firstItem));
-            if (baseBuffer == kInvalidBufferHandle) {
+            BufferHandle baseBuffer = kInvalidBufferHandle;
+            if (previewUbo) {
+                if (blendedVariant || representative.skinned ||
+                    !PrepareLitUboBatch(batch, primitiveBatches.instanceMatrices)) {
+                    recordRange(batch.firstItem, batch.itemCount);
+                    continue;
+                }
+                program->SetInt("uInstanceBaseIndex", 0);
+            } else {
+                baseBuffer = AcquireInstanceBaseBuffer(static_cast<std::int32_t>(batch.firstItem));
+            }
+            if (!previewUbo && baseBuffer == kInvalidBufferHandle) {
                 recordRange(batch.firstItem, batch.itemCount);
                 continue;
             }
@@ -6615,17 +6709,30 @@ struct Renderer3D::Impl {
             program->SetFloat("uSurfaceOpacity", representative.opacity);
             program->ApplyTo(commandBuffer);
             BindMaterialTextures(*materialResources, frameUniforms, commandBuffer);
-            commandBuffer.BindStorageBuffer(passBuffers->transformBuffer, kInstanceTransformSlot);
-            commandBuffer.BindStorageBuffer(passBuffers->normalTransformBuffer, kInstanceNormalTransformSlot);
-            commandBuffer.BindStorageBuffer(baseBuffer, kInstanceBaseSlot);
             commandBuffer.BindVertexBuffer(meshResources.vertexBuffer);
             commandBuffer.BindIndexBuffer(meshResources.indexBuffer);
             const std::uint32_t count =
                 representative.indexCount == 0U ? meshResources.indexCount : representative.indexCount;
             const std::uint32_t first =
                 representative.indexCount == 0U ? 0U : representative.firstIndex;
-            commandBuffer.DrawIndexed(count, static_cast<std::uint32_t>(batch.itemCount), first);
-            ++drawCalls;
+            if (previewUbo) {
+                std::size_t remaining = batch.itemCount;
+                for (const auto buffer : instanceUboBatchScratch) {
+                    const auto chunk = std::min<std::size_t>(32U, remaining);
+                    commandBuffer.BindUniformBuffer(buffer, 0U);
+                    commandBuffer.DrawIndexed(count, static_cast<std::uint32_t>(chunk), first);
+                    remaining -= chunk;
+                    if (directionalBatch) ++lastFrameDiagnostics.directionalPrimitiveBatches;
+                    ++drawCalls;
+                }
+            } else {
+                commandBuffer.BindStorageBuffer(passBuffers->transformBuffer, kInstanceTransformSlot);
+                commandBuffer.BindStorageBuffer(passBuffers->normalTransformBuffer, kInstanceNormalTransformSlot);
+                commandBuffer.BindStorageBuffer(baseBuffer, kInstanceBaseSlot);
+                commandBuffer.DrawIndexed(count, static_cast<std::uint32_t>(batch.itemCount), first);
+                if (directionalBatch) ++lastFrameDiagnostics.directionalPrimitiveBatches;
+                ++drawCalls;
+            }
             if (outTrianglesRecorded != nullptr) {
                 *outTrianglesRecorded += static_cast<std::size_t>(count / 3U) * batch.itemCount;
             }
@@ -6686,7 +6793,7 @@ struct Renderer3D::Impl {
             const float x1 = quad.rect.position.x + quad.rect.size.x;
             const float y1 = quad.rect.position.y + quad.rect.size.y;
             const auto makeVertex = [&quad](const float x, const float y, const float u, const float v) {
-                return UIVertex{x, y, u, v, quad.color.x, quad.color.y, quad.color.z, quad.alpha};
+                return UIVertex{x, y, u, v, quad.color.x, quad.color.y, quad.color.z, quad.alpha, quad.roundedShape};
             };
             uiVertexStaging.push_back(makeVertex(x0, y0, quad.u0, quad.v0));
             uiVertexStaging.push_back(makeVertex(x1, y0, quad.u1, quad.v0));
@@ -6738,6 +6845,7 @@ struct Renderer3D::Impl {
             TextureHandle texture = kInvalidTextureHandle;
             switch (quad.kind) {
             case UI::UIDrawItemKind::SolidColor:
+            case UI::UIDrawItemKind::RoundedRect:
                 texture = fallbackWhiteTexture;
                 break;
             case UI::UIDrawItemKind::Image: {

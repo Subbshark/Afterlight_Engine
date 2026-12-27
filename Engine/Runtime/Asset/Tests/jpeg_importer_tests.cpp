@@ -59,7 +59,7 @@ void RemoveFiles(const std::initializer_list<std::filesystem::path>& paths) {
 
 TEST(JpegImporterTest, Import_ValidJpgPublishesAeTexAndRegistersGuid) {
     const std::filesystem::path sourcePath = "ae_jpeg_importer_tests_red.jpg";
-    const std::filesystem::path destinationPath = "ae_jpeg_importer_tests_red.asset";
+    const std::filesystem::path destinationPath = "ae_jpeg_importer_tests_red.atext";
     RemoveFiles({sourcePath, destinationPath});
     WriteBytes(sourcePath, MakeOneByOneJpeg());
 
@@ -90,7 +90,7 @@ TEST(JpegImporterTest, Import_ValidJpgPublishesAeTexAndRegistersGuid) {
 
 TEST(JpegImporterTest, Import_ValidProgressiveJpegPublishesThroughJpegExtension) {
     const std::filesystem::path sourcePath = "ae_jpeg_importer_tests_progressive.jpeg";
-    const std::filesystem::path destinationPath = "ae_jpeg_importer_tests_progressive.asset";
+    const std::filesystem::path destinationPath = "ae_jpeg_importer_tests_progressive.atext";
     RemoveFiles({sourcePath, destinationPath});
     WriteBytes(sourcePath, MakeOneByOneJpeg(true));
 

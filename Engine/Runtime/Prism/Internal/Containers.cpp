@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include <algorithm>
+#include "prism/EditorSurface.h"
 #include <atomic>
 #include <cmath>
 #include "prism/Containers.h"
@@ -93,12 +94,28 @@ void Border::arrange(Rect r) {
 
 void Border::paint(Canvas& c) {
   Rect r = m_rect;
+  const auto& t = theme();
   const Color bg = m_bg.get(), bc = m_borderColor.get();
+  // Older editor windows build their frames directly from theme roles. Style those
+  // roles here as well; fixed swatches, viewport art, and custom colors stay intact.
+  const bool styled = editor_surface::enabled() && bg.a == 255;
+  const bool header = styled && (m_bg.role == &Theme::header || m_bg.role == &Theme::statusBar);
+  const bool surface = styled && (m_bg.role == &Theme::panel || m_bg.role == &Theme::window);
+  const bool card = styled && (m_bg.role == &Theme::card || m_bg.role == &Theme::rowSelected);
+  if (header) {
+    if (m_radius > 0.f) editor_surface::raised(c, r, t, bg, m_radius);
+    else editor_surface::band(c, r, t, bg);
+  } else if (card) {
+    editor_surface::raised(c, r, t, bg, m_radius);
+  } else if (surface) {
+    editor_surface::panel(c, r, t, m_radius);
+  } else if (bg.a) {
+    if (m_radius > 0.f) c.fillRoundRect(r, m_radius, bg);
+    else c.fillRect(r, bg);
+  }
   if (m_radius > 0) {
-    if (bg.a) c.fillRoundRect(r, m_radius, bg);
     if (bc.a && m_border.l > 0) c.strokeRoundRect(r, m_radius, bc, int(m_border.l));
   } else {
-    if (bg.a) c.fillRect(r, bg);
     if (bc.a) {
       if (m_border.t > 0) c.fillRect({r.x, r.y, r.w, m_border.t}, bc);
       if (m_border.b > 0) c.fillRect({r.x, r.bottom() - m_border.b, r.w, m_border.b}, bc);

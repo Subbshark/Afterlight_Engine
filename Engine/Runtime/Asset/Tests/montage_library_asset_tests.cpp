@@ -23,6 +23,23 @@ TEST(MontageLibraryAssetTest, SaveThenLoadRoundTrips) {
     std::filesystem::remove(path);
 }
 
+TEST(MontageLibraryAssetTest, LargeLibraryRoundTripsInOrder) {
+    const std::filesystem::path path = "ae_montage_library_large.amlib";
+    std::filesystem::remove(path);
+    MontageLibraryAsset library;
+    library.libraryId = "Movement";
+    for (std::uint64_t i = 1; i <= kMaximumMontageLibraryEntries; ++i)
+        library.entries.push_back({AssetGuid{i}, "Clip_" + std::to_string(i)});
+    ASSERT_TRUE(IsMontageLibraryAssetValid(library));
+    ASSERT_TRUE(SaveMontageLibraryAsset(library, path));
+    MontageLibraryAsset loaded;
+    ASSERT_TRUE(LoadMontageLibraryAsset(path, loaded));
+    EXPECT_EQ(loaded, library);
+    library.entries.push_back({AssetGuid{kMaximumMontageLibraryEntries + 1U}, "Overflow"});
+    EXPECT_FALSE(IsMontageLibraryAssetValid(library));
+    std::filesystem::remove(path);
+}
+
 TEST(MontageLibraryAssetTest, RefusesDuplicatesAndBlankNames) {
     MontageLibraryAsset library;
     library.libraryId = "Combat";

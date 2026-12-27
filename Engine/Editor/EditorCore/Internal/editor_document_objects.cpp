@@ -271,6 +271,9 @@ Scene::Entity Editor::CreateSceneObjectEntityInternal(const Scene::Objects::Scen
             entity = CreateObjectDefinitionEntityInternal(Scene::Skeleton3DObjectDefinition{},
                                                             Scene::ApplySkeleton3DObjectDefinition);
             break;
+        case Scene::Objects::SceneObjectKind::LocalSocketBinding3D:
+            entity = createObjectWithComponent(Scene::LocalSocketBinding3DComponent{});
+            break;
         case Scene::Objects::SceneObjectKind::BoneAttachment3D:
             entity = createObjectWithComponent(Scene::BoneAttachment3DComponent{});
             break;
@@ -428,6 +431,10 @@ Scene::Entity Editor::CreateDocumentSceneObject(
         }
     }
 
+    // A local binding belongs beside independent model branches at the entity root.
+    if (m_entityDocumentActive && kind == Scene::Objects::SceneObjectKind::LocalSocketBinding3D &&
+        explicitParent == Scene::kInvalidEntity && GetEntityEditorRoot() != Scene::kInvalidEntity)
+        parentObject = GetEntityEditorRoot();
     const Scene::Entity entity = CreateSceneObjectEntityInternal(kind);
     if (entity == Scene::kInvalidEntity) {
         return Scene::kInvalidEntity;

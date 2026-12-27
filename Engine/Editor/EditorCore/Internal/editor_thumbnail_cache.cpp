@@ -121,6 +121,7 @@ Editor::AssetTableItemType Editor::ClassifyAssetTableEntry(
     });
     if (extension == ".aebundle") return AssetTableItemType::Bundle;
     if (extension == ".aesave") return AssetTableItemType::Save;
+    if (extension == ".amodel" || extension == ".aemodel" || extension == ".amdl") return AssetTableItemType::Mesh;
     if (extension == ".arig") return AssetTableItemType::Rig;
     if (extension == ".acast") return AssetTableItemType::Animation;
     if (extension == ".astd") return AssetTableItemType::Material;
@@ -128,7 +129,9 @@ Editor::AssetTableItemType Editor::ClassifyAssetTableEntry(
         extension == ".bmp" || extension == ".tga") return AssetTableItemType::Texture;
     if (extension == ".ashd" || extension == ".glsl" || extension == ".vert" || extension == ".frag")
         return AssetTableItemType::Shader;
-    if (extension == ".acpp") return AssetTableItemType::Blueprint;
+    if (extension == ".albp") return AssetTableItemType::LevelBlueprint;
+    if (extension == ".acpp" || extension == ".abp" || extension == ".awg")
+        return AssetTableItemType::Blueprint;
     if (IsModelSourcePath(entry.relativePath)) return AssetTableItemType::Mesh;
     if (extension == ".wav" || extension == ".ogg" || extension == ".mp3" || extension == ".flac")
         return AssetTableItemType::Audio;
@@ -141,7 +144,23 @@ Editor::AssetTableItemType Editor::GetAssetTableEntryType(
     const AssetTableItemType extensionType = ClassifyAssetTableEntry(entry);
     if (entry.kind != Asset::ProjectFileEntryKind::File) return extensionType;
     const Asset::ProjectFileSnapshot snapshot = m_services->GetProjectFileIndex().GetSnapshot();
-    const auto kind = Asset::ExpectedAssetKindForPath(snapshot.contentRoot / entry.relativePath);
+    const auto absolute = snapshot.contentRoot / entry.relativePath;
+    const auto kind = Asset::ExpectedAssetKindForPath(absolute);
+    const auto meshType = [this, &snapshot](const std::filesystem::path& path) {
+        if (m_assetTableMeshTypeGeneration != snapshot.refreshGeneration ||
+            m_assetTableMeshTypeRoot != snapshot.contentRoot) {
+            m_assetTableMeshTypes.clear();
+            m_assetTableMeshTypeRoot = snapshot.contentRoot;
+            m_assetTableMeshTypeGeneration = snapshot.refreshGeneration;
+        }
+        if (auto it = m_assetTableMeshTypes.find(path); it != m_assetTableMeshTypes.end()) return it->second;
+        Asset::MeshAsset mesh;
+        // A failed decode must not claim the asset is an ordinary static mesh.
+        const auto type = !Asset::LoadMeshAsset(path, mesh) ? AssetTableItemType::File
+                        : mesh.IsSkinned() ? AssetTableItemType::Model : AssetTableItemType::Mesh;
+        m_assetTableMeshTypes.emplace(path, type);
+        return type;
+    };
     if (kind.has_value()) {
         switch (*kind) {
             case Asset::AssetKind::Scene: return AssetTableItemType::Scene;
@@ -149,7 +168,7 @@ Editor::AssetTableItemType Editor::GetAssetTableEntryType(
                 return extensionType == AssetTableItemType::Blueprint
                     ? AssetTableItemType::WidgetBlueprint : AssetTableItemType::Prefab;
             case Asset::AssetKind::Bundle: return AssetTableItemType::Bundle;
-            case Asset::AssetKind::Mesh: return AssetTableItemType::Mesh;
+            case Asset::AssetKind::Mesh: return meshType(absolute);
             case Asset::AssetKind::Texture: return AssetTableItemType::Texture;
             case Asset::AssetKind::Shader: return AssetTableItemType::Shader;
             case Asset::AssetKind::Material: return AssetTableItemType::Material;
@@ -166,7 +185,8 @@ Editor::AssetTableItemType Editor::GetAssetTableEntryType(
             case Asset::AssetKind::PoseTakedown: return AssetTableItemType::PoseTakedown;
             case Asset::AssetKind::PoseInteraction: return AssetTableItemType::PoseInteraction;
             case Asset::AssetKind::ParticleSystem: return AssetTableItemType::ParticleSystem;
-            case Asset::AssetKind::Blueprint: return AssetTableItemType::Blueprint;
+            case Asset::AssetKind::Blueprint: return extensionType == AssetTableItemType::LevelBlueprint
+                ? AssetTableItemType::LevelBlueprint : AssetTableItemType::Blueprint;
             case Asset::AssetKind::Audio: return AssetTableItemType::Audio;
             case Asset::AssetKind::Font: return AssetTableItemType::Font;
             case Asset::AssetKind::PoseSchema: return AssetTableItemType::PoseSchema;
@@ -174,10 +194,18 @@ Editor::AssetTableItemType Editor::GetAssetTableEntryType(
             case Asset::AssetKind::DataTable: return AssetTableItemType::File;
         }
     }
+    const auto ext = Asset::NormalizeAssetPathExtension(entry.relativePath);
+    if (ext == "amodel" || ext == "aemodel" || ext == "amdl") {
+        // A bad typed model is not static merely because its file ends in a model suffix.
+        return meshType(absolute);
+    }
     if (!IsModelSourcePath(entry.relativePath)) return extensionType;
     const EditorModelSourceInfo* const source = FindModelSourceInfo(entry.relativePath);
     if (source == nullptr) return extensionType;
     if (source->animationOnly) return AssetTableItemType::Animation;
+    const auto imported = GetImportedModelPath(entry.relativePath);
+    std::error_code error;
+    if (std::filesystem::is_regular_file(imported, error)) return meshType(imported);
     if (source->rigged) return AssetTableItemType::Model;
     return extensionType;
 }
@@ -194,9 +222,9 @@ const char* Editor::GetAssetTableItemTypeLabel(const AssetTableItemType type) no
         case AssetTableItemType::Bundle:
             return "Bundle";
         case AssetTableItemType::Mesh:
-            return "Mesh";
+            return "Static Mesh";
         case AssetTableItemType::Model:
-            return "Model";
+            return "Skeletal Mesh";
         case AssetTableItemType::Rig:
             return "Rig";
         case AssetTableItemType::Texture:
@@ -235,6 +263,8 @@ const char* Editor::GetAssetTableItemTypeLabel(const AssetTableItemType type) no
             return "Motion Montage Library";
         case AssetTableItemType::Blueprint:
             return "Blueprint";
+        case AssetTableItemType::LevelBlueprint:
+            return "Level Blueprint";
         case AssetTableItemType::WidgetBlueprint:
             return "Widget Blueprint";
         case AssetTableItemType::Audio:
@@ -589,7 +619,7 @@ namespace {
 struct TextureThumbnailPixels final {
     std::uint32_t width = 0U;
     std::uint32_t height = 0U;
-    std::vector<std::uint8_t> rgba8;
+    std::vector<std::uint32_t> argb;
     bool decoded = false;
 };
 
@@ -609,7 +639,7 @@ void StoreTextureThumbnailPixels(const std::uint8_t* source, const std::uint32_t
                                            : height;
     output.width = targetWidth;
     output.height = targetHeight;
-    output.rgba8.resize(static_cast<std::size_t>(targetWidth) * targetHeight * 4U);
+    output.argb.resize(static_cast<std::size_t>(targetWidth) * targetHeight);
     for (std::uint32_t y = 0U; y < targetHeight; ++y) {
         const std::uint32_t sourceY = static_cast<std::uint32_t>(
             (static_cast<std::uint64_t>(y) * height) / targetHeight);
@@ -618,9 +648,10 @@ void StoreTextureThumbnailPixels(const std::uint8_t* source, const std::uint32_t
                 (static_cast<std::uint64_t>(x) * width) / targetWidth);
             const std::size_t sourceOffset =
                 (static_cast<std::size_t>(sourceY) * width + sourceX) * 4U;
-            const std::size_t targetOffset =
-                (static_cast<std::size_t>(y) * targetWidth + x) * 4U;
-            std::copy_n(source + sourceOffset, 4U, output.rgba8.data() + targetOffset);
+            const auto* p = source + sourceOffset;
+            output.argb[static_cast<std::size_t>(y) * targetWidth + x] =
+                (static_cast<std::uint32_t>(p[3]) << 24U) | (static_cast<std::uint32_t>(p[0]) << 16U) |
+                (static_cast<std::uint32_t>(p[1]) << 8U) | static_cast<std::uint32_t>(p[2]);
         }
     }
     output.decoded = true;
@@ -662,7 +693,7 @@ void StoreTextureThumbnailPixels(const std::uint8_t* source, const std::uint32_t
 
 } // namespace
 
-ThumbnailTexture Editor::GetTextureThumbnail(const std::filesystem::path& relativePath) {
+Editor::TextureThumbnail Editor::GetTextureThumbnail(const std::filesystem::path& relativePath) {
     const std::string cacheKey = relativePath.generic_string();
     const auto cachedIt = m_textureThumbnailCache.find(cacheKey);
     if (cachedIt != m_textureThumbnailCache.end()) {
@@ -697,28 +728,20 @@ ThumbnailTexture Editor::GetTextureThumbnail(const std::filesystem::path& relati
             if (generation != m_textureThumbnailGeneration) return;
             const auto pending = m_textureThumbnailRequests.find(cacheKey);
             if (pending == m_textureThumbnailRequests.end() || pending->second != *requestToken) return;
+            m_textureThumbnailRequests.erase(pending);
+            ++m_textureThumbnailRevision;
             const Asset::ProjectFileSnapshot current = m_services->GetProjectFileIndex().GetSnapshot();
-            if (current.refreshGeneration != refreshGeneration || current.contentRoot != contentRoot ||
-                !result.succeeded || !pixels->decoded || pixels->width == 0U || pixels->height == 0U) {
-                m_textureThumbnailRequests.erase(pending);
-                m_textureThumbnailCache.insert_or_assign(cacheKey, ThumbnailTexture{});
+            if (current.refreshGeneration != refreshGeneration || current.contentRoot != contentRoot) return;
+            if (!result.succeeded || !pixels->decoded || pixels->width == 0U || pixels->height == 0U) {
+                m_textureThumbnailCache.insert_or_assign(cacheKey, TextureThumbnail{});
                 return;
             }
-            m_thumbnailGpuWorkQueue.emplace_back([this, cacheKey, pixels, generation, refreshGeneration, contentRoot, requestToken] {
-                if (generation != m_textureThumbnailGeneration) return;
-                const auto queued = m_textureThumbnailRequests.find(cacheKey);
-                if (queued == m_textureThumbnailRequests.end() || queued->second != *requestToken) return;
-                m_textureThumbnailRequests.erase(queued);
-                const Asset::ProjectFileSnapshot latest = m_services->GetProjectFileIndex().GetSnapshot();
-                if (latest.refreshGeneration != refreshGeneration || latest.contentRoot != contentRoot) return;
-                const std::uintptr_t textureId = EditorUiAssets::UploadDynamicTexture(
-                    pixels->rgba8.data(), static_cast<int>(pixels->width), static_cast<int>(pixels->height));
-                m_textureThumbnailCache.insert_or_assign(cacheKey,
-                    ThumbnailTexture{textureId, static_cast<int>(pixels->width), static_cast<int>(pixels->height)});
-            });
+            m_textureThumbnailCache.insert_or_assign(cacheKey, TextureThumbnail{
+                std::make_shared<const std::vector<std::uint32_t>>(std::move(pixels->argb)),
+                static_cast<int>(pixels->width), static_cast<int>(pixels->height)});
         });
     if (request == 0U) {
-        m_textureThumbnailCache.emplace(cacheKey, ThumbnailTexture{});
+        m_textureThumbnailCache.emplace(cacheKey, TextureThumbnail{});
     } else {
         *requestToken = request;
         m_textureThumbnailRequests.emplace(cacheKey, request);
@@ -732,9 +755,7 @@ void Editor::ClearTextureThumbnailCache() noexcept {
         m_loadingManager->Cancel(request);
     }
     m_textureThumbnailRequests.clear();
-    for (auto& [path, texture] : m_textureThumbnailCache) {
-        EditorUiAssets::DeleteDynamicTexture(texture.id);
-    }
+    ++m_textureThumbnailRevision;
     m_textureThumbnailCache.clear();
 }
 

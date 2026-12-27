@@ -2,6 +2,7 @@
 #pragma once
 
 #include <memory>
+#include <functional>
 
 #include "editor.h"
 #include "editor_icons.h"
@@ -50,6 +51,9 @@ public:
     /// Samples the Android-only floating dual-stick touch controller into `state` (no-op on Desktop
     /// and auto-hidden whenever a hardware mouse or external keyboard is connected).
     void ApplyTouchControllerToState(Editor::ViewportOverlayState& state);
+    void SetTouchMapping(std::function<std::optional<prism::Vec2>(float, float)> mapping) {
+        m_touchMapping = std::move(mapping);
+    }
     /// Pixels the navigation gizmo wants the view orbited by this frame (consumed on read).
     [[nodiscard]] std::array<float, 2> TakeOrbitRequest();
     /// The world point under canvas point `p`: the scene surface there (from the last frame's
@@ -106,6 +110,7 @@ private:
     void UpdateHover(prism::Vec2 p);
     [[nodiscard]] int BillboardAt(prism::Vec2 p) const;
     [[nodiscard]] bool TransformGizmoActive() const;
+    std::function<std::optional<prism::Vec2>(float, float)> m_touchMapping;
     [[nodiscard]] bool TouchControllerVisible() const;
     [[nodiscard]] TouchControllerLayout ComputeTouchLayout() const;
     [[nodiscard]] bool TryClaimAndroidTouch(float physicalX, float physicalY);

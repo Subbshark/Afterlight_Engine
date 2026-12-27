@@ -616,7 +616,7 @@ bool IsCompressedAnimationClipValid(const CompressedAnimationClip& clip) noexcep
         !IsFinitePositive(clip.durationSeconds) ||
         clip.events.size() > kMaximumAnimationAssetEvents ||
         clip.rest.size() > kMaximumAnimationAssetBones ||
-        clip.bones.size() > kMaximumAnimationAssetBones) {
+        clip.bones.size() > kMaximumAnimationAssetBoneTracks) {
         return false;
     }
     for (const AnimationAssetEvent& event : clip.events) {

@@ -46,6 +46,7 @@ struct RetargetAnimationRow final {
 /// What conforming a character and some animations would do, worked out without touching a file.
 /// The Retarget window shows it; Generate carries it out.
 struct RetargetPlan final {
+    bool fullBodyFps = false;
     /// Core bones the character lacks: what Generate adds (optional correctives are not made).
     std::size_t missingCore = 0U;
     /// The Rig Brain helped find the bones (it trains in the background when the window opens).
@@ -96,7 +97,8 @@ using RetargetPlanProgress = std::function<void(std::size_t done, std::size_t to
 [[nodiscard]] RetargetPlan PlanRetarget(const std::filesystem::path& modelFile,
                                               std::span<const std::filesystem::path> animations,
                                               const RetargetPlanProgress& progress = {},
-                                              const std::function<bool()>& cancelled = {});
+                                              const std::function<bool()>& cancelled = {},
+                                              bool fullBodyFps = false);
 
 /// The joint colour as red, green, blue in 0..1: green good, yellow check, red broken, grey missing.
 /// One place, so the window's dots and the viewport's bones always agree.

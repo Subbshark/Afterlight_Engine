@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "prism/Application.h"
+#include "prism/EditorSurface.h"
 #include "prism/WindowChrome.h"
 #include "prism/TextLayout.h"
 #include <algorithm>
@@ -172,7 +173,7 @@ void Application::arrangePopup(Popup& p) {
 
 void Application::paintAll(Canvas& c) {
   layoutIfNeeded();
-  c.clear(theme().window);
+  c.clear(editor_surface::enabled() ? editor_surface::backdrop(theme()) : theme().window);
   if (m_root) m_root->paint(c);
   Rect full(0, 0, float(c.width()), float(c.height()));
   for (auto& p : m_popups) {

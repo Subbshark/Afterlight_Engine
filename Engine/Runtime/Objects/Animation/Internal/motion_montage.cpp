@@ -230,6 +230,32 @@ std::vector<SkeletonBonePose> PoseMontage(const Asset::MotionMontageAsset& monta
     return posed.pose;
 }
 
+std::optional<std::vector<AnimationSocketTrack>> SampleMontageSocketTracks(
+    const Asset::MotionMontageAsset& montage, const double time, const AnimationClipResolver& clipFor,
+    const Skeleton3DComponent& skeleton) {
+    if (!clipFor) return std::nullopt;
+    const auto at = Asset::MapMontageTime(montage, time);
+    if (!at) return std::nullopt;
+    const auto* clip = clipFor(montage.segments[at->segment].clip);
+    if (!clip || !clip->IsSkeletal() || clip->bones.size() > Asset::kMaximumAnimationAssetBoneTracks) return std::nullopt;
+    std::string_view root;
+    if (montage.rootMotion != Asset::MontageRootMotion::Off) {
+        if (const auto index = ResolveRootMotionBone(skeleton, *clip, {})) root = skeleton.bones[*index].name;
+    }
+    std::vector<AnimationSocketTrack> tracks;
+    tracks.reserve(clip->bones.size());
+    for (const auto& track : clip->bones) {
+        if (track.bone.empty() || track.bone == root || track.samples.empty()) continue;
+        const auto sampled = SampleAnimationTrack(track.samples, at->clipTime);
+        tracks.push_back({track.bone, {sampled.position, sampled.rotation, sampled.scale}, 1.F});
+    }
+    std::ranges::sort(tracks, {}, &AnimationSocketTrack::bone);
+    if (std::adjacent_find(tracks.begin(), tracks.end(), [](const auto& a, const auto& b) {
+        return a.bone == b.bone;
+    }) != tracks.end()) return std::nullopt;
+    return tracks;
+}
+
 bool BlendBonePoses(Skeleton3DComponent& skeleton, const std::vector<SkeletonBonePose>& target, const float weight) {
     if (!(weight > 0.0F) || skeleton.bones.empty() || target.size() != skeleton.bones.size()) {
         return false;

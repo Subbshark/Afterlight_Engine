@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #pragma once
 
+#include "editor_host.h"
+
 #include "editor_icons.h"
 
 #include "particle_system_asset.h"
@@ -38,7 +40,6 @@ namespace AE::Editor {
 namespace Tests { struct EditorAccess; }
 
 class Editor;
-class EditorHost;
 class DocumentTab;
 class VfxTimelineWidget;
 
@@ -66,6 +67,7 @@ public:
     [[nodiscard]] prism::BlueprintGraph* GraphWidget() noexcept { return m_graph.get(); }
 
 private:
+    void CollectPreviewViews(std::vector<EditorHost::ViewImage>& views);
     friend struct Tests::EditorAccess;
     [[nodiscard]] prism::Ref<prism::Widget> Build();
     [[nodiscard]] prism::Ref<prism::Widget> BuildTitleBar();

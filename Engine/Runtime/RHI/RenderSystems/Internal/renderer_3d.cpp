@@ -403,6 +403,7 @@ Renderer3D::Renderer3D(IRenderDevice& renderDevice, IRenderSystem& renderSystem,
         VertexAttribute{"POSITION", VertexAttributeFormat::Float2, offsetof(UIVertex, x)},
         VertexAttribute{"TEXCOORD", VertexAttributeFormat::Float2, offsetof(UIVertex, u)},
         VertexAttribute{"COLOR", VertexAttributeFormat::Float4, offsetof(UIVertex, red)},
+        VertexAttribute{"TEXCOORD1", VertexAttributeFormat::Float3, offsetof(UIVertex, roundedShape)},
     };
     uiOverlayProgramDesc.vertexStride = static_cast<std::uint32_t>(sizeof(UIVertex));
     uiOverlayProgramDesc.depthTestEnabled = false;
@@ -1156,6 +1157,15 @@ void Renderer3D::SetVfxDrawList(const VfxDrawList* const vfxDrawList) noexcept {
     m_impl->vfxDrawListForFrame = vfxDrawList;
 }
 
+void Renderer3D::SetLevelPreviewOptions(LevelPreviewOptions options) noexcept {
+    m_impl->levelPreview = options;
+    if (options.active) m_impl->lastLevelPreview = {};
+}
+
+Renderer3D::LevelPreviewResult Renderer3D::LastLevelPreview() const noexcept {
+    return m_impl->lastLevelPreview;
+}
+
 void Renderer3D::SetExternalEditorBackdrop(const bool enabled) noexcept {
     m_impl->externalEditorBackdrop = enabled;
 }
@@ -1177,6 +1187,10 @@ void Renderer3D::SetPhysicsInterpolationAlpha(const float alpha) noexcept {
 
 SceneDepthExport Renderer3D::GetLastSceneDepth() const noexcept {
     return m_impl->lastSceneDepth;
+}
+
+Renderer3DFrameDiagnostics Renderer3D::GetLastFrameCounters() const noexcept {
+    return m_impl->lastFrameDiagnostics;
 }
 
 Renderer3DFrameDiagnostics Renderer3D::GetLastFrameDiagnostics() const noexcept {

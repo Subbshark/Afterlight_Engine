@@ -273,8 +273,8 @@ TEST(AeFileEnvelopeTest, ReadAeFile_OversizedDeclaredPayload_ReturnsNulloptWitho
 
 
 TEST(AssetTypeRegistryTest, TextureUsesGenericAssetExtensionAndRetainsLegacyReadSupport) {
-    EXPECT_EQ(CanonicalAssetExtensionForKind(AssetKind::Texture), "asset");
-    EXPECT_EQ(CanonicalAssetExtensionForKind(AssetKind::Mesh), "asset");
+    EXPECT_EQ(CanonicalAssetExtensionForKind(AssetKind::Texture), "atext");
+    EXPECT_EQ(CanonicalAssetExtensionForKind(AssetKind::Mesh), "amodel");
     EXPECT_EQ(CanonicalAssetExtensionForKind(AssetKind::Skeleton), "arig");
     EXPECT_EQ(CanonicalAssetExtensionForKind(AssetKind::Animation), "acast");
     EXPECT_EQ(CanonicalAssetExtensionForExtension("aorm"), "asset");
@@ -291,13 +291,13 @@ TEST(AssetTypeRegistryTest, TextureAssetEnvelopeIsResolvedFromHeader) {
 
 TEST(AssetTypeRegistryTest, EveryCanonicalAssetKindResolvesFromItsEnvelope) {
     constexpr std::array<std::pair<AssetKind, std::string_view>, 24> kCases{{
-        {AssetKind::Scene, "asset"}, {AssetKind::Prefab, "aentity"}, {AssetKind::Blob, "asset"},
-        {AssetKind::Mesh, "asset"}, {AssetKind::Texture, "asset"}, {AssetKind::Shader, "ashd"},
-        {AssetKind::Material, "astd"}, {AssetKind::DataTable, "asset"}, {AssetKind::Audio, "asset"},
+        {AssetKind::Scene, "alevel"}, {AssetKind::Prefab, "aentity"}, {AssetKind::Blob, "asset"},
+        {AssetKind::Mesh, "amodel"}, {AssetKind::Texture, "atext"}, {AssetKind::Shader, "ashd"},
+        {AssetKind::Material, "astd"}, {AssetKind::DataTable, "asset"}, {AssetKind::Audio, "audio"},
         {AssetKind::Animation, "acast"}, {AssetKind::Skeleton, "arig"},
-        {AssetKind::AnimationLibrary, "asset"}, {AssetKind::Font, "asset"},
-        {AssetKind::MotionMontage, "acast"}, {AssetKind::MontageLibrary, "acast"},
-        {AssetKind::Blueprint, "acpp"}, {AssetKind::ParticleSystem, "asset"},
+        {AssetKind::AnimationLibrary, "alib"}, {AssetKind::Font, "afont"},
+        {AssetKind::MotionMontage, "amcast"}, {AssetKind::MontageLibrary, "amlib"},
+        {AssetKind::Blueprint, "abp"}, {AssetKind::ParticleSystem, "afx"},
         {AssetKind::PoseDatabase, "asset"}, {AssetKind::PoseRouter, "asset"},
         {AssetKind::PoseTraversal, "asset"}, {AssetKind::PoseEnvironment, "asset"},
         {AssetKind::PoseInteraction, "asset"}, {AssetKind::PoseTakedown, "asset"},
@@ -323,13 +323,13 @@ TEST(AssetTypeRegistryTest, ExistingAnimationLibraryAcastRemainsReadableByKind) 
     const std::filesystem::path oldPath = "ae_file_envelope_older_library.acast";
     ASSERT_TRUE(WriteAeFile(oldPath, AssetKind::AnimationLibrary, MakePayload("library")));
     EXPECT_EQ(ExpectedAssetKindForPath(oldPath), AssetKind::AnimationLibrary);
-    EXPECT_EQ(CanonicalAssetExtensionForKind(AssetKind::AnimationLibrary), "asset");
+    EXPECT_EQ(CanonicalAssetExtensionForKind(AssetKind::AnimationLibrary), "alib");
     std::filesystem::remove(oldPath);
 }
 
 TEST(AssetTypeRegistryTest, RejectsEnvelopeKindThatDoesNotMatchItsExtension) {
     const std::array<std::pair<std::filesystem::path, AssetKind>, 7> cases{{
-        {"ae_file_envelope_wrong_generic.asset", AssetKind::Animation},
+        {"ae_file_envelope_wrong_generic.asset", AssetKind::Save},
         {"ae_file_envelope_wrong_animation.acast", AssetKind::Mesh},
         {"ae_file_envelope_wrong_rig.arig", AssetKind::Texture},
         {"ae_file_envelope_wrong_legacy_texture.aorm", AssetKind::Mesh},

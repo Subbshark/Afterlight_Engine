@@ -122,7 +122,8 @@ def verify(archive: Path, workload: Path, scratch: Path) -> None:
             and tree_hashes(engine / notice.parent) == tree_hashes(game / notice.parent),
             "Standalone export did not preserve its installed engine notices")
 
-    shipped = sorted((engine / "Plugins").glob("*/*.plugin"))
+    plugin_root = engine / "Plugins"
+    shipped = sorted([*plugin_root.glob("*/*.aplug"), *plugin_root.glob("*/*.plugin")])
     require(bool(shipped), "No bundled plugins to exercise")
     for descriptor in shipped:
         metadata = json.loads(descriptor.read_text(encoding="utf-8"))

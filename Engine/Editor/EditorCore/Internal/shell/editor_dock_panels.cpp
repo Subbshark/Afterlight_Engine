@@ -542,8 +542,7 @@ void EditorDockPanels::FeedTimeline(const bool shown, const float gpuMs) {
     if (first || m_timeline->paused()) {
         return;
     }
-    const Render::Renderer3DFrameDiagnostics diagnostics =
-        m_editor.m_services->GetRenderer3D().GetLastFrameDiagnostics();
+    const auto diagnostics = m_editor.m_services->GetRenderer3D().GetLastFrameCounters();
     prism::ProfileFrame frame;
     frame.cpuMs = frameMs;
     frame.cpuMsIsFrameInterval = true;
@@ -551,7 +550,7 @@ void EditorDockPanels::FeedTimeline(const bool shown, const float gpuMs) {
     // last pass/surface timing is not interchangeable with its total.
     frame.gpuMs = std::isfinite(gpuMs) && gpuMs > 0.0F && gpuMs <= 1000.0F ? gpuMs : -1.0F;
     frame.drawCalls = static_cast<int>(diagnostics.meshDrawCallsRecorded + diagnostics.decalDrawCallsRecorded +
-                                       diagnostics.primitiveItemsExtracted);
+                                       diagnostics.primitiveDrawCallsRecorded);
     frame.triangles = static_cast<int>(diagnostics.meshTrianglesRecorded +
                                        diagnostics.primitiveTrianglesRecorded +
                                        diagnostics.decalTrianglesExtracted +

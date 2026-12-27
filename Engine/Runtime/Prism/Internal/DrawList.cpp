@@ -168,6 +168,10 @@ void RecordingCanvas::recordImage(DrawOp op, const uint32_t* src, int sw, int sh
   const int dw = int(std::lround(dst.x + dst.w)) - int(std::lround(dst.x));
   const int dh = int(std::lround(dst.y + dst.h)) - int(std::lround(dst.y));
   if (dw < 1 || dh < 1) return;
+  // Recording and the GPU can snap a fractional clip differently. Keep a
+  // full logical unit of slack before skipping an expensive resample.
+  if (dst.x + dst.w < float(m_cx0) - 1 || dst.y + dst.h < float(m_cy0) - 1 ||
+      dst.x > float(m_cx1) + 1 || dst.y > float(m_cy1) + 1) return;
   int off = int(m_list.pixels.size());
   if (dw == sw && dh == sh) {
     m_list.pixels.reserve(m_list.pixels.size() + size_t(sw) * size_t(sh));

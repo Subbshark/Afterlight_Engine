@@ -50,7 +50,7 @@ struct EditorMeshLayerResult final {
 /// as "the scene has lighting" to a naive check, and the headlight then switches itself off for a
 /// scene nothing lights: a black mesh with nothing on screen to explain it. Asking the light
 /// system what it would actually light closes that gap at its source.
-[[nodiscard]] bool HasContributingSceneLight(AE::Scene::IEntityManager& entityManager);
+[[nodiscard]] bool HasContributingSceneLight(AE::Scene::IEntityManager& entityManager, bool directionalOnly = false);
 
 /// True when the document's own DirectionalLight3D lights the scene: the same question as
 /// HasContributingSceneLight(), narrowed to a sun, and asked for the same reason. The editor's
@@ -93,6 +93,9 @@ public:
         std::optional<AE::Scene::Entity> gameCameraOverride = std::nullopt,
         std::optional<AE::Math::Vector2> screenUiExtent = std::nullopt);
 
+    /// Exchange idle and reduced-resolution scene targets without reallocating them.
+    void SwapMotionTarget();
+
     /// Editor preview lighting for this frame (see Scene::PreviewLightingFrame).
     ///
     /// Until this is called the layer keeps its historical behaviour - a warm-white light that
@@ -116,6 +119,8 @@ private:
     AE::Core::EngineServices& services_;
     AE::Scene::Entity cameraEntity_ = AE::Scene::kInvalidEntity;
     AE::Scene::Entity headlightEntity_ = AE::Scene::kInvalidEntity;
+    AE::Render::TextureHandle inactiveColor_ = AE::Render::kInvalidTextureHandle;
+    std::uint32_t inactiveWidth_ = 0, inactiveHeight_ = 0;
     AE::Render::TextureHandle colorTarget_ = AE::Render::kInvalidTextureHandle;
     std::uint32_t targetWidth_ = 0U;
     std::uint32_t targetHeight_ = 0U;

@@ -548,6 +548,16 @@ TEST(MeshAssetTest, SaveThenLoad_MeshWithoutSurfacesKeepsItsOldBytes) {
     std::filesystem::remove(againPath);
 }
 
+TEST(MeshAssetTest, RejectsPartialSkinInsteadOfWritingStaticMesh) {
+    MeshAsset mesh;
+    mesh.vertices.resize(3);
+    mesh.skinningInfluences.resize(3);
+    const auto path = std::filesystem::temp_directory_path() / "ae_test_partial_skin.amodel";
+    std::filesystem::remove(path);
+    EXPECT_FALSE(SaveMeshAsset(mesh, path));
+    EXPECT_FALSE(std::filesystem::exists(path));
+}
+
 TEST(MeshAssetTest, IsMeshSurfaceDataValid_EnforcesTilingAndSlotBounds) {
     MeshAsset mesh = MakeSurfaceTestMesh();
     EXPECT_TRUE(IsMeshSurfaceDataValid(mesh));

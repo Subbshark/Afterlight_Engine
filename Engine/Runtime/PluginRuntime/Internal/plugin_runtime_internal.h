@@ -10,6 +10,7 @@
 #include "ae_project.h"
 #include "ae_ragdoll.h"
 #include "ae_update.h"
+#include "ae_virtualinput.h"
 
 namespace AE::Scene {
 class IEntityManager;
@@ -26,6 +27,7 @@ namespace AE::PluginRuntime {
 [[nodiscard]] const AeUpdateService* UpdateServiceTable() noexcept;
 [[nodiscard]] const AeCommandsService* CommandsServiceTable() noexcept;
 [[nodiscard]] const AeRagdollService* RagdollServiceTable() noexcept;
+[[nodiscard]] const AeVirtualInputService* VirtualInputServiceTable() noexcept;
 
 /// The world `ae.ragdoll.v1` acts on; bound and unbound with the characters' (`BindCharacters`).
 void BindRagdollWorld(Scene::IEntityManager* entities);

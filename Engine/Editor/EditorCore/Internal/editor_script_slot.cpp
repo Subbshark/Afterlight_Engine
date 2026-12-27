@@ -29,7 +29,6 @@ namespace AE::Editor {
 namespace {
 
 constexpr std::string_view kScriptFolder = "scripts";
-constexpr std::string_view kBlueprintExtension = ".aebp";
 
 /// The Script component's declared path property, through which every slot edit goes so it is one
 /// undo entry exactly like any other property edit.
@@ -55,13 +54,13 @@ struct ScriptPathProperty final {
 
 std::string Editor::DescribeScriptAssetProblem(const std::string& path) const {
     if (path.empty()) {
-        return "Enter the path of a Blueprint, such as scripts/player.aebp.";
+        return "Enter the path of a Blueprint, such as scripts/player.abp.";
     }
     if (!Scene::IsScriptAssetPathValid(path)) {
         return "Use a project-relative path: no drive, no leading '/', no '..'.";
     }
     if (!Scene::Script::IsBlueprintPath(path)) {
-        return "A Blueprint is a file ending in .aebp.";
+        return "Select a Blueprint graph, such as an .abp file.";
     }
     if (!ReadProjectTextFile(path).has_value()) {
         return "There is no file at this path.";
@@ -87,7 +86,7 @@ std::vector<std::string> Editor::GetKnownScriptAssetPaths() const {
     if (std::filesystem::is_directory(folder, error)) {
         for (std::filesystem::recursive_directory_iterator iterator{folder, error}, end; !error && iterator != end;
              iterator.increment(error)) {
-            if (iterator->is_regular_file(error) && iterator->path().extension() == kBlueprintExtension) {
+            if (iterator->is_regular_file(error) && Scene::Script::IsBlueprintPath(iterator->path().generic_string())) {
                 const std::filesystem::path relative = std::filesystem::relative(iterator->path(), folder, error);
                 if (!error) {
                     paths.push_back((std::filesystem::path{kScriptFolder} / relative).generic_string());

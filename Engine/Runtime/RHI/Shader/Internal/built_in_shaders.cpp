@@ -3519,7 +3519,7 @@ vec3 SampleTriplanarNormal(sampler2D normalMap, UvSet set, vec4 transform, float
 // One map read its own way: its UV set, tiling and offset, then the channel, invert and strength
 // (strength 0 is `neutral`: what the material looks like without the map).
 vec4 ReadMap(sampler2D map, UvSet uv1, UvSet uv2, vec4 transform, vec4 control, vec4 neutral) {
-#if defined(AE_DEFAULT_DIRECTIONAL)
+#if defined(AE_DEFAULT_DIRECTIONAL) || defined(AE_PREVIEW_UNTEXTURED) || defined(AE_PREVIEW_AMBIENT)
     // The built-in default material binds no maps. Resolve its neutral controls
     // at compile time so UV transforms and texture samplers drop out together.
     return neutral;
@@ -3549,7 +3549,7 @@ vec4 ReadMap(sampler2D map, UvSet uv1, UvSet uv2, vec4 transform, vec4 control, 
 #endif
 }
 vec3 ApplyNormalMap(vec3 geometricNormal, UvSet uv1, UvSet uv2) {
-#if defined(AE_DEFAULT_DIRECTIONAL)
+#if defined(AE_DEFAULT_DIRECTIONAL) || defined(AE_PREVIEW_UNTEXTURED) || defined(AE_PREVIEW_AMBIENT)
     return geometricNormal;
 #else
     if (uNormalMapControl.z >= 0.999) {
@@ -3580,7 +3580,9 @@ vec3 ApplyNormalMap(vec3 geometricNormal, UvSet uv1, UvSet uv2) {
 }
 
 int ActiveLightCount(int limit) {
-#if defined(AE_DEFAULT_DIRECTIONAL)
+#if defined(AE_PREVIEW_AMBIENT)
+    return 0;
+#elif defined(AE_DEFAULT_DIRECTIONAL)
 #if defined(AE_SECOND_DIRECTIONAL)
     return 2;
 #else
@@ -5558,15 +5560,18 @@ const std::string_view kUIOverlaySource = R"GLSLSRC(#version 450 core
 layout(location = 0) in vec2 aPosition;
 layout(location = 1) in vec2 aTexCoord;
 layout(location = 2) in vec4 aColor;
+layout(location = 3) in vec3 aRoundedShape;
 
 out vec2 vTexCoord;
 out vec4 vColor;
+flat out vec3 vRoundedShape;
 
 uniform mat4 uProjection;
 
 void main() {
     vTexCoord = aTexCoord;
     vColor = aColor;
+    vRoundedShape = aRoundedShape;
     gl_Position = uProjection * vec4(aPosition, 0.0, 1.0);
 }
 #endif
@@ -5574,13 +5579,23 @@ void main() {
 #ifdef FRAGMENT_SHADER
 in vec2 vTexCoord;
 in vec4 vColor;
+flat in vec3 vRoundedShape;
 
 out vec4 FragColor;
 
 uniform sampler2D uSourceTexture;
 
 void main() {
-    FragColor = texture(uSourceTexture, vTexCoord) * vColor;
+    if (vRoundedShape.x > 0.0) {
+        float radius = vRoundedShape.z;
+        vec2 q = abs(vTexCoord) - vRoundedShape.xy + radius;
+        float distanceToEdge = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - radius;
+        float pixelWidth = max(fwidth(distanceToEdge), 0.00001);
+        float coverage = clamp(0.5 - distanceToEdge / pixelWidth, 0.0, 1.0);
+        FragColor = vec4(vColor.rgb, vColor.a * coverage);
+    } else {
+        FragColor = texture(uSourceTexture, vTexCoord) * vColor;
+    }
 }
 #endif
 )GLSLSRC";

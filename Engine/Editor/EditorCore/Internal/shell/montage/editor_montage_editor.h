@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #pragma once
 
+#include "editor_host.h"
+
 #include "editor_icons.h"
 
 #include "motion_montage_asset.h"
@@ -32,7 +34,6 @@ class TextInput;
 namespace AE::Editor {
 
 class Editor;
-class EditorHost;
 class DocumentTab;
 class MontageTimeline;
 
@@ -89,6 +90,7 @@ public:
     [[nodiscard]] std::filesystem::path ContentRoot() const;
 
 private:
+    void CollectPreviewViews(std::vector<EditorHost::ViewImage>& views);
     [[nodiscard]] prism::Ref<prism::Widget> Build();
     [[nodiscard]] prism::Ref<prism::Widget> BuildTitleBar();
     [[nodiscard]] prism::Ref<prism::Widget> BuildToolbar();

@@ -31,6 +31,10 @@ enum class WidgetKind : std::uint8_t {
     Border,
     Spacer,
     View3D,
+    VirtualJoystick,
+    VirtualButton,
+    TouchLookRegion,
+    FullRect,
 };
 
 /// Its name ("Combo Box", "Vertical Box" ...).

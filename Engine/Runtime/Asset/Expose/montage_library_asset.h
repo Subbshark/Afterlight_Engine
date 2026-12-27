@@ -14,7 +14,7 @@ namespace AE::Asset {
 
 /// Bounds mirror the animation library's: a library never needs more entries than a player lists,
 /// and identifiers stay short enough for stable hashing and logging.
-inline constexpr std::size_t kMaximumMontageLibraryEntries = 256U;
+inline constexpr std::size_t kMaximumMontageLibraryEntries = 4096U;
 inline constexpr std::size_t kMaximumMontageLibraryIdentifierBytes = 128U;
 inline constexpr std::size_t kMaximumMontageLibraryPayloadBytes = 1U * 1024U * 1024U;
 
@@ -27,7 +27,7 @@ struct MontageLibraryEntry final {
 };
 
 /// A motion montage library (`.aemontagelib`): a named, ordered collection of `.aemontage` Animation
-/// Montages that MontageSequencers link to, beside their own slots - the montage counterpart of the
+/// Montages that MontageSequencers link to, beside their own ordered list - the montage counterpart of the
 /// AnimationSequencer's `.aeanimlib`.
 struct MontageLibraryAsset final {
     std::string libraryId;

@@ -7,6 +7,12 @@
 #include <optional>
 #include <utility>
 #include <vector>
+#include <cmath>
+#include <unordered_map>
+#include <unordered_set>
+#include "animation_graph_component.h"
+#include "animation_driver_component.h"
+#include "animation_sequencer.h"
 
 #include "hierarchy_component.h"
 #include "process_component.h"
@@ -174,6 +180,394 @@ BoneAttachmentPassReport SyncBoneAttachment3DObjects(IEntityManager& entityManag
         ++report.bound;
     }
     return report;
+}
+
+
+namespace {
+bool SamePose(const SkeletonBonePose& a, const SkeletonBonePose& b) {
+    return a.position == b.position && a.rotation == b.rotation && a.scale == b.scale;
+}
+}
+void RestoreSocketBindings(IEntityManager& entities, SocketBindingPassState& state) {
+    for (const auto& entry : state) {
+        if (!entities.IsAlive(entry.holder) || !entities.HasComponent<Skeleton3DComponent>(entry.holder)) continue;
+        auto& skeleton = entities.GetComponent<Skeleton3DComponent>(entry.holder);
+        if (skeleton.bones != entry.bones || skeleton.pose.size() != entry.written.size()) continue;
+        if (std::equal(skeleton.pose.begin(), skeleton.pose.end(), entry.written.begin(), SamePose)) {
+            skeleton.pose = entry.base;
+            continue;
+        }
+        // Another writer changed a channel after us. Keep that channel; restore only ours.
+        for (std::size_t i = 0; i < skeleton.pose.size(); ++i) {
+            const auto base = i >= entry.base.size()
+                ? SkeletonBonePose{skeleton.bones[i].localPosition, skeleton.bones[i].localRotation, skeleton.bones[i].localScale}
+                : entry.base[i];
+            auto& now = skeleton.pose[i];
+            const auto& last = entry.written[i];
+            if (now.position == last.position) now.position = base.position;
+            if (now.rotation == last.rotation) now.rotation = base.rotation;
+            if (now.scale == last.scale) now.scale = base.scale;
+        }
+    }
+    state.clear();
+}
+
+std::size_t ApplySocketBindings(IEntityManager& entities, const ISceneGraph& graph, SocketBindingPassState& state,
+                                 const std::vector<SocketBindingRequest>& local, bool includeGlobal) {
+    struct Candidate {
+        Entity source; Entity holder; const std::vector<AnimationSocketTrack>* tracks;
+        bool position, rotation, scale;
+    };
+    std::vector<Candidate> candidates;
+    for (const auto& request : local)
+        candidates.push_back({request.source, request.holder, &request.tracks, request.position, request.rotation, request.scale});
+    if (includeGlobal) entities.ForEach<AnimationGraphComponent>([&](const Entity graphEntity, AnimationGraphComponent& tree) {
+        if (tree.socketTracks.empty() || tree.socketSource == kInvalidEntity ||
+            !entities.IsAlive(tree.socketSource) || !entities.HasComponent<Skeleton3DComponent>(tree.socketSource) ||
+            !entities.GetComponent<Skeleton3DComponent>(tree.socketSource).enabled ||
+            !IsTicking(ResolvedTickMode(graph, graphEntity), false)) return;
+        if (entities.HasComponent<AnimationDriverComponent>(graphEntity) &&
+            !entities.GetComponent<AnimationDriverComponent>(graphEntity).active) return;
+        // Do not reuse a cached evaluation after a terminal node has been removed or disconnected.
+        const auto output = std::ranges::find(tree.nodes, AnimationGraphNodeKind::Output, &AnimationGraphNode::kind);
+        if (output == tree.nodes.end() || output->inputs.size() != 1) return;
+        const auto socket = std::ranges::find(tree.nodes, output->inputs.front(), &AnimationGraphNode::id);
+        if (socket == tree.nodes.end() || socket->kind != AnimationGraphNodeKind::SocketBinding ||
+            socket->inputs.size() != 1 || socket->inputs.front() == 0U) return;
+        Entity object = tree.socketSource;
+        for (int depth = 0; depth < 128 && entities.IsAlive(object); ++depth) {
+            if (entities.HasComponent<BoneAttachment3DComponent>(object)) {
+                const auto& attachment = entities.GetComponent<BoneAttachment3DComponent>(object);
+                if (!IsTicking(ResolvedTickMode(graph, object), false) ||
+                    !IsBoneAttachment3DObjectComponentResolvable(attachment) ||
+                    attachment.skeleton == tree.socketSource || !entities.IsAlive(attachment.skeleton) ||
+                    !entities.HasComponent<Skeleton3DComponent>(attachment.skeleton) ||
+                    !entities.HasComponent<TransformComponent>(object)) return;
+                const auto& holder = entities.GetComponent<Skeleton3DComponent>(attachment.skeleton);
+                if (!holder.enabled || !IsTicking(ResolvedTickMode(graph, attachment.skeleton), false) || holder.ragdollWeight > 0.0F || !std::isfinite(holder.ragdollWeight)) return;
+                std::uint32_t bone = attachment.boneIndex;
+                if (bone >= holder.bones.size() && !TryFindSkeletonBoneIndex(holder, attachment.boneName, bone)) return;
+                ObjectWorldFrame boneFrame{};
+                if (!TryResolveSkeletonBoneWorldFrame(holder, bone,
+                    ComposeSceneObjectWorldFrame(entities, attachment.skeleton), boneFrame)) return;
+                const auto attachedFrame = ComposeBoneAttachmentWorldFrame(boneFrame, attachment.localPosition,
+                    attachment.localRotation, attachment.localScale);
+                const auto& transform = entities.GetComponent<TransformComponent>(object);
+                if (!transform.topLevel && entities.HasComponent<HierarchyComponent>(object)) {
+                    const auto parent = entities.GetComponent<HierarchyComponent>(object).parent;
+                    if (entities.IsAlive(parent) && entities.HasComponent<TransformComponent>(parent)) {
+                        Math::Vector3 pos{}, scale{};
+                        Math::Quaternion rotation{};
+                        if (!TryMakeBoneAttachmentLocalTransform(attachedFrame,
+                            ComposeSceneObjectWorldFrame(entities, parent), pos, rotation, scale)) return;
+                    }
+                }
+                candidates.push_back({tree.socketSource, attachment.skeleton, &tree.socketTracks,
+                    tree.socketAnimatePosition, tree.socketAnimateRotation, tree.socketAnimateScale});
+                return;
+            }
+            if (!entities.HasComponent<HierarchyComponent>(object)) return;
+            object = entities.GetComponent<HierarchyComponent>(object).parent;
+        }
+    });
+    std::unordered_set<Entity> sources;
+    for (const auto& c : candidates) sources.insert(c.source);
+    // Resolve all claims before writing. Two props requesting one holder bone both lose that bone,
+    // regardless of ECS iteration order. No cascading source/holder chains.
+    struct Claim { const AnimationSocketTrack* track = nullptr; const Candidate* candidate = nullptr; bool conflict = false; };
+    std::unordered_map<Entity, std::unordered_map<std::size_t, Claim>> claims;
+    for (const auto& candidate : candidates) {
+        if (sources.contains(candidate.holder)) continue;
+        const auto& holder = entities.GetComponent<Skeleton3DComponent>(candidate.holder);
+        std::unordered_map<std::string_view, std::size_t> byName;
+        for (std::size_t i = 0; i < holder.bones.size(); ++i) {
+            auto [it, inserted] = byName.emplace(holder.bones[i].name, i);
+            if (!inserted) it->second = holder.bones.size();
+        }
+        for (const auto& track : *candidate.tracks) {
+            const auto it = byName.find(track.bone);
+            if (it == byName.end() || it->second >= holder.bones.size() || !(track.weight > 0.F) ||
+                !std::isfinite(track.weight) || !Math::IsFinite(track.pose.position) ||
+                !Math::IsFinite(track.pose.scale)) continue;
+            Math::Quaternion rotation{};
+            if (!Math::TryNormalize(track.pose.rotation, rotation)) continue;
+            auto [claim, inserted] = claims[candidate.holder].try_emplace(it->second, Claim{&track, &candidate, false});
+            if (!inserted) claim->second.conflict = true;
+        }
+    }
+    std::size_t applied = 0;
+    for (const auto& [entity, byBone] : claims) {
+        auto& holder = entities.GetComponent<Skeleton3DComponent>(entity);
+        auto pose = GetSkeletonCurrentPose(holder);
+        if (pose.size() != holder.bones.size()) continue;
+        bool changed = false;
+        for (const auto& [index, claim] : byBone) {
+            if (claim.conflict) continue;
+            const auto& track = *claim.track;
+            auto& bone = pose[index];
+            const float w = std::clamp(track.weight, 0.F, 1.F);
+            if (claim.candidate->position) bone.position = bone.position + (track.pose.position - bone.position) * w;
+            if (claim.candidate->scale) bone.scale = bone.scale + (track.pose.scale - bone.scale) * w;
+            Math::Quaternion rotated{};
+            if (claim.candidate->rotation && Math::TrySlerp(bone.rotation, track.pose.rotation, w, rotated)) {
+                bone.rotation = rotated;
+            }
+            if (claim.candidate->position || claim.candidate->rotation || claim.candidate->scale) {
+                changed = true;
+                ++applied;
+            }
+        }
+        if (changed) {
+            state.push_back({entity, holder.bones, holder.pose, pose,true});
+            holder.pose = std::move(pose);
+        }
+    }
+    return applied;
+}
+
+namespace {
+bool Within(IEntityManager& em, Entity child, Entity ancestor) {
+    for (int depth = 0; depth < 128 && em.IsAlive(child); ++depth) {
+        if (child == ancestor) return true;
+        if (!em.HasComponent<HierarchyComponent>(child)) return false;
+        child = em.GetComponent<HierarchyComponent>(child).parent;
+    }
+    return false;
+}
+bool UniqueBone(const Skeleton3DComponent& sk, const std::string& name, std::uint32_t& index) {
+    if (name.empty()) return false;
+    bool found = false;
+    for (std::size_t i = 0; i < sk.bones.size(); ++i) {
+        if (sk.bones[i].name != name) continue;
+        if (found) return false;
+        index = static_cast<std::uint32_t>(i);
+        found = true;
+    }
+    return found;
+}
+bool SameTransform(const TransformComponent& a, const TransformComponent& b) {
+    return a.localPosition == b.localPosition && a.localRotation == b.localRotation &&
+           a.localScale == b.localScale && a.localEulerRadians == b.localEulerRadians &&
+           a.topLevel == b.topLevel && a.rotationEditMode == b.rotationEditMode && a.eulerOrder == b.eulerOrder;
+}
+bool ResolveLocalPair(IEntityManager& em, Entity owner, const LocalSocketBinding3DComponent& binding,
+                      Entity& holder, Entity& source) {
+    if (!em.HasComponent<HierarchyComponent>(owner)) return false;
+    const Entity scope = em.GetComponent<HierarchyComponent>(owner).parent;
+    if (!em.IsAlive(scope)) return false;
+    holder = binding.holder; source = binding.source;
+    // If just one is set, infer the other only when the selection is unique in the local subtree.
+    if (holder == kInvalidEntity || source == kInvalidEntity) {
+        std::vector<Entity> candidates;
+        em.ForEach<Skeleton3DComponent>([&](Entity e, Skeleton3DComponent&) {
+            if (Within(em, e, scope)) candidates.push_back(e);
+        });
+        if (candidates.size() != 2U) return false;
+        if (holder == kInvalidEntity && source == kInvalidEntity) {
+            // Matching named sockets choose direction without depending on ECS enumeration order.
+            const auto matches = [&](Entity h, Entity s) {
+                std::uint32_t a{}, b{};
+                return UniqueBone(em.GetComponent<Skeleton3DComponent>(h), binding.holderBone, a) &&
+                       UniqueBone(em.GetComponent<Skeleton3DComponent>(s), binding.sourceBone, b);
+            };
+            const bool first = matches(candidates[0], candidates[1]);
+            const bool second = matches(candidates[1], candidates[0]);
+            if (first == second) return false;
+            holder = candidates[first ? 0 : 1]; source = candidates[first ? 1 : 0];
+        } else if (holder == kInvalidEntity) {
+            if (source != candidates[0] && source != candidates[1]) return false;
+            holder = candidates[source == candidates[0] ? 1 : 0];
+        } else {
+            if (holder != candidates[0] && holder != candidates[1]) return false;
+            source = candidates[holder == candidates[0] ? 1 : 0];
+        }
+    }
+    return holder != source && em.IsAlive(holder) && em.IsAlive(source) &&
+           em.HasComponent<Skeleton3DComponent>(holder) && em.HasComponent<Skeleton3DComponent>(source) &&
+           em.HasComponent<TransformComponent>(source) && Within(em, holder, scope) && Within(em, source, scope) &&
+           !Within(em, holder, source) && !Within(em, owner, source);
+}
+Entity LocalModelRoot(IEntityManager& em, Entity skeleton, Entity scope) {
+    Entity e = skeleton;
+    for (int depth = 0; depth < 128 && em.IsAlive(e) && em.HasComponent<HierarchyComponent>(e); ++depth) {
+        Entity parent = em.GetComponent<HierarchyComponent>(e).parent;
+        if (parent == scope) return e;
+        e = parent;
+    }
+    return kInvalidEntity;
+}
+bool SocketLocalTransform(IEntityManager& em, Entity source, Entity modelRoot, const Skeleton3DComponent& src,
+                          std::uint32_t sourceBone, bool useRestFrame, const ObjectWorldFrame& desired,
+                          TransformComponent& result) {
+    ObjectWorldFrame relative{};
+    if (source != modelRoot && !TryMakeBoneAttachmentLocalTransform(ComposeSceneObjectWorldFrame(em, source),
+            ComposeSceneObjectWorldFrame(em, modelRoot), relative.position, relative.rotation, relative.scale)) return false;
+    ObjectWorldFrame from{};
+    if (useRestFrame) {
+        // Ignore the evaluated pose only for attachment alignment. Never edit the source rig or clip.
+        if (!TryResolveSkeletonBoneRestWorldFrame(src, sourceBone, relative, from)) return false;
+    } else if (!TryResolveSkeletonBoneWorldFrame(src, sourceBone, relative, from)) return false;
+    Math::Quaternion inverse{};
+    if (!Math::TryInverse(from.rotation, inverse) || !Math::TryNormalize(Math::Multiply(desired.rotation, inverse), result.localRotation))
+        return false;
+    if (std::abs(from.scale.x) < 1e-6F || std::abs(from.scale.y) < 1e-6F || std::abs(from.scale.z) < 1e-6F) return false;
+    const Math::Vector3 scale{desired.scale.x / from.scale.x, desired.scale.y / from.scale.y, desired.scale.z / from.scale.z};
+    const Math::Vector3 shifted{scale.x * from.position.x, scale.y * from.position.y, scale.z * from.position.z};
+    const ObjectWorldFrame world{desired.position - Math::RotateVector(result.localRotation, shifted), result.localRotation, scale};
+    result.localPosition = world.position;
+    result.localScale = world.scale;
+    if (!result.topLevel && em.HasComponent<HierarchyComponent>(modelRoot)) {
+        const Entity parent = em.GetComponent<HierarchyComponent>(modelRoot).parent;
+        if (em.IsAlive(parent) && em.HasComponent<TransformComponent>(parent) &&
+            !TryMakeBoneAttachmentLocalTransform(world, ComposeSceneObjectWorldFrame(em, parent),
+                result.localPosition, result.localRotation, result.localScale)) return false;
+    }
+    if (!Math::IsFinite(result.localPosition) || !Math::IsFinite(result.localScale)) return false;
+    Math::Vector3 euler{};
+    if (Math::TryToEulerOrdered(result.localRotation, result.eulerOrder, euler)) result.localEulerRadians = euler;
+    return true;
+}
+}
+
+void RestoreLocalSocketTransforms(IEntityManager& entities, LocalSocketTransformState& state) {
+    for (const auto& entry : state) {
+        if (!entities.IsAlive(entry.source) || !entities.HasComponent<TransformComponent>(entry.source)) continue;
+        auto& current = entities.GetComponent<TransformComponent>(entry.source);
+        if (!SameTransform(current, entry.written)) continue;
+        current = entry.base;
+        if (entities.HasComponent<WorldTransformComponent>(entry.source))
+            entities.GetComponent<WorldTransformComponent>(entry.source).dirty = true;
+    }
+    state.clear();
+}
+
+void SyncLocalSocketBindings(IEntityManager& em, const ISceneGraph& graph, const AnimationClipResolver& clipFor,
+    float delta, bool running, SocketBindingPassState& poses, LocalSocketTransformState& transforms,
+    const std::function<void(const std::vector<Entity>&)>& finalizePoses) {
+    struct Pair { Entity owner, source, holder, modelRoot; std::uint32_t from, to; const Asset::AnimationClipAsset* clip; };
+    std::vector<Pair> pairs;
+    std::unordered_map<Entity, unsigned> claims;
+    em.ForEach<LocalSocketBinding3DComponent>([&](Entity owner, LocalSocketBinding3DComponent& b) {
+        b.bound = false; b.matchedTracks = 0;
+        if (!b.enabled || !b.autoplay) {
+            b.timeSeconds = 0.0;
+            b.runtimeClip = {};
+        }
+        if (!b.enabled || !IsLocalSocketBinding3DComponentValid(b) || !IsTicking(ResolvedTickMode(graph, owner), false)) return;
+        Entity h{}, s{};
+        if (!ResolveLocalPair(em, owner, b, h, s)) return;
+        const Entity scope = em.GetComponent<HierarchyComponent>(owner).parent;
+        const Entity modelRoot = LocalModelRoot(em, s, scope);
+        // Move the independent model branch, not merely its skeleton object (the mesh may be a sibling).
+        if (!em.IsAlive(modelRoot) || !em.HasComponent<TransformComponent>(modelRoot) ||
+            Within(em, h, modelRoot) || Within(em, owner, modelRoot) ||
+            em.HasComponent<BoneAttachment3DComponent>(modelRoot) || em.HasComponent<BoneAttachment3DComponent>(s)) return;
+        for (Entity cursor = s; cursor != modelRoot && em.IsAlive(cursor);) {
+            if (em.HasComponent<TransformComponent>(cursor) && em.GetComponent<TransformComponent>(cursor).topLevel) return;
+            if (!em.HasComponent<HierarchyComponent>(cursor)) return;
+            cursor = em.GetComponent<HierarchyComponent>(cursor).parent;
+        }
+        auto& holder = em.GetComponent<Skeleton3DComponent>(h);
+        auto& source = em.GetComponent<Skeleton3DComponent>(s);
+        if (!holder.enabled || !source.enabled || holder.ragdollWeight != 0.F || source.ragdollWeight != 0.F ||
+            !IsTicking(ResolvedTickMode(graph, h), false) || !IsTicking(ResolvedTickMode(graph, s), false)) return;
+        std::uint32_t from{}, to{};
+        if (!UniqueBone(source, b.sourceBone, from) || !UniqueBone(holder, b.holderBone, to)) return;
+        const auto* clip = b.autoplay && clipFor ? clipFor(b.clip) : nullptr;
+        if (b.autoplay && b.clip != Asset::kInvalidAssetGuid &&
+            (!clip || !clip->IsSkeletal() || !(clip->durationSeconds > 0.0) || !std::isfinite(clip->durationSeconds))) return;
+        pairs.push_back({owner, s, h, modelRoot, from, to, clip});
+        ++claims[s]; ++claims[h];
+    });
+    std::vector<SocketBindingRequest> requests;
+    std::vector<Pair> active;
+    for (const auto& p : pairs) {
+        if (claims[p.source] != 1 || claims[p.holder] != 1) continue;
+        auto& b = em.GetComponent<LocalSocketBinding3DComponent>(p.owner);
+        auto& source = em.GetComponent<Skeleton3DComponent>(p.source);
+        auto& holder = em.GetComponent<Skeleton3DComponent>(p.holder);
+        auto sourcePose = GetSkeletonCurrentPose(source);
+        if (sourcePose.size() != source.bones.size()) continue;
+        SocketBindingRequest request{p.source,p.holder,{}};
+        std::uint32_t maskRoot{};
+        const bool maskAll = b.holderMaskRoot.empty();
+        const bool maskValid = maskAll || UniqueBone(holder, b.holderMaskRoot, maskRoot);
+        const auto inMask = [&](std::uint32_t index) {
+            if (maskAll) return true;
+            if (!maskValid) return false;
+            for (std::size_t depth = 0; depth < holder.bones.size() && index < holder.bones.size(); ++depth) {
+                if (index == maskRoot) return true;
+                const auto parent = holder.bones[index].parentIndex;
+                if (parent < 0) break;
+                index = static_cast<std::uint32_t>(parent);
+            }
+            return false;
+        };
+        const bool samePlayback = b.runtimeClip == b.clip && b.runtimeHolder == p.holder && b.runtimeSource == p.source;
+        double nextTime = samePlayback ? b.timeSeconds : 0.0;
+        if (p.clip) {
+            if (running && std::isfinite(delta) && delta >= 0.F) nextTime += std::min(delta, 0.066F) * b.speed;
+            nextTime = b.loop ? std::fmod(nextTime, p.clip->durationSeconds) : std::min(nextTime, p.clip->durationSeconds);
+            std::unordered_set<std::string_view> seen;
+            bool valid = true;
+            for (const auto& t : p.clip->bones) {
+                if (t.bone.empty() || t.samples.empty() || !seen.insert(t.bone).second) { valid = false; break; }
+                const auto s = SampleAnimationTrack(t.samples, nextTime);
+                Math::Quaternion rotation{};
+                if (!Math::IsFinite(s.position) || !Math::IsFinite(s.scale) || !Math::TryNormalize(s.rotation, rotation)) { valid = false; break; }
+                const SkeletonBonePose pose{s.position, rotation, s.scale};
+                std::uint32_t src{}, dst{};
+                if (UniqueBone(source, t.bone, src)) sourcePose[src] = pose;
+                // Root motion never comes from the secondary model. Only exact, unique destination tracks.
+                if (UniqueBone(holder, t.bone, dst) && holder.bones[dst].parentIndex >= 0 && inMask(dst))
+                    request.tracks.push_back({t.bone,{pose.position,pose.rotation,pose.scale},1.F});
+            }
+            if (!valid) continue;
+        }
+        auto preview = source;
+        preview.pose = sourcePose;
+        ObjectWorldFrame holderSocket{};
+        if (!TryResolveSkeletonBoneWorldFrame(holder, p.to, ComposeSceneObjectWorldFrame(em,p.holder),holderSocket)) continue;
+        auto result = em.GetComponent<TransformComponent>(p.modelRoot);
+        if (!SocketLocalTransform(em,p.source,p.modelRoot,preview,p.from,b.useSourceRestFrame,
+            ComposeBoneAttachmentWorldFrame(holderSocket,b.offsetPosition,b.offsetRotation,{1.F,1.F,1.F}),result)) continue;
+        // Source and holder are sampled from the same time. Overlay receipts restore before evaluation.
+        if (p.clip) {
+            poses.push_back({p.source, source.bones, source.pose, sourcePose});
+            source.pose = std::move(sourcePose);
+        }
+        b.timeSeconds = nextTime;
+        b.runtimeClip = b.clip; b.runtimeHolder = p.holder; b.runtimeSource = p.source;
+        b.matchedTracks = static_cast<std::uint32_t>(request.tracks.size());
+        requests.push_back(std::move(request));
+        active.push_back(p);
+    }
+    // One conflict-aware overlay pipeline for both local and graph-driven sources.
+    const auto firstTransfer=poses.size();
+    static_cast<void>(ApplySocketBindings(em, graph, poses, requests, running));
+    // Host phase boundary: raw pose transfer is complete; placement must sample the final pose.
+    if (finalizePoses) {
+        std::vector<Entity> affected;
+        for (std::size_t i=firstTransfer;i<poses.size();++i)
+            if (poses[i].receivingTransfer) affected.push_back(poses[i].holder);
+        finalizePoses(affected);
+    }
+    for (const auto& p : active) {
+        auto& b = em.GetComponent<LocalSocketBinding3DComponent>(p.owner);
+        const auto& holder = em.GetComponent<Skeleton3DComponent>(p.holder);
+        const auto& source = em.GetComponent<Skeleton3DComponent>(p.source);
+        ObjectWorldFrame goal{};
+        if (!TryResolveSkeletonBoneWorldFrame(holder,p.to,ComposeSceneObjectWorldFrame(em,p.holder),goal)) continue;
+        auto& current = em.GetComponent<TransformComponent>(p.modelRoot);
+        auto result = current;
+        if (!SocketLocalTransform(em,p.source,p.modelRoot,source,p.from,b.useSourceRestFrame,
+            ComposeBoneAttachmentWorldFrame(goal,b.offsetPosition,b.offsetRotation,{1.F,1.F,1.F}),result)) continue;
+        transforms.push_back({p.modelRoot,current,result});
+        current = result;
+        if (em.HasComponent<WorldTransformComponent>(p.modelRoot))
+            em.GetComponent<WorldTransformComponent>(p.modelRoot).dirty = true;
+        b.bound = true;
+    }
 }
 
 } // namespace AE::Scene

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "animation_trajectory_link.h"
 #include "editor_anim_graph_panel.h"
+#include "prism/EditorSurface.h"
 #include "editor_fit_width.h"
 #include "editor_layout_store.h"
 #include "hierarchy_component.h"
@@ -10,7 +11,6 @@
 #include "editor_blend_space_view.h"
 #include "editor_chrome.h"
 #include "editor_state_machine_view.h"
-#include "editor_touch_controls.h"
 
 #include "animation_external_node.h"
 #include "animation_graph.h"
@@ -51,18 +51,18 @@ namespace {
 using Kind = Scene::AnimationGraphNodeKind;
 
 bool IsPoseSetting(const Scene::AnimationGraphNode& node) {
-    if (node.kind == Kind::TwoBoneIK || node.kind == Kind::ModifyBone || node.kind == Kind::LookAt) return true;
+    if (node.kind == Kind::TwoBoneIK || node.kind == Kind::ModifyBone || node.kind == Kind::LookAt || (node.kind == Kind::BodyStabilizer || node.kind == Kind::AdaptiveBodyStabilizer)) return true;
     if (node.kind != Kind::External) return false;
     const auto type = Scene::AnimationExternalNodes().Find(node.externalType);
     return type && type->IsPoseModifier();
 }
 
 // Keep legacy bone ops loadable and editable, but lead new authoring to Look At.
-constexpr std::array<Kind, 16> kAddableKinds{Kind::Clip,       Kind::Blend2,      Kind::BlendSpace1D, Kind::BlendSpace2D,
+constexpr std::array<Kind, 18> kAddableKinds{Kind::Clip,       Kind::Blend2,      Kind::BlendSpace1D, Kind::BlendSpace2D,
                                                 Kind::Select,     Kind::BlendByBool, Kind::Additive,     Kind::LayeredBlend,
                                                 Kind::OneShot,    Kind::TimeScale,   Kind::TimeSeek,     Kind::StateMachine,
                                                 Kind::Slot,       Kind::LookAt,
-                                                Kind::SavePose,   Kind::UsePose};
+                                                Kind::SavePose,   Kind::UsePose, Kind::SocketBinding, Kind::AdaptiveBodyStabilizer};
 
 /// The registered External node types whose settings the type describes, by name.
 [[nodiscard]] std::vector<std::string> ExternalNodeTypesWithFields() {
@@ -134,7 +134,7 @@ public:
     prism::Vec2 measure(prism::Vec2) override { return m_desired = constrain({36.0F, 18.0F}); }
     void paint(prism::Canvas& c) override {
         const prism::Theme& t = prism::theme();
-        c.fillRoundRect(m_rect, 2.0F, t.field);
+        prism::editor_surface::recess(c, m_rect, t, 2.0F);
         if (m_samples == nullptr || m_samples->size() < 2U) {
             return;
         }
@@ -326,9 +326,6 @@ prism::Ref<prism::Widget> EditorAnimGraphPanel::BuildToolbar() {
         m_editor.m_animGraph.previewStepOnce = true;
     };
     row->add(step, CentreSlot());
-    if (prism::Ref<prism::Widget> controls = MakeTouchControlsButton()) {   // touch screens: Undo, Ctrl, ...
-        row->add(controls, CentreSlot());
-    }
     auto rate =prism::make<prism::ComboBox>(std::vector<std::string>{"0.25x", "0.5x", "1x", "2x"}, 2);
     rate->onChange = [this](const int i) {
         static constexpr std::array<float, 4> kRates{0.25F, 0.5F, 1.0F, 2.0F};
@@ -384,6 +381,9 @@ prism::BlueprintNode EditorAnimGraphPanel::MakeNode(const Node& node) const {
         case Kind::TwoBoneIK: n.icon = prism::Icon::TwoBoneIK; break;
         case Kind::ModifyBone: n.icon = prism::Icon::ModifyBone; break;
         case Kind::LookAt: n.icon = prism::Icon::LookAt; break;
+        case Kind::SocketBinding: n.icon = prism::Icon::BoneAttachment; break;
+        case Kind::AdaptiveBodyStabilizer:
+        case Kind::BodyStabilizer: n.icon = prism::Icon::NodeFilter; break;
         case Kind::BlendByBool: n.icon = prism::Icon::BlendByBool; break;
         case Kind::SavePose:
         case Kind::UsePose: n.icon = prism::Icon::AnimClipNode; break;
@@ -432,7 +432,7 @@ std::vector<prism::BlueprintNodeSpec> EditorAnimGraphPanel::NodeLibrary() const 
         prism::BlueprintNodeSpec spec;
         spec.category = kind == Kind::StateMachine                                                ? "State Machines"
                         : kind == Kind::Clip || kind == Kind::Slot                                   ? "Sources"
-                        : kind == Kind::TwoBoneIK || kind == Kind::ModifyBone || kind == Kind::LookAt ? "Bones"
+                        : kind == Kind::TwoBoneIK || kind == Kind::ModifyBone || kind == Kind::LookAt || kind == Kind::SocketBinding || kind == Kind::BodyStabilizer || kind == Kind::AdaptiveBodyStabilizer ? "Bones"
                                                                                                       : "Blends";
         spec.name = AnimationGraphKindLabel(kind);
         spec.keywords = AnimationGraphKindHelp(kind);

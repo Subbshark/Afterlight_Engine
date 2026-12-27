@@ -34,7 +34,7 @@ def stage_template(binary: Path, output_root: Path, platform: str, config: str) 
         stage_shaders(stage)
         plugins = binary.parent / PLUGINS_DIRECTORY
         for folder in sorted(plugins.glob("*/")):
-            descriptor = next(iter(sorted(folder.glob("*.plugin"))), None)
+            descriptor = next(iter(sorted([*folder.glob("*.aplug"), *folder.glob("*.plugin")])), None)
             if descriptor is None:
                 continue
             metadata = json.loads(descriptor.read_text(encoding="utf-8"))

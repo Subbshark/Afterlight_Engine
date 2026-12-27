@@ -20,6 +20,7 @@
 #include <sstream>
 #include <string_view>
 #include <system_error>
+#include <utility>
 
 #include "android_glfw.h"
 #include "android_window_manager.h"
@@ -64,7 +65,8 @@ void EraseClaimedPointer(TouchGesture& touch, const std::int32_t id) {
 
 [[nodiscard]] bool IsHardwareMouseEvent(const AInputEvent* const event) {
     const std::int32_t source = AInputEvent_getSource(event);
-    if ((source & AINPUT_SOURCE_MOUSE) == AINPUT_SOURCE_MOUSE) {
+    if ((source & AINPUT_SOURCE_MOUSE) == AINPUT_SOURCE_MOUSE ||
+        (source & AINPUT_SOURCE_MOUSE_RELATIVE) == AINPUT_SOURCE_MOUSE_RELATIVE) {
         return true;
     }
     return AMotionEvent_getPointerCount(event) > 0 &&
@@ -75,28 +77,33 @@ void EraseClaimedPointer(TouchGesture& touch, const std::int32_t id) {
 
 void HandleMouseEvent(ActivityState& state, const AInputEvent* const event) {
     state.lastInteractionMs = NowMs();
-    Window::SetAndroidGlfwHardwareInput(true);
+    if (state.touch.fingers > 0) return;
+    Window::SetAndroidGlfwPointerTouch(false);
     // Ctrl/Shift/Alt held on a keyboard while clicking: Ctrl+click toggles a selection, and so on.
     Window::SetAndroidGlfwHeldMods(GlfwMods(AMotionEvent_getMetaState(event)));
+    if (AMotionEvent_getPointerCount(event) == 0) return;
     const float x = AMotionEvent_getX(event, 0);
     const float y = AMotionEvent_getY(event, 0);
     const std::int32_t action = AMotionEvent_getAction(event) & AMOTION_EVENT_ACTION_MASK;
+    Window::DispatchAndroidGlfwCursor(x, y);
+    if (state.windowManager) state.windowManager->HardwareMousePosition(x, y);
     if (action == AMOTION_EVENT_ACTION_SCROLL) {
         const float vscroll = AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_VSCROLL, 0);
         const float hscroll = AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_HSCROLL, 0);
         if (std::abs(vscroll) > 1.0e-4F || std::abs(hscroll) > 1.0e-4F) {
             Window::DispatchAndroidGlfwScroll(vscroll, hscroll);
+            if (state.windowManager) state.windowManager->HardwareMouseScroll(vscroll);
         }
         return;
     }
-    Window::DispatchAndroidGlfwCursor(x, y);
-    const std::int32_t buttons = AMotionEvent_getButtonState(event);
+    const std::int32_t buttons = action == AMOTION_EVENT_ACTION_CANCEL ? 0 : AMotionEvent_getButtonState(event);
     const std::int32_t prev = state.touch.mouseButtonMask;
     const auto syncButton = [&](const std::int32_t androidMask, const int glfwButton) {
         const bool wasDown = (prev & androidMask) != 0;
         const bool isDown = (buttons & androidMask) != 0;
         if (wasDown != isDown) {
             Window::DispatchAndroidGlfwMouseButton(glfwButton, isDown, x, y);
+            if (state.windowManager) state.windowManager->HardwareMouseButton(glfwButton, isDown);
         }
     };
     syncButton(AMOTION_EVENT_BUTTON_PRIMARY, GLFW_MOUSE_BUTTON_LEFT);
@@ -196,9 +203,11 @@ void HandleTouch(ActivityState& state, const AInputEvent* const event) {
         return;
     }
     state.lastInteractionMs = NowMs();
-    if (!state.lastHardwareInputConnected) {
-        Window::SetAndroidGlfwHardwareInput(false);
-    }
+    const auto source = AInputEvent_getSource(event);
+    const bool touchscreen = (source & AINPUT_SOURCE_TOUCHSCREEN) == AINPUT_SOURCE_TOUCHSCREEN;
+    const bool stylus = (source & AINPUT_SOURCE_STYLUS) == AINPUT_SOURCE_STYLUS;
+    if (!touchscreen && !stylus) return;
+    Window::SetAndroidGlfwPointerTouch(touchscreen);
     TouchGesture& touch = state.touch;
     const std::int32_t rawAction = AMotionEvent_getAction(event);
     const std::int32_t action = rawAction & AMOTION_EVENT_ACTION_MASK;
@@ -209,6 +218,20 @@ void HandleTouch(ActivityState& state, const AInputEvent* const event) {
     const std::int32_t actionPointerId =
         actionIndex < pointerCount ? AMotionEvent_getPointerId(event, actionIndex) : -1;
 
+    if (touchscreen && state.playTouchEvent) {
+        if (action == AMOTION_EVENT_ACTION_DOWN && pointerCount > 0) {
+            state.playTouchOwned = Window::AndroidGlfwPlayTouchAt(AMotionEvent_getX(event, 0),
+                                                                  AMotionEvent_getY(event, 0));
+        }
+        if (state.playTouchOwned) {
+            state.playTouchEvent(Window::AndroidGlfwPlayTouchActive() ? event : nullptr);
+            if (action == AMOTION_EVENT_ACTION_UP || action == AMOTION_EVENT_ACTION_CANCEL)
+                state.playTouchOwned = false;
+            return;
+        }
+    }
+    // Do not release or turn a held physical mouse button into a synthetic touch drag.
+    if (touch.mouseButtonMask != 0) return;
     switch (action) {
     case AMOTION_EVENT_ACTION_DOWN: {
         const std::int32_t prevButtons = touch.mouseButtonMask;
@@ -438,10 +461,15 @@ void DispatchUtf8Text(const std::string_view utf8) {
         return 0;
     }
     const int glfwKey = GlfwKey(keyCode);
-    if (glfwKey != GLFW_KEY_UNKNOWN && AInputEvent_getDeviceId(event) > 0 &&
-        keyCode != AKEYCODE_ESCAPE && keyCode != AKEYCODE_VOLUME_UP && keyCode != AKEYCODE_VOLUME_DOWN &&
-        (AInputEvent_getSource(event) & AINPUT_SOURCE_KEYBOARD) == AINPUT_SOURCE_KEYBOARD) {
-        Window::SetAndroidGlfwHardwareInput(true);
+    const bool physical = glfwKey != GLFW_KEY_UNKNOWN && AInputEvent_getDeviceId(event) >= 0 &&
+        AKeyEvent_getKeyCode(event) != AKEYCODE_BACK &&
+        (AKeyEvent_getFlags(event) & AKEY_EVENT_FLAG_SOFT_KEYBOARD) == 0 &&
+        (AInputEvent_getSource(event) & AINPUT_SOURCE_KEYBOARD) == AINPUT_SOURCE_KEYBOARD;
+    if (physical) {
+        const bool down = action == AKEY_EVENT_ACTION_DOWN;
+        if (down) state.heldHardwareKeys.insert(glfwKey);
+        else state.heldHardwareKeys.erase(glfwKey);
+        if (state.windowManager) state.windowManager->HardwareKey(glfwKey, down);
     }
     const int32_t metaState = AKeyEvent_getMetaState(event);
     Window::SetAndroidGlfwHeldMods(GlfwMods(metaState));   // so a click right after sees Ctrl/Shift held
@@ -676,6 +704,7 @@ void UpdateLongPress(TouchGesture& touch) {
     }
     touch.longPressArmed = false;
     touch.finished = true;
+    Window::SetAndroidGlfwPointerTouch(true);
     CancelGestureButton(touch);
     Window::DispatchAndroidGlfwCursor(touch.startX, touch.startY);
     Window::DispatchAndroidGlfwMouseButton(GLFW_MOUSE_BUTTON_RIGHT, true, touch.startX, touch.startY);
@@ -713,29 +742,44 @@ void SyncStorageEnvironment(ANativeActivity* const activity) {
     setenv("AE_ANDROID_ALL_FILES", Window::HasAndroidAllFilesAccess(activity) ? "1" : "0", 1);
 }
 
+void ReleaseHardwareKeyboard(ActivityState& state) {
+    Window::SetAndroidGlfwHeldMods(0);
+    for (const int key : state.heldHardwareKeys) Window::DispatchAndroidGlfwKey(key, GLFW_RELEASE, 0);
+    state.heldHardwareKeys.clear();
+    if (state.windowManager) state.windowManager->ResetHardwareKeyboard();
+}
+
+void ReleaseHardwareMouse(ActivityState& state) {
+    const std::int32_t held = std::exchange(state.touch.mouseButtonMask, 0);
+    if ((held & AMOTION_EVENT_BUTTON_PRIMARY) != 0) Window::DispatchAndroidGlfwMouseButtonRelease(GLFW_MOUSE_BUTTON_LEFT);
+    if ((held & AMOTION_EVENT_BUTTON_SECONDARY) != 0) Window::DispatchAndroidGlfwMouseButtonRelease(GLFW_MOUSE_BUTTON_RIGHT);
+    if ((held & AMOTION_EVENT_BUTTON_TERTIARY) != 0) Window::DispatchAndroidGlfwMouseButtonRelease(GLFW_MOUSE_BUTTON_MIDDLE);
+    if (state.windowManager) state.windowManager->ResetHardwareMouse();
+}
+
 void SyncHardwareInputState(ActivityState& state, const bool forceSet) {
     if (state.app == nullptr || state.app->activity == nullptr) {
         return;
     }
-    const bool connected = Window::HasAndroidHardwareInput(state.app->activity);
-    if (forceSet || connected != state.lastHardwareInputConnected) {
-        state.lastHardwareInputConnected = connected;
-        Window::SetAndroidGlfwHardwareInput(connected);
+    const int mask = Window::AndroidHardwareInputMask(state.app->activity);
+    const int removed = state.lastHardwareInputMask & ~mask;
+    if ((removed & Window::kAndroidHardwareKeyboard) != 0) ReleaseHardwareKeyboard(state);
+    if ((removed & Window::kAndroidHardwareMouse) != 0) {
+        ReleaseHardwareMouse(state);
+        Window::SetAndroidGlfwPointerTouch(true);
+    }
+    if (forceSet || mask != state.lastHardwareInputMask) {
+        state.lastHardwareInputMask = mask;
+        Window::SetAndroidGlfwHardwareInput(mask);
     }
 }
 
 void CancelActiveTouches(ActivityState& state) {
     CancelGestureButton(state.touch);
-    const std::int32_t heldMouse = state.touch.mouseButtonMask;
-    if ((heldMouse & AMOTION_EVENT_BUTTON_PRIMARY) != 0) {
-        Window::DispatchAndroidGlfwMouseButtonRelease(GLFW_MOUSE_BUTTON_LEFT);
-    }
-    if ((heldMouse & AMOTION_EVENT_BUTTON_SECONDARY) != 0) {
-        Window::DispatchAndroidGlfwMouseButtonRelease(GLFW_MOUSE_BUTTON_RIGHT);
-    }
-    if ((heldMouse & AMOTION_EVENT_BUTTON_TERTIARY) != 0) {
-        Window::DispatchAndroidGlfwMouseButtonRelease(GLFW_MOUSE_BUTTON_MIDDLE);
-    }
+    ReleaseHardwareMouse(state);
+    ReleaseHardwareKeyboard(state);
+    if (state.playTouchEvent) state.playTouchEvent(nullptr);
+    state.playTouchOwned = false;
     state.touch = TouchGesture{};
     Window::SetAndroidGlfwTouchContacts({}, true);
 }

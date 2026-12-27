@@ -40,11 +40,31 @@ void MobileInputSystem::SetTouchState(const std::size_t touchSlot, const bool ac
         }
     }
     TouchPointState& touch = m_liveState.touches[touchSlot];
+    auto& start = m_touchStarts[touchSlot];
+    if (touch.active && (!active || touch.identifier != identifier)) {
+        const bool committed = std::ranges::any_of(m_currentState.touches, [&](const TouchPointState& point) {
+            return point.active && point.identifier == touch.identifier;
+        });
+        if (start.active && !committed) {
+            const auto slot = std::ranges::find(m_liveState.completedTaps, false, &TouchPointState::active);
+            if (slot != m_liveState.completedTaps.end()) *slot = start;
+        }
+        start = {};
+    }
+    if (active && (!touch.active || touch.identifier != identifier)) {
+        start = {true, identifier, SanitizePosition(position), {}, SanitizePressure(pressure)};
+    }
     touch.active = active;
     touch.identifier = active ? identifier : 0U;
     touch.position = active ? SanitizePosition(position) : Math::Vector2{};
     touch.delta = {};
     touch.pressure = active ? SanitizePressure(pressure) : 0.0F;
+}
+
+void MobileInputSystem::DiscardPendingTouchTaps() {
+    const std::lock_guard<std::mutex> lock(m_liveStateMutex);
+    m_liveState.completedTaps.fill({});
+    m_touchStarts.fill({});
 }
 
 void MobileInputSystem::SetGyroscopeRotationRate(const Math::Vector3 rotationRate) {
@@ -57,6 +77,7 @@ void MobileInputSystem::Update() {
     m_previousState = m_currentState;
     AdvanceInputFrameNumber(m_liveState.frameNumber);
     m_currentState = m_liveState;
+    m_liveState.completedTaps.fill({});
 
     for (std::size_t touchSlot = 0U; touchSlot < kMaximumTouchCount; ++touchSlot) {
         TouchPointState& currentTouch = m_currentState.touches[touchSlot];

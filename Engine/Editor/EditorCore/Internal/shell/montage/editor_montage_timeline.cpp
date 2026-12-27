@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "editor_montage_timeline.h"
+#include "prism/EditorSurface.h"
 
 #include "editor.h"
 #include "editor_asset_table.h"
@@ -147,7 +148,7 @@ prism::Rect MontageTimeline::RowRect(const Row row, const std::size_t track) con
 
 void MontageTimeline::paint(prism::Canvas& c) {
     const prism::Theme& t = prism::theme();
-    c.fillRect(m_rect, t.panel);
+    prism::editor_surface::panel(c, m_rect, t);
     const auto* current = CurrentMontage();
     if (!current) {
         c.textIn(*t.ui, m_rect.deflated(12.0F), "Choose an assigned montage to view its timeline.", t.textDim);
@@ -164,7 +165,7 @@ void MontageTimeline::paint(prism::Canvas& c) {
     // Track headers.
     const auto header = [&](const prism::Rect row, const std::string& label, const bool alt) {
         c.fillRect(prism::Rect{row.x, row.y, row.w, row.h}, alt ? t.window : t.panel);
-        c.fillRect(prism::Rect{row.x, row.y, kHeader, row.h}, t.header);
+        prism::editor_surface::band(c, {row.x, row.y, kHeader, row.h}, t, t.header);
         c.textIn(*t.small, prism::Rect{row.x + 6.0F, row.y, kHeader - 8.0F, row.h}, label, t.textDim);
         c.fillRect(prism::Rect{row.x, row.bottom() - 1.0F, row.w, 1.0F}, t.border);
     };
