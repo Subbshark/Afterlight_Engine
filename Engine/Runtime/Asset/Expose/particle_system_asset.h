@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <map>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -150,6 +151,13 @@ enum class ParticleModuleType : std::uint16_t {
     RibbonRenderer,
     MeshRenderer,
     LightRenderer,
+    // Appended to preserve existing serialized module values.
+    ObjectWake,
+    HeatDistortionRenderer,
+    FluidFlow,
+    SpawnTransform,
+    ArcRenderer,
+    BeamRenderer,
 };
 
 /// One module: its type, whether it runs, and its inputs by name.
@@ -246,6 +254,10 @@ struct ParticleUserParameter final {
     float alpha = 1.0F;
     [[nodiscard]] bool operator==(const ParticleUserParameter&) const = default;
 };
+
+/// Bounded, canonical typed overrides on a single authored placement.
+[[nodiscard]] bool IsParticleParameterOverrideListValid(
+    std::span<const ParticleUserParameter> values) noexcept;
 
 struct ParticleScalability final {
     float spawnScale = 1.0F;

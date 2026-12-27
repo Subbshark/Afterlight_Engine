@@ -256,6 +256,8 @@ public:
 
   bool isPinConnected(int nodeId, int pinIndex, bool isInput) const;
   const BlueprintNode* findNode(int id) const;
+  // Host layout operation; the host owns the transaction. Does not change connections.
+  bool setNodePosition(int id, Vec2 position);
   // Sets input `pinIndex` of node `nodeId` to `value` (one undo step), as editing its box does.
   // False when there is no such pin or the value is not one of its type.
   bool setPinDefault(int nodeId, int pinIndex, const std::string& value);

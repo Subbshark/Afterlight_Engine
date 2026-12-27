@@ -3,6 +3,8 @@
 #include "prism/EditorSurface.h"
 
 #include "editor.h"
+#include "particle_render_bridge.h"
+#include "vfx_gpu_emitter_simulation.h"
 #include "editor_timeline_draw.h"
 
 #include "prism/Canvas.h"
@@ -79,6 +81,12 @@ std::string FormatVfxPreviewStatsText(const Editor& editor) {
     for (std::size_t i = 0U; i < emitterCount; ++i) {
         const std::string& emitterName =
             instance != nullptr ? instance->GetProgram(i).emitterName : session->system.emitters[i].name;
+        const auto* owner=instance ? instance->GetSimulationOwnership().TryGet(i) : nullptr;
+        if (owner && owner->CanSimulateGpu()) {
+            if (!lines.empty()) lines+="\n";
+            lines+=emitterName+": GPU resident (authored cap "+std::to_string(instance->GetProgram(i).maxParticles)+")";
+            continue;
+        }
         const std::size_t alive = instance != nullptr ? instance->GetEmitterState(i).liveCount : 0U;
         totalAlive += alive;
         const bool hasCpuSample = i < session->lastEmitterCpuMs.size();
@@ -100,6 +108,13 @@ std::string FormatVfxPreviewStatsText(const Editor& editor) {
             lines += "\n";
         }
         lines += row;
+        if (instance) {
+            const auto status=instance->GetEmitterBackendStatus(i);
+            if (!status.empty() && status!="CPU (authored)") {
+                lines+=" | ";
+                lines+=status;
+            }
+        }
     }
 
     char summary[192];
@@ -107,13 +122,34 @@ std::string FormatVfxPreviewStatsText(const Editor& editor) {
         std::snprintf(summary, sizeof(summary), "Total: %zu particles  |  %zu drawn  |  VFX CPU: %.3f ms",
                       totalAlive, session->lastInstancesDrawn, session->lastVfxTickCpuMs);
     } else {
-        std::snprintf(summary, sizeof(summary), "Total: %zu particles  |  %zu drawn",
-                      totalAlive, session->lastInstancesDrawn);
+        std::snprintf(summary, sizeof(summary), "CPU: %zu particles | %zu drawn | Indirect draws: %zu\nGraph draws: %zu | Volume draws: %zu",
+                      totalAlive, session->lastInstancesDrawn,session->lastGpuDrawCalls,session->lastGraphDrawCalls,session->lastVolumeDrawCalls);
     }
     if (!lines.empty()) {
         lines += "\n";
     }
     lines += summary;
+    const auto& budget=session->previewWorld.GetStats();
+    char budgetLine[192];
+    std::snprintf(budgetLine,sizeof(budgetLine),
+        "\nBudget: %zu / %zu | GPU slots: %zu\nDenied births: %llu | GPU: %llu",
+        budget.chargedParticles,budget.effectiveBudget,budget.gpuReservedSlots,
+        static_cast<unsigned long long>(budget.budgetDeniedBirths),
+        static_cast<unsigned long long>(budget.budgetDeniedGpuReservations));
+    lines+=budgetLine;
+    if(instance){
+        std::size_t gpuCells=0U;
+        if(session->gpuStore)for(std::size_t i=0;i<instance->GetEmitterCount();++i){
+            const auto* simulation=session->gpuStore->TryGetSimulation(session->previewHandle,i);
+            if(simulation)gpuCells+=simulation->GetActiveFluidCellCount();
+        }
+        const auto totalCells=instance->GetFluidCellCount();
+        if(totalCells||instance->GetFluidEmitterCount()){
+            char flow[96];
+            std::snprintf(flow,sizeof(flow),"\nFlow cells: %zu | GPU cells: %zu",totalCells,gpuCells);
+            lines+=flow;
+        }
+    }
     return lines;
 }
 

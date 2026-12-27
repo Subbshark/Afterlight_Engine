@@ -316,7 +316,6 @@ bool CreateStarterPoseDatabase(const DocumentIo& io, const std::filesystem::path
     if (file.databaseId.empty() || !io.write) {
         return false;
     }
-    file.schemaJson = SerializePoseSchema(Api::MakeStarterSchema());
     return IsPoseDatabaseFileValid(file) && io.write(Utf8(path), kPoseDatabaseKind, SerializePoseDatabaseFile(file));
 }
 
@@ -339,6 +338,10 @@ DocumentClip* PoseDatabaseDocument::Find(const AssetId clip) {
 
 void PoseDatabaseDocument::Revalidate() {
     m_schemaProblem.clear();
+    if (!HasSchema()) {
+        m_schemaProblem = "Assign a Pose Schema asset before building.";
+        return;
+    }
     if (const SchemaResult result = ValidatePoseSchema(m_schema); !result.IsValid()) {
         m_schemaProblem = result.field.empty() ? result.message : result.field + ": " + result.message;
     }
@@ -362,6 +365,7 @@ void PoseDatabaseDocument::Restore(Snapshot snapshot) {
     m_schema = std::move(snapshot.schema);
     m_clips = std::move(snapshot.clips);
     Revalidate();
+    static_cast<void>(RefreshSchemaAsset());
 }
 
 void PoseDatabaseDocument::Remember() {
@@ -456,11 +460,11 @@ DocumentResult PoseDatabaseDocument::Open(const std::filesystem::path& path) {
             schema = PoseSchema{};
             problem = "The referenced Pose Schema asset could not be read.";
         }
-    } else if (asset.schemaJson.empty()) {
-        schema = Api::MakeStarterSchema();
-    } else if (const SchemaResult parsed = ParsePoseSchema(asset.schemaJson, schema); !parsed.IsValid()) {
-        schema = PoseSchema{};
-        problem = parsed.field.empty() ? parsed.message : parsed.field + ": " + parsed.message;
+    } else if (!asset.schemaJson.empty()) {
+        if (const SchemaResult parsed = ParsePoseSchema(asset.schemaJson, schema); !parsed.IsValid()) {
+            schema = PoseSchema{};
+            problem = parsed.field.empty() ? parsed.message : parsed.field + ": " + parsed.message;
+        }
     }
     std::vector<DocumentClip> clips;
     DocumentResult libraryResult;
@@ -488,7 +492,7 @@ DocumentResult PoseDatabaseDocument::Save() {
     if (!m_open) {
         return Fail(DocumentCode::CannotWrite, "There is no Pose Database open.");
     }
-    if (!m_schemaProblem.empty()) {
+    if (HasSchema() && !m_schemaProblem.empty()) {
         return Fail(DocumentCode::InvalidSchema, "The schema is not valid, so it is not saved: " + m_schemaProblem);
     }
     // The Database and Search windows may edit the same file on the UI thread. Never
@@ -516,20 +520,50 @@ DocumentResult PoseDatabaseDocument::SetSchemaAsset(const AssetId guid, const st
         return Fail(DocumentCode::InvalidSchema, "The selected Pose Schema asset is unreadable or invalid.");
     }
     if (m_asset.schemaAsset == guid && m_schema == schema) {
+        Revalidate();
         return {};
     }
     Remember();
     m_asset.schemaAsset = guid;
     m_asset.schemaJson.clear();
     m_schema = std::move(schema);
-    for (DocumentClip& clip : m_clips) {
-        std::erase_if(clip.tags, [&](const std::string& tag) {
-            return std::ranges::find(m_schema.tags, tag) == m_schema.tags.end();
-        });
-    }
-    StoreRules();
     Revalidate();
     return {};
+}
+
+DocumentResult PoseDatabaseDocument::RefreshSchemaAsset() {
+    if (m_asset.schemaAsset == 0U) {
+        return {};
+    }
+    const std::string path = m_io.resolve ? m_io.resolve(m_asset.schemaAsset) : std::string{};
+    const auto payload = path.empty() || !m_io.read ? std::nullopt : m_io.read(path, kPoseSchemaKind);
+    PoseSchema schema;
+    if (!payload || !ParsePoseSchemaAsset(*payload, schema)) {
+        m_schemaProblem = "The referenced Pose Schema asset could not be read. Reassign it or repair it.";
+        return Fail(DocumentCode::InvalidSchema, m_schemaProblem);
+    }
+    m_schema = std::move(schema);
+    Revalidate();
+    return {};
+}
+
+DocumentResult PoseDatabaseDocument::ExportLegacySchema(const std::filesystem::path& path) const {
+    if (!HasLegacySchema() || !m_schemaProblem.empty()) {
+        return Fail(DocumentCode::InvalidSchema, "There is no valid legacy schema to extract.");
+    }
+    const std::string payload = SerializePoseSchemaAsset(m_schema);
+    if (payload.empty() || path.extension() != kPoseSchemaExtension || !m_io.createExclusive) {
+        return Fail(DocumentCode::CannotWrite, "Could not create a standalone Pose Schema here.");
+    }
+    switch (m_io.createExclusive(Utf8(path), kPoseSchemaKind, payload)) {
+    case ExclusiveAssetCreateResult::Created: return {};
+    case ExclusiveAssetCreateResult::AlreadyExists:
+        return Fail(DocumentCode::CannotWrite, "A file already exists at the chosen path. Nothing was overwritten.");
+    case ExclusiveAssetCreateResult::PublishedIndexFailed:
+        return Fail(DocumentCode::CannotWrite, "Schema saved, but indexing failed. Refresh the Content Browser and assign the asset.");
+    default:
+        return Fail(DocumentCode::CannotWrite, "Could not create the schema asset. The database has not changed.");
+    }
 }
 
 DocumentResult PoseDatabaseDocument::SetAnimationLibrary(const AssetId guid, const std::filesystem::path& libraryPath) {
@@ -667,7 +701,7 @@ bool PoseDatabaseDocument::SetClipTags(const AssetId clip, std::vector<std::stri
 bool PoseDatabaseDocument::UpdateClipTags(const std::vector<AssetId>& clips, const std::vector<std::string>& add,
                                           const std::vector<std::string>& remove) {
     const auto known = [this](const auto& tag) { return std::ranges::find(m_schema.tags, tag) != m_schema.tags.end(); };
-    if (clips.empty() || !std::ranges::all_of(add, known) || !std::ranges::all_of(remove, known) ||
+    if (clips.empty() || !std::ranges::all_of(add, known) ||
         std::ranges::any_of(add, [&](const auto& tag) { return std::ranges::find(remove, tag) != remove.end(); })) return false;
 
     std::unordered_set<AssetId> ids(clips.begin(), clips.end());
@@ -819,7 +853,8 @@ std::optional<AssetId> ParseBuiltClipId(const std::string& id) {
     return value == 0U ? std::nullopt : std::optional<AssetId>{value};
 }
 
-DocumentResult PoseDatabaseDocument::PrepareBuild(Api::BuildRequest& outRequest) const {
+DocumentResult PoseDatabaseDocument::PrepareBuild(Api::BuildRequest& outRequest) {
+    if (const DocumentResult refreshed = RefreshSchemaAsset(); !refreshed.IsOk()) return refreshed;
     if (m_asset.animationLibrary == 0U) {
         return Fail(DocumentCode::NoLibrary, "Choose an animation library to build from.");
     }

@@ -114,6 +114,20 @@ TEST(PoseDatabaseAssetTest, AFileWithNoCopiesLoadsAsBefore) {
     std::filesystem::remove(path);
 }
 
+TEST(PoseDatabaseAssetTest, StandaloneSchemaGuidRoundTripsAndCannotBeCombinedWithEmbeddedSchema) {
+    const auto path = TestPath("ae_pose_database_linked_schema.asset");
+    PoseDatabaseAsset asset = MakeAsset();
+    asset.schemaJson.clear();
+    asset.schemaAsset = AssetGuid{852U};
+    ASSERT_TRUE(SavePoseDatabaseAsset(asset, path));
+    PoseDatabaseAsset read;
+    ASSERT_TRUE(LoadPoseDatabaseAsset(path, read));
+    EXPECT_EQ(read, asset);
+    read.schemaJson = "{}";
+    EXPECT_FALSE(IsPoseDatabaseAssetValid(read));
+    std::filesystem::remove(path);
+}
+
 TEST(PoseDatabaseAssetTest, AFreshDatabaseIsValid) {
     PoseDatabaseAsset fresh;
     fresh.databaseId = "new";

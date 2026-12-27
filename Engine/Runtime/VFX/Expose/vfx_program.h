@@ -33,6 +33,7 @@ enum class VfxAttributeBit : std::uint32_t {
     SpawnColor = 1U << 13U,
     SpawnSize = 1U << 14U,
     SpawnOrigin = 1U << 15U,
+    SpawnOrientation = 1U << 16U,
 };
 
 using VfxAttributeMask = std::uint32_t;
@@ -79,6 +80,7 @@ struct VfxParticleSpawnOp final {
     VfxCompiledFloatInput floatC;
     VfxCompiledFloatInput normalSpeed;
     VfxCompiledVectorInput vecA;
+    VfxCompiledVectorInput vecB;
     VfxCompiledColorInput colorA;
     std::int32_t surface = 0;
     std::int32_t hemisphere = 0;
@@ -109,11 +111,15 @@ struct VfxRendererDesc final {
     std::int32_t rows = 1;
     std::int32_t cols = 1;
     std::int32_t frameBlend = 0;
+    std::int32_t lighting = 0;
     VfxCompiledFloatInput stretchScale;
     VfxCompiledFloatInput alphaCutoff;
     VfxCompiledFloatInput softDistance;
     VfxCompiledFloatInput cameraFadeNear;
     VfxCompiledFloatInput cameraFadeFar;
+    VfxCompiledFloatInput volumeDensity;
+    VfxCompiledFloatInput volumeAnisotropy;
+    VfxCompiledFloatInput volumeShadowStrength;
     VfxCompiledFloatInput emissive;
     VfxCompiledVectorInput axis;
 
@@ -125,8 +131,16 @@ struct VfxRendererDesc final {
 
     std::int32_t orient = 0;
 
-    VfxCompiledFloatInput radius;
+    VfxCompiledFloatInput radius; ///< Beam Renderer uses this extent as Length.
     VfxCompiledFloatInput intensity;
+    VfxCompiledFloatInput heatTurbulence;
+    VfxCompiledFloatInput heatSpeed;
+    VfxCompiledFloatInput arcDegrees;
+    VfxCompiledFloatInput arcNoise;
+    VfxCompiledFloatInput arcNoiseSpeed;
+    VfxCompiledVectorInput arcCoreTint;
+    std::int32_t arcSegments = 72;
+    std::int32_t arcAxisSpace = 0;
 
     std::string texturePath;
     std::string meshPath;
@@ -155,6 +169,7 @@ struct ParticleProgram final {
 /// Optional external filesystem context used to resolve relative `.aetex`, `.aemodel` and material paths.
 struct VfxCompileContext final {
     std::filesystem::path projectRoot;
+    std::filesystem::path contentRoot;
 };
 
 /// Compiles `system.emitters[emitterIndex]` into `outProgram`. On any error, returns false without

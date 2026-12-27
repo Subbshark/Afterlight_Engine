@@ -24,6 +24,10 @@
 #include "editor_chrome.h"
 
 #include "editor.h"
+#include "editor_settings.h"
+#include "i_window_manager.h"
+#include "glfw_window_handle.h"
+#include "frame_stats.h"
 #include "engine_core.h"
 #include "scene_object_registry.h"
 #include "scene_object_type.h"
@@ -513,6 +517,29 @@ bool EditorShell::SaveMaterialGraphScreenshot(const std::filesystem::path& path)
     return m_materialGraphEditor.SaveScreenshot(path);
 }
 
+// The same real EngineView is mounted into the focused presentation; only its
+// container changes. Its final rect is also the existing input/render mapping.
+class PlayAspectFrame final : public prism::Widget {
+public:
+    void SetAspect(const PlayAspect aspect) {
+        if (m_aspect == aspect) return;
+        m_aspect = aspect;
+        relayout();
+    }
+    void arrange(prism::Rect r) override {
+        m_rect = r;
+        const auto area = FitPlayArea({r.x,r.y,r.w,r.h},m_aspect);
+        for (const auto& child : children()) child->arrange({area.x,area.y,area.w,area.h});
+    }
+    void paint(prism::Canvas& canvas) override {
+        if (m_aspect != PlayAspect::Fill) canvas.fillRect(m_rect,prism::theme().window);
+        paintChildren(canvas);
+    }
+    bool hitSelf() const override { return false; }
+private:
+    PlayAspect m_aspect = PlayAspect::Fill;
+};
+
 EditorShell::~EditorShell() {
     Shutdown();
 }
@@ -556,6 +583,13 @@ bool EditorShell::Initialize(GLFWwindow* const window, const std::filesystem::pa
     m_host.SetKeyHook([this](const int key, const int action) {
         if (key == GLFW_KEY_ESCAPE && action == GLFW_PRESS && m_editor.IsGameMouseCaptured()) {
             m_editor.SetGameMouseCaptured(false);
+            m_playRevealUntil = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+            return true;
+        }
+        if (key == GLFW_KEY_F11 && action == GLFW_PRESS &&
+            m_editor.GetPlayModeState() != EditorPlayModeState::Edit && !m_host.App().platform().singleSurface()) {
+            SetPlayPresentation(m_playPresentation == PlayPresentation::Fullscreen ? m_returnFromFullscreen
+                                                                                     : PlayPresentation::Fullscreen);
             return true;
         }
         return false;
@@ -564,6 +598,7 @@ bool EditorShell::Initialize(GLFWwindow* const window, const std::filesystem::pa
 }
 
 void EditorShell::Shutdown() {
+    if (m_host.IsReady() && FocusedPlay()) SetPlayPresentation(PlayPresentation::Embedded);
 #if defined(__ANDROID__)
     Window::SetAndroidGlfwPlayTouchHooks({}, {});
 #endif
@@ -686,6 +721,7 @@ prism::Ref<prism::Widget> EditorShell::BuildLayout() {
     // The loading screen over everything while the editor starts (and a corner panel after).
     auto root = prism::make<prism::Overlay>();
     root->add(m_safeFrame);
+    BuildPlayPresentation(*root);
     m_loadingScreen = prism::make<EditorLoadingScreen>();
     {
         const Core::Version version = Core::EngineCore::GetEngineVersion();
@@ -1183,6 +1219,10 @@ prism::Ref<prism::Widget> EditorShell::BuildToolbarRow() {
     for (const auto& button : {m_playButton, m_pauseButton, m_stepButton, m_stopButton, m_restartButton}) {
         row->add(button, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Center});
     }
+    m_playModeButton = prism::make<prism::Button>("Play Mode", prism::Icon::LayoutFull, prism::ButtonStyle::Toolbar);
+    m_playModeButton->setTooltip("Embedded / Maximized / Fullscreen");
+    m_playModeButton->onClick = [this] { ShowPlayModeMenu(); };
+    row->add(m_playModeButton, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Center});
     row->add(HSeparator());
     m_placeObjectButton = prism::make<LevelCommandButton>(Mark::AddObject, "Add Objects");
     m_placeObjectButton->onClick = [this] { ShowAddMenu(Scene::kInvalidEntity, m_placeObjectButton->rect()); };
@@ -1518,7 +1558,12 @@ prism::Ref<prism::Widget> EditorShell::BuildViewport() {
     stack->add(m_cameraScreen);
     // The viewport has the same frame as the panels, with the 3D picture showing through it and its corners rounded over
     // the picture; it is the active one while the view has the keyboard or is being driven.
-    m_viewportFrame = FrameEditorViewport(stack, WrapViewportToolbar(m_viewToolbar.Build()));
+    m_playSurface = prism::make<PlayAspectFrame>();
+    m_playSurface->addChild(stack);
+    m_viewportBody = prism::vbox();
+    m_viewportBody->add(WrapViewportToolbar(m_viewToolbar.Build()));
+    m_viewportBody->add(m_playSurface, prism::Slot{1.F});
+    m_viewportFrame = FrameEditorViewport(m_viewportBody);
     m_centerPages = prism::make<prism::StackSwitcher>();
     m_centerPages->addPage(m_viewportFrame);
     m_centerPages->addPage(BuildLevelBlueprintPage());
@@ -1826,7 +1871,7 @@ bool EditorShell::CanPlaceDroppedContent(const std::string& relativePath) const 
         return true;
     }
     const auto kind = contentRoot.empty() ? std::nullopt : Asset::ExpectedAssetKindForPath(path);
-    return kind == Asset::AssetKind::Mesh ||
+    return kind == Asset::AssetKind::Mesh || kind == Asset::AssetKind::ParticleSystem ||
            (kind == Asset::AssetKind::Animation && !m_editor.FindAnimationClipSource(relative).empty()) ||
            extension == ".aemodel" || extension == ".amdl" || Editor::IsModelSourcePath(relative);
 }
@@ -1852,6 +1897,8 @@ bool EditorShell::PlaceDroppedContent(const std::string& relativePath, const Sce
             return true;
         }
         placed = m_editor.PlaceModelSource(relative, parent);
+    } else if (kind == Asset::AssetKind::ParticleSystem) {
+        placed = m_editor.PlaceParticleSystemAsset(relative,parent);
     } else if (extension == ".aemodel" || extension == ".amdl") {
         placed = m_editor.PlaceModelSource(relative, parent);
     } else if (const auto clipSource = kind == Asset::AssetKind::Animation
@@ -1862,7 +1909,7 @@ bool EditorShell::PlaceDroppedContent(const std::string& relativePath, const Sce
         placed = m_editor.PlaceModelSource(clipSource, parent, relative);
     } else {
         m_editor.m_contentStatusMessage =
-            "Only entity assets and models can be placed in the " + std::string{surface} + ".";
+             "Only entity assets, models and Particle Systems can be placed in the " + std::string{surface} + ".";
     }
     // A drop point is for this placement only, whether or not it happened.
     m_editor.m_nextPlacementPoint.reset();
@@ -2576,6 +2623,191 @@ void EditorShell::RefreshDetails() {
     m_details2.Refresh();
 }
 
+void EditorShell::BuildPlayPresentation(prism::Overlay& root) {
+    m_playLayer = prism::make<prism::Overlay>();
+    m_playLayer->setVisible(false);
+    root.add(m_playLayer);
+    auto row = prism::hbox(4.F);
+    row->setPadding(prism::Margin(8.F,3.F,8.F,3.F));
+    auto game = prism::make<prism::Button>("Game",prism::Icon::Camera,prism::ButtonStyle::Toolbar);
+    game->setTooltip("Return keyboard and mouse to the player camera");
+    game->onClick = [this] {
+        if (m_editor.GetPlayModeState() == EditorPlayModeState::Playing) {
+            m_host.App().setFocus(m_viewport.get());
+            m_editor.SetGameMouseCaptured(true);
+        }
+    };
+    m_playDebugButton = prism::make<prism::Button>("Debug",prism::Icon::Wireframe,prism::ButtonStyle::Toolbar);
+    m_playDebugButton->onClick = [this] { ShowPlayDebugMenu(); };
+    m_playDisplayButton = prism::make<prism::Button>("Display",prism::Icon::Frame,prism::ButtonStyle::Toolbar);
+    m_playDisplayButton->onClick = [this] { ShowPlayDisplayMenu(); };
+    m_playPresentationPause = prism::make<prism::Button>("Pause",prism::Icon::Pause,prism::ButtonStyle::Toolbar);
+    m_playPresentationPause->onClick = [this] {
+        if (m_editor.GetPlayModeState() == EditorPlayModeState::Paused) {
+            if (m_editor.ResumePlayMode()) m_host.App().setFocus(m_viewport.get());
+        } else static_cast<void>(m_editor.PausePlayMode());
+    };
+    m_playPresentationStop = prism::make<prism::Button>("Stop",prism::Icon::Stop,prism::ButtonStyle::Toolbar);
+    m_playPresentationStop->onClick = [this] { static_cast<void>(m_editor.StopPlayMode()); };
+    m_playPresentationExit = prism::make<prism::Button>("Exit Fullscreen",prism::Icon::LayoutViewport,prism::ButtonStyle::Toolbar);
+    m_playPresentationExit->onClick = [this] {
+        SetPlayPresentation(m_playPresentation == PlayPresentation::Fullscreen ? m_returnFromFullscreen
+                                                                               : PlayPresentation::Embedded);
+    };
+    for (const auto& button : {game,m_playDebugButton,m_playDisplayButton,m_playPresentationPause,
+                               m_playPresentationStop,m_playPresentationExit}) row->add(button);
+    m_playSize = prism::make<prism::Label>("",prism::FontRole::Small);
+    m_playSize->setColor(prism::ThemeColor(&prism::Theme::textDim));
+    row->add(m_playSize,prism::Slot{0.F,{},prism::HAlign::Left,prism::VAlign::Center});
+    m_playControls = prism::make<prism::Border>();
+    m_playControls->setChild(row);
+    m_playControls->setBackground(prism::ThemeColor(&prism::Theme::panel));
+    m_playControls->setBorder(prism::ThemeColor(&prism::Theme::border),prism::Margin(1.F));
+    m_playControls->setRadius(5.F);
+    m_playMetrics = prism::make<prism::Label>("",prism::FontRole::Small);
+    m_playMetrics->setColor(prism::ThemeColor(&prism::Theme::text));
+}
+
+void EditorShell::ShowPlayModeMenu() {
+    const auto preference = m_editor.m_extendedPreferences.playWindowMode;
+    std::vector<prism::MenuItem> items;
+    for (const auto mode : {PlayPresentation::Embedded,PlayPresentation::Maximized,PlayPresentation::Fullscreen}) {
+        if (mode == PlayPresentation::Fullscreen && m_host.App().platform().singleSurface()) continue;
+        const char* label = mode == PlayPresentation::Embedded ? "Embedded" :
+                            mode == PlayPresentation::Maximized ? "Maximized" : "Fullscreen";
+        const auto current = m_playPresentationSession ? m_playPresentation : ResolvePlayPresentation(preference,false);
+        items.push_back(prism::MenuItem::Check(label,current==mode,[this,mode] {
+            if (m_editor.SetEditorSetting(EditorSettingId::kPlayWindowMode,static_cast<std::int64_t>(mode)) &&
+                m_editor.GetPlayModeState() != EditorPlayModeState::Edit) SetPlayPresentation(mode);
+        }));
+    }
+    prism::showMenu(std::move(items),m_playModeButton->rect(),prism::PopupPlacement::Below);
+}
+
+void EditorShell::ShowPlayDebugMenu() {
+    std::vector<prism::MenuItem> items;
+    items.push_back(prism::MenuItem::Check("Trajectory",m_playShowTrajectory,[this]{m_playShowTrajectory=!m_playShowTrajectory;}));
+    items.push_back(prism::MenuItem::Check("Collision Wireframes",m_playShowCollision,[this]{m_playShowCollision=!m_playShowCollision;}));
+    items.push_back(prism::MenuItem::Check("FPS",m_playShowFps,[this]{m_playShowFps=!m_playShowFps;}));
+    prism::showMenu(std::move(items),m_playDebugButton->rect(),prism::PopupPlacement::Below);
+}
+
+void EditorShell::ShowPlayDisplayMenu() {
+    std::vector<prism::MenuItem> items;
+    items.push_back(prism::MenuItem::Header("ASPECT"));
+    for (const auto aspect : {PlayAspect::Fill,PlayAspect::Landscape,PlayAspect::Portrait}) {
+        const char* label = aspect == PlayAspect::Fill ? "Fill Window" : aspect == PlayAspect::Landscape ? "16:9" : "9:16";
+        items.push_back(prism::MenuItem::Check(label,m_playAspect==aspect,[this,aspect] {
+            m_playAspect=aspect; m_playSurface->SetAspect(aspect);
+        }));
+    }
+    items.push_back(prism::MenuItem::Sep());
+    items.push_back(prism::MenuItem::Header("RENDER RESOLUTION"));
+    for (const auto scale : {1.F,.75F,.5F}) {
+        const auto label=std::to_string(static_cast<int>(scale*100.F))+"%";
+        items.push_back(prism::MenuItem::Check(label,m_playResolutionScale==scale,[this,scale]{m_playResolutionScale=scale;}));
+    }
+    if (!m_host.App().platform().singleSurface()) {
+        items.push_back(prism::MenuItem::Sep());
+        items.push_back(prism::MenuItem::Check("Fullscreen (F11)",m_playPresentation==PlayPresentation::Fullscreen,[this]{
+            SetPlayPresentation(m_playPresentation==PlayPresentation::Fullscreen ? m_returnFromFullscreen : PlayPresentation::Fullscreen);
+        }));
+    }
+    prism::showMenu(std::move(items),m_playDisplayButton->rect(),prism::PopupPlacement::Below);
+}
+
+void EditorShell::SetPlayPresentation(PlayPresentation presentation) {
+    if (!m_playSurface || !m_playLayer || !m_safeFrame) return;
+    if (presentation != PlayPresentation::Embedded && m_editor.GetPlayModeState() == EditorPlayModeState::Edit) return;
+    if (m_host.App().platform().singleSurface() && presentation == PlayPresentation::Fullscreen)
+        presentation = PlayPresentation::Maximized;
+    if (presentation == m_playPresentation) return;
+    // Window-mode changes may warp the native cursor. Keep their pointer movement out of gameplay.
+    if (m_playPresentationSession && m_editor.IsGameMouseCaptured()) m_editor.SetGameMouseCaptured(false);
+    auto& wm = m_editor.GetActiveServices().GetWindowManager();
+    if (m_playPresentation == PlayPresentation::Fullscreen && m_windowModeBeforeFullscreen) {
+        wm.SetWindowMode(*m_windowModeBeforeFullscreen);
+        m_windowModeBeforeFullscreen.reset();
+    }
+    if (presentation == PlayPresentation::Fullscreen) {
+        m_returnFromFullscreen = m_playPresentation == PlayPresentation::Embedded && !m_playPresentationSession
+            ? PlayPresentation::Maximized : m_playPresentation;
+        auto prior = wm.GetWindowMode();
+        // The native titlebar may maximize directly, independently of the manager's last requested mode.
+        if (auto* window = Window::GlfwWindowFromNativeHandle(wm.GetNativeWindowHandle()); window &&
+            prior == Platform::WindowMode::Windowed && glfwGetWindowAttrib(window,GLFW_MAXIMIZED)==GLFW_TRUE)
+            prior = Platform::WindowMode::Maximized;
+        m_windowModeBeforeFullscreen = prior;
+        wm.SetWindowMode(Platform::WindowMode::Fullscreen);
+        if (!wm.IsFullscreen()) {
+            wm.SetWindowMode(prior);
+            m_windowModeBeforeFullscreen.reset();
+            presentation = PlayPresentation::Maximized;
+        }
+    }
+    const bool wasFocused = FocusedPlay();
+    m_playPresentation = presentation;
+    if (FocusedPlay()) {
+        m_editor.m_activeWorkspace = Editor::EditorWorkspace::Game;
+        if (!wasFocused) {
+            ShowLevelViewport();
+            m_viewportBody->removeChild(m_playSurface.get());
+            m_playLayer->clearChildren();
+            m_playLayer->add(m_playSurface);
+            m_playLayer->add(m_playControls,prism::Slot{0.F,prism::Margin(6.F),prism::HAlign::Center,prism::VAlign::Top});
+            m_playLayer->add(m_playMetrics,prism::Slot{0.F,prism::Margin(10.F),prism::HAlign::Right,prism::VAlign::Bottom});
+            m_safeFrame->setVisible(false);
+            m_playLayer->setVisible(true);
+            m_playSurface->SetAspect(m_playAspect);
+            m_host.App().setFocus(m_viewport.get());
+        }
+        m_playPresentationExit->setText(presentation==PlayPresentation::Fullscreen?"Exit Fullscreen":"Exit Maximized");
+        m_playRevealUntil=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+    } else if (wasFocused) {
+        m_playLayer->clearChildren();
+        m_playLayer->setVisible(false);
+        m_playSurface->SetAspect(PlayAspect::Fill);
+        m_viewportBody->add(m_playSurface,prism::Slot{1.F});
+        m_safeFrame->setVisible(true);
+        m_host.App().setFocus(m_viewport.get());
+    }
+    m_host.App().invalidateLayout();
+}
+
+void EditorShell::SyncPlayPresentation() {
+    const auto state=m_editor.GetPlayModeState();
+    if (state==EditorPlayModeState::Edit) {
+        if (FocusedPlay()) SetPlayPresentation(PlayPresentation::Embedded);
+        m_playPresentationSession=false;
+        return;
+    }
+    if (!m_playPresentationSession) {
+        const auto requested=ResolvePlayPresentation(m_editor.m_extendedPreferences.playWindowMode,
+                                                     m_host.App().platform().singleSurface());
+        SetPlayPresentation(requested);
+        m_playPresentationSession=true;
+    }
+    if (!FocusedPlay()) return;
+    const auto now=std::chrono::steady_clock::now();
+    const bool mobile=m_host.App().platform().singleSurface();
+    const auto pointer=m_host.App().mousePos();
+    const bool top=mobile || pointer.y<36.F || (m_playControls->visible() && m_playControls->rect().contains(pointer));
+    const bool windowFocused=m_editor.GetActiveServices().GetWindowManager().IsFocused();
+    const bool popup=m_host.App().windowHasBlockingPopup(EditorHost::kMainWindow);
+    m_playControls->setVisible(popup || ShowPlayControls(windowFocused,!mobile && m_editor.IsGameMouseCaptured(),
+        state==EditorPlayModeState::Paused,top,now<m_playRevealUntil));
+    m_playPresentationPause->setText(state==EditorPlayModeState::Paused?"Resume":"Pause");
+    m_playMetrics->setVisible(m_playShowFps);
+    if (now-m_playMetricsAt >= std::chrono::milliseconds(250)) {
+        m_playMetricsAt=now;
+        if (const auto* engine=dynamic_cast<const Core::EngineCore*>(m_editor.m_simulationControl))
+            m_playMetrics->setText(std::to_string(static_cast<int>(std::round(engine->GetFrameStats().fps)))+" FPS");
+        if (m_lastView.usedWidth>0 && m_lastView.usedHeight>0)
+            m_playSize->setText(std::to_string(static_cast<int>(m_lastView.usedWidth))+" × "+
+                                std::to_string(static_cast<int>(m_lastView.usedHeight)));
+    }
+}
+
 void EditorShell::RefreshToolbar() {
     const EditorPlayModeState play = m_editor.GetPlayModeState();
     if (m_levelBlueprintMenuButton) m_levelBlueprintMenuButton->setEnabled(play == EditorPlayModeState::Edit);
@@ -2700,6 +2932,8 @@ void EditorShell::Frame() {
     if (!m_host.IsReady()) {
         return;
     }
+    SyncPlayPresentation();
+    m_host.SetMainWindowResizeSuppressed(FocusedPlay() || m_editor.GetActiveServices().GetWindowManager().IsFullscreen());
     const bool profilerShown = IsDockPanelShown(3) &&
                                !m_host.HasOpaqueFullPage() && !m_startupCovered;
     m_displayTiming.Poll(m_viewToolbar.Measuring());
@@ -2744,9 +2978,11 @@ void EditorShell::Frame() {
     } frameTimer{*this, frameStart};
     const bool importingDuringStartup = m_startupCovered && m_editor.m_startupStep < 2;
     if (!m_host.HasOpaqueFullPage() && !importingDuringStartup) {
-        RefreshOutliner();
-        RefreshDetails();
-        RefreshToolbar();
+        if (!FocusedPlay()) {
+            RefreshOutliner();
+            RefreshDetails();
+            RefreshToolbar();
+        }
         // Rebuilding hidden asset tiles can read GPU thumbnail textures back to the UI thread.
         // Keep file watching/imports independent; the visible browser catches up on reveal.
         if (IsDockPanelShown(0)) {
@@ -2875,6 +3111,15 @@ void EditorShell::Frame() {
             state.entityAuthoringView = false;
             state.bones.clear();
             state.colliderLines.clear();
+            state.playColliderLines.clear();
+            state.playTrajectoryVisible=!FocusedPlay() || m_playShowTrajectory;
+            state.playCollisionVisible=FocusedPlay() && m_playShowCollision;
+            if (state.playCollisionVisible) {
+                const bool previous=state.collisionShapesVisible;
+                state.collisionShapesVisible=true;
+                m_editor.BuildColliderOverlay(state.playColliderLines);
+                state.collisionShapesVisible=previous;
+            }
             if (!state.gameWorkspaceActive) {
                 m_editor.BuildSkeletonOverlay(state.bones);
                 m_editor.BuildColliderOverlay(state.colliderLines);
@@ -2906,7 +3151,9 @@ void EditorShell::Frame() {
             const float idleScale = ResolveViewportRenderScale(profile,
                 authoring && state.trialLowerPreviewResolution, displayExtent, dpiScale,
                 kViewportHostIsAndroid && authoring);
-            const float renderScale = ResolveMotionScale(idleScale, motionScale, dpiScale);
+            const float renderScale = FocusedPlay()
+                ? std::min(ResolveMotionScale(idleScale, motionScale, dpiScale), m_playResolutionScale)
+                : ResolveMotionScale(idleScale, motionScale, dpiScale);
             state.reducedPreview = renderScale < idleScale;
             state.levelHostPixelOrigin = state.input.imageOrigin;
             state.levelHostPixelExtent = displayExtent;
@@ -2950,7 +3197,7 @@ void EditorShell::Frame() {
     }
     m_viewToolbar.ObserveLevelFrame(frameStart, renderedAuthoringView, m_renderLoadDone);
     if (!occludedByFullPage) {
-        AppendCameraScreen(m_editor, m_details2, m_cameraScreen.get(), views);
+        if (!FocusedPlay()) AppendCameraScreen(m_editor, m_details2, m_cameraScreen.get(), views);
         m_host.Render(views);
     }
     m_host.EndGpuTimer();

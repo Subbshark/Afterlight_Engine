@@ -21,6 +21,12 @@
 #include "hierarchy_component.h"
 #include "ragdoll_3d.h"
 #include "scene_component_metadata.h"
+#include "particle_system_asset.h"
+#include "particle_emitter_component.h"
+#include "vfx_templates.h"
+#include "texture_asset.h"
+#include "name_component.h"
+#include "scene_object_registry.h"
 #include "scene_object_type.h"
 #include "skeleton_3d.h"
 #include "transform_component.h"
@@ -94,6 +100,68 @@ void PopulateTestHumanoidSkeleton(Scene::Skeleton3DComponent& skeleton) {
         skeleton.pose[i].scale = skeleton.bones[i].localScale;
     }
 }
+
+TEST(VfxEditorPlacementTest, AssetPlacementIsOneUndoableObjectWithTypedReference) {
+    const auto root=::AE::Tests::MakeTestCaseDirectory("vfx-direct-placement");
+    auto config=MakeEntityEditorRagdollTestConfig(root,root/"Content");
+    config.projectRootDirectory=root;
+    config.projectContentRoot=root/"Content";
+    config.assetDatabaseFilePath=root/"catalog.aeassetdb";
+    ASSERT_TRUE(std::filesystem::create_directories(config.projectContentRoot/"Effects"));
+    const auto path=config.projectContentRoot/"Effects"/"NativeFire.asset";
+    ASSERT_TRUE(Asset::SaveParticleSystemAsset(VFX::CreateParticleTemplate(VFX::ParticleTemplateKind::Fire),path));
+    Asset::TextureAsset tex;tex.width=tex.height=1U;
+    tex.pixels.resize(4,std::byte{0xff});
+    ASSERT_TRUE(Asset::SaveTextureAsset(tex,config.projectContentRoot/"NotVfx.asset"));
+    Core::EngineCore engine(config);engine.Init();ASSERT_TRUE(engine.Load());
+    Editor editor(engine.GetServices(),"direct-placement.aescene");editor.Init();
+    auto& entities=engine.GetServices().GetEntityManager();
+    EXPECT_EQ(editor.PlaceParticleSystemAsset("NotVfx.asset"),Scene::kInvalidEntity);
+    EXPECT_EQ(editor.PlaceParticleSystemAsset("Missing.asset"),Scene::kInvalidEntity);
+    EXPECT_EQ(editor.PlaceParticleSystemAsset(path),Scene::kInvalidEntity);
+    EXPECT_EQ(editor.PlaceParticleSystemAsset("../Effects/NativeFire.asset"),Scene::kInvalidEntity);
+    EXPECT_FALSE(editor.CanUndo());
+    const auto parent=editor.CreateDocumentSceneObject(Scene::Objects::SceneObjectKind::Object3D);
+    ASSERT_NE(parent,Scene::kInvalidEntity);
+    const auto placed=editor.PlaceParticleSystemAsset("Effects/NativeFire.asset",parent);
+    ASSERT_NE(placed,Scene::kInvalidEntity);
+    EXPECT_EQ(entities.GetComponent<Scene::ParticleEmitterComponent>(placed).systemAssetPath,
+              "Effects/NativeFire.asset");
+    EXPECT_TRUE(entities.GetComponent<Scene::ParticleEmitterComponent>(placed).autoPlay);
+    EXPECT_EQ(entities.GetComponent<Scene::HierarchyComponent>(placed).parent,parent);
+    EXPECT_EQ(entities.GetComponent<Scene::NameComponent>(placed).name,"NativeFire");
+    ASSERT_TRUE(editor.Undo());
+    EXPECT_FALSE(entities.IsAlive(placed));
+    EXPECT_TRUE(entities.IsAlive(parent));
+    ASSERT_TRUE(editor.Redo());
+    const auto restored=editor.GetSelectedEntity();
+    ASSERT_NE(restored,Scene::kInvalidEntity);
+    EXPECT_EQ(entities.GetComponent<Scene::ParticleEmitterComponent>(restored).systemAssetPath,
+              "Effects/NativeFire.asset");
+    EXPECT_EQ(entities.GetComponent<Scene::HierarchyComponent>(restored).parent,parent);
+    const auto* meta=Scene::FindSceneComponentMetadata(typeid(Scene::ParticleEmitterComponent));
+    ASSERT_NE(meta,nullptr);
+    const auto parameter=std::find_if(meta->properties.begin(),meta->properties.end(),
+        [](const auto& value){return value.name=="parameterOverrides";});
+    const auto pathProp=std::find_if(meta->properties.begin(),meta->properties.end(),
+        [](const auto& value){return value.name=="systemAssetPath";});
+    ASSERT_NE(parameter,meta->properties.end());ASSERT_NE(pathProp,meta->properties.end());
+    const std::vector<Asset::ParticleUserParameter> overrides{
+        {"Tint",Asset::ParticleUserParameterType::Color,{.1F,.2F,.3F},1}};
+    ASSERT_TRUE(EditorAccess::SetSelectedComponentProperty(editor,*meta,*parameter,&overrides));
+    EXPECT_EQ(entities.GetComponent<Scene::ParticleEmitterComponent>(restored).parameterOverrides,overrides);
+    ASSERT_TRUE(editor.Undo());
+    EXPECT_TRUE(entities.GetComponent<Scene::ParticleEmitterComponent>(restored).parameterOverrides.empty());
+    ASSERT_TRUE(editor.Redo());
+    EXPECT_EQ(entities.GetComponent<Scene::ParticleEmitterComponent>(restored).parameterOverrides,overrides);
+    const std::string newPath="Effects/Alternate.asset";
+    ASSERT_TRUE(EditorAccess::SetSelectedComponentProperty(editor,*meta,*pathProp,&newPath));
+    EXPECT_TRUE(entities.GetComponent<Scene::ParticleEmitterComponent>(restored).parameterOverrides.empty());
+    ASSERT_TRUE(editor.Undo());
+    EXPECT_EQ(entities.GetComponent<Scene::ParticleEmitterComponent>(restored).parameterOverrides,overrides);
+    editor.Shutdown();engine.Shutdown();
+}
+
 
 TEST(EntityEditorParentingRagdollTest, CreateDocumentSceneObject_ParentsUnderSelectedChildAndAutoLinksRagdoll) {
     const std::filesystem::path scratch = ::AE::Tests::MakeTestCaseDirectory("entity_editor_parenting_ragdoll");

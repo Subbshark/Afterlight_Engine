@@ -66,6 +66,8 @@ inline const Strings::StringId kPropertyTypeFloatList{"FloatList"};
 /// elementCount: the value itself carries its length. A path per surface is the first user, so the
 /// list is indexed by the thing it describes rather than being a bag of names.
 inline const Strings::StringId kPropertyTypeStringList{"StringList"};
+/// Whole authored VFX parameter override list; type/name/value are data from the asset schema.
+inline const Strings::StringId kPropertyTypeParticleParameterList{"ParticleParameterList"};
 
 /// Section sort keys. A component's own section sorts by TypeMetadataEntry::order. The order
 /// follows the object's class chain from most to least derived: what the concrete object brings, then

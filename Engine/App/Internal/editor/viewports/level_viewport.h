@@ -87,6 +87,7 @@ private:
     std::vector<Editor::TrajectoryRibbonTriangle> m_floorTriangles;
     std::chrono::steady_clock::time_point m_floorRibbonRefresh{};
     bool m_pieCallbacksRegistered = false;
+    bool m_playCapturedLastFrame = false;
     std::optional<GameRequest> m_gameRequest;
     std::optional<ViewportCameraPose> m_poseBeforePlay;
 };

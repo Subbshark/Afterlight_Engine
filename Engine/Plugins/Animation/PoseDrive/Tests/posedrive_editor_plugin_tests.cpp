@@ -3,6 +3,7 @@
 // The editor's part of PoseDrive, through the real library: loaded with the editor's plugin services it registers the
 // Pose Database asset type, creates a valid file, and takes everything away again when it unloads.
 
+#include "../../../../Editor/PluginServices/Internal/plugin_services_internal.h"
 #include "ae_file_envelope.h"
 #include "prism/Menu.h"
 
@@ -13,9 +14,11 @@
 #include "plugin_services_runtime.h"
 #include "posedrive_document.h"
 #include "posedrive_interaction_document.h"
+#include "posedrive_router_document.h"
 #include "posedrive_takedown_document.h"
 
 #include <filesystem>
+#include <fstream>
 #include <string>
 
 #include <gtest/gtest.h>
@@ -65,7 +68,7 @@ TEST(PoseDriveEditorPlugin, TheLibraryAddsThePoseDatabaseToTheEditorAndRemovesIt
                                                   schemaEnvelope->second.size()), standalone));
     EXPECT_EQ(standalone, Api::MakeStarterSchema());
 
-    // What the plugin wrote is a Pose Database the engine itself reads, with the starter schema.
+    // The separate schema asset owns the starter features; a new database starts unassigned.
     const auto envelope = Asset::ReadAeFile(file);
     ASSERT_TRUE(envelope.has_value());
     EXPECT_EQ(envelope->first.assetType, Asset::AssetKind::PoseDatabase);
@@ -73,9 +76,8 @@ TEST(PoseDriveEditorPlugin, TheLibraryAddsThePoseDatabaseToTheEditorAndRemovesIt
     ASSERT_TRUE(ParsePoseDatabaseFile(std::string(reinterpret_cast<const char*>(envelope->second.data()), envelope->second.size()), content));
     EXPECT_EQ(content.databaseId, "Locomotion");
     EXPECT_EQ(content.animationLibrary, 0U);
-    PoseSchema schema;
-    ASSERT_TRUE(ParsePoseSchema(content.schemaJson, schema).IsValid());
-    EXPECT_EQ(schema, Api::MakeStarterSchema());
+    EXPECT_EQ(content.schemaAsset, 0U);
+    EXPECT_TRUE(content.schemaJson.empty());
 
     EXPECT_TRUE(host.Unload("ae.posedrive"));
     EXPECT_FALSE(hasSearchLauncher());
@@ -150,6 +152,49 @@ TEST(PoseDriveEditorPlugin, TheLibraryAddsTheInteractionTypeAndCreatesAFileTheEn
 
     EXPECT_TRUE(host.Unload("ae.posedrive"));
     EXPECT_TRUE(Editor::EditorAssetTypes().Find(".asset", kPoseInteractionKind).extension.empty()) << "the type goes with the plugin";
+    PluginServices::UnregisterEditorPluginServices(services);
+    std::filesystem::remove_all(directory);
+}
+
+TEST(PoseDriveEditorPlugin, DatabaseAndRouterAreStandaloneAssetsWithoutEntityWorkspaces) {
+    Plugins::PluginServiceRegistry services;
+    ASSERT_TRUE(PluginRuntime::RegisterRuntimePluginServices(services));
+    ASSERT_TRUE(PluginServices::RegisterEditorPluginServices(services));
+    Plugins::NativePluginRegistry registry;
+    Plugins::NativePluginHost host(registry, &services);
+    const Plugins::NativePluginLoadResult loaded = host.Load(std::filesystem::path{AE_POSEDRIVE_LIBRARY_PATH});
+    ASSERT_TRUE(loaded.IsLoaded()) << loaded.message;
+
+    const std::filesystem::path directory = ::AE::Tests::ScratchRoot() / "posedrive_standalone_editors";
+    std::filesystem::remove_all(directory);
+    std::filesystem::create_directories(directory);
+    const auto entity = directory / "Player.asset";
+    const auto databaseLink = directory / "Player.asset.posedrive";
+    const auto routerLink = directory / "Player.asset.poserouter";
+    // Existing editor-only sidecars must neither restore an obsolete workspace nor be erased.
+    ASSERT_TRUE(std::ofstream(databaseLink) << "Locomotion.asset\n");
+    ASSERT_TRUE(std::ofstream(routerLink) << "LocomotionRouter.asset\n");
+    EXPECT_EQ(PluginServices::MakePluginEntitySession("ae.posedrive", entity, nullptr), nullptr);
+    EXPECT_TRUE(std::filesystem::is_regular_file(databaseLink));
+    EXPECT_TRUE(std::filesystem::is_regular_file(routerLink));
+
+    const auto databaseType = Editor::EditorAssetTypes().Find(".asset", kPoseDatabaseKind);
+    const auto routerType = Editor::EditorAssetTypes().Find(".asset", kPoseRouterKind);
+    ASSERT_EQ(databaseType.label, "Pose Database");
+    ASSERT_EQ(routerType.label, "Pose Router");
+    ASSERT_TRUE(databaseType.create && databaseType.open);
+    ASSERT_TRUE(routerType.create && routerType.open);
+    const auto database = directory / "Locomotion.asset";
+    const auto router = directory / "LocomotionRouter.asset";
+    ASSERT_TRUE(databaseType.create(database));
+    ASSERT_TRUE(routerType.create(router));
+    EXPECT_TRUE(databaseType.open(database));
+    EXPECT_TRUE(routerType.open(router));
+    // The callbacks above request standalone windows; OS window rendering is not part of this headless test.
+
+    EXPECT_TRUE(host.Unload("ae.posedrive"));
+    EXPECT_TRUE(Editor::EditorAssetTypes().Find(".asset", kPoseDatabaseKind).extension.empty());
+    EXPECT_TRUE(Editor::EditorAssetTypes().Find(".asset", kPoseRouterKind).extension.empty());
     PluginServices::UnregisterEditorPluginServices(services);
     std::filesystem::remove_all(directory);
 }

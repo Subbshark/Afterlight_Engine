@@ -21,6 +21,7 @@ namespace AE::Render {
 inline constexpr std::size_t kMaximumVfxSpriteInstancesPerFrame = 1'000'000U;
 inline constexpr std::size_t kMaximumVfxMeshInstancesPerFrame = 100'000U;
 inline constexpr std::size_t kMaximumVfxLightCandidatesPerFrame = 256U;
+inline constexpr std::size_t kMaximumVfxHeatCandidatesPerFrame = 256U;
 inline constexpr std::size_t kVfxSpriteVerticesPerQuad = 6U;
 
 /// 48-byte GPU instance record uploaded to `layout(std430, binding = 0)` for instanced sprite drawing.
@@ -130,11 +131,15 @@ struct VfxSpriteBatch final {
     std::int32_t rows = 1;
     std::int32_t cols = 1;
     std::int32_t frameBlend = 0;
+    std::int32_t lighting = 0; ///< 0 unlit, 1 center scattering, 2 smoke center volume, 3 local volume transport.
     float stretchScale = 0.1F;
     float alphaCutoff = 0.5F;
     float softDistance = 0.0F;
     float cameraFadeNear = 0.0F;
     float cameraFadeFar = 0.0F;
+    float volumeDensity = 1.6F;
+    float volumeAnisotropy = 0.25F;
+    float volumeShadowStrength = 0.85F;
     float emissive = 1.0F;
     Math::Vector3 axis{0.0F, 1.0F, 0.0F};
     std::string texturePath;
@@ -143,6 +148,17 @@ struct VfxSpriteBatch final {
 
     std::vector<VfxSpriteGpuInstance> instances;
     std::vector<float> sortDepths;
+};
+
+/// One transparent local refraction volume driven by a live particle.
+struct VfxHeatInstance final {
+    Math::Vector3 position{};
+    float radius=0.45F;
+    float intensity=6.0F;
+    float turbulence=2.0F;
+    float phase=0.0F;
+    float opacity=1.0F;
+    float softDistance=0.25F;
 };
 
 /// One point light emitted by a live VFX particle. The renderer merges these candidates with
@@ -181,6 +197,7 @@ struct VfxRibbonBatch final {
     std::string materialPath;
     std::uint64_t attachEntityKey = 0ULL;
     std::vector<VfxSpriteFallbackVertex> vertices;
+    bool connectedTrail=false; // Arc/beam geometry retains its existing shader.
 };
 
 /// Frame-level extraction and rendering statistics for VFX sprite, ribbon, and mesh particles.
@@ -197,32 +214,54 @@ struct VfxDrawStats final {
     std::size_t meshInstancesTruncated = 0U;
     std::size_t lightCandidatesExtracted = 0U;
     std::size_t lightCandidatesTruncated = 0U;
+    std::size_t heatCandidatesExtracted = 0U;
+    std::size_t heatCandidatesTruncated = 0U;
 };
 
 /// Per-frame collection of CPU- and GPU-owned VFX sprite, ribbon, mesh, and light batches.
 /// GPU-owned sprite emitter draw item. The particle state and compacted sprite records remain
 /// in the emitter's resident SSBOs; only material/facing metadata travels through the draw list.
+class VfxGpuSpriteSort;
+class VfxGpuSpriteLighting;
+class VfxGpuRibbon;
+
 struct VfxGpuSpriteBatch final {
     VfxSpriteBatch appearance;
     BufferHandle spriteInstanceBuffer = kInvalidBufferHandle;
     BufferHandle indirectDrawCommandBuffer = kInvalidBufferHandle;
     std::shared_ptr<void> resourceLease;
+    // Current compacted particle state provides stable IDs for view-specific alpha sorting.
+    BufferHandle particleBuffer = kInvalidBufferHandle;
+    std::shared_ptr<VfxGpuSpriteSort> alphaSort;
+    std::shared_ptr<VfxGpuSpriteLighting> lighting;
 };
 
+struct VfxGpuRibbonBatch final {
+    VfxSpriteBatch appearance;
+    BufferHandle particleBuffer=kInvalidBufferHandle,sourceDraw=kInvalidBufferHandle;
+    std::shared_ptr<void> resourceLease;
+    std::shared_ptr<VfxGpuRibbon> geometry;
+    float width=1.F,tileLength=1.F;
+    std::uint32_t trailLength=2U;
+};
 struct VfxDrawList final {
     std::vector<VfxSpriteBatch> batches;
     std::vector<VfxGpuSpriteBatch> gpuSpriteBatches;
+    std::vector<VfxGpuRibbonBatch> gpuRibbonBatches;
     std::vector<VfxRibbonBatch> ribbonBatches;
     std::vector<VfxMeshBatch> meshBatches;
     std::vector<VfxLightInstance> lightCandidates;
+    std::vector<VfxHeatInstance> heatCandidates;
     VfxDrawStats stats{};
 
     void Clear() noexcept {
         batches.clear();
         gpuSpriteBatches.clear();
+        gpuRibbonBatches.clear();
         ribbonBatches.clear();
         meshBatches.clear();
         lightCandidates.clear();
+        heatCandidates.clear();
         stats = VfxDrawStats{};
     }
 
@@ -232,7 +271,7 @@ struct VfxDrawList final {
                            [](const VfxGpuSpriteBatch& batch) { return batch.appearance.blend == 2; });
     }
     [[nodiscard]] bool HasTranslucentBatches() const noexcept {
-        return stats.translucentBatchesExtracted > 0U || stats.ribbonBatchesExtracted > 0U ||
+        return stats.translucentBatchesExtracted > 0U || stats.ribbonBatchesExtracted > 0U || !gpuRibbonBatches.empty() || !heatCandidates.empty() ||
                std::any_of(gpuSpriteBatches.begin(), gpuSpriteBatches.end(),
                            [](const VfxGpuSpriteBatch& batch) { return batch.appearance.blend != 2; });
     }

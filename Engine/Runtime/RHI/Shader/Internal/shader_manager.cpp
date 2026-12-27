@@ -235,6 +235,7 @@ struct BuiltInSourceEntry {
         {BuiltIn::kSsrVirtualPath, "ssr.glsl", BuiltIn::kSsrSource},
         {BuiltIn::kWaterVirtualPath, "water.glsl", BuiltIn::kWaterSource},
         {BuiltIn::kVfxSpriteVirtualPath, "vfx_sprite.glsl", BuiltIn::kVfxSpriteSource},
+        {BuiltIn::kVfxHeatDistortionVirtualPath, "vfx_heat_distortion.glsl", BuiltIn::kVfxHeatDistortionSource},
         {BuiltIn::kStudioFloorPbrVirtualPath, "studio_floor_pbr.glsl", BuiltIn::kStudioFloorPbrSource},
         {BuiltIn::kTaaResolveVirtualPath, "taa_resolve.glsl", BuiltIn::kTaaResolveSource},
         {BuiltIn::kWboitCompositeVirtualPath, "wboit_composite.glsl", BuiltIn::kWboitCompositeSource},

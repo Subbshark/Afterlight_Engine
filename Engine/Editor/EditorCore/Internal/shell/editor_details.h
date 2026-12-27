@@ -9,6 +9,7 @@
 
 #include "prism/Widget.h"
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -114,6 +115,8 @@ private:
     void AddSkeletonBones(int category, const void* instance);
     /// The object's script `export` fields, one typed row each.
     void AddScriptExports(int category, bool writable);
+    void AddVfxInstanceParameters(int category,const Entry& entry,const Property& property,
+                                 const void* instance,bool writable);
     /// The object's metadata: key, value and remove per entry, then Add.
     void AddObjectMetadata(int category, const void* instance, bool writable);
     void AddBonePicker(int category, const Entry& entry, const Property& property, const void* instance,
@@ -140,6 +143,13 @@ private:
     std::vector<std::shared_ptr<Row>> m_rows;
     Scene::Entity m_entity = Scene::kInvalidEntity;
     std::uint64_t m_signature = 0;
+    // Poll selected VFX asset metadata at low frequency, not a disk read every frame.
+    mutable std::filesystem::path m_vfxSchemaPath;
+    mutable std::filesystem::file_time_type m_vfxSchemaWrite{};
+    mutable std::uintmax_t m_vfxSchemaSize{};
+    mutable bool m_vfxSchemaExists=false;
+    mutable std::chrono::steady_clock::time_point m_vfxSchemaCheck{};
+    mutable std::uint64_t m_vfxSchemaRevision=0;
     std::string m_filter;
     // Materials the rows just added use, shown as their own sections after the component's rows.
     std::vector<std::pair<std::filesystem::path, std::string>> m_pendingMaterials;

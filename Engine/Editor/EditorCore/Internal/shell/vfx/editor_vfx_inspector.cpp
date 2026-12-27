@@ -5,7 +5,9 @@
 #include "editor.h"
 #include "editor_chrome.h"
 #include "editor_fit_width.h"
+#include "../editor_asset_thumbnail.h"
 #include "vfx_values.h"
+#include "vfx_flipbook.h"
 
 #include "prism/Application.h"
 #include "prism/Canvas.h"
@@ -13,6 +15,8 @@
 #include "prism/Containers.h"
 #include "prism/Controls.h"
 #include "prism/Layouts.h"
+#include "prism/Menu.h"
+#include "prism/SearchMenu.h"
 #include "prism/TextInput.h"
 #include "prism/Theme.h"
 #include "prism/Views.h"
@@ -757,6 +761,168 @@ bool VfxCurveEditWidget::onKeyDown(const prism::KeyEvent& e) {
     return false;
 }
 
+bool IsVfxAssetSlot(const std::string_view name) noexcept {
+    return name == "Material" || name == "Texture" || name == "Mesh";
+}
+
+bool AssignVfxAssetSlot(Asset::ParticleModule& module, const std::string_view field,
+                        const std::string_view path) {
+    const auto* desc=Asset::FindParticleModuleDescriptor(module.type);
+    const std::string slot(field);
+    if(!IsVfxAssetSlot(slot) || !desc || !desc->defaultStrings.contains(slot))return false;
+    const auto kind=VFX::ParseBuiltinFlipbook(path);
+    const bool sprite=module.type==Asset::ParticleModuleType::SpriteRenderer && slot=="Texture";
+    if (path.starts_with("builtin://") && (!sprite || kind==VFX::BuiltinFlipbook::None))return false;
+    const auto prior=VFX::ParseBuiltinFlipbook(module.strings[slot]);
+    module.strings[slot]=path;
+    if(sprite && kind!=VFX::BuiltinFlipbook::None) {
+        module.ints["Rows"]=module.ints["Columns"]=VFX::kBuiltinFlipbookGrid;
+        module.ints["FrameBlend"]=1;
+    } else if(sprite && prior!=VFX::BuiltinFlipbook::None) {
+        module.ints["Rows"]=desc->defaultInts.at("Rows");
+        module.ints["Columns"]=desc->defaultInts.at("Columns");
+        module.ints["FrameBlend"]=desc->defaultInts.at("FrameBlend");
+    }
+    return true;
+}
+
+namespace {
+class BuiltinSpriteThumbnail final : public prism::Widget {
+public:
+    explicit BuiltinSpriteThumbnail(const VFX::BuiltinFlipbook kind) : m_kind(kind) {}
+    prism::Vec2 measure(prism::Vec2) override { return m_desired = constrain({48.F, 48.F}); }
+    void paint(prism::Canvas& c) override {
+        const auto make = [](VFX::BuiltinFlipbook kind) {
+            const auto rgba = VFX::BakeBuiltinFlipbook(kind);
+            constexpr int size = VFX::kBuiltinFlipbookCell;
+            std::vector<std::uint32_t> pixels(size * size);
+            for (int y=0; y<size; ++y) for (int x=0; x<size; ++x) {
+                const auto i = static_cast<std::size_t>((y * VFX::kBuiltinFlipbookSize + size + x) * 4);
+                const auto v = [&rgba](std::size_t n){ return std::to_integer<std::uint32_t>(rgba[n]); };
+                if (i + 3 < rgba.size()) pixels[y*size+x] = (v(i+3)<<24U)|(v(i)<<16U)|(v(i+1)<<8U)|v(i+2);
+            }
+            return pixels;
+        };
+        static const auto fire = make(VFX::BuiltinFlipbook::Fire);
+        static const auto smoke = make(VFX::BuiltinFlipbook::Smoke);
+        const auto& pixels = m_kind == VFX::BuiltinFlipbook::Fire ? fire : smoke;
+        c.fillRect(rect(), prism::theme().field);
+        c.blitBlend(pixels.data(), VFX::kBuiltinFlipbookCell, VFX::kBuiltinFlipbookCell,
+                    VFX::kBuiltinFlipbookCell, rect());
+    }
+private:
+    VFX::BuiltinFlipbook m_kind;
+};
+
+std::string VfxAssetName(const std::string& path) {
+    if (path.empty()) return "None";
+    if (path == VFX::kFireFlipbookPath) return "Baked Gas Fire";
+    if (path == VFX::kSmokeFlipbookPath) return "Baked Gas Smoke";
+    return std::filesystem::path(path).stem().string();
+}
+
+prism::Ref<prism::Widget> VfxAssetPicture(Editor& editor, const std::string& slot,
+                                      const std::string& path) {
+    if (const auto kind=VFX::ParseBuiltinFlipbook(path); slot=="Texture" && kind!=VFX::BuiltinFlipbook::None)
+        return prism::make<BuiltinSpriteThumbnail>(kind);
+    const auto kind = slot=="Material" ? AssetThumbnail::Kind::Material :
+                      slot=="Mesh" ? AssetThumbnail::Kind::Mesh : AssetThumbnail::Kind::Texture;
+    auto thumbnail=prism::make<AssetThumbnail>(editor,kind,48.F);
+    thumbnail->setAsset(path);
+    return thumbnail;
+}
+} // namespace
+
+prism::Ref<prism::Widget> BuildVfxAssetSlot(
+    Editor& editor, const std::size_t emitterIndex, const std::uint32_t moduleId,
+    const std::string_view field, const std::function<void()>& onAssetMutated, const bool inGraph) {
+    const auto* session=editor.VfxEditSessionPtr();
+    if (!session || emitterIndex>=session->system.emitters.size() || !IsVfxAssetSlot(field))
+        return prism::make<prism::Spacer>();
+    const auto* module=FindConstModuleInEmitter(session->system.emitters[emitterIndex],moduleId);
+    if (!module) return prism::make<prism::Spacer>();
+    const auto* desc=Asset::FindParticleModuleDescriptor(module->type);
+    const std::string slot(field);
+    if (!desc || !desc->defaultStrings.contains(slot)) return prism::make<prism::Spacer>();
+    const auto it=module->strings.find(slot);
+    const std::string cur=it==module->strings.end() ? desc->defaultStrings.at(slot) : it->second;
+    const auto kind=slot=="Material" ? Asset::AssetKind::Material :
+                    slot=="Mesh" ? Asset::AssetKind::Mesh : Asset::AssetKind::Texture;
+    const auto icon=slot=="Material" ? prism::Icon::Material : prism::Icon::Cube;
+    const bool sprite=module->type==Asset::ParticleModuleType::SpriteRenderer && slot=="Texture";
+    auto row=prism::hbox(4.F);
+    auto picture=prism::make<prism::Border>();
+    picture->setChild(VfxAssetPicture(editor,slot,cur));
+    row->add(picture);
+    auto column=prism::vbox(2.F);
+    if (inGraph) column->add(prism::make<prism::Label>(slot,prism::FontRole::Small));
+    auto picker=prism::make<prism::Button>(VfxAssetName(cur),icon,prism::ButtonStyle::Default);
+    picker->setAccessName("VFX "+slot);
+    picker->setTooltip(cur.empty() ? "Choose "+slot+" from project assets" : cur);
+    column->add(picker);
+    row->add(column,prism::Slot{1.F});
+    const auto document=session->path;
+    const auto assign=[&editor,document,emitterIndex,moduleId,slot,kind,onAssetMutated,
+                       weakPicker=std::weak_ptr<prism::Button>(picker),
+                       weakPicture=std::weak_ptr<prism::Border>(picture)](const std::string& path) {
+        auto* current=editor.VfxEditSessionPtr();
+        if (!current || current->path!=document || emitterIndex>=current->system.emitters.size()) return;
+        auto* existing=FindConstModuleInEmitter(current->system.emitters[emitterIndex],moduleId);
+        if (!existing) return;
+        // Revalidate after the menu was opened; a deleted/retyped asset or stale selection
+        // must never silently write the wrong reference.
+        if(!path.empty() && VFX::ParseBuiltinFlipbook(path)==VFX::BuiltinFlipbook::None) {
+            const auto choices=editor.ListVfxAssetChoices(kind);
+            if(std::find(choices.begin(),choices.end(),path)==choices.end())return;
+        }
+        const bool edited=editor.EditVfxSystem([&](Asset::ParticleSystemAsset& system){
+            auto* m=FindMutableModuleInEmitter(system.emitters[emitterIndex],moduleId);
+            if (!m) return;
+            static_cast<void>(AssignVfxAssetSlot(*m,slot,path));
+        });
+        if(!edited)return;
+        if (auto button=weakPicker.lock()) {
+            button->setText(VfxAssetName(path));
+            button->setTooltip(path.empty() ? "Choose "+slot+" from project assets" : path);
+        }
+        if (auto holder=weakPicture.lock()) holder->setChild(VfxAssetPicture(editor,slot,path));
+        if (onAssetMutated) onAssetMutated();
+    };
+    picker->onClick=[&editor,weak=std::weak_ptr<prism::Button>(picker),document,emitterIndex,moduleId,slot,kind,sprite,assign] {
+        auto button=weak.lock();
+        auto* current=editor.VfxEditSessionPtr();
+        if (!button || !current || current->path!=document) return;
+        std::vector<prism::MenuItem> items;
+        items.push_back(prism::MenuItem::Item("None",[assign]{assign("");}));
+        if (sprite) {
+            items.push_back(prism::MenuItem::Item("Baked Gas Fire",[assign]{assign(std::string(VFX::kFireFlipbookPath));}));
+            items.push_back(prism::MenuItem::Item("Baked Gas Smoke",[assign]{assign(std::string(VFX::kSmokeFlipbookPath));}));
+        }
+        if (kind==Asset::AssetKind::Material) {
+            if(emitterIndex<current->system.emitters.size()) {
+                if(const auto* m=FindConstModuleInEmitter(current->system.emitters[emitterIndex],moduleId)) {
+                    if(const auto pos=m->strings.find(slot);pos!=m->strings.end()&&!pos->second.empty())
+                        items.push_back(prism::MenuItem::Item("Open Material Graph",[&editor,path=pos->second]{
+                            static_cast<void>(editor.OpenVfxMaterialGraph(path));
+                        }));
+                }
+            }
+            items.push_back(prism::MenuItem::Item("New VFX Flow Material",[&editor,assign,document] {
+                auto* s=editor.VfxEditSessionPtr();
+                if (!s || s->path!=document) return;
+                const auto path=editor.CreateVfxFlowMaterial();
+                if (!path.empty()) assign(path);
+            }));
+        }
+        for (const auto& path:editor.ListVfxAssetChoices(kind)) {
+            // Full relative path disambiguates duplicate names; search matches folder or asset name.
+            items.push_back(prism::MenuItem::Item(path,[assign,path]{assign(path);}));
+        }
+        prism::showSearchMenu(std::move(items),button->rect(),prism::PopupPlacement::Below,"Search "+slot+" assets",true);
+    };
+    return row;
+}
+
 // -----------------------------------------------------------------------------
 // BuildVfxInspectorContent
 // -----------------------------------------------------------------------------
@@ -773,6 +939,7 @@ prism::Ref<prism::Widget> BuildVfxInspectorContent(
 
     const Asset::ParticleSystemAsset& sys = session->system;
     auto grid = prism::make<prism::PropertyGrid>();
+    grid->setStackNarrow(true);
 
     // 1. Selected Module section (if any valid module is selected).
     if (selectedEmitterIndex < sys.emitters.size() && selectedModuleId != 0U) {
@@ -1010,7 +1177,7 @@ prism::Ref<prism::Widget> BuildVfxInspectorContent(
                         };
                         pinBox->add(paramCombo);
                     }
-                    grid->addRow(modCat, pinName, pinBox);
+                    grid->addRow(modCat, pinName == "SoftDistance" ? "Soft intersection (m)" : pinName, pinBox);
                 }
 
                 // Vector inputs.
@@ -1280,6 +1447,28 @@ prism::Ref<prism::Widget> BuildVfxInspectorContent(
                 for (const auto& [pinName, defVal] : desc->defaultInts) {
                     const auto it = mod->ints.find(pinName);
                     const std::int32_t cur = (it != mod->ints.end()) ? it->second : defVal;
+                    if (mod->type == Asset::ParticleModuleType::SpriteRenderer && pinName == "Lighting") {
+                        auto picker = prism::make<prism::ComboBox>(
+                            std::vector<std::string>{"Unlit", "Scene scattering", "Smoke volume", "Volume lighting"}, std::clamp(cur, 0, 3));
+                        picker->onChange = [&editor, selectedEmitterIndex, selectedModuleId, onAssetMutated](const int index) {
+                            editor.EditVfxSystem([&](Asset::ParticleSystemAsset& s) {
+                                if (selectedEmitterIndex >= s.emitters.size()) return;
+                                if (auto* m = FindMutableModuleInEmitter(s.emitters[selectedEmitterIndex], selectedModuleId))
+                                    m->ints["Lighting"] = std::clamp(index, 0, 3);
+                            });
+                            if (onAssetMutated) onAssetMutated();
+                        };
+                        grid->addRow(modCat, "Lighting", picker);
+                        continue;
+                    }
+                    if (mod->type == Asset::ParticleModuleType::SpriteRenderer &&
+                        (pinName == "Rows" || pinName == "Columns")) {
+                        const auto texture = mod->strings.find("Texture");
+                        if (texture != mod->strings.end() && VFX::ParseBuiltinFlipbook(texture->second) != VFX::BuiltinFlipbook::None) {
+                            grid->addRow(modCat, pinName, prism::make<prism::Label>(std::to_string(VFX::kBuiltinFlipbookGrid), prism::FontRole::Small));
+                            continue;
+                        }
+                    }
                     grid->addRow(modCat, pinName, MakeTypedNumberField(static_cast<float>(cur), 1.0F, 0,
                         [&editor, selectedEmitterIndex, selectedModuleId, pinName, onAssetMutated](const float v) {
                             editor.EditVfxSystem([&](Asset::ParticleSystemAsset& s) {
@@ -1299,6 +1488,11 @@ prism::Ref<prism::Widget> BuildVfxInspectorContent(
                 for (const auto& [pinName, defVal] : desc->defaultStrings) {
                     const auto it = mod->strings.find(pinName);
                     const std::string cur = (it != mod->strings.end()) ? it->second : defVal;
+                    if (IsVfxAssetSlot(pinName)) {
+                        grid->addRow(modCat,pinName,BuildVfxAssetSlot(editor,selectedEmitterIndex,
+                            selectedModuleId,pinName,onAssetMutated));
+                        continue;
+                    }
                     auto textIn = prism::make<prism::TextInput>(cur, pinName);
                     textIn->onCommit = [&editor, selectedEmitterIndex, selectedModuleId, pinName, onAssetMutated](const std::string& v) {
                         editor.EditVfxSystem([&](Asset::ParticleSystemAsset& s) {
@@ -1369,7 +1563,7 @@ prism::Ref<prism::Widget> BuildVfxInspectorContent(
         grid->addRow(emCat, "Simulation Space", spaceCombo);
 
         auto targetCombo = prism::make<prism::ComboBox>(
-            std::vector<std::string>{"CPU", "GPU (unavailable)", "Auto (CPU fallback)"},
+            std::vector<std::string>{"CPU", "GPU (CPU fallback)", "Auto"},
             static_cast<int>(emitter.target));
         targetCombo->onChange = [&editor, selectedEmitterIndex, onAssetMutated](const int idx) {
             editor.EditVfxSystem([&](Asset::ParticleSystemAsset& s) {
@@ -1470,7 +1664,15 @@ prism::Ref<prism::Widget> BuildVfxInspectorContent(
             }
         }));
 
-    return prism::make<FitWidth>(grid);
+    auto workspace=prism::vbox(4.F);
+    auto search=prism::make<prism::TextInput>("","Search parameters");
+    search->setAccessName("Search parameters");
+    search->onChanged=[weak=std::weak_ptr<prism::PropertyGrid>(grid)](const std::string& value){
+        if(auto p=weak.lock())p->setFilter(value);
+    };
+    workspace->add(search);
+    workspace->add(grid);
+    return prism::make<FitWidth>(workspace);
 }
 
 std::optional<std::size_t> FindVfxParticleIndexById(

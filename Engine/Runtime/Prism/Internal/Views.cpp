@@ -816,10 +816,27 @@ void PropertyGrid::clear() {
   clearChildren();
 }
 
+void PropertyGrid::setFilter(std::string filter) {
+  filter=lower(std::move(filter));
+  if(m_filter==filter)return;
+  m_filter=std::move(filter);
+  applyVisibility();
+  relayout();
+  invalidate();
+}
+bool PropertyGrid::rowMatches(const Cat& cat,const Row& row) const {
+  return m_filter.empty() || lower(cat.name).find(m_filter)!=std::string::npos ||
+      lower(row.label).find(m_filter)!=std::string::npos;
+}
+bool PropertyGrid::categoryMatches(const Cat& cat) const {
+  return m_filter.empty() || lower(cat.name).find(m_filter)!=std::string::npos ||
+      std::any_of(cat.rows.begin(),cat.rows.end(),[&](const Row& r){return rowMatches(cat,r);});
+}
 void PropertyGrid::applyVisibility() {
   for (auto& c : m_cats) for (auto& r : c.rows) {
-    r.editor->setVisible(c.expanded);
-    if (r.extra) r.extra->setVisible(c.expanded);
+    const bool shown=categoryOpen(c) && rowMatches(c,r);
+    r.editor->setVisible(shown);
+    if (r.extra) r.extra->setVisible(shown);
   }
 }
 
@@ -827,9 +844,11 @@ Vec2 PropertyGrid::measure(Vec2 avail) {
   float w = avail.x, lw = labelW(w), h = 0;
   const bool stack = stacked(w);
   for (auto& c : m_cats) {
+    if(!categoryMatches(c))continue;
     h += m_sectionCards ? 37.f : editor_surface::enabled() ? 31.f : 26.f;
-    if (!c.expanded) continue;
+    if (!categoryOpen(c)) continue;
     for (auto& r : c.rows) {
+      if(!rowMatches(c,r))continue;
       const bool rowStack = stack || (m_sectionCards && wideInspectorField(r.editor.get(), w - lw - 16.f));
       Vec2 d = r.editor->measure({std::max(0.f, w - (rowStack ? 16.f : lw + 16.f)), 1e4f});
       r.h = std::max(26.f, d.y + 4) + (rowStack ? kStackLabelH : 0.f);
@@ -845,13 +864,17 @@ void PropertyGrid::arrange(Rect r) {
   const bool stack = stacked(r.w);
   float lw = stack ? r.w : labelW(r.w), y = r.y;
   for (auto& c : m_cats) {
+    c.header={};
+    for(auto& row:c.rows)row.rect={};
+    if(!categoryMatches(c))continue;
     if (m_sectionCards) y += 7.f;
     else if (editor_surface::enabled()) y += 5.f;
     const float headerH = m_sectionCards ? 30.f : 26.f;
     c.header = {r.x, y, r.w, headerH};
     y += headerH;
-    if (!c.expanded) continue;
+    if (!categoryOpen(c)) continue;
     for (auto& row : c.rows) {
+      if(!rowMatches(c,row))continue;
       row.rect = {r.x, y, r.w, row.h};
       const bool rowStack = stack || (m_sectionCards && wideInspectorField(row.editor.get(), r.w - lw - 16.f));
       const float labelW = rowStack ? r.w : lw;
@@ -881,11 +904,14 @@ void PropertyGrid::paint(Canvas& c) {
   float lw = stack ? m_rect.w : labelW(m_rect.w);
   const bool cards = m_sectionCards || editor_surface::enabled();
   for (auto& cat : m_cats) {
+    if(!categoryMatches(cat))continue;
+    const bool expanded=categoryOpen(cat);
     if (cards) {
       Rect card = cat.header;
-      if (cat.expanded && !cat.rows.empty()) card.h = cat.rows.back().rect.bottom() - card.y;
+      if (expanded) for (const auto& row:cat.rows)
+        if(rowMatches(cat,row)) card.h=std::max(card.h,row.rect.bottom()-card.y);
       const bool nested = cat.name.find(" / ") != std::string::npos;
-      const bool open = cat.expanded && !cat.rows.empty();
+      const bool open = expanded && !cat.rows.empty();
       const bool hot = Application::exists() && m_hovered &&
                        cat.header.contains(Application::get().mousePos());
       const bool dark = t.panel.luminance() < 0.5f;
@@ -912,16 +938,16 @@ void PropertyGrid::paint(Canvas& c) {
       drawIcon(c, inspectorSectionIcon(cat.name), {cat.header.x + 9.f, centerY - 8.f, 16.f, 16.f},
                t.textDim);
       if (cat.header.w >= 58.f) {
-        drawIcon(c, cat.expanded ? Icon::ChevronDown : Icon::ChevronRight,
+        drawIcon(c, expanded ? Icon::ChevronDown : Icon::ChevronRight,
                  {cat.header.right() - 23.f, centerY - 7.f, 14.f, 14.f}, t.textDim);
         c.textIn(*t.semibold, {cat.header.x + 33.f, cat.header.y,
                              std::max(0.f, cat.header.w - 61.f), cat.header.h},
-                 cat.name, cat.expanded ? t.textBright : t.text);
+                 cat.name, expanded ? t.textBright : t.text);
       }
     } else {
       c.fillRect(cat.header, t.header);
       c.fillRect({cat.header.x, cat.header.bottom() - 1, cat.header.w, 1}, t.border);
-      drawIcon(c, cat.expanded ? Icon::TriDown : Icon::TriRight, {cat.header.x + 6, cat.header.y + 6, 14, 14}, t.textDim);
+      drawIcon(c, expanded ? Icon::TriDown : Icon::TriRight, {cat.header.x + 6, cat.header.y + 6, 14, 14}, t.textDim);
       const Icon sectionIcon = inspectorSectionIcon(cat.name);
       const bool showIcon = sectionIcon != Icon::None && cat.header.w >= 80.f;
       if (showIcon)
@@ -930,8 +956,9 @@ void PropertyGrid::paint(Canvas& c) {
       c.textIn(*t.semibold, {cat.header.x + inset, cat.header.y,
                            std::max(0.f, cat.header.w - inset - 6.f), cat.header.h}, cat.name, t.text);
     }
-    if (!cat.expanded) continue;
+    if (!expanded) continue;
     for (auto& r : cat.rows) {
+      if(!rowMatches(cat,r))continue;
       if (!cards || &r != &cat.rows.back()) {
         const float inset = cards ? 9.f : 0.f;
         c.fillRect({r.rect.x + inset, r.rect.bottom() - 1, std::max(0.f, r.rect.w - 2.f * inset), 1},
@@ -961,9 +988,9 @@ const std::string& PropertyGrid::tooltipAt(Vec2 p) const {
   static const std::string none;
   float lw = labelW(m_rect.w);
   for (auto& c : m_cats)
-    if (c.expanded)
+    if (categoryMatches(c) && categoryOpen(c))
       for (auto& r : c.rows)
-        if (r.rect.contains(p)) {
+        if (rowMatches(c,r) && r.rect.contains(p)) {
           const bool rowStack = stacked(m_rect.w) ||
               (m_sectionCards && wideInspectorField(r.editor.get(), m_rect.w - lw - 16.f));
           if (rowStack ? p.y < r.rect.y + kStackLabelH : p.x < m_rect.x + lw) return r.tip;
@@ -975,7 +1002,8 @@ bool PropertyGrid::onMouseDown(const MouseEvent& e) {
   if (e.button != MouseButton::Left) return false;
   float lw = labelW(m_rect.w);
   for (auto& c : m_cats) {
-    if (c.header.contains(e.pos)) {
+    if (categoryMatches(c) && c.header.contains(e.pos)) {
+      if(!m_filter.empty())return true;
       c.expanded = !c.expanded;
       applyVisibility();
       relayout();

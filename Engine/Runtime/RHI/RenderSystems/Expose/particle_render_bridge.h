@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -71,7 +72,7 @@ public:
     /// are sampled at normalized age zero until GPU-side curve evaluation is available.
     [[nodiscard]] static bool BuildGpuSpriteAppearance(
         const VFX::VfxInstance& instance, std::size_t emitterIndex,
-        std::uint64_t attachEntityKey, VfxSpriteBatch& outAppearance);
+        std::uint64_t attachEntityKey, VfxSpriteBatch& outAppearance,bool ribbon=false);
 
     /// Extracts active VFX sprite, ribbon, and mesh batches from `world` into `outDrawList`, transforming local-space
     /// emitters by their owner transform, computing signed view-space depth along `cameraForward`
@@ -90,6 +91,9 @@ public:
 /// must remain CPU-owned until their exact GPU semantics are implemented.
 [[nodiscard]] bool IsVfxGpuEmitterProgramCompatible(
     const VFX::ParticleProgram& program, std::string* outError = nullptr);
+
+/// Builds immutable normalized-age lookup tables using the CPU's compiled samples.
+[[nodiscard]] bool BuildVfxGpuLifetimeTables(const VFX::ParticleProgram& program, VfxGpuLifetimeTables& out);
 
 /// Persistent CPU-side clock/carry state for the supported GPU Spawn Rate/Burst subset.
 /// Scratch arrays retain capacity between frames and are not particle state.
@@ -122,9 +126,22 @@ public:
 /// Owns one persistent GPU resource set for each generational VFX instance/emitter pair.
 /// Retiring an entry releases the manager's lease; command buffers and draw batches that
 /// retained the same lease keep the underlying RHI buffers alive until their work is discarded.
+struct VfxGpuProfileSample final {
+    float simulationMs = -1.F; // negative = no complete native timestamp result
+    double eventReadbackMs = 0.0;
+    std::size_t eventReadbacks = 0U;
+    std::size_t eventRecords = 0U;
+    std::size_t timedDispatches = 0U;
+    std::uint64_t resolvedFrame = 0U;
+    std::uint64_t observedFrame = 0U;
+};
+
 class VfxGpuEmitterResourceStore final {
 public:
-    VfxGpuEmitterResourceStore(IRenderDevice& device, ComputeSystem& computeSystem) noexcept
+    explicit VfxGpuEmitterResourceStore(IRenderDevice& device)
+        : m_device(device), m_ownedCompute(std::make_unique<ComputeSystem>(device)),
+          m_computeSystem(*m_ownedCompute) {}
+    VfxGpuEmitterResourceStore(IRenderDevice& device, IComputeSystem& computeSystem) noexcept
         : m_device(device), m_computeSystem(computeSystem) {}
     ~VfxGpuEmitterResourceStore();
 
@@ -163,9 +180,31 @@ public:
     std::size_t SynchronizeCompletedEmitters(VFX::VfxWorld& world,
                                              std::uint64_t frameNumber) noexcept;
 
+    /// Opt-in instrumentation; unsupported devices retain CPU-only diagnostics.
+    void SetProfilingEnabled(bool enabled) noexcept;
+    [[nodiscard]] const VfxGpuProfileSample& GetProfileSample() const noexcept { return m_profile; }
+
+    /// Drives a VFX world with exact CPU substep timing and backend selection.
+    void TickWorld(VFX::VfxWorld& world,float deltaSeconds,const VFX::VfxFrameView& view = {});
+    /// Appends resident draw batches after CPU extraction; never advances the world.
+    void AppendWorldDrawBatches(const VFX::VfxWorld& world,VfxDrawList& drawList);
     [[nodiscard]] std::size_t GetEntryCount() const noexcept { return m_entries.size(); }
 
 private:
+    static constexpr std::size_t kProfileRingFrames = 3U;
+    static constexpr std::size_t kProfileMaxDispatches = 32U;
+    struct ProfilePair final { QueryHandle begin{}, end{}; };
+    struct ProfileSlot final {
+        std::array<ProfilePair,kProfileMaxDispatches> pairs{};
+        std::size_t count = 0U;
+        std::uint64_t frame = 0U;
+        bool valid = true;
+    };
+    void ClearProfileSlot(ProfileSlot& slot) noexcept;
+    void HarvestProfile() noexcept;
+    bool m_profiling = false;
+    VfxGpuProfileSample m_profile{};
+    std::array<ProfileSlot,kProfileRingFrames> m_profileRing{};
     struct Entry final {
         VFX::VfxHandle handle{};
         std::size_t emitterIndex = 0U;
@@ -181,8 +220,11 @@ private:
         VFX::VfxHandle handle, std::size_t emitterIndex) const noexcept;
 
     IRenderDevice& m_device;
-    ComputeSystem& m_computeSystem;
+    std::unique_ptr<ComputeSystem> m_ownedCompute;
+    IComputeSystem& m_computeSystem;
     std::vector<Entry> m_entries;
+    std::uint64_t m_autoTransferSerial=1U;
+    std::uint64_t m_worldFrame=0U;
 };
 
 } // namespace AE::Render

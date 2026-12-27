@@ -120,7 +120,7 @@ TEST(ParticleSystemAssetTest, RoundTripsEveryModuleType) {
     emitter.comments = {{1U, 4U}};
 
     const auto& catalog = GetParticleModuleCatalog();
-    ASSERT_EQ(catalog.size(), 46U);
+    ASSERT_EQ(catalog.size(), 52U);
     std::uint32_t nextId = 1U;
     for (const ParticleModuleDescriptor& desc : catalog) {
         ParticleModule mod = MakeRichNonDefaultModule(nextId++, desc);

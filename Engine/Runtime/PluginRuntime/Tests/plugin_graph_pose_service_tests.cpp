@@ -546,5 +546,20 @@ TEST(PluginGraphPoseService, BoneFieldsRetainTextStorage) {
     ASSERT_TRUE(Scene::SetAnimationExternalSetting(node, fields[0], 0, "shoulder"));
     EXPECT_EQ(Scene::AnimationExternalText(node, fields[0]), "shoulder");
 }
+
+TEST(PluginGraphPoseService, LabeledChoicesKeepStableStoredValues) {
+    const auto fields = Scene::ParseAnimationExternalFields(
+        "labeled-choice\tdatabase\tDatabase\t\t\t\t\t\t\tlegacy-id\tWalk\tother-id\tRun\n"
+        "choice\tmode\tMode\t\t\t\t\t\t\tAutomatic\n");
+    ASSERT_EQ(fields.size(), 2U);
+    EXPECT_EQ(fields[0].ChoiceLabel("legacy-id"), "Walk");
+    EXPECT_EQ(fields[0].ChoiceLabel("other-id"), "Run");
+    EXPECT_EQ(fields[0].ChoiceLabel("missing"), "missing");
+    EXPECT_EQ(fields[1].ChoiceLabel("Automatic"), "Automatic");
+    Scene::AnimationGraphNode node;
+    node.kind = Scene::AnimationGraphNodeKind::External;
+    ASSERT_TRUE(Scene::SetAnimationExternalSetting(node, fields[0], 0, "legacy-id"));
+    EXPECT_EQ(Scene::AnimationExternalText(node, fields[0]), "legacy-id");
+}
 } // namespace
 } // namespace AE::PluginRuntime::Tests

@@ -113,7 +113,11 @@ protected:
         ASSERT_TRUE(Asset::SaveAnimationLibraryAsset(library, libraryPath));
         files[kLibrary] = libraryPath;
         assetPath = root / "Moves.aeposedb";
-        ASSERT_TRUE(CreateStarterPoseDatabase(MakeIo(files), assetPath));
+        // Most existing tests exercise legacy descriptors with an authored embedded schema.
+        PoseDatabaseFile legacy;
+        legacy.databaseId = "Moves";
+        legacy.schemaJson = SerializePoseSchema(Api::MakeStarterSchema());
+        ASSERT_TRUE(MakeIo(files).write(PathToUtf8(assetPath), kPoseDatabaseKind, SerializePoseDatabaseFile(legacy)));
     }
     DocumentIo Resolver() const {
         return MakeIo(files);
@@ -129,7 +133,7 @@ protected:
     std::map<std::uint64_t, std::filesystem::path> files;
 };
 
-TEST_F(PoseDatabaseDocumentTest, AStarterDatabaseIsValidAndOpens) {
+TEST_F(PoseDatabaseDocumentTest, ALegacyDatabaseIsValidAndOpens) {
     PoseDatabaseDocument document(Resolver());
     ASSERT_TRUE(document.Open(assetPath).IsOk());
     EXPECT_TRUE(document.IsOpen());
@@ -873,6 +877,101 @@ TEST(PoseSchemaDocument, InvalidSchemaCannotBeSavedAndCanBeUndone) {
     EXPECT_TRUE(document.Save().IsOk());
 }
 
+
+TEST_F(PoseDatabaseDocumentTest, NewDatabaseRequiresStandaloneSchemaAndCanSaveDraft) {
+    const auto path = root / "New.asset";
+    ASSERT_TRUE(CreateStarterPoseDatabase(Resolver(), path));
+    PoseDatabaseDocument document(Resolver());
+    ASSERT_TRUE(document.Open(path).IsOk());
+    EXPECT_FALSE(document.HasSchema());
+    EXPECT_FALSE(document.HasLegacySchema());
+    EXPECT_NE(document.SchemaProblem().find("Assign a Pose Schema asset"), std::string::npos);
+    ASSERT_TRUE(document.SetAnimationLibrary(kLibrary, libraryPath).IsOk());
+    ASSERT_TRUE(document.Save().IsOk());
+    Api::BuildRequest request;
+    EXPECT_EQ(document.PrepareBuild(request).code, DocumentCode::InvalidSchema);
+
+    const auto schemaPath = root / "Reusable.asset";
+    ASSERT_TRUE(CreateStarterPoseSchema(Resolver(), schemaPath));
+    constexpr AssetId schemaGuid = 700U;
+    files[schemaGuid] = schemaPath;
+    ASSERT_TRUE(document.SetSchemaAsset(schemaGuid, schemaPath).IsOk());
+    EXPECT_TRUE(document.HasSchema());
+    EXPECT_FALSE(document.HasLegacySchema());
+    ASSERT_TRUE(document.Save().IsOk());
+    EXPECT_TRUE(document.PrepareBuild(request).IsOk());
+    PoseDatabaseFile stored;
+    const auto payload = Resolver().read(PathToUtf8(path), kPoseDatabaseKind);
+    ASSERT_TRUE(payload);
+    ASSERT_TRUE(ParsePoseDatabaseFile(*payload, stored));
+    EXPECT_EQ(stored.schemaAsset, schemaGuid);
+    EXPECT_TRUE(stored.schemaJson.empty());
+}
+
+TEST_F(PoseDatabaseDocumentTest, ExtractLegacySchemaPreservesRulesAndCanUndoLink) {
+    auto io = Resolver();
+    io.createExclusive = [&io](const std::string& path, std::uint32_t kind, const std::string& data) {
+        if (std::filesystem::exists(PathFromUtf8(path))) return ExclusiveAssetCreateResult::AlreadyExists;
+        return io.write(path, kind, data) ? ExclusiveAssetCreateResult::Created : ExclusiveAssetCreateResult::Failed;
+    };
+    PoseDatabaseDocument document(io);
+    ASSERT_TRUE(document.Open(assetPath).IsOk());
+    ASSERT_TRUE(document.SetAnimationLibrary(kLibrary, libraryPath).IsOk());
+    ASSERT_TRUE(document.SetClipTags(100U, {"idle"}));
+    const PoseSchema legacy = document.Schema();
+    const auto path = root / "Extracted.asset";
+    ASSERT_TRUE(document.ExportLegacySchema(path).IsOk());
+    EXPECT_TRUE(document.HasLegacySchema());
+    EXPECT_EQ(document.ExportLegacySchema(path).code, DocumentCode::CannotWrite);
+    PoseSchemaDocument standalone(io);
+    ASSERT_TRUE(standalone.Open(path).IsOk());
+    EXPECT_EQ(standalone.Schema(), legacy);
+    constexpr AssetId schemaGuid = 701U;
+    files[schemaGuid] = path;
+    ASSERT_TRUE(document.SetSchemaAsset(schemaGuid, path).IsOk());
+    EXPECT_FALSE(document.HasLegacySchema());
+    EXPECT_EQ(document.Schema(), legacy);
+    EXPECT_EQ(document.Clips()[0].tags, std::vector<std::string>({"idle"}));
+    ASSERT_TRUE(document.Undo());
+    EXPECT_TRUE(document.HasLegacySchema());
+    EXPECT_EQ(document.Schema(), legacy);
+    EXPECT_EQ(document.Clips()[0].tags, std::vector<std::string>({"idle"}));
+    EXPECT_TRUE(std::filesystem::exists(path)); // Undo only restores the database's owner; never deletes the asset.
+}
+
+TEST_F(PoseDatabaseDocumentTest, LinkedSchemaRefreshIsUsedByBuildAndUnknownTagsArePreserved) {
+    auto io = Resolver();
+    const auto path = root / "Shared.asset";
+    ASSERT_TRUE(CreateStarterPoseSchema(io, path));
+    constexpr AssetId schemaGuid = 702U;
+    files[schemaGuid] = path;
+    PoseSchemaDocument shared(io);
+    ASSERT_TRUE(shared.Open(path).IsOk());
+    PoseDatabaseDocument document(io);
+    ASSERT_TRUE(document.Open(assetPath).IsOk());
+    ASSERT_TRUE(document.SetAnimationLibrary(kLibrary, libraryPath).IsOk());
+    ASSERT_TRUE(document.SetClipTags(100U, {"idle"}));
+    ASSERT_TRUE(document.SetSchemaAsset(schemaGuid, path).IsOk());
+    ASSERT_TRUE(document.Save().IsOk());
+
+    shared.Edit([](PoseSchema& schema) {
+        schema.sampleRate = 60.0F;
+        std::erase(schema.tags, std::string{"idle"});
+    });
+    ASSERT_TRUE(shared.Save().IsOk());
+    Api::BuildRequest plan;
+    EXPECT_EQ(document.PrepareBuild(plan).code, DocumentCode::UnknownTag);
+    EXPECT_EQ(document.Schema().sampleRate, 60.0F);
+    EXPECT_FALSE(document.IsDirty()); // external schema edit did not silently rewrite our descriptor
+    EXPECT_EQ(document.Clips()[0].tags, std::vector<std::string>({"idle"}));
+    ASSERT_TRUE(document.UpdateClipTags({100U}, {}, {"idle"}));
+    ASSERT_TRUE(document.PrepareBuild(plan).IsOk());
+    EXPECT_EQ(plan.schema, document.Schema());
+
+    std::filesystem::remove(path);
+    EXPECT_EQ(document.PrepareBuild(plan).code, DocumentCode::InvalidSchema);
+    EXPECT_EQ(document.SchemaAsset(), schemaGuid);
+}
 
 TEST_F(PoseDatabaseDocumentTest, ADatabaseCanReferenceAReusableSchemaAndLegacyEditingForksIt) {
     const std::filesystem::path schemaPath = root / "Humanoid.asset";

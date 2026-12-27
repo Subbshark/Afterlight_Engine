@@ -818,6 +818,21 @@ void EditorViewportGizmos::Sync() {
     };
     if (m_editor.m_services && m_editor.GetPlayModeState() != EditorPlayModeState::Edit) {
         auto& em = m_editor.m_services->GetEntityManager();
+        mix(&state.playTrajectoryVisible,sizeof(state.playTrajectoryVisible));
+        mix(&state.playCollisionVisible,sizeof(state.playCollisionVisible));
+        if (state.playCollisionVisible) {
+            for (const auto& line : state.playColliderLines) {
+                mix(line.from.data(),sizeof(line.from));
+                mix(line.to.data(),sizeof(line.to));
+            }
+            if (const auto camera=TraversalCamera(em,m_camera,view,m_gameWorkspace)) {
+                mix(&camera->eye,sizeof(camera->eye));
+                mix(&camera->fwd,sizeof(camera->fwd));
+                mix(&camera->right,sizeof(camera->right));
+                mix(&camera->focal,sizeof(float));
+                mix(&camera->orthoScale,sizeof(float));
+            }
+        }
         if (const auto* trace = FindTraversalTrace(em)) {
             mix(&trace->state,sizeof(trace->state));
             mix(&trace->mantle,sizeof(trace->mantle));
@@ -1531,25 +1546,34 @@ void EditorViewportGizmos::paint(prism::Canvas& c) {
     }
     if (m_editor.m_services && m_editor.GetPlayModeState() != EditorPlayModeState::Edit) {
         auto& em = m_editor.m_services->GetEntityManager();
-        if (const auto* trace = FindTraversalTrace(em)) {
-            const auto source=Scene::AnimationExternalNodes().Find(trace->sourceType);
-            if (source)
-                if (const auto camera=TraversalCamera(em,m_camera,r,m_gameWorkspace))
-                    DrawRouteOverlay(c,r,*camera,source->RouteOverlay(*trace));
-        }
-        if (const auto camera=TraversalCamera(em,m_camera,r,m_gameWorkspace)) {
-            auto trajectoryDepth=m_depth;
-            trajectoryDepth.occlusionMarginPixels=4.F;
-            if (m_gameWorkspace && Scene::FindCurrentCameraEntity(em)) {
-                // Play's depth is measured from the actual camera, not the authoring eye.
-                trajectoryDepth.zOffset=0.F;
-                trajectoryDepth.bias=camera->ortho ? 0.F : .004F;
-                trajectoryDepth.minTolerance=camera->ortho ? .03F : .02F;
+        if (!m_gameWorkspace || m_editor.m_viewportOverlayState.playTrajectoryVisible) {
+            if (const auto* trace = FindTraversalTrace(em)) {
+                const auto source=Scene::AnimationExternalNodes().Find(trace->sourceType);
+                if (source)
+                    if (const auto camera=TraversalCamera(em,m_camera,r,m_gameWorkspace))
+                        DrawRouteOverlay(c,r,*camera,source->RouteOverlay(*trace));
             }
-            em.ForEach<Scene::AnimationGraphComponent>(
-                [&](Scene::Entity,const Scene::AnimationGraphComponent& graph) {
-                    DrawSwingFloor(c,r,*camera,graph,depth ? &trajectoryDepth : nullptr,m_gameWorkspace);
-                });
+            if (const auto camera=TraversalCamera(em,m_camera,r,m_gameWorkspace)) {
+                auto trajectoryDepth=m_depth;
+                trajectoryDepth.occlusionMarginPixels=4.F;
+                if (m_gameWorkspace && Scene::FindCurrentCameraEntity(em)) {
+                    // Play's depth is measured from the actual camera, not the authoring eye.
+                    trajectoryDepth.zOffset=0.F;
+                    trajectoryDepth.bias=camera->ortho ? 0.F : .004F;
+                    trajectoryDepth.minTolerance=camera->ortho ? .03F : .02F;
+                }
+                em.ForEach<Scene::AnimationGraphComponent>(
+                    [&](Scene::Entity,const Scene::AnimationGraphComponent& graph) {
+                        DrawSwingFloor(c,r,*camera,graph,depth ? &trajectoryDepth : nullptr,m_gameWorkspace);
+                    });
+            }
+        }
+        if (m_gameWorkspace && m_editor.m_viewportOverlayState.playCollisionVisible) {
+            if (const auto camera=TraversalCamera(em,m_camera,r,true)) {
+                const auto vec=[](const std::array<float,3>& pos) {return prism::Vec3{pos[0],pos[1],pos[2]};};
+                for (const auto& line : m_editor.m_viewportOverlayState.playColliderLines)
+                    prism::drawWorldLine(c,*camera,vec(line.from),vec(line.to),prism::theme().info,1.5F);
+            }
         }
     }
     DrawLookAtMarkers(c);

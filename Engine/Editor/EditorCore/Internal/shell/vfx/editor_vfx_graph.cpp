@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 
 #include "editor_vfx_graph.h"
+#include "editor_vfx_inspector.h"
 
 #include <algorithm>
 #include <array>
@@ -13,6 +14,8 @@
 #include <cstring>
 #include <filesystem>
 #include <functional>
+#include <iomanip>
+#include <sstream>
 #include <map>
 #include <optional>
 #include <set>
@@ -319,6 +322,20 @@ constexpr float kDetachedRowY = 760.0F;
 
     // String inputs.
     for (const auto& [name, defVal] : desc.defaultStrings) {
+        if (IsVfxAssetSlot(name)) {
+            // The host supplies a typed picker/thumbnail body. Asset values remain in the
+            // authored module, not editable string pins or graph serialization.
+            node.bodyH += 56.F;
+            node.bodyW = 205.F;
+            // Carry references only as opaque clipboard metadata; existing module data
+            // remains authoritative. This lets a newly duplicated node retain its assets.
+            std::string path=defVal;
+            if(instance)if(const auto it=instance->strings.find(name);it!=instance->strings.end())path=it->second;
+            std::ostringstream binding;
+            binding << std::quoted(name) << ' ' << std::quoted(path) << ' ';
+            node.hostBinding+=binding.str();
+            continue;
+        }
         std::string val = defVal;
         if (instance != nullptr) {
             if (const auto it = instance->strings.find(name); it != instance->strings.end()) {
@@ -428,7 +445,49 @@ constexpr std::array<MathOpSpec, 21> kMathOpSpecs{{
     return node;
 }
 
+// Node dimensions are measured by PRISM when the node is added. Use those
+// bounds, rather than a guessed fixed width, for generated graph positions.
+bool SeparateOverlaps(prism::BlueprintGraph& graph, const std::set<int>& fixed) {
+    constexpr float gap = 24.F;
+    std::vector<int> settled, movable;
+    for(const auto& n:graph.nodes()) (fixed.contains(n.id)?settled:movable).push_back(n.id);
+    std::sort(movable.begin(),movable.end(),[&](int a,int b) {
+        const auto& x=*graph.findNode(a); const auto& y=*graph.findNode(b);
+        if(x.pos.x!=y.pos.x)return x.pos.x<y.pos.x;
+        if(x.pos.y!=y.pos.y)return x.pos.y<y.pos.y;
+        return a<b;
+    });
+    bool changed=false;
+    for(const int id:movable) {
+        const auto& n=*graph.findNode(id);
+        float x=n.pos.x;
+        // Each move clears at least one settled rectangle to its right.
+        for(std::size_t pass=0;pass<settled.size();++pass) {
+            float next=x;
+            for(const int other:settled) {
+                const auto& r=*graph.findNode(other);
+                const bool vertical=n.pos.y<r.pos.y+r.size.y+gap &&
+                                    r.pos.y<n.pos.y+n.size.y+gap;
+                if(vertical && x<r.pos.x+r.size.x+gap &&
+                   r.pos.x<x+n.size.x+gap)
+                    next=std::max(next,r.pos.x+r.size.x+gap);
+            }
+            if(next==x)break;
+            x=next;
+        }
+        changed|=graph.setNodePosition(id,{x,n.pos.y});
+        settled.push_back(id);
+    }
+    return changed;
+}
+
 } // namespace
+
+bool TidyVfxGraph(prism::BlueprintGraph& graph) {
+    const bool changed=SeparateOverlaps(graph,{});
+    if(changed)graph.invalidate();
+    return changed;
+}
 
 void BuildEmitterGraph(const Asset::ParticleSystemAsset& system,
                           const std::size_t emitterIndex,
@@ -438,6 +497,7 @@ void BuildEmitterGraph(const Asset::ParticleSystemAsset& system,
         return;
     }
     const Asset::ParticleEmitterAsset& emitter = system.emitters[emitterIndex];
+    std::set<int> authored;
 
     const auto addStageChain = [&](const Asset::ParticleStage stage,
                                    const std::vector<Asset::ParticleModule>& modules) {
@@ -457,7 +517,7 @@ void BuildEmitterGraph(const Asset::ParticleSystemAsset& system,
                                   std::abs(node.pos.x) < 1.0e-4F && std::abs(node.pos.y) < 1.0e-4F;
             if (unplaced) {
                 node.pos = prism::Vec2{kFirstModuleX + static_cast<float>(i) * kModuleSpacingX, rowY};
-            }
+            } else authored.insert(node.id);
             maxModuleX = std::max(maxModuleX, node.pos.x + kModuleSpacingX);
             chainNodeIds.push_back(node.id);
             graph.addNode(std::move(node));
@@ -468,6 +528,7 @@ void BuildEmitterGraph(const Asset::ParticleSystemAsset& system,
         const float stageX = savedStagePos.placed ? savedStagePos.x : std::max(kStageNodeX, maxModuleX + 60.0F);
         const float stageY = savedStagePos.placed ? savedStagePos.y : rowY;
         graph.addNode(MakeStageOutputNode(stage, stageX, stageY));
+        if(savedStagePos.placed)authored.insert(StageNodeIdFor(stage));
 
         const int stageNodeId = StageNodeIdFor(stage);
         for (std::size_t i = 0U; i < chainNodeIds.size(); ++i) {
@@ -497,7 +558,7 @@ void BuildEmitterGraph(const Asset::ParticleSystemAsset& system,
             if (unplaced) {
                 node.pos = prism::Vec2{kFirstModuleX + static_cast<float>(slot) * kModuleSpacingX,
                                        kDetachedRowY};
-            }
+            } else authored.insert(node.id);
             ++slot;
             detachedIds.insert(mod.id);
             graph.addNode(std::move(node));
@@ -523,6 +584,7 @@ void BuildEmitterGraph(const Asset::ParticleSystemAsset& system,
     // Add any Math / Value nodes and connect their wires.
     for (const Asset::ParticleMathNode& mathNode : emitter.mathNodes) {
         graph.addNode(MakeMathGraphNode(mathNode));
+        authored.insert(static_cast<int>(mathNode.id));
     }
     for (const Asset::ParticleMathNode& mathNode : emitter.mathNodes) {
         for (std::size_t pinIdx = 0U; pinIdx < mathNode.inputs.size(); ++pinIdx) {
@@ -572,6 +634,7 @@ void BuildEmitterGraph(const Asset::ParticleSystemAsset& system,
     connectModuleWires(emitter.particleUpdate);
     connectModuleWires(emitter.render);
     connectModuleWires(emitter.detached);
+    static_cast<void>(SeparateOverlaps(graph,authored));
 }
 
 bool ExtractEmitterFromGraph(const prism::BlueprintGraph& graph,
@@ -696,6 +759,15 @@ bool ExtractEmitterFromGraph(const prism::BlueprintGraph& graph,
                 ? *prevIt->second
                 : Asset::MakeDefaultParticleModule(static_cast<std::uint32_t>(gnode.id), desc->type,
                                                      gnode.pos.x, gnode.pos.y);
+
+        if (prevIt==prevModules.end() && !gnode.hostBinding.empty()) {
+            std::istringstream binding(gnode.hostBinding);
+            std::string name,path;
+            while(binding>>std::quoted(name)>>std::quoted(path)) {
+                if(IsVfxAssetSlot(name) && desc->defaultStrings.contains(name))
+                    static_cast<void>(AssignVfxAssetSlot(mod,name,path));
+            }
+        }
 
         // Preserve exact coordinates if the node was not dragged from its initial integer/float placement.
         if (prevIt != prevModules.end() &&
