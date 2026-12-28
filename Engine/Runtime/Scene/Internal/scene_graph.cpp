@@ -20,6 +20,7 @@
 #include "platform.h"
 #include "hierarchy_component.h"
 #include "world_transform_component.h"
+#include "scene_world_frame.h"
 #include "entity_enabled.h"
 
 namespace AE::Scene {
@@ -537,7 +538,7 @@ void SceneGraph::Update(IEntityManager& entityManager) {
             const bool shouldRecompute = world.dirty || parentWasRecomputed;
             bool publishedValid = IsWorldTransformComponentValid(world);
             if (shouldRecompute) {
-                const TransformComponent& local = *item.local;
+                const TransformComponent local = ResolveEvaluatedLocalTransform(entityManager, item.entity, *item.local);
                 WorldTransformComponent candidate =
                     !composesFromParent
                         ? MakeWorldTransformFromLocal(local, world.dirty)

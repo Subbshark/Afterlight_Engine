@@ -26,7 +26,9 @@ bool IsCameraComponentValid(const CameraComponent& camera) noexcept {
            camera.apertureFStop <= 64.0F &&
            std::isfinite(camera.shutterSpeedSeconds) && camera.shutterSpeedSeconds > 0.0F &&
            camera.shutterSpeedSeconds <= 3600.0F &&
-           std::isfinite(camera.iso) && camera.iso >= 10.0F && camera.iso <= 409600.0F;
+           std::isfinite(camera.iso) && camera.iso >= 10.0F && camera.iso <= 409600.0F &&
+           std::isfinite(camera.boneGimbalHalfLife) && camera.boneGimbalHalfLife >= 0.F &&
+           camera.boneGimbalHalfLife <= 1.F;
 }
 
 float ComputePhysicalCameraExposure(const CameraComponent& camera) noexcept {

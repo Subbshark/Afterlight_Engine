@@ -1772,7 +1772,7 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep,
             const auto* rigRotation = groundFrame ? &groundFrame->rotation : rigFrame ? &rigFrame->worldRotation : nullptr;
             if (liveOwner != Scene::kInvalidEntity) {
                 Scene::BindPlayerCameraLookParameter(*m_entityManager,
-                    Scene::ResolvePossessedPlayer(*m_entityManager), skeletonEntity, tree);
+                    Scene::ResolvePossessedPlayer(*m_entityManager), skeletonEntity, tree, m_sceneGraph.get());
             }
             Scene::ResolveAnimationGraphObjectTargets(*m_entityManager, skeletonEntity, tree);
             const bool posed = Scene::StepControllerAnimationGraph(tree, clipFor, animDeltaSeconds * mixer.speedScale,

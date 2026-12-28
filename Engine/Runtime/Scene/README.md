@@ -32,21 +32,28 @@ Author these objects together in the **Entity Editor** for a reusable player.
 References inside the same Entity asset remap when it is placed in a Level;
 each player instance has its own target. Level-only rigs may use the same setup.
 
-- Add a direct Object3D child of the Player named `CameraPivot`. Put Camera3D
-  below it at zero position/rotation and assign the pivot as the Player's
-  **Camera Root**. Do not put a BoneAttachment on CameraPivot or Camera3D.
-- Add a separate BoneAttachment3D for the eye socket (e.g. `AES_CameraFps_CE`)
-  and assign it as **Camera Gimbal Anchor**. Body movement and look rotation
-  remain immediate; the gimbal only filters the socket position relative to
-  the body. **Gimbal Half-Life** is seconds; zero means no positional filtering.
+- Add a BoneAttachment3D under Player3D, choose its Skeleton and eye bone, and
+  add Camera3D directly as a child of the attachment. **Bone Motion Gimbal**
+  is enabled by default on Camera3D; the Inspector's **Active** indicator
+  shows when the attachment is bound. This is evaluated both while authoring
+  (including animation preview) and in Play, without changing authored camera
+  transforms or moving objects in the Outliner.
+- No Camera Root or Camera Gimbal Anchor assignment is required for this
+  layout. An existing Camera Root pointing to the attachment selects its
+  eligible camera child. Body motion and input look remain immediate; the
+  camera cancels the attachment rotation and filters local positional motion
+  using **Camera3D / Gimbal / Position Half-Life**. Zero means no positional filtering.
+  Disable Bone Motion Gimbal to use ordinary bone inheritance.
+- The older independent CameraPivot and separate Camera Gimbal Anchor layout
+  remains supported, with its own Player3D **Gimbal Half-Life**.
 - Add a Marker3D named `LookTarget` and assign it as **Camera Look Target**.
   Play moves it along the current camera ray at **Look Target Distance**. Keep
   it out of the camera's parent chain. Leaving it unset changes no existing
   fixed Look At target.
 - In the AnimGraph's Look At node, use **Object** as its target source and select
-  `LookTarget` directly. A marker parented to CameraPivot follows the moving
-  view; the Animator reads its fresh position in skeleton space before posing
-  any bones. A reference to an object attached to the same moving skeleton
+  `LookTarget` directly. For a bone-child camera, use a separate marker under
+  Player3D, outside the BoneAttachment branch. The Animator reads its position
+  in skeleton space before posing any bones. A reference to an object attached to the same moving skeleton
   is refused to prevent a feedback loop.
 - Alternatively, to have the head follow via a parameter, add a Vector3 AnimGraph parameter named
   `CameraLookTarget` to the graph that drives the anchor's skeleton. Set the

@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "camera_component.h"
+#include "bone_attachment_3d.h"
 #include "hierarchy_component.h"
 #include "name_component.h"
 #include "i_entity_manager.h"
@@ -185,36 +186,33 @@ Entity FindPlayerCamera(IEntityManager& entityManager, const Entity player) {
     if (entityManager.HasComponent<CameraComponent>(player)) {
         return player;
     }
+    const Entity look = FindPlayerLookTarget(entityManager, player);
     Entity best = kInvalidEntity;
-    entityManager.ForEach<CameraComponent>([&entityManager, player, &best](const Entity entity,
-                                                                                CameraComponent&) {
-        if (entity == player) {
-            return;
-        }
+    Entity onLookBranch = kInvalidEntity;
+    entityManager.ForEach<CameraComponent>([&](const Entity entity, CameraComponent&) {
+        if (entity == player) return;
         Entity cursor = entity;
         bool underPlayer = false;
-        while (entityManager.IsAlive(cursor)) {
-            if (!entityManager.HasComponent<HierarchyComponent>(cursor)) {
-                break;
-            }
+        bool underLook = false;
+        for (int depth = 0; depth < 1024 && entityManager.IsAlive(cursor); ++depth) {
+            underLook |= cursor == look;
+            if (!entityManager.HasComponent<HierarchyComponent>(cursor)) break;
             const Entity parent = entityManager.GetComponent<HierarchyComponent>(cursor).parent;
             if (parent == player) {
                 underPlayer = true;
                 break;
             }
-            if (parent == cursor || parent == kInvalidEntity) {
-                break;
-            }
+            if (parent == cursor || parent == kInvalidEntity) break;
             cursor = parent;
         }
-        if (!underPlayer) {
-            return;
-        }
-        if (best == kInvalidEntity || IsEarlierEntity(entity, best)) {
-            best = entity;
-        }
+        if (!underPlayer) return;
+        if (best == kInvalidEntity || IsEarlierEntity(entity, best)) best = entity;
+        // The camera selected for rendering must belong to the branch receiving look input;
+        // otherwise a nested bone camera may win by entity order while a spring arm turns.
+        if (underLook && (onLookBranch == kInvalidEntity || IsEarlierEntity(entity, onLookBranch)))
+            onLookBranch = entity;
     });
-    return best;
+    return onLookBranch != kInvalidEntity ? onLookBranch : best;
 }
 
 void MakePlayerCameraCurrent(IEntityManager& entityManager, const Entity player) {
@@ -222,6 +220,24 @@ void MakePlayerCameraCurrent(IEntityManager& entityManager, const Entity player)
     if (camera != kInvalidEntity) {
         MakeCameraCurrent(entityManager, camera);
     }
+}
+
+Entity FindBoneGimbalOwner(IEntityManager& entities, const Entity camera, const bool requireEnabled) {
+    if (!entities.IsAlive(camera) || !entities.HasComponent<CameraComponent>(camera) ||
+        (requireEnabled && !entities.GetComponent<CameraComponent>(camera).boneMotionGimbal) ||
+        !entities.HasComponent<TransformComponent>(camera) ||
+        entities.GetComponent<TransformComponent>(camera).topLevel ||
+        !entities.HasComponent<HierarchyComponent>(camera)) return kInvalidEntity;
+    Entity parent = entities.GetComponent<HierarchyComponent>(camera).parent;
+    if (!entities.IsAlive(parent) || !entities.HasComponent<BoneAttachment3DComponent>(parent))
+        return kInvalidEntity;
+    for (int depth = 0; depth < 1024 && entities.IsAlive(parent); ++depth) {
+        if (entities.HasComponent<PlayerComponent>(parent) &&
+            entities.HasComponent<TransformComponent>(parent)) return parent;
+        if (!entities.HasComponent<HierarchyComponent>(parent)) break;
+        parent = entities.GetComponent<HierarchyComponent>(parent).parent;
+    }
+    return kInvalidEntity;
 }
 
 Entity FindPlayerLookTarget(IEntityManager& entityManager, const Entity player) {
@@ -233,6 +249,18 @@ Entity FindPlayerLookTarget(IEntityManager& entityManager, const Entity player) 
         const Entity root = entityManager.GetComponent<PlayerComponent>(player).cameraRoot;
         if (root != kInvalidEntity && root != player && entityManager.IsAlive(root) &&
             entityManager.HasComponent<TransformComponent>(root)) {
+            // Older setups may have assigned the attachment itself as Camera Root.
+            // Drive its directly attached Camera3D instead, never overwrite its bone pose.
+            if (entityManager.HasComponent<BoneAttachment3DComponent>(root)) {
+                Entity attached = kInvalidEntity;
+                entityManager.ForEach<CameraComponent>([&](const Entity candidate, CameraComponent&) {
+                    if (FindBoneGimbalOwner(entityManager, candidate, false) == player &&
+                        entityManager.GetComponent<HierarchyComponent>(candidate).parent == root &&
+                        (attached == kInvalidEntity || IsEarlierEntity(candidate, attached))) attached = candidate;
+                });
+                if (attached != kInvalidEntity) return attached;
+                return kInvalidEntity;
+            }
             return root;
         }
     }
@@ -258,7 +286,13 @@ Entity FindPlayerLookTarget(IEntityManager& entityManager, const Entity player) 
                 cameraOrder = hierarchy.siblingOrder;
             }
         });
-    return springArm != kInvalidEntity ? springArm : camera;
+    if (springArm != kInvalidEntity) return springArm;
+    if (camera != kInvalidEntity) return camera;
+    entityManager.ForEach<CameraComponent>([&](const Entity candidate, CameraComponent&) {
+        if (FindBoneGimbalOwner(entityManager, candidate, false) == player &&
+            (camera == kInvalidEntity || IsEarlierEntity(candidate, camera))) camera = candidate;
+    });
+    return camera;
 }
 
 bool IsThirdPersonLookTarget(IEntityManager& entityManager, const Entity lookTarget) {

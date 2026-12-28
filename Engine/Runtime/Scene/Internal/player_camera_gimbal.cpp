@@ -6,6 +6,8 @@
 
 #include "animation_graph.h"
 #include "bone_attachment_3d.h"
+#include "camera_component.h"
+#include "scalar.h"
 #include "hierarchy_component.h"
 #include "i_scene_graph.h"
 #include "player_3d.h"
@@ -93,20 +95,127 @@ void ResolveAnimationGraphObjectTargets(IEntityManager& entities, const Entity s
     }
 }
 
+bool UpdateBoneChildCameraGimbals(IEntityManager& entities, const float dt, const Entity inputPlayer) {
+    bool changed = false;
+    const Entity controlledCamera = inputPlayer == kInvalidEntity
+        ? kInvalidEntity : FindPlayerLookTarget(entities, inputPlayer);
+    entities.ForEach<CameraComponent>([&](const Entity cameraEntity, CameraComponent& camera) {
+        const bool wasActive = camera.boneGimbalActive;
+        camera.boneGimbalActive = false;
+        auto invalidate = [&] {
+            camera.boneGimbalOwner = kInvalidEntity;
+            camera.boneGimbalAnchor = kInvalidEntity;
+            if (wasActive && Has<WorldTransformComponent>(entities, cameraEntity)) {
+                entities.GetComponent<WorldTransformComponent>(cameraEntity).dirty = true;
+                changed = true;
+            }
+        };
+        const Entity owner = FindBoneGimbalOwner(entities, cameraEntity);
+        const Entity anchor = Parent(entities, cameraEntity);
+        if (owner == kInvalidEntity || !Has<TransformComponent>(entities, anchor) ||
+            !entities.GetComponent<BoneAttachment3DComponent>(anchor).bound ||
+            !Has<WorldTransformComponent>(entities, cameraEntity)) { invalidate(); return; }
+        const auto& player = entities.GetComponent<PlayerComponent>(owner);
+        const auto& authored = entities.GetComponent<TransformComponent>(cameraEntity);
+        if (!IsPlayer3DObjectComponentValid(player) || !IsTransformComponentValid(authored) ||
+            !IsCameraComponentValid(camera)) {
+            invalidate(); return;
+        }
+        const auto anchorFrame = ComposeSceneObjectWorldFrame(entities, anchor);
+        const auto bodyFrame = ComposeSceneObjectWorldFrame(entities, owner);
+        WorldTransformComponent anchorWorld;
+        anchorWorld.worldPosition = anchorFrame.position;
+        anchorWorld.worldRotation = anchorFrame.rotation;
+        anchorWorld.worldScale = anchorFrame.scale;
+        WorldTransformComponent bodyWorld;
+        bodyWorld.worldPosition = bodyFrame.position;
+        bodyWorld.worldRotation = bodyFrame.rotation;
+        bodyWorld.worldScale = bodyFrame.scale;
+
+        Math::Vector3 desiredBodyPosition{};
+        Math::Quaternion inverseAnchor{}, bodyRotation{};
+        if (!TryInverseTransformWorldPoint(bodyWorld, TransformWorldPoint(anchorWorld, authored.localPosition),
+                                           desiredBodyPosition) ||
+            !Math::TryInverse(anchorFrame.rotation, inverseAnchor) ||
+            !Math::TryNormalize(bodyFrame.rotation, bodyRotation)) { invalidate(); return; }
+        const auto delta = desiredBodyPosition - camera.boneGimbalBodyPosition;
+        const bool snap = !wasActive || camera.boneGimbalOwner != owner ||
+            camera.boneGimbalAnchor != anchor || camera.boneGimbalHalfLife == 0.F ||
+            !Math::IsFinite(camera.boneGimbalBodyPosition) || Math::LengthSquared(delta) > 1.F;
+        const float alpha = snap ? 1.F : (std::isfinite(dt) && dt > 0.F
+            ? 1.F - std::exp2(-dt / camera.boneGimbalHalfLife) : 0.F);
+        const auto filtered = snap ? desiredBodyPosition : camera.boneGimbalBodyPosition + delta * alpha;
+        Math::Vector3 localPosition{};
+        if (!TryInverseTransformWorldPoint(anchorWorld, TransformWorldPoint(bodyWorld, filtered), localPosition)) {
+            invalidate(); return;
+        }
+        // Input pitch belongs to the player, not to the animated bone. Keep the authored camera
+        // offset and orientation untouched; counter the inherited rotation in evaluated space.
+        Math::Quaternion pitch{}, localRotation{};
+        if (owner == inputPlayer && cameraEntity == controlledCamera && player.lookEnabled &&
+            !Math::TryMakeAxisAngle({1.F, 0.F, 0.F}, Math::DegToRad(player.pitchDegrees), pitch)) {
+            invalidate(); return;
+        }
+        const auto view = Math::Multiply(bodyRotation, Math::Multiply(pitch, authored.localRotation));
+        if (!Math::TryNormalize(Math::Multiply(inverseAnchor, view), localRotation)) {
+            invalidate(); return;
+        }
+        camera.boneGimbalOwner = owner;
+        camera.boneGimbalAnchor = anchor;
+        camera.boneGimbalBodyPosition = filtered;
+        camera.boneGimbalLocalPosition = localPosition;
+        camera.boneGimbalLocalRotation = localRotation;
+        camera.boneGimbalActive = true;
+        entities.GetComponent<WorldTransformComponent>(cameraEntity).dirty = true;
+        changed = true;
+    });
+    return changed;
+}
+
 void BindPlayerCameraLookParameter(IEntityManager& entities, const Entity player, const Entity skeleton,
-                                  AnimationGraphComponent& graph) {
+                                  AnimationGraphComponent& graph, ISceneGraph* scene) {
     if (!Has<PlayerComponent>(entities, player)) return;
     const auto& state = entities.GetComponent<PlayerComponent>(player);
-    if (!Has<TransformComponent>(entities, state.cameraLookTarget) ||
-        !Has<BoneAttachment3DComponent>(entities, state.cameraGimbalAnchor) ||
-        entities.GetComponent<BoneAttachment3DComponent>(state.cameraGimbalAnchor).skeleton != skeleton ||
-        !IsPlayer3DObjectComponentValid(state)) return;
     const Entity pivot = FindPlayerLookTarget(entities, player);
+    const Entity anchor = FindBoneGimbalOwner(entities, pivot) == player
+        ? Parent(entities, pivot) : state.cameraGimbalAnchor;
+    if (!Has<TransformComponent>(entities, state.cameraLookTarget) ||
+        !Has<BoneAttachment3DComponent>(entities, anchor) ||
+        entities.GetComponent<BoneAttachment3DComponent>(anchor).skeleton != skeleton ||
+        !IsPlayer3DObjectComponentValid(state)) return;
     if (!Has<TransformComponent>(entities, pivot) || Has<BoneAttachment3DComponent>(entities, pivot)) return;
     Math::Vector3 worldPoint{};
     Math::Vector3 skeletonPoint{};
-    if (CameraViewPoint(entities, pivot, state.cameraLookDistance, worldPoint) &&
-        ToLocalPoint(entities, skeleton, worldPoint, skeletonPoint)) {
+    bool valid = false;
+    if (FindBoneGimbalOwner(entities, pivot) == player) {
+        const auto view = ComposeSceneObjectWorldFrame(entities, pivot);
+        const auto body = ComposeSceneObjectWorldFrame(entities, player);
+        const auto& authored = entities.GetComponent<TransformComponent>(pivot);
+        Math::Quaternion pitch{}, rotation{};
+        if ((!state.lookEnabled || Math::TryMakeAxisAngle({1.F, 0.F, 0.F},
+                Math::DegToRad(state.pitchDegrees), pitch)) &&
+            Math::TryNormalize(Math::Multiply(body.rotation, Math::Multiply(pitch, authored.localRotation)),
+                               rotation)) {
+            worldPoint = view.position + Math::RotateVector(rotation, {0.F, 0.F, -1.F}) * state.cameraLookDistance;
+            valid = Math::IsFinite(worldPoint);
+            // A separate marker can also be resolved as an Object target before the graph steps.
+            // Do not move a marker beneath this attachment or a parent of the view/player.
+            const Entity marker = state.cameraLookTarget;
+            if (valid && scene && IndependentOf(entities, marker, anchor) &&
+                IndependentOf(entities, pivot, marker) && IndependentOf(entities, player, marker) &&
+                !Has<BoneAttachment3DComponent>(entities, marker)) {
+                auto markerPose = entities.GetComponent<TransformComponent>(marker);
+                const Entity parent = markerPose.topLevel ? kInvalidEntity : Parent(entities, marker);
+                if (ToLocalPoint(entities, parent, worldPoint, markerPose.localPosition) &&
+                    IsTransformComponentValid(markerPose)) {
+                    scene->SetLocalTransform(entities, marker, markerPose);
+                }
+            }
+        }
+    } else {
+        valid = CameraViewPoint(entities, pivot, state.cameraLookDistance, worldPoint);
+    }
+    if (valid && ToLocalPoint(entities, skeleton, worldPoint, skeletonPoint)) {
         static_cast<void>(SetAnimationGraphVectorParameter(graph, "CameraLookTarget", skeletonPoint));
     }
 }

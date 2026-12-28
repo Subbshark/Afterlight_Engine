@@ -30,6 +30,10 @@
 #include "animation_graph_component.h"
 #include "player_3d.h"
 #include "player_camera_gimbal.h"
+#include "camera_component.h"
+#include "bone_attachment_3d.h"
+#include "bone_attachment_pass.h"
+#include "skeleton_3d.h"
 #include "scene_world_frame.h"
 #include "rigid_3d_component.h"
 #include "transform_component.h"
@@ -515,6 +519,7 @@ TEST_F(PrefabSystemTest, PlayerLookTargetIsScopedToEachInstantiatedEntity) {
     authored.cameraRoot = pivot;
     authored.cameraLookTarget = target;
     authored.cameraGimbalAnchor = anchor;
+    authored.cameraGimbalHalfLife = 0.23F;
     entityManager.AddComponent<PlayerComponent>(player, authored);
     AnimationGraphComponent graph;
     graph.nodes[1].kind = AnimationGraphNodeKind::LookAt;
@@ -546,6 +551,9 @@ TEST_F(PrefabSystemTest, PlayerLookTargetIsScopedToEachInstantiatedEntity) {
         EXPECT_EQ(entityManager.GetComponent<NameComponent>(marker).name, "LookTarget");
     }
     EXPECT_NE(settingsA.cameraLookTarget, settingsB.cameraLookTarget);
+    EXPECT_NE(settingsA.cameraGimbalAnchor, settingsB.cameraGimbalAnchor);
+    EXPECT_FLOAT_EQ(settingsA.cameraGimbalHalfLife, 0.23F);
+    EXPECT_FLOAT_EQ(settingsB.cameraGimbalHalfLife, 0.23F);
     EXPECT_EQ(entityManager.GetComponent<AnimationGraphComponent>(a).nodes[1].externalSceneTarget,
               settingsA.cameraLookTarget);
     EXPECT_EQ(entityManager.GetComponent<AnimationGraphComponent>(b).nodes[1].externalSceneTarget,
@@ -557,6 +565,75 @@ TEST_F(PrefabSystemTest, PlayerLookTargetIsScopedToEachInstantiatedEntity) {
     EXPECT_FLOAT_EQ(ComposeSceneObjectWorldFrame(entityManager, settingsA.cameraLookTarget).position.x, 9.F);
     EXPECT_FLOAT_EQ(ComposeSceneObjectWorldFrame(entityManager, settingsA.cameraLookTarget).position.z, -12.F);
     EXPECT_FLOAT_EQ(ComposeSceneObjectWorldFrame(entityManager, settingsB.cameraLookTarget).position.z, 0.F);
+    std::filesystem::remove(path);
+}
+
+TEST_F(PrefabSystemTest, DirectBoneCameraGimbalRoundTripsAndRemapsEachInstance) {
+    const auto object = [&](Entity parent, const char* name) {
+        const Entity e = entityManager.CreateEntity();
+        sceneGraph.AttachTransform(entityManager, e, {});
+        entityManager.AddComponent<NameComponent>(e, NameComponent{name});
+        if (parent != kInvalidEntity) sceneGraph.SetParent(entityManager, e, parent);
+        return e;
+    };
+    const Entity source = object(kInvalidEntity, "Player");
+    const Entity skeleton = object(source, "Skeleton");
+    Skeleton3DComponent rig;
+    rig.bones = {SkeletonBone{"eye", -1, {0.F, 1.6F, 0.F}, {}, {1.F, 1.F, 1.F}}};
+    entityManager.AddComponent<Skeleton3DComponent>(skeleton, rig);
+    const Entity attachment = object(source, "Attachment");
+    BoneAttachment3DComponent socket;
+    socket.skeleton = skeleton;
+    socket.boneName = "eye";
+    entityManager.AddComponent<BoneAttachment3DComponent>(attachment, socket);
+    const Entity camera = object(attachment, "Camera");
+    CameraComponent settings;
+    settings.boneGimbalHalfLife = 0.23F;
+    entityManager.AddComponent<CameraComponent>(camera, settings);
+    const Entity marker = object(source, "LookTarget");
+    PlayerComponent player;
+    player.cameraLookTarget = marker;
+    entityManager.AddComponent<PlayerComponent>(source, player);
+    const std::filesystem::path path = "ae_prefab_direct_bone_camera.aentity";
+    std::filesystem::remove(path);
+    const auto guid = prefabSystem.SavePrefab(entityManager, assetDatabase, source, path);
+    ASSERT_NE(guid, Asset::kInvalidAssetGuid);
+    const Entity level = object(kInvalidEntity, "Level");
+    const Entity a = prefabSystem.Instantiate(entityManager, sceneGraph, assetDatabase, guid, level);
+    const Entity b = prefabSystem.Instantiate(entityManager, sceneGraph, assetDatabase, guid, level);
+    ASSERT_NE(a, kInvalidEntity);
+    ASSERT_NE(b, kInvalidEntity);
+    const Entity cameraA = FindPlayerCamera(entityManager, a);
+    const Entity cameraB = FindPlayerCamera(entityManager, b);
+    ASSERT_NE(cameraA, kInvalidEntity);
+    ASSERT_NE(cameraB, kInvalidEntity);
+    EXPECT_NE(cameraA, cameraB);
+    EXPECT_NE(cameraA, camera);
+    for (const auto [owner, view] : {std::array{a, cameraA}, std::array{b, cameraB}}) {
+        const auto& playerSettings = entityManager.GetComponent<PlayerComponent>(owner);
+        EXPECT_EQ(playerSettings.cameraRoot, kInvalidEntity);
+        EXPECT_EQ(FindPlayerLookTarget(entityManager, owner), view);
+        const Entity localAttachment = entityManager.GetComponent<HierarchyComponent>(view).parent;
+        ASSERT_TRUE(entityManager.HasComponent<BoneAttachment3DComponent>(localAttachment));
+        const Entity localSkeleton = entityManager.GetComponent<BoneAttachment3DComponent>(localAttachment).skeleton;
+        ASSERT_TRUE(entityManager.HasComponent<Skeleton3DComponent>(localSkeleton));
+        EXPECT_EQ(entityManager.GetComponent<HierarchyComponent>(localSkeleton).parent, owner);
+        EXPECT_EQ(entityManager.GetComponent<HierarchyComponent>(localAttachment).parent, owner);
+        EXPECT_EQ(entityManager.GetComponent<HierarchyComponent>(playerSettings.cameraLookTarget).parent, owner);
+        EXPECT_NE(localSkeleton, skeleton);
+        EXPECT_NE(localAttachment, attachment);
+        const auto& cameraSettings = entityManager.GetComponent<CameraComponent>(view);
+        EXPECT_TRUE(cameraSettings.boneMotionGimbal);
+        EXPECT_FLOAT_EQ(cameraSettings.boneGimbalHalfLife, 0.23F);
+        EXPECT_FALSE(cameraSettings.boneGimbalActive);
+    }
+    ASSERT_GE(SyncBoneAttachment3DObjects(entityManager, sceneGraph).bound, 2U);
+    UpdateBoneChildCameraGimbals(entityManager, 0.1F);
+    sceneGraph.Update(entityManager);
+    EXPECT_EQ(entityManager.GetComponent<CameraComponent>(cameraA).boneGimbalOwner, a);
+    EXPECT_EQ(entityManager.GetComponent<CameraComponent>(cameraB).boneGimbalOwner, b);
+    EXPECT_NE(entityManager.GetComponent<CameraComponent>(cameraA).boneGimbalAnchor,
+              entityManager.GetComponent<CameraComponent>(cameraB).boneGimbalAnchor);
     std::filesystem::remove(path);
 }
 

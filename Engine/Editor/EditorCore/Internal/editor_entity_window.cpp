@@ -36,6 +36,8 @@
 #include "i_asset_manager.h"
 #include <unordered_map>
 #include "bone_attachment_pass.h"
+#include "player_camera_gimbal.h"
+#include "player_3d.h"
 #include "collider_component.h"
 #include "animation_graph_component.h"
 #include "name_component.h"
@@ -1523,6 +1525,7 @@ void Editor::TickEntitySimulation(const double deltaSeconds, const bool allowInp
                 static_cast<void>(Scene::FinalizeAdaptiveAnimationPoses(entityManager,affected));
             });
         static_cast<void>(Scene::SyncBoneAttachment3DObjects(entityManager, sceneGraph));
+        Scene::UpdateBoneChildCameraGimbals(entityManager, dtFloat, Scene::ResolvePossessedPlayer(entityManager));
         static_cast<void>(Scene::UpdateSpringBoneSimulator3DObjects(entityManager, dtFloat));
         sceneGraph.Update(entityManager);
     }
@@ -1554,9 +1557,8 @@ void Editor::TickEntityPosePreview(const double deltaSeconds) {
     // The graph or sequencer has already written this preview frame's pose. Ordinary and held
     // poses also need to resolve attachment edits, including on the first (zero-delta) frame.
     const auto attachments = Scene::SyncBoneAttachment3DObjects(entities, sceneGraph);
-    if (ragdollPreview || attachments.bound != 0U) {
-        sceneGraph.Update(entities);
-    }
+    const bool gimbalChanged = Scene::UpdateBoneChildCameraGimbals(entities, static_cast<float>(deltaSeconds));
+    if (ragdollPreview || attachments.bound != 0U || gimbalChanged) sceneGraph.Update(entities);
 }
 
 } // namespace AE::Editor

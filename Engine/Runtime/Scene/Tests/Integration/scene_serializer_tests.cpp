@@ -209,7 +209,13 @@ TEST_F(SceneSerializerTest, CaptureThenRestore_AllRegisteredComponentTypes_Round
     directionalLight.discIntensity = 3.5F;
     directionalLight.discLimbDarkening = 0.6F;
     entityManager.AddComponent<DirectionalLight3DComponent>(source, directionalLight);
-    entityManager.AddComponent<CameraComponent>(source, CameraComponent{75.0F, 0.2F, 250.0F});
+    CameraComponent camera{75.0F, 0.2F, 250.0F};
+    camera.boneMotionGimbal = false;
+    camera.boneGimbalHalfLife = 0.23F;
+    camera.boneGimbalActive = true;
+    camera.boneGimbalOwner = source;
+    camera.boneGimbalLocalPosition = {1.F, 2.F, 3.F};
+    entityManager.AddComponent<CameraComponent>(source, camera);
     entityManager.AddComponent<NameComponent>(source, NameComponent{"Complete Snapshot"});
     ColliderComponent collider{};
     collider.friction = 0.25F;
@@ -419,6 +425,11 @@ TEST_F(SceneSerializerTest, CaptureThenRestore_AllRegisteredComponentTypes_Round
     EXPECT_FLOAT_EQ(restoredDirectionalLight.discIntensity, 3.5F);
     EXPECT_FLOAT_EQ(restoredDirectionalLight.discLimbDarkening, 0.6F);
     EXPECT_FLOAT_EQ(entityManager.GetComponent<CameraComponent>(restored).farPlane, 250.0F);
+    EXPECT_FALSE(entityManager.GetComponent<CameraComponent>(restored).boneMotionGimbal);
+    EXPECT_FLOAT_EQ(entityManager.GetComponent<CameraComponent>(restored).boneGimbalHalfLife, 0.23F);
+    EXPECT_FALSE(entityManager.GetComponent<CameraComponent>(restored).boneGimbalActive);
+    EXPECT_EQ(entityManager.GetComponent<CameraComponent>(restored).boneGimbalOwner, kInvalidEntity);
+    EXPECT_EQ(entityManager.GetComponent<CameraComponent>(restored).boneGimbalLocalPosition, Math::Vector3{});
     EXPECT_EQ(entityManager.GetComponent<NameComponent>(restored).name, "Complete Snapshot");
     EXPECT_FLOAT_EQ(entityManager.GetComponent<ColliderComponent>(restored).friction, 0.25F);
     EXPECT_FLOAT_EQ(entityManager.GetComponent<Rigid3DComponent>(restored).mass, 9.5F);

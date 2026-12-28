@@ -328,6 +328,15 @@ void DeclareRendering(std::vector<TypeMetadataEntry>& entries) {
                 // Which camera the viewport looks through answers a different question from the
                 // lens so it sits above the group: one switch and then the numbers it describes.
                 Declare<&CameraComponent::current>("current", "Current", kPropertyTypeBool),
+                InGroup(WithTooltip(Declare<&CameraComponent::boneMotionGimbal>(
+                    "boneMotionGimbal", "Bone Motion Gimbal", kPropertyTypeBool),
+                    "Automatically stabilize a Camera3D directly below a BoneAttachment3D in a Player3D. "
+                    "Works in the editor and Play; disable to inherit the full bone motion."), "Gimbal"),
+                InGroup(WhenOn<&CameraComponent::boneMotionGimbal>(
+                    WithRange(Declare<&CameraComponent::boneGimbalHalfLife>(
+                        "boneGimbalHalfLife", "Position Half-Life", kPropertyTypeFloat), 0.0, 1.0, 0.01)), "Gimbal"),
+                InGroup(DeclareRuntimeState<&CameraComponent::boneGimbalActive>(
+                    "boneGimbalActive", "Active", kPropertyTypeBool), "Gimbal"),
                 InGroup(DeclareEnum<&CameraComponent::projection>(
                                "projection", "Mode",
                                {{0, "Perspective"}, {1, "Orthographic"}, {2, "Human Eye"}}),
@@ -3008,8 +3017,8 @@ void DeclareMediaAndUI(std::vector<TypeMetadataEntry>& entries) {
 void DeclareGameplay(std::vector<TypeMetadataEntry>& entries) {
     TypeMetadataProperty playerCameraRoot = WithTooltip(
         Declare<&PlayerComponent::cameraRoot>("cameraRoot", "Camera Root", kPropertyTypeEntity),
-        "The object that look turns: the camera pivot, with the spring arm and the camera under it. Unset, look "
-        "drives the player's own spring arm or camera child.");
+        "Optional view object for ordinary camera and spring-arm rigs. A Camera3D child of a "
+        "BoneAttachment3D under this Player3D can be selected automatically.");
     playerCameraRoot.flags = TypeMetadataPropertyFlags::EntityReference;
     auto cameraLookTarget = WithTooltip(
         Declare<&PlayerComponent::cameraLookTarget>("cameraLookTarget", "Camera Look Target", kPropertyTypeEntity),
@@ -3017,8 +3026,8 @@ void DeclareGameplay(std::vector<TypeMetadataEntry>& entries) {
     cameraLookTarget.flags = TypeMetadataPropertyFlags::EntityReference;
     auto cameraGimbalAnchor = WithTooltip(
         Declare<&PlayerComponent::cameraGimbalAnchor>("cameraGimbalAnchor", "Camera Gimbal Anchor", kPropertyTypeEntity),
-        "A separate BoneAttachment3D. Its socket position drives the Camera Root, which must be a direct Player child. "
-        "The socket does not rotate the camera.");
+        "Optional separate BoneAttachment3D driving a direct Player child Camera Root. "
+        "A Camera3D placed directly under a BoneAttachment3D uses automatic Bone Motion Gimbal instead.");
     cameraGimbalAnchor.flags = TypeMetadataPropertyFlags::EntityReference;
     AddValidated<PlayerComponent, &IsPlayer3DObjectComponentValid>(
         entries,

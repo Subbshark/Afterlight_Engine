@@ -1428,7 +1428,7 @@ void EngineCore::Update() {
                                       static_cast<float>(m_timer->GetDeltaTime()),
                                       Scene::IsThirdPersonLookTarget(*m_entityManager, lookTarget));
             m_sceneGraph->SetLocalTransform(*m_entityManager, player, body);
-            if (lookPointer != nullptr) {
+            if (lookPointer != nullptr && Scene::FindBoneGimbalOwner(*m_entityManager, lookTarget) != player) {
                 m_sceneGraph->SetLocalTransform(*m_entityManager, lookTarget, lookTransform);
             }
         }
@@ -1548,6 +1548,13 @@ void EngineCore::Update() {
             });
     }
     SyncBoneAttachment3DObjects();
+    const bool runningOrHeldPlay = m_simulationExecutionMode == SimulationExecutionMode::Running ||
+        m_transientSimulationSessionActive;
+    Scene::UpdateBoneChildCameraGimbals(*m_entityManager,
+        static_cast<float>(m_timer->GetDeltaTime()) *
+            (m_simulationExecutionMode == SimulationExecutionMode::Paused && m_transientSimulationSessionActive
+                ? 0.F : 1.F),
+        runningOrHeldPlay ? Scene::ResolvePossessedPlayer(*m_entityManager) : Scene::kInvalidEntity);
     if (m_simulationExecutionMode == SimulationExecutionMode::Running) {
         Scene::UpdatePlayerCameraGimbal(*m_entityManager, *m_sceneGraph,
             Scene::ResolvePossessedPlayer(*m_entityManager), static_cast<float>(m_timer->GetDeltaTime()));

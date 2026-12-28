@@ -10,6 +10,7 @@
 #include <gtest/gtest.h>
 
 #include "camera_component.h"
+#include "bone_attachment_3d.h"
 #include "hierarchy_component.h"
 #include "transform_component.h"
 #include "entity_manager.h"
@@ -284,6 +285,41 @@ TEST_F(Player3DTest, FindPlayerCameraWalksPastTheSpringArm) {
     MakePlayerCameraCurrent(entityManager, player);
     EXPECT_TRUE(entityManager.GetComponent<CameraComponent>(camera).current);
     EXPECT_FALSE(entityManager.GetComponent<CameraComponent>(other).current);
+}
+
+TEST_F(Player3DTest, RenderingCameraMatchesLookBranchWhenBoneCameraAndSpringArmCoexist) {
+    const auto create = [&](Entity parent = kInvalidEntity) {
+        const Entity e = entityManager.CreateEntity();
+        sceneGraph.AttachTransform(entityManager, e, {});
+        if (parent != kInvalidEntity) sceneGraph.SetParent(entityManager, e, parent);
+        return e;
+    };
+    const Entity player = create();
+    ApplyPlayer3DObjectDefinition(entityManager, player, Player3DObjectDefinition{});
+    const Entity attachment = create(player);
+    entityManager.AddComponent<BoneAttachment3DComponent>(attachment, BoneAttachment3DComponent{});
+    const Entity boneCamera = create(attachment); // Earlier entity than the spring camera.
+    entityManager.AddComponent<CameraComponent>(boneCamera, CameraComponent{});
+    ASSERT_EQ(FindPlayerLookTarget(entityManager, player), boneCamera);
+    ASSERT_EQ(FindPlayerCamera(entityManager, player), boneCamera);
+
+    const Entity spring = create(player);
+    ApplySpringArm3DObjectDefinition(entityManager, spring, SpringArm3DObjectDefinition{});
+    const Entity springCamera = create(spring);
+    entityManager.AddComponent<CameraComponent>(springCamera, CameraComponent{});
+    EXPECT_EQ(FindPlayerLookTarget(entityManager, player), spring);
+    EXPECT_EQ(FindPlayerCamera(entityManager, player), springCamera);
+    MakePlayerCameraCurrent(entityManager, player);
+    EXPECT_TRUE(entityManager.GetComponent<CameraComponent>(springCamera).current);
+    EXPECT_FALSE(entityManager.GetComponent<CameraComponent>(boneCamera).current);
+
+    auto& playerState = entityManager.GetComponent<PlayerComponent>(player);
+    playerState.cameraRoot = boneCamera;
+    EXPECT_EQ(FindPlayerLookTarget(entityManager, player), boneCamera);
+    EXPECT_EQ(FindPlayerCamera(entityManager, player), boneCamera);
+    MakePlayerCameraCurrent(entityManager, player);
+    EXPECT_TRUE(entityManager.GetComponent<CameraComponent>(boneCamera).current);
+    EXPECT_FALSE(entityManager.GetComponent<CameraComponent>(springCamera).current);
 }
 
 TEST_F(Player3DTest, InvalidLookSettingsAreRefused) {
