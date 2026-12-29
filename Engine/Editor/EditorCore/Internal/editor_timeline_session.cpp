@@ -67,6 +67,7 @@ void Editor::StopAnimationTimelinePreview() {
         auto& player = entityManager.GetComponent<Scene::AnimationSequencerComponent>(m_timeline.player);
         player.isPlaying = false;
         player.currentTimeSeconds = 0.0F;
+        player.playingClip = Asset::kInvalidAssetGuid;
         player.hasStartPose = false;
     }
     RestoreAnimationTimelineObject();
@@ -548,6 +549,10 @@ void Editor::StepAnimationTimeline(const double deltaSeconds) {
         player.isPlaying = m_timeline.playing;
         player.currentTimeSeconds = static_cast<float>(m_timeline.timeSeconds);
     }
+    // Publish the same cursor used by the preview so a Local Socket can transfer the keyframes
+    // of a target-only bone too. There is no second clock.
+    player.currentTimeSeconds=static_cast<float>(m_timeline.timeSeconds);
+    player.playingClip=player.clip;
     // ---- Preview on the skeleton, then the blend shapes (which play with or without a rig) -------
     if (view.skeleton != m_timeline.previewSkeleton) {
         m_timeline.previewSkeleton = Scene::kInvalidEntity;

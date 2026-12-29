@@ -51,6 +51,20 @@ protected:
         return skeleton;
     }
 
+    [[nodiscard]] Entity MakePropPlayer(Entity source, Asset::AssetGuid guid) {
+        const Entity driver=entityManager.CreateEntity();
+        AnimationSequencerComponent player; player.clip=guid;
+        entityManager.AddComponent<AnimationSequencerComponent>(driver,player);
+        AnimationDriverComponent mixer; mixer.target=source;
+        entityManager.AddComponent<AnimationDriverComponent>(driver,mixer);
+        return driver;
+    }
+    void StepProp(Entity player, Entity source, const Asset::AnimationClipAsset& clip, float dt) {
+        auto& state=entityManager.GetComponent<AnimationSequencerComponent>(player);
+        if (!state.hasStartPose) PlayAnimationSequencer(state,TransformComponent{},clip.durationSeconds);
+        ASSERT_TRUE(StepSkeletalAnimationSequencer(state,clip,dt,entityManager.GetComponent<Skeleton3DComponent>(source)));
+    }
+
     [[nodiscard]] Entity MakeAttachment(const Entity parent, const Entity skeleton,
                                               BoneAttachment3DComponent component) {
         const Entity entity = entityManager.CreateEntity();
@@ -64,7 +78,7 @@ protected:
     }
 };
 
-TEST_F(BoneAttachmentPassTest, LocalSocketBindingAlignsAndTransfersOnOneClockWithoutGraph) {
+TEST_F(BoneAttachmentPassTest, LocalSocketBindingConsumesRealPropSequencerWithoutOwnClock) {
     Entity scope = entityManager.CreateEntity();
     sceneGraph.AttachTransform(entityManager, scope, TransformComponent{});
     Entity holder = MakeSkeleton(scope), source = MakeSkeleton(scope), unrelated = MakeSkeleton(kInvalidEntity);
@@ -78,16 +92,17 @@ TEST_F(BoneAttachmentPassTest, LocalSocketBindingAlignsAndTransfersOnOneClockWit
     LocalSocketBinding3DComponent binding;
     binding.holder = holder; binding.source = source;
     binding.holderBone = "hand"; binding.sourceBone = "grip";
-    binding.clip = Asset::AssetGuid{42U};
     entityManager.AddComponent<LocalSocketBinding3DComponent>(owner,binding);
     Asset::AnimationClipAsset clip;
     clip.durationSeconds = 1.0;
     clip.bones = {{"hand", {{0.0,{{0.5F,0.F,0.F},{},{1.F,1.F,1.F}}}, {1.0,{{1.5F,0.F,0.F},{},{1.F,1.F,1.F}}}}},
                   {"grip", {{0.0,{{0.2F,0.F,0.F},{},{1.F,1.F,1.F}}}, {1.0,{{0.4F,0.F,0.F},{},{1.F,1.F,1.F}}}}}};
-    const AnimationClipResolver resolver = [&](Asset::AssetGuid guid) { return guid == binding.clip ? &clip : nullptr; };
+    const auto sequencer=MakePropPlayer(source,{42U});
+    const AnimationClipResolver resolver = [&](Asset::AssetGuid guid) { return guid.value == 42U ? &clip : nullptr; };
     SocketBindingPassState poses;
     LocalSocketTransformState transforms;
-    SyncLocalSocketBindings(entityManager,sceneGraph,resolver,0.05F,true,poses,transforms);
+    StepProp(sequencer,source,clip,.05F);
+    SyncLocalSocketBindings(entityManager,sceneGraph,resolver,true,poses,transforms);
     const auto& live = entityManager.GetComponent<LocalSocketBinding3DComponent>(owner);
     EXPECT_TRUE(live.bound);
     EXPECT_EQ(live.matchedTracks,1U);
@@ -103,17 +118,18 @@ TEST_F(BoneAttachmentPassTest, LocalSocketBindingAlignsAndTransfersOnOneClockWit
     RestoreSocketBindings(entityManager,poses);
     RestoreLocalSocketTransforms(entityManager,transforms);
     EXPECT_TRUE(holderSkeleton.pose.empty());
-    EXPECT_TRUE(sourceSkeleton.pose.empty());
+    EXPECT_NEAR(sourceSkeleton.pose[1].position.x,0.55F,kEpsilon);
     EXPECT_EQ(entityManager.GetComponent<TransformComponent>(source).localPosition, Math::Vector3{});
-    const double frozen = live.timeSeconds;
-    SyncLocalSocketBindings(entityManager,sceneGraph,resolver,0.05F,false,poses,transforms);
+    const double frozen = entityManager.GetComponent<AnimationSequencerComponent>(sequencer).currentTimeSeconds;
+    SyncLocalSocketBindings(entityManager,sceneGraph,resolver,false,poses,transforms);
     EXPECT_TRUE(live.bound);
-    EXPECT_DOUBLE_EQ(live.timeSeconds,frozen);
+    EXPECT_DOUBLE_EQ(entityManager.GetComponent<AnimationSequencerComponent>(sequencer).currentTimeSeconds,frozen);
     EXPECT_NEAR(holderSkeleton.pose[1].position.x,0.55F,kEpsilon);
     RestoreSocketBindings(entityManager,poses);
     RestoreLocalSocketTransforms(entityManager,transforms);
     entityManager.GetComponent<LocalSocketBinding3DComponent>(owner).holder = unrelated;
-    SyncLocalSocketBindings(entityManager,sceneGraph,resolver,0.05F,true,poses,transforms);
+    StepProp(sequencer,source,clip,.05F);
+    SyncLocalSocketBindings(entityManager,sceneGraph,resolver,true,poses,transforms);
     EXPECT_FALSE(entityManager.GetComponent<LocalSocketBinding3DComponent>(owner).bound);
     EXPECT_TRUE(entityManager.GetComponent<Skeleton3DComponent>(unrelated).pose.empty());
 }
@@ -127,7 +143,7 @@ TEST_F(BoneAttachmentPassTest, IndependentPoseFinalizationRunsAfterTransferBefor
     sceneGraph.SetParent(entityManager,owner,scope);
     entityManager.GetComponent<Skeleton3DComponent>(holder).bones.push_back({"finger",1,{.1F,0.F,0.F}});
     LocalSocketBinding3DComponent binding;
-    binding.holder=holder; binding.source=source; binding.holderBone="hand"; binding.sourceBone="root"; binding.clip={42U};
+    binding.holder=holder; binding.source=source; binding.holderBone="hand"; binding.sourceBone="root";
     entityManager.AddComponent<LocalSocketBinding3DComponent>(owner,binding);
     Asset::AnimationClipAsset clip;clip.durationSeconds=1.;
     clip.bones={{"hand",{{0.,{{.9F,0.F,0.F},{},{1.F,1.F,1.F}}}}},
@@ -141,8 +157,10 @@ TEST_F(BoneAttachmentPassTest, IndependentPoseFinalizationRunsAfterTransferBefor
     entityManager.AddComponent<AnimationGraphComponent>(holder,graph);
     auto& skeleton=entityManager.GetComponent<Skeleton3DComponent>(holder);
     SocketBindingPassState poses;LocalSocketTransformState transforms;
-    const auto resolver=[&](Asset::AssetGuid id){return id==binding.clip?&clip:nullptr;};
-    SyncLocalSocketBindings(entityManager,sceneGraph,resolver,.05F,true,poses,transforms,
+    const auto sequencer=MakePropPlayer(source,{42U});
+    const auto resolver=[&](Asset::AssetGuid id){return id.value==42U?&clip:nullptr;};
+    StepProp(sequencer,source,clip,.05F);
+    SyncLocalSocketBindings(entityManager,sceneGraph,resolver,true,poses,transforms,
         [&](const std::vector<Entity>& ids) {
             EXPECT_EQ(ids,std::vector<Entity>{holder});
             EXPECT_NEAR(skeleton.pose[1].position.x,.9F,kEpsilon);
@@ -173,21 +191,20 @@ TEST_F(BoneAttachmentPassTest, LocalSocketBindingRestFramePreservesSourceSocketA
     binding.holder = holder; binding.source = source;
     binding.holderBone = "hand"; binding.sourceBone = "root";
     binding.useSourceRestFrame = true;
-    binding.clip = Asset::AssetGuid{42U};
     entityManager.AddComponent<LocalSocketBinding3DComponent>(owner, binding);
     Asset::AnimationClipAsset clip;
     clip.durationSeconds = 1.0;
     clip.bones = {{"root", {{0.0,{{0.0F,0.F,0.F},{},{1.F,1.F,1.F}}},
                               {1.0,{{1.0F,0.F,0.F},{},{1.F,1.F,1.F}}}}}};
-    const AnimationClipResolver resolver = [&](Asset::AssetGuid guid) {
-        return guid == binding.clip ? &clip : nullptr;
-    };
+    const auto sequencer=MakePropPlayer(source,{42U});
+    const AnimationClipResolver resolver = [&](Asset::AssetGuid guid) { return guid.value==42U ? &clip : nullptr; };
     SocketBindingPassState poses;
     LocalSocketTransformState transforms;
     auto& live = entityManager.GetComponent<LocalSocketBinding3DComponent>(owner);
     auto& rig = entityManager.GetComponent<Skeleton3DComponent>(source);
     const auto authored = rig.bones;
-    SyncLocalSocketBindings(entityManager, sceneGraph, resolver, 0.05F, true, poses, transforms);
+    StepProp(sequencer,source,clip,.05F);
+    SyncLocalSocketBindings(entityManager, sceneGraph, resolver,true, poses, transforms);
     ASSERT_TRUE(live.bound);
     ASSERT_EQ(rig.pose.size(), authored.size());
     EXPECT_NEAR(rig.pose[0].position.x, 0.05F, kEpsilon);
@@ -202,7 +219,7 @@ TEST_F(BoneAttachmentPassTest, LocalSocketBindingRestFramePreservesSourceSocketA
     RestoreSocketBindings(entityManager, poses);
     RestoreLocalSocketTransforms(entityManager, transforms);
     live.useSourceRestFrame = false;
-    SyncLocalSocketBindings(entityManager, sceneGraph, resolver, 0.05F, true, poses, transforms);
+    SyncLocalSocketBindings(entityManager, sceneGraph, resolver,true, poses, transforms);
     ASSERT_TRUE(live.bound);
     ASSERT_TRUE(TryResolveSkeletonBoneWorldFrame(rig, 0,
         ComposeSceneObjectWorldFrame(entityManager, source), animated));
@@ -222,17 +239,19 @@ TEST_F(BoneAttachmentPassTest, LocalSocketTransferMaskProtectsIndependentBranche
     LocalSocketBinding3DComponent component;
     component.holder=holder; component.source=source;
     component.holderBone="hand"; component.sourceBone="hand";
-    component.holderMaskRoot="hand"; component.clip={42U};
+    component.holderMaskRoot="hand";
     entityManager.AddComponent<LocalSocketBinding3DComponent>(owner,component);
     Asset::AnimationClipAsset clip;
     clip.durationSeconds=1.0;
     clip.bones={{"hand",{{0.0,{{1.F,0.F,0.F},{},{1.F,1.F,1.F}}}}},
                 {"finger",{{0.0,{{0.2F,0.F,0.F},{},{1.F,1.F,1.F}}}}},
                 {"leg",{{0.0,{{0.F,-9.F,0.F},{},{1.F,1.F,1.F}}}}}};
-    const AnimationClipResolver resolver=[&](Asset::AssetGuid guid) { return guid==component.clip?&clip:nullptr; };
+    const auto sequencer=MakePropPlayer(source,{42U});
+    const AnimationClipResolver resolver=[&](Asset::AssetGuid guid) { return guid.value==42U?&clip:nullptr; };
     SocketBindingPassState poses; LocalSocketTransformState transforms;
     auto& binding=entityManager.GetComponent<LocalSocketBinding3DComponent>(owner);
-    SyncLocalSocketBindings(entityManager,sceneGraph,resolver,0.05F,true,poses,transforms);
+    StepProp(sequencer,source,clip,.05F);
+    SyncLocalSocketBindings(entityManager,sceneGraph,resolver,true,poses,transforms);
     ASSERT_TRUE(binding.bound);
     EXPECT_EQ(binding.matchedTracks,2U);
     ASSERT_EQ(target.pose.size(),4U);
@@ -242,7 +261,8 @@ TEST_F(BoneAttachmentPassTest, LocalSocketTransferMaskProtectsIndependentBranche
     RestoreSocketBindings(entityManager,poses);
     RestoreLocalSocketTransforms(entityManager,transforms);
     binding.holderMaskRoot="missing";
-    SyncLocalSocketBindings(entityManager,sceneGraph,resolver,0.05F,true,poses,transforms);
+    StepProp(sequencer,source,clip,.05F);
+    SyncLocalSocketBindings(entityManager,sceneGraph,resolver,true,poses,transforms);
     EXPECT_TRUE(binding.bound);
     EXPECT_EQ(binding.matchedTracks,0U);
     EXPECT_TRUE(target.pose.empty());
@@ -271,7 +291,7 @@ TEST_F(BoneAttachmentPassTest, LocalSocketBindingMovesIndependentModelBranchAndD
     SocketBindingPassState poses; LocalSocketTransformState transforms;
     auto& live=entityManager.GetComponent<LocalSocketBinding3DComponent>(owner);
     const auto initialMesh=ComposeSceneObjectWorldFrame(entityManager,mesh).position;
-    SyncLocalSocketBindings(entityManager,sceneGraph,{},0.05F,true,poses,transforms);
+    SyncLocalSocketBindings(entityManager,sceneGraph,{},true,poses,transforms);
     ASSERT_TRUE(live.bound);
     EXPECT_NE(ComposeSceneObjectWorldFrame(entityManager,mesh).position,initialMesh);
     ObjectWorldFrame hand{}, socket{};
@@ -283,15 +303,11 @@ TEST_F(BoneAttachmentPassTest, LocalSocketBindingMovesIndependentModelBranchAndD
     RestoreSocketBindings(entityManager,poses); RestoreLocalSocketTransforms(entityManager,transforms);
     EXPECT_EQ(ComposeSceneObjectWorldFrame(entityManager,mesh).position,initialMesh);
     const auto extra=MakeSkeleton(scope);
-    SyncLocalSocketBindings(entityManager,sceneGraph,{},0.05F,true,poses,transforms);
+    SyncLocalSocketBindings(entityManager,sceneGraph,{},true,poses,transforms);
     EXPECT_FALSE(live.bound);
     EXPECT_TRUE(transforms.empty());
     live.source=source;
-    live.clip=Asset::AssetGuid{55U};
-    SyncLocalSocketBindings(entityManager,sceneGraph,{},0.05F,true,poses,transforms);
-    EXPECT_FALSE(live.bound);
-    live.clip={};
-    SyncLocalSocketBindings(entityManager,sceneGraph,{},0.05F,true,poses,transforms);
+    SyncLocalSocketBindings(entityManager,sceneGraph,{},true,poses,transforms);
     EXPECT_TRUE(live.bound);
     EXPECT_TRUE(entityManager.GetComponent<Skeleton3DComponent>(extra).pose.empty());
     RestoreSocketBindings(entityManager,poses); RestoreLocalSocketTransforms(entityManager,transforms);
@@ -309,7 +325,6 @@ TEST_F(BoneAttachmentPassTest, LocalSocketTransfersExactKeyedPoseEveryFrame) {
     target.bones.push_back({"leg",0,{0.F,-1.F,0.F},{},{1.F,1.F,1.F}});
     LocalSocketBinding3DComponent binding;
     binding.holder=holder;binding.source=source;binding.holderBone="hand";binding.sourceBone="root";
-    binding.clip={42U};
     entityManager.AddComponent<LocalSocketBinding3DComponent>(owner,binding);
     Asset::AnimationClipAsset clip;
     clip.durationSeconds=1.0;
@@ -317,20 +332,24 @@ TEST_F(BoneAttachmentPassTest, LocalSocketTransfersExactKeyedPoseEveryFrame) {
     clip.bones={{"hand",{{0.0,{{.5F,0.F,0.F},{},{1.F,1.F,1.F}}},
                          {1.0,{{.5F,0.F,0.F},turned,{1.F,1.F,1.F}}}}},
                 {"leg",{{0.0,{{0.F,-2.F,0.F},turned,{1.F,1.F,1.F}}}}}};
-    const AnimationClipResolver resolver=[&](Asset::AssetGuid id){return id==binding.clip?&clip:nullptr;};
+    const auto sequencer=MakePropPlayer(source,{42U});
+    const AnimationClipResolver resolver=[&](Asset::AssetGuid id){return id.value==42U?&clip:nullptr;};
     SocketBindingPassState poses;LocalSocketTransformState transforms;
     auto& live=entityManager.GetComponent<LocalSocketBinding3DComponent>(owner);
-    SyncLocalSocketBindings(entityManager,sceneGraph,resolver,.05F,true,poses,transforms);
+    StepProp(sequencer,source,clip,.05F);
+    SyncLocalSocketBindings(entityManager,sceneGraph,resolver,true,poses,transforms);
     ASSERT_TRUE(live.bound);
     RestoreSocketBindings(entityManager,poses);RestoreLocalSocketTransforms(entityManager,transforms);
-    SyncLocalSocketBindings(entityManager,sceneGraph,resolver,.05F,true,poses,transforms);
+    StepProp(sequencer,source,clip,.05F);
+    SyncLocalSocketBindings(entityManager,sceneGraph,resolver,true,poses,transforms);
     ASSERT_TRUE(live.bound);
-    EXPECT_NEAR(target.pose[1].rotation.z,SampleAnimationTrack(clip.bones[0].samples,live.timeSeconds).rotation.z,kEpsilon);
+    EXPECT_NEAR(target.pose[1].rotation.z,SampleAnimationTrack(clip.bones[0].samples,entityManager.GetComponent<AnimationSequencerComponent>(sequencer).currentTimeSeconds).rotation.z,kEpsilon);
     EXPECT_FLOAT_EQ(target.pose[2].position.y,-2.F);
     EXPECT_FLOAT_EQ(target.pose[2].rotation.z,turned.z);
     RestoreSocketBindings(entityManager,poses);RestoreLocalSocketTransforms(entityManager,transforms);
-    SyncLocalSocketBindings(entityManager,sceneGraph,resolver,.05F,true,poses,transforms);
-    EXPECT_NEAR(target.pose[1].rotation.z,SampleAnimationTrack(clip.bones[0].samples,live.timeSeconds).rotation.z,kEpsilon);
+    StepProp(sequencer,source,clip,.05F);
+    SyncLocalSocketBindings(entityManager,sceneGraph,resolver,true,poses,transforms);
+    EXPECT_NEAR(target.pose[1].rotation.z,SampleAnimationTrack(clip.bones[0].samples,entityManager.GetComponent<AnimationSequencerComponent>(sequencer).currentTimeSeconds).rotation.z,kEpsilon);
 }
 
 TEST_F(BoneAttachmentPassTest, SocketPreservesInheritedRotationAndAuthoredDescendantPose) {
@@ -342,30 +361,137 @@ TEST_F(BoneAttachmentPassTest, SocketPreservesInheritedRotationAndAuthoredDescen
     target.bones.push_back({"gesture",2,{0.F,.2F,0.F},{},{1.F,1.F,1.F}});
     LocalSocketBinding3DComponent binding;
     binding.holder=holder;binding.source=source;binding.holderBone="chest";binding.sourceBone="root";
-    binding.clip={42U};
     entityManager.AddComponent<LocalSocketBinding3DComponent>(owner,binding);
     Asset::AnimationClipAsset clip;clip.durationSeconds=1.0;
     const Math::Quaternion gesture{.38268343F,0.F,0.F,.92387953F};
     clip.bones={{"chest",{{0.0,{{0.F,.4F,0.F},{},{1.F,1.F,1.F}}}}},
                 {"gesture",{{0.0,{{0.F,.2F,0.F},{},{1.F,1.F,1.F}}},
                     {1.0,{{0.F,.2F,0.F},gesture,{1.F,1.F,1.F}}}}}};
-    const AnimationClipResolver resolver=[&](Asset::AssetGuid id){return id==binding.clip?&clip:nullptr;};
+    const auto sequencer=MakePropPlayer(source,{42U});
+    const AnimationClipResolver resolver=[&](Asset::AssetGuid id){return id.value==42U?&clip:nullptr;};
     SocketBindingPassState poses;LocalSocketTransformState transforms;
-    SyncLocalSocketBindings(entityManager,sceneGraph,resolver,.05F,true,poses,transforms);
+    StepProp(sequencer,source,clip,.05F);
+    SyncLocalSocketBindings(entityManager,sceneGraph,resolver,true,poses,transforms);
     RestoreSocketBindings(entityManager,poses);RestoreLocalSocketTransforms(entityManager,transforms);
     target.pose=GetSkeletonCurrentPose(target);
     const Math::Quaternion parentTurn{0.F,.25881905F,0.F,.96592583F};
     target.pose[1].rotation=parentTurn;
-    SyncLocalSocketBindings(entityManager,sceneGraph,resolver,.05F,true,poses,transforms);
+    StepProp(sequencer,source,clip,.05F);
+    SyncLocalSocketBindings(entityManager,sceneGraph,resolver,true,poses,transforms);
     ASSERT_TRUE(entityManager.GetComponent<LocalSocketBinding3DComponent>(owner).bound);
     EXPECT_EQ(target.pose[1].rotation,parentTurn);
     EXPECT_EQ(target.pose[2].position,Math::Vector3(0.F,.4F,0.F));
-    const auto time=entityManager.GetComponent<LocalSocketBinding3DComponent>(owner).timeSeconds;
+    const auto time=entityManager.GetComponent<AnimationSequencerComponent>(sequencer).currentTimeSeconds;
     EXPECT_NEAR(target.pose[3].rotation.x,SampleAnimationTrack(clip.bones[1].samples,time).rotation.x,kEpsilon);
     ObjectWorldFrame chest{};
     ASSERT_TRUE(TryResolveSkeletonBoneWorldFrame(target,2,ObjectWorldFrame{},chest));
     EXPECT_NEAR(std::abs(chest.rotation.y),std::abs(parentTurn.y),kEpsilon);
 }
+TEST_F(BoneAttachmentPassTest, LocalSocketUsesPropKeyframesAcrossDifferentParentChains) {
+    const auto scope=entityManager.CreateEntity();
+    sceneGraph.AttachTransform(entityManager,scope,TransformComponent{});
+    const auto holder=MakeSkeleton(scope),source=MakeSkeleton(scope),owner=entityManager.CreateEntity();
+    sceneGraph.AttachTransform(entityManager,owner,TransformComponent{});
+    sceneGraph.SetParent(entityManager,owner,scope);
+    auto& destination=entityManager.GetComponent<Skeleton3DComponent>(holder);
+    auto& prop=entityManager.GetComponent<Skeleton3DComponent>(source);
+    destination.bones.push_back({"socket",1,{.2F,0.F,0.F}});
+    destination.bones.push_back({"leg",0,{0.F,-1.F,0.F}});
+    prop.bones.push_back({"helper",1,{.15F,0.F,0.F}});
+    prop.bones.push_back({"socket",2,{.05F,0.F,0.F}});
+    prop.bones.push_back({"leg",0,{0.F,-1.F,0.F}});
+    destination.pose=GetSkeletonCurrentPose(destination);
+    destination.pose[3].position.y=-1.5F; // another driver owns the leg
+    const auto player=MakePropPlayer(source,{42U});
+    LocalSocketBinding3DComponent b;
+    b.holder=holder;b.source=source;b.holderBone="socket";b.sourceBone="socket";
+    entityManager.AddComponent<LocalSocketBinding3DComponent>(owner,b);
+    Asset::AnimationClipAsset clip;clip.durationSeconds=1.;
+    const Math::Quaternion turn{0.F,0.F,.70710678F,.70710678F};
+    clip.bones={{"helper",{{0.,{{.15F,0.F,0.F},turn,{1.F,1.F,1.F}}}}},
+                {"socket",{{0.,{{.05F,0.F,0.F},{},{1.F,1.F,1.F}}}}},
+                {"leg",{{0.,{{0.F,-1.F,0.F},{},{1.F,1.F,1.F}}}}}};
+    const auto resolve=[&](Asset::AssetGuid id){return id.value==42U?&clip:nullptr;};
+    StepProp(player,source,clip,.05F);
+    const auto before=prop.pose[2];
+    SocketBindingPassState poses;LocalSocketTransformState transforms;
+    const float time=entityManager.GetComponent<AnimationSequencerComponent>(player).currentTimeSeconds;
+    SyncLocalSocketBindings(entityManager,sceneGraph,resolve,true,poses,transforms);
+    const auto& live=entityManager.GetComponent<LocalSocketBinding3DComponent>(owner);
+    ASSERT_TRUE(live.bound);
+    EXPECT_EQ(live.matchedTracks,1U);
+    EXPECT_NEAR(destination.pose[2].position.x,.15F,kEpsilon);
+    EXPECT_NEAR(destination.pose[2].position.y,.05F,kEpsilon);
+    EXPECT_NEAR(std::abs(destination.pose[2].rotation.z),turn.z,kEpsilon);
+    EXPECT_FLOAT_EQ(destination.pose[3].position.y,-1.5F);
+    EXPECT_EQ(prop.pose[2].position,before.position);
+    EXPECT_EQ(prop.pose[2].rotation,before.rotation);
+    EXPECT_FLOAT_EQ(entityManager.GetComponent<AnimationSequencerComponent>(player).currentTimeSeconds,time);
+    RestoreSocketBindings(entityManager,poses); RestoreLocalSocketTransforms(entityManager,transforms);
+    EXPECT_EQ(destination.pose[2].position,Math::Vector3(.2F,0.F,0.F));
+    EXPECT_FLOAT_EQ(destination.pose[3].position.y,-1.5F);
+}
+
+TEST_F(BoneAttachmentPassTest, LocalSocketUsesNamedKeyframesWithoutPropBoneAndFollowsPausedPlayhead) {
+    const auto scope=entityManager.CreateEntity();
+    sceneGraph.AttachTransform(entityManager,scope,TransformComponent{});
+    const auto holder=MakeSkeleton(scope),source=MakeSkeleton(scope),owner=entityManager.CreateEntity();
+    sceneGraph.AttachTransform(entityManager,owner,TransformComponent{});
+    sceneGraph.SetParent(entityManager,owner,scope);
+    auto& dst=entityManager.GetComponent<Skeleton3DComponent>(holder);
+    dst.bones.push_back({"finger",1,{.1F,0.F,0.F}});
+    const auto driver=MakePropPlayer(source,{91U});
+    LocalSocketBinding3DComponent b;
+    b.holder=holder;b.source=source;b.holderBone="hand";b.sourceBone="hand";
+    entityManager.AddComponent<LocalSocketBinding3DComponent>(owner,b);
+    Asset::AnimationClipAsset clip;clip.durationSeconds=1.;
+    clip.rest={{"root",-1,{},{}},{"hand",0,{.5F,0.F,0.F},{}},{"finger",1,{.1F,0.F,0.F},{}}};
+    clip.bones={{"finger",{{0.,{{.1F,0.F,0.F},{},{1.F,1.F,1.F}}},
+                          {1.,{{.3F,0.F,0.F},{},{1.F,1.F,1.F}}}}}};
+    const auto resolve=[&](Asset::AssetGuid guid){return guid.value==91U?&clip:nullptr;};
+    StepProp(driver,source,clip,.25F);
+    SocketBindingPassState poses;LocalSocketTransformState transforms;
+    SyncLocalSocketBindings(entityManager,sceneGraph,resolve,true,poses,transforms);
+    const auto& live=entityManager.GetComponent<LocalSocketBinding3DComponent>(owner);
+    ASSERT_TRUE(live.bound);EXPECT_EQ(live.matchedTracks,1U);
+    EXPECT_NEAR(dst.pose[2].position.x,.15F,kEpsilon);
+    RestoreSocketBindings(entityManager,poses); RestoreLocalSocketTransforms(entityManager,transforms);
+    auto& playing=entityManager.GetComponent<AnimationSequencerComponent>(driver);
+    StopAnimationSequencer(playing);
+    SyncLocalSocketBindings(entityManager,sceneGraph,resolve,false,poses,transforms);
+    EXPECT_TRUE(live.bound); EXPECT_NEAR(dst.pose[2].position.x,.15F,kEpsilon);
+    EXPECT_FLOAT_EQ(playing.currentTimeSeconds,.25F);
+    RestoreSocketBindings(entityManager,poses); RestoreLocalSocketTransforms(entityManager,transforms);
+    EXPECT_TRUE(dst.pose.empty());
+}
+
+TEST_F(BoneAttachmentPassTest, AutoPairUsesUniquePropSequencerWhenSocketsHaveSameName) {
+    const auto scope=entityManager.CreateEntity();
+    sceneGraph.AttachTransform(entityManager,scope,TransformComponent{});
+    const auto holder=MakeSkeleton(scope),source=MakeSkeleton(scope),owner=entityManager.CreateEntity();
+    sceneGraph.AttachTransform(entityManager,owner,TransformComponent{});
+    sceneGraph.SetParent(entityManager,owner,scope);
+    LocalSocketBinding3DComponent b;b.holderBone="hand";b.sourceBone="hand";
+    entityManager.AddComponent<LocalSocketBinding3DComponent>(owner,b);
+    const auto player=MakePropPlayer(source,{42U});
+    Asset::AnimationClipAsset clip;clip.durationSeconds=1.;
+    clip.bones={{"hand",{{0.,{{.5F,0.F,0.F},{},{1.F,1.F,1.F}}},{1.,{{.7F,0.F,0.F},{},{1.F,1.F,1.F}}}}}};
+    const auto resolve=[&](Asset::AssetGuid guid){return guid.value==42U?&clip:nullptr;};
+    StepProp(player,source,clip,.25F);
+    SocketBindingPassState poses;LocalSocketTransformState transforms;
+    SyncLocalSocketBindings(entityManager,sceneGraph,resolve,true,poses,transforms);
+    auto& live=entityManager.GetComponent<LocalSocketBinding3DComponent>(owner);
+    ASSERT_TRUE(live.bound);EXPECT_EQ(live.matchedTracks,1U);
+    EXPECT_NEAR(entityManager.GetComponent<Skeleton3DComponent>(holder).pose[1].position.x,.55F,kEpsilon);
+    RestoreSocketBindings(entityManager,poses);RestoreLocalSocketTransforms(entityManager,transforms);
+    const auto otherPlayer=MakePropPlayer(holder,{55U});(void)otherPlayer;
+    SyncLocalSocketBindings(entityManager,sceneGraph,resolve,true,poses,transforms);
+    EXPECT_FALSE(live.bound); // no guessing when both are animated
+    live.holder=holder;live.source=source;
+    SyncLocalSocketBindings(entityManager,sceneGraph,resolve,true,poses,transforms);
+    EXPECT_TRUE(live.bound); // explicit slots are authoritative
+}
+
 TEST_F(BoneAttachmentPassTest, GraphSocketTransfersExactPoseBeforeAndAfterHolderChange) {
     const auto holder=MakeSkeleton(kInvalidEntity), other=MakeSkeleton(kInvalidEntity);
     BoneAttachment3DComponent attachment;attachment.boneName="hand";

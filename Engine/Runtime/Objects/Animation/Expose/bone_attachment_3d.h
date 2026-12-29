@@ -82,25 +82,18 @@ struct LocalSocketBinding3DComponent final {
     /// Only transfer tracks in this holder bone's subtree. Empty means the existing all-matched
     /// behavior. Unknown or ambiguous roots fail closed; source animation is still independent.
     std::string holderMaskRoot;
-    Asset::AssetGuid clip{};
     bool enabled = true;
-    bool autoplay = true;
-    bool loop = true;
-    float speed = 1.0F;
     Math::Vector3 offsetPosition{};
     Math::Quaternion offsetRotation{};
 
-    // Playback/diagnostics are transient and are reset on scene reconstruction.
-    double timeSeconds = 0.0;
+    // Runtime diagnostics only. The source AnimationSequencer/graph owns the playback clock.
     bool bound = false;
     std::uint32_t matchedTracks = 0U;
-    Asset::AssetGuid runtimeClip{};
-    Entity runtimeHolder = kInvalidEntity;
-    Entity runtimeSource = kInvalidEntity;
     [[nodiscard]] bool operator==(const LocalSocketBinding3DComponent& b) const {
         return holder == b.holder && source == b.source && holderBone == b.holderBone &&
-            sourceBone == b.sourceBone && useSourceRestFrame == b.useSourceRestFrame && holderMaskRoot == b.holderMaskRoot && clip == b.clip && enabled == b.enabled && autoplay == b.autoplay &&
-            loop == b.loop && speed == b.speed && offsetPosition == b.offsetPosition && offsetRotation == b.offsetRotation;
+            sourceBone == b.sourceBone && useSourceRestFrame == b.useSourceRestFrame &&
+            holderMaskRoot == b.holderMaskRoot && enabled == b.enabled &&
+            offsetPosition == b.offsetPosition && offsetRotation == b.offsetRotation;
     }
 };
 [[nodiscard]] bool IsLocalSocketBinding3DComponentValid(const LocalSocketBinding3DComponent& value) noexcept;

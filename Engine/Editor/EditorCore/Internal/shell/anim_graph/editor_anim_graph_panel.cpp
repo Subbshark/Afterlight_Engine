@@ -1231,7 +1231,8 @@ void EditorAnimGraphPanel::Refresh(const double deltaSeconds, const bool shown) 
     // Play through compatible value edits, but keep the last pose for invalid or structural drafts.
     // Widgets still rebuild only after the gesture closes so they don't lose focus or capture.
     const bool mayStep = !m_liveBefore.has_value() || m_livePreviewSafe;
-    if (m_graph && mayStep && (shown || m_editor.m_animGraph.previewSkeleton != Scene::kInvalidEntity)) {
+    if (m_editor.GetEntitySimulationState() == Editor::EntitySimulationState::Stopped &&
+        m_graph && mayStep && (shown || m_editor.m_animGraph.previewSkeleton != Scene::kInvalidEntity)) {
         m_editor.StepAnimationGraphPreview(deltaSeconds);
     }
     auto resolved = m_editor.SyncAnimationGraphView();

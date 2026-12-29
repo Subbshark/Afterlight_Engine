@@ -83,9 +83,12 @@ struct SocketBindingRequest final {
     bool rotation = true;
     bool scale = true;
 };
-/// Evaluate explicit local clips and align the source socket after shared transfer.
-void SyncLocalSocketBindings(IEntityManager& entities, const ISceneGraph& graph,
-    const AnimationClipResolver& clipFor, float delta, bool running,
+/// Transfer the prop sequencer's evaluated pose and keyframes at its existing playhead;
+/// align the source socket after the shared transfer. The binding never evaluates a clock.
+[[nodiscard]] Entity ResolveSocketAnimationSkeleton(IEntityManager& entities, ISceneGraph& graph,
+    Entity driver, Entity target);
+void SyncLocalSocketBindings(IEntityManager& entities, ISceneGraph& graph,
+    const AnimationClipResolver& clipFor, bool includeGlobal,
     SocketBindingPassState& poses, LocalSocketTransformState& transforms,
     const std::function<void(const std::vector<Entity>&)>& finalizePoses = {});
 

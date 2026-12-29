@@ -32,6 +32,10 @@
 
 
 #include "animation_sequencer_component.h"
+#include "animation_sequencer.h"
+#include "animation_graph.h"
+#include "animation_driver_component.h"
+#include "skeleton_3d.h"
 #include "animation_clip_asset.h"
 #include "i_asset_manager.h"
 #include <unordered_map>
@@ -126,10 +130,17 @@ struct EntitySimulation final {
     std::vector<Scene::Entity> buttonPresses;
     Scene::SocketBindingPassState socketPoses;
     Scene::LocalSocketTransformState socketTransforms;
-    std::unordered_map<std::uint64_t, Asset::AssetHandle<Asset::AnimationClipAsset>> socketClips;
+    std::unordered_map<std::uint64_t, Asset::AssetHandle<Asset::AnimationClipAsset>> animationClips;
+};
+
+struct EntitySocketPreviewState final {
+    Scene::SocketBindingPassState poses;
+    Scene::LocalSocketTransformState transforms;
+    std::unordered_map<std::uint64_t, Asset::AssetHandle<Asset::AnimationClipAsset>> clips;
 };
 
 Scene::Entity Editor::LoadEntityIntoDocument(const Asset::AssetGuid guid) {
+    if (m_entityEditSession) m_entityEditSession->socketPreview.reset();
     Scene::IEntityManager& entityManager = m_services->GetEntityManager();
     const Scene::Entity root = m_services->GetPrefabSystem().Instantiate(
         entityManager, m_services->GetSceneGraph(), m_services->GetAssetDatabase(), guid, Scene::kInvalidEntity);
@@ -481,6 +492,7 @@ bool Editor::SaveEntityEditor() {
     }
     // The entity is saved in its own pose, never the pose the Sequencer is previewing on it (the
     // preview writes it again next frame).
+    RestoreEntitySocketPreview();
     RestoreAnimationTimelineObject();
     if (m_saveOpenBlueprint) {
         m_saveOpenBlueprint();   // Ctrl+S saves the graph and the entity together
@@ -741,6 +753,7 @@ void Editor::CompletePendingEntityRevert() {
         m_entityEditSession->simulation.reset();
     }
 
+    m_entityEditSession->socketPreview.reset();
     std::unique_ptr<Core::DocumentScene> oldScene = std::move(m_entityScene);
     m_entityScene = std::move(m_entityRevertStagingScene);
     // The replacement is a fresh document: no selection, undo history, dirty state or transient
@@ -1287,6 +1300,9 @@ bool Editor::PlayEntitySimulation() {
         return false;
     }
     Scene::IEntityManager& entityManager = m_services->GetEntityManager();
+    RestoreEntitySocketPreview();
+    StopAnimationTimelinePreview();
+    StopAnimationGraphPreview();
     // Stop any live Edit-mode ragdoll preview before taking the Stop-restore snapshot.
     std::vector<Scene::Entity> previewRagdolls;
     entityManager.ForEach<Scene::Ragdoll3DComponent>(
@@ -1417,6 +1433,8 @@ bool Editor::StopEntitySimulation() {
     const EntityDocumentScope scope(*this);
     const std::shared_ptr<EntitySimulation> simulation = std::move(m_entityEditSession->simulation);
     m_entityEditSession->simulation.reset();
+    m_timeline.playing=false;
+    m_entityEditSession->socketPreview.reset();
     // The scripts go first: they hold the objects about to be replaced.
     const Scene::SceneSnapshot snapshot = simulation->snapshot;
     const bool dirtyBefore = simulation->dirtyBefore;
@@ -1510,17 +1528,53 @@ void Editor::TickEntitySimulation(const double deltaSeconds, const bool allowInp
     sceneGraph.Update(entityManager);
     if (dt > 0.0) {
         const float dtFloat = static_cast<float>(dt);
-        static_cast<void>(Scene::UpdateRagdoll3DObjects(entityManager, dtFloat, /*editorPreviewOnly=*/false,
-                                                        /*fallbackFloorPlaneY=*/0.0F));
         const Scene::AnimationClipResolver resolveClip = [this, &simulation](Asset::AssetGuid guid) -> const Asset::AnimationClipAsset* {
             if (guid == Asset::kInvalidAssetGuid) return nullptr;
-            auto it = simulation.socketClips.find(guid.value);
-            if (it == simulation.socketClips.end())
-                it = simulation.socketClips.emplace(guid.value,
+            auto it = simulation.animationClips.find(guid.value);
+            if (it == simulation.animationClips.end())
+                it = simulation.animationClips.emplace(guid.value,
                     m_services->GetAssetManager().Load<Asset::AnimationClipAsset>(guid, m_services->GetAssetDatabase())).first;
             return it->second.TryGet();
         };
-        Scene::SyncLocalSocketBindings(entityManager, sceneGraph, resolveClip, dtFloat, true,
+        // Entity Play evaluates real skeletal drivers even with their dock closed. The socket
+        // consumes the evaluated prop pose below; it must not be the object's animation player.
+        const auto driverOf = [&entityManager](Scene::Entity e) {
+            return entityManager.HasComponent<Scene::AnimationDriverComponent>(e)
+                ? entityManager.GetComponent<Scene::AnimationDriverComponent>(e) : Scene::AnimationDriverComponent{};
+        };
+        entityManager.ForEach<Scene::AnimationSequencerComponent>([&](Scene::Entity e, Scene::AnimationSequencerComponent& player) {
+            const auto mixer=driverOf(e);
+            if (!mixer.active) return;
+            const auto* clip=resolveClip(player.clip);
+            if (!clip || !clip->IsSkeletal()) return;
+            const auto target=Scene::ResolveSocketAnimationSkeleton(entityManager,sceneGraph,e,mixer.target);
+            if (target==Scene::kInvalidEntity) return;
+            if (player.playRequested || (!player.hasStartPose && player.autoplay) ||
+                (player.isPlaying && player.playingClip!=player.clip)) {
+                player.playRequested=false;
+                Scene::PlayAnimationSequencer(player,Scene::TransformComponent{},clip->durationSeconds);
+            }
+            static_cast<void>(Scene::StepSkeletalAnimationSequencer(player,*clip,dtFloat*mixer.speedScale,
+                entityManager.GetComponent<Scene::Skeleton3DComponent>(target),mixer));
+        });
+        entityManager.ForEach<Scene::AnimationGraphComponent>([&](Scene::Entity e, Scene::AnimationGraphComponent& tree) {
+            const auto mixer=driverOf(e);
+            if (!mixer.active) return;
+            const auto target=Scene::ResolveSocketAnimationSkeleton(entityManager,sceneGraph,e,mixer.target);
+            if (target==Scene::kInvalidEntity) return;
+            Scene::ResolveAnimationGraphObjectTargets(entityManager,target,tree);
+            const Scene::AnimationSceneGripTargetResolver resolvePrimitive=[this,&entityManager,target](Scene::Entity prop,bool preferMesh) {
+                return Scene::ResolveAnimationSceneGripTarget(entityManager,target,prop,preferMesh,
+                    m_services->GetAssetManager(),m_services->GetAssetDatabase());
+            };
+            const bool posed=Scene::StepSkeletalAnimationGraph(tree,resolveClip,dtFloat*mixer.speedScale,
+                entityManager.GetComponent<Scene::Skeleton3DComponent>(target),mixer,e,resolvePrimitive);
+            if (posed && !tree.socketTracks.empty()) tree.socketSource=target;
+            if (posed && !tree.adaptivePoseChannels.empty()) tree.adaptivePoseSource=target;
+        });
+        static_cast<void>(Scene::UpdateRagdoll3DObjects(entityManager, dtFloat, /*editorPreviewOnly=*/false,
+                                                        /*fallbackFloorPlaneY=*/0.0F));
+        Scene::SyncLocalSocketBindings(entityManager, sceneGraph, resolveClip, true,
             simulation.socketPoses, simulation.socketTransforms, [&entityManager](const std::vector<Scene::Entity>& affected) {
                 static_cast<void>(Scene::FinalizeAdaptiveAnimationPoses(entityManager,affected));
             });
@@ -1531,8 +1585,18 @@ void Editor::TickEntitySimulation(const double deltaSeconds, const bool allowInp
     }
 }
 
+void Editor::RestoreEntitySocketPreview() {
+    if (!m_entityEditSession || !m_entityEditSession->socketPreview) return;
+    const EntityDocumentScope scope(*this);
+    if (!scope.Active()) return;
+    auto& entities=m_services->GetEntityManager();
+    auto& preview=*m_entityEditSession->socketPreview;
+    Scene::RestoreSocketBindings(entities,preview.poses);
+    Scene::RestoreLocalSocketTransforms(entities,preview.transforms);
+}
+
 void Editor::TickEntityPosePreview(const double deltaSeconds) {
-    if (!m_entityEditSession.has_value() || GetEntitySimulationState() == EntitySimulationState::Running) {
+    if (!m_entityEditSession.has_value() || GetEntitySimulationState() != EntitySimulationState::Stopped) {
         return;
     }
     const EntityDocumentScope scope(*this);
@@ -1554,11 +1618,29 @@ void Editor::TickEntityPosePreview(const double deltaSeconds) {
         static_cast<void>(Scene::UpdateRagdoll3DObjects(entities, stepDt, /*editorPreviewOnly=*/true,
                                                         /*fallbackFloorPlaneY=*/0.0F));
     }
+    // The timeline already evaluated the source pose and owns its cursor; this is only a
+    // reversible preview overlay, also used for the first frame and scrubbing.
+    if (!m_entityEditSession->socketPreview)
+        m_entityEditSession->socketPreview=std::make_shared<EntitySocketPreviewState>();
+    auto& preview=*m_entityEditSession->socketPreview;
+    const Scene::AnimationClipResolver resolve=[this,&preview](Asset::AssetGuid guid)->const Asset::AnimationClipAsset* {
+        if (guid==Asset::kInvalidAssetGuid) return nullptr;
+        if (guid==m_timeline.clipGuid && m_timeline.clip) return m_timeline.clip.get();
+        auto it=preview.clips.find(guid.value);
+        if (it==preview.clips.end())
+            it=preview.clips.emplace(guid.value,m_services->GetAssetManager().Load<Asset::AnimationClipAsset>(
+                guid,m_services->GetAssetDatabase())).first;
+        return it->second.TryGet();
+    };
+    Scene::SyncLocalSocketBindings(entities,sceneGraph,resolve,false,preview.poses,preview.transforms,
+        [&entities](const std::vector<Scene::Entity>& affected) {
+            static_cast<void>(Scene::FinalizeAdaptiveAnimationPoses(entities,affected));
+        });
     // The graph or sequencer has already written this preview frame's pose. Ordinary and held
     // poses also need to resolve attachment edits, including on the first (zero-delta) frame.
     const auto attachments = Scene::SyncBoneAttachment3DObjects(entities, sceneGraph);
     const bool gimbalChanged = Scene::UpdateBoneChildCameraGimbals(entities, static_cast<float>(deltaSeconds));
-    if (ragdollPreview || attachments.bound != 0U || gimbalChanged) sceneGraph.Update(entities);
+    if (ragdollPreview || attachments.bound != 0U || gimbalChanged || !preview.transforms.empty()) sceneGraph.Update(entities);
 }
 
 } // namespace AE::Editor

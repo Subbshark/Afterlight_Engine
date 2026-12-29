@@ -613,7 +613,7 @@ TEST_F(SceneSerializerTest, BoneAttachmentSkeletonReferenceRoundTripsThroughTheF
     EXPECT_FLOAT_EQ(restored.localPosition.y, 0.25F);
 }
 
-TEST_F(SceneSerializerTest, LocalSocketBindingRemapsBothSkeletonsAndResetsClock) {
+TEST_F(SceneSerializerTest, LocalSocketBindingRemapsBothSkeletonsWithoutPlaybackFields) {
     const Entity holder = entityManager.CreateEntity();
     const Entity source = entityManager.CreateEntity();
     const Entity owner = entityManager.CreateEntity();
@@ -627,8 +627,7 @@ TEST_F(SceneSerializerTest, LocalSocketBindingRemapsBothSkeletonsAndResetsClock)
     binding.holderBone = "holder_socket"; binding.sourceBone = "source_socket";
     binding.useSourceRestFrame = true;
     binding.holderMaskRoot = "holder_socket";
-    binding.clip = Asset::AssetGuid{42}; binding.speed = 1.25F;
-    binding.bound = true; binding.timeSeconds = 5.0;
+    binding.bound = true; binding.matchedTracks = 5U;
     entityManager.AddComponent<LocalSocketBinding3DComponent>(owner,binding);
     const auto snapshot = serializer.Capture(entityManager, {holder, source, owner}, SceneAssetType::Scene);
     ASSERT_TRUE(snapshot.has_value());
@@ -643,12 +642,58 @@ TEST_F(SceneSerializerTest, LocalSocketBindingRemapsBothSkeletonsAndResetsClock)
     ASSERT_TRUE(fresh.HasComponent<Skeleton3DComponent>(restored.source));
     EXPECT_EQ(fresh.GetComponent<Skeleton3DComponent>(restored.holder).bones[0].name, "holder_socket");
     EXPECT_EQ(fresh.GetComponent<Skeleton3DComponent>(restored.source).bones[0].name, "source_socket");
-    EXPECT_EQ(restored.clip,binding.clip);
     EXPECT_TRUE(restored.useSourceRestFrame);
     EXPECT_EQ(restored.holderMaskRoot, "holder_socket");
-    EXPECT_FLOAT_EQ(restored.speed,1.25F);
     EXPECT_FALSE(restored.bound);
-    EXPECT_DOUBLE_EQ(restored.timeSeconds,0.0);
+    EXPECT_EQ(restored.matchedTracks,0U);
+}
+
+TEST_F(SceneSerializerTest, LegacyLocalSocketClipMigratesToOnePropSequencer) {
+    const auto holder=entityManager.CreateEntity(),source=entityManager.CreateEntity(),socket=entityManager.CreateEntity();
+    Skeleton3DComponent rig;rig.bones.push_back({"root",-1,{},{},{1.F,1.F,1.F}});
+    entityManager.AddComponent<Skeleton3DComponent>(holder,rig);
+    entityManager.AddComponent<Skeleton3DComponent>(source,rig);
+    LocalSocketBinding3DComponent b;b.holder=holder;b.source=source;b.holderBone="root";b.sourceBone="root";
+    entityManager.AddComponent<LocalSocketBinding3DComponent>(socket,b);
+    auto snapshot=serializer.Capture(entityManager,{holder,source,socket},SceneAssetType::Scene);
+    ASSERT_TRUE(snapshot);
+    const auto envelope=Asset::DecodeAeFileEnvelope(snapshot->bytes,"legacy local socket");
+    ASSERT_TRUE(envelope);
+    auto payload=nlohmann::json::parse(std::string(reinterpret_cast<const char*>(envelope->second.data()),envelope->second.size()));
+    for (auto& e:payload.at("entities")) {
+        auto& components=e.at("components");
+        if (!components.contains("LocalSocketBinding3DComponent")) continue;
+        auto& local=components.at("LocalSocketBinding3DComponent");
+        EXPECT_FALSE(local.contains("clip"));EXPECT_FALSE(local.contains("autoplay"));
+        EXPECT_FALSE(local.contains("loop"));EXPECT_FALSE(local.contains("speed"));
+        local["clip"]=std::uint64_t{42};local["autoplay"]=true;local["loop"]=false;local["speed"]=1.25F;
+    }
+    const auto text=payload.dump();
+    const auto* bytes=reinterpret_cast<const std::byte*>(text.data());
+    SceneSnapshot old{Asset::EncodeAeFileEnvelope(SceneAssetType::Scene,
+        std::vector<std::byte>{bytes,bytes+text.size()}),SceneAssetType::Scene};
+    EntityManager fresh{memoryManager.GetDefaultAllocator(),eventSystem};
+    const auto roots=serializer.Restore(fresh,old);
+    ASSERT_EQ(roots.size(),3U);
+    Entity restoredSource=kInvalidEntity;
+    for (auto e:roots) if (fresh.HasComponent<LocalSocketBinding3DComponent>(e))
+        restoredSource=fresh.GetComponent<LocalSocketBinding3DComponent>(e).source;
+    ASSERT_NE(restoredSource,kInvalidEntity);
+    unsigned count=0;
+    fresh.ForEach<AnimationSequencerComponent>([&](Entity e,AnimationSequencerComponent& player) {
+        ++count;EXPECT_EQ(player.clip.value,42U);EXPECT_TRUE(player.autoplay);
+        EXPECT_EQ(player.loopMode,AnimationLoopMode::Once);EXPECT_FLOAT_EQ(player.speed,1.25F);
+        EXPECT_EQ(fresh.GetComponent<AnimationDriverComponent>(e).target,restoredSource);
+        EXPECT_EQ(fresh.GetComponent<HierarchyComponent>(e).parent,restoredSource);
+    });
+    EXPECT_EQ(count,1U);
+    auto saved=serializer.Capture(fresh,roots,SceneAssetType::Scene);
+    ASSERT_TRUE(saved);
+    EntityManager again{memoryManager.GetDefaultAllocator(),eventSystem};
+    ASSERT_EQ(serializer.Restore(again,*saved).size(),3U);
+    count=0;
+    again.ForEach<AnimationSequencerComponent>([&](Entity,AnimationSequencerComponent&){++count;});
+    EXPECT_EQ(count,1U);
 }
 
 TEST_F(SceneSerializerTest, ThePlayersCameraRootRoundTripsThroughTheFileLocalId) {

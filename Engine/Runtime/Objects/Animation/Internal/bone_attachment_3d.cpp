@@ -20,7 +20,6 @@ bool IsLocalSocketBinding3DComponentValid(const LocalSocketBinding3DComponent& v
     return IsBounded3DObjectString(value.holderBone) && IsBounded3DObjectString(value.sourceBone) &&
            IsBounded3DObjectString(value.holderMaskRoot) &&
            (value.holder == kInvalidEntity || value.source == kInvalidEntity || value.holder != value.source) &&
-           std::isfinite(value.speed) && value.speed >= 0.0F && value.speed <= 100.0F &&
            IsFinite3DObjectVector(value.offsetPosition) && Math::TryNormalize(value.offsetRotation, rotation);
 }
 
