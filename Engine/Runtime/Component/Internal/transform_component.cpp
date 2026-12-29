@@ -37,6 +37,8 @@ bool TryGetDisplayEuler(const TransformComponent& transform, Math::Vector3& outR
         return std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z);
     };
     if (!isFiniteVector(transform.localPosition) || !isFiniteVector(transform.localScale) ||
+        !isFiniteVector(transform.editorPivotOffset) ||
+        transform.editorLocationLocks > 7U || transform.editorRotationLocks > 7U || transform.editorScaleLocks > 7U ||
         !Math::IsFinite(transform.localRotation)) {
         return false;
     }

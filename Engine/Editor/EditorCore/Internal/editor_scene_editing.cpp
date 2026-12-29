@@ -12,6 +12,7 @@
 #include "fbx_mesh_converter.h"
 #include "gltf_metadata.h"
 #include "editor.h"
+#include "editor_transform_fields.h"
 #include "editor_entity_thumbnail.h"
 #include "model_animations.h"
 
@@ -164,7 +165,7 @@ bool Editor::HasSingleDocumentSelection() const noexcept {
            IsDocumentEntity(m_selectedEntity);
 }
 
-bool Editor::SetSelectedLocalTransform(const Scene::TransformComponent& transform) {
+bool Editor::SetSelectedLocalTransform(const Scene::TransformComponent& transform, const bool respectAuthoringConstraints) {
     if (!IsAuthoringCommandAllowed() || !HasSingleDocumentSelection() ||
         !IsTransformFinite(transform)) {
         return false;
@@ -178,18 +179,19 @@ bool Editor::SetSelectedLocalTransform(const Scene::TransformComponent& transfor
     const EditorSelectionSnapshot selectionBefore = CaptureSelectionSnapshot();
     const Scene::TransformComponent before =
         entityManager.GetComponent<Scene::TransformComponent>(m_selectedEntity);
-    if (AreTransformsEqual(before, transform)) {
-        return false;
-    }
+    auto edited = transform;
+    if (respectAuthoringConstraints && !ApplyTransformAuthoringConstraints(m_selectedEntity,before,edited,
+        before.localPosition==edited.localPosition && (before.localRotation!=edited.localRotation || before.localScale!=edited.localScale))) return false;
+    if (AreTransformsEqual(before, edited)) return false;
 
     const bool dirtyBefore = m_sceneDirty;
-    if (!ApplyLocalTransform(m_selectedEntity, transform)) {
+    if (!ApplyLocalTransform(m_selectedEntity, edited)) {
         return false;
     }
 
     m_sceneDirty = true;
     RecordHistory(TransformHistoryEntry{
-        m_selectedEntity, before, transform, selectionBefore, CaptureSelectionSnapshot(), dirtyBefore, true});
+        m_selectedEntity, before, edited, selectionBefore, CaptureSelectionSnapshot(), dirtyBefore, true});
     return true;
 }
 
@@ -1122,7 +1124,7 @@ bool Editor::ComputeGestureTransform(const EditorToolSessionMode mode,
                 return false;
             }
             outTransform.localRotation = localRotation;
-            return true;
+            return Math::TryToEulerOrdered(localRotation,source.eulerOrder,outTransform.localEulerRadians);
         }
         case EditorToolSessionMode::Scale: {
             const float snappedDelta = m_transformSnappingSettings.scaleEnabled
@@ -1236,9 +1238,8 @@ bool Editor::PreviewTransformGesture(const EditorTransformAxis axis, const float
                                     updated)) {
         return false;
     }
-    if (!IsTransformFinite(updated) || !ApplyLocalTransform(entity, updated)) {
-        return false;
-    }
+    if (!ApplyTransformAuthoringConstraints(entity,snapshot->baselineTransform,updated,
+            snapshot->mode != EditorToolSessionMode::Translate) || !ApplyLocalTransform(entity, updated)) return false;
     m_sceneDirty = true;
     return m_toolSession.RecordPreviewApplied(updated);
 }
@@ -1274,9 +1275,7 @@ bool Editor::PreviewTranslateGesture(const Math::Vector3& totalWorldDelta) {
     if (!ComputeTranslatedTransform(entity, worldDelta, snapshot->baselineTransform, updated)) {
         return false;
     }
-    if (!IsTransformFinite(updated) || !ApplyLocalTransform(entity, updated)) {
-        return false;
-    }
+    if (!ApplyTransformAuthoringConstraints(entity,snapshot->baselineTransform,updated,false) || !ApplyLocalTransform(entity, updated)) return false;
     m_sceneDirty = true;
     return m_toolSession.RecordPreviewApplied(updated);
 }
@@ -1296,11 +1295,14 @@ bool Editor::PreviewTransformGestureValue(const Scene::TransformComponent& trans
         m_toolSession.Discard();
         return false;
     }
-    if (!ApplyLocalTransform(entity, transform)) {
-        return false;
-    }
-    m_sceneDirty = true;
-    return m_toolSession.RecordPreviewApplied(transform);
+    auto edited=transform;
+    const bool aboutPivot=snapshot->mode!=EditorToolSessionMode::Translate &&
+                          (snapshot->baselineTransform.localRotation!=edited.localRotation || snapshot->baselineTransform.localScale!=edited.localScale);
+    if (aboutPivot && snapshot->baselineTransform.editorPivotOffset!=Math::Vector3{})
+        edited.localPosition=snapshot->baselineTransform.localPosition;
+    if (!ApplyTransformAuthoringConstraints(entity,snapshot->baselineTransform,edited,aboutPivot) || !ApplyLocalTransform(entity,edited)) return false;
+    m_sceneDirty=true;
+    return m_toolSession.RecordPreviewApplied(edited);
 }
 
 bool Editor::CommitTransformGesture() {
@@ -1834,46 +1836,22 @@ bool Editor::ComputeKeepWorldLocalTransform(const Scene::Entity entity,
         return false;
     }
 
-    // No parent and a pure-Object parent both compose as identity, which falls straight through.
-    const std::optional<Scene::WorldTransformComponent> parentWorld = TryGetComposingParentWorld(newParent);
-    Math::Quaternion parentRotation{};
-    if (!parentWorld.has_value() || parentWorld->dirty || !IsFiniteVector(parentWorld->worldPosition) ||
-        !IsFiniteVector(parentWorld->worldScale) ||
-        !Math::TryNormalize(parentWorld->worldRotation, parentRotation) ||
-        parentWorld->worldScale.x < kMinimumLocalScale || parentWorld->worldScale.y < kMinimumLocalScale ||
-        parentWorld->worldScale.z < kMinimumLocalScale) {
-        return false;
+    // Keep-world reparenting respects the same channel inheritance rules as propagation.
+    const auto parentWorld=TryGetComposingParentWorld(newParent);
+    if(!parentWorld || (outTransform.InheritsAnyTransform() && parentWorld->dirty))return false;
+    if(outTransform.InheritsAnyTransform()) {
+        Math::Quaternion parentRotation{};
+        if(!Math::TryNormalize(parentWorld->worldRotation,parentRotation))return false;
+        const bool nonUniform=std::abs(parentWorld->worldScale.x-parentWorld->worldScale.y)>kVectorEpsilon ||
+                              std::abs(parentWorld->worldScale.x-parentWorld->worldScale.z)>kVectorEpsilon;
+        const bool rotated=std::abs(parentRotation.x)>kVectorEpsilon || std::abs(parentRotation.y)>kVectorEpsilon ||
+                           std::abs(parentRotation.z)>kVectorEpsilon || std::abs(std::abs(parentRotation.w)-1.F)>kVectorEpsilon;
+        if (outTransform.InheritsLocation() && nonUniform && rotated) return false;
+        if ((outTransform.InheritsLocation() || outTransform.InheritsScale()) &&
+            (parentWorld->worldScale.x<kMinimumLocalScale || parentWorld->worldScale.y<kMinimumLocalScale || parentWorld->worldScale.z<kMinimumLocalScale))return false;
     }
-    const bool nonUniform = std::abs(parentWorld->worldScale.x - parentWorld->worldScale.y) > kVectorEpsilon ||
-                            std::abs(parentWorld->worldScale.x - parentWorld->worldScale.z) > kVectorEpsilon ||
-                            std::abs(parentWorld->worldScale.y - parentWorld->worldScale.z) > kVectorEpsilon;
-    const bool rotated = std::abs(parentRotation.x) > kVectorEpsilon ||
-                         std::abs(parentRotation.y) > kVectorEpsilon ||
-                         std::abs(parentRotation.z) > kVectorEpsilon ||
-                         std::abs(std::abs(parentRotation.w) - 1.0F) > kVectorEpsilon;
-    if (nonUniform && rotated) {
-        return false;
-    }
-    const Math::Vector3 parentPosition = parentWorld->worldPosition;
-    const Math::Vector3 parentScale = parentWorld->worldScale;
-
-    Math::Quaternion parentInverse{};
-    if (!Math::TryInverse(parentRotation, parentInverse)) {
-        return false;
-    }
-    const Math::Trs parentTrs{parentPosition, parentRotation, parentScale};
-    if (!Math::TryInverseTransformPoint(parentTrs, sourceWorld.worldPosition,
-                                            outTransform.localPosition)) {
-        return false;
-    }
-    if (!Math::TryNormalize(Math::Multiply(parentInverse, sourceRotation), outTransform.localRotation)) {
-        return false;
-    }
-    outTransform.localScale = Math::Vector3{
-        sourceWorld.worldScale.x / parentScale.x, sourceWorld.worldScale.y / parentScale.y,
-        sourceWorld.worldScale.z / parentScale.z};
-    return IsTransformFinite(outTransform) && outTransform.localScale.x >= kMinimumLocalScale &&
-           outTransform.localScale.y >= kMinimumLocalScale && outTransform.localScale.z >= kMinimumLocalScale;
+    return Scene::TryResolveLocalFromWorld(*parentWorld,sourceWorld,outTransform) &&
+           outTransform.localScale.x>=kMinimumLocalScale && outTransform.localScale.y>=kMinimumLocalScale && outTransform.localScale.z>=kMinimumLocalScale;
 }
 
 bool Editor::ReparentDocumentEntity(const Scene::Entity entity, const Scene::Entity newParent) {
@@ -2115,9 +2093,21 @@ bool Editor::CanRedo() const noexcept {
     return IsAuthoringCommandAllowed() && !m_redoHistory.empty();
 }
 
+bool Editor::ApplyTransformAuthoringConstraints(Scene::Entity entity, const Scene::TransformComponent& baseline,
+    Scene::TransformComponent& candidate, const bool preservePivot) const {
+    if (!TransformFields::ApplyAxisLocks(baseline,candidate)) return false;
+    if (!preservePivot || baseline.editorPivotOffset==Math::Vector3{} ||
+        (baseline.localRotation==candidate.localRotation && baseline.localScale==candidate.localScale)) return true;
+    const auto& em=m_services->GetEntityManager();
+    if(!em.HasComponent<Scene::HierarchyComponent>(entity))return false;
+    const auto parent=TryGetComposingParentWorld(em.GetComponent<Scene::HierarchyComponent>(entity).parent);
+    if(!parent || (parent->dirty && candidate.InheritsAnyTransform()))return false;
+    return TransformFields::PreservePivot(*parent,baseline,candidate);
+}
+
 bool Editor::ApplyLocalTransform(const Scene::Entity entity,
                                        const Scene::TransformComponent& transform) {
-    if (!IsDocumentEntity(entity) || !IsTransformFinite(transform)) {
+    if (!IsDocumentEntity(entity) || !Scene::IsTransformComponentValid(transform)) {
         return false;
     }
 

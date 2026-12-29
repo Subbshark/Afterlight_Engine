@@ -84,6 +84,18 @@ struct TransformComponent final {
     /// convenient: propagating a failure through a link the entity does not use would be inventing
     /// a dependency.
     bool topLevel = false;
+    // Independent absolute channels; topLevel remains the backward-compatible all-channel override.
+    bool absoluteLocation = false;
+    bool absoluteRotation = false;
+    bool absoluteScale = false;
+    // Authored editor handles only: runtime animation/physics never obey editor axis locks or pivot.
+    Math::Vector3 editorPivotOffset{};
+    std::uint8_t editorLocationLocks = 0, editorRotationLocks = 0, editorScaleLocks = 0;
+    [[nodiscard]] bool InheritsLocation() const noexcept { return !topLevel && !absoluteLocation; }
+    [[nodiscard]] bool InheritsRotation() const noexcept { return !topLevel && !absoluteRotation; }
+    [[nodiscard]] bool InheritsScale() const noexcept { return !topLevel && !absoluteScale; }
+    [[nodiscard]] bool InheritsAnyTransform() const noexcept { return InheritsLocation() || InheritsRotation() || InheritsScale(); }
+    bool operator==(const TransformComponent&) const = default;
 };
 
 /// Rebuilds `localRotation` from the authored Euler angles, when those are authoritative.

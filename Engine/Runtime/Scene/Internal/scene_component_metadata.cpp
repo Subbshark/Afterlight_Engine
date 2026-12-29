@@ -239,6 +239,7 @@ void AddValidated(std::vector<TypeMetadataEntry>& entries, TypeMetadataEntry ent
 // ---------------------------------------------------------------------------------------------
 
 void DeclareIdentityAndTransform(std::vector<TypeMetadataEntry>& entries) {
+    const auto editorOnly=[](TypeMetadataProperty property) {property.flags=TypeMetadataPropertyFlags::EditorOnly;return property;};
     AddValidated<NameComponent, &IsNameComponentValid>(
         entries, MakeEntry("component.name", "NameComponent", "Name", kSectionOrderIdentity,
                               {Declare<&NameComponent::name>("name", "Name", kPropertyTypeString)}));
@@ -264,6 +265,16 @@ void DeclareIdentityAndTransform(std::vector<TypeMetadataEntry>& entries) {
                                                                  kPropertyTypeBool),
                     "Ignore the parent's transform. The entity stays a child for every other "
                     "purpose - outliner, deletion, saving and visibility inheritance."),
+                WithTooltip(Declare<&TransformComponent::absoluteLocation>("absoluteLocation", "Absolute Location", kPropertyTypeBool),
+                    "Author location in world space instead of inheriting parent's position, rotation and scale."),
+                WithTooltip(Declare<&TransformComponent::absoluteRotation>("absoluteRotation", "Absolute Rotation", kPropertyTypeBool),
+                    "Author rotation in world space instead of inheriting parent's rotation."),
+                WithTooltip(Declare<&TransformComponent::absoluteScale>("absoluteScale", "Absolute Scale", kPropertyTypeBool),
+                    "Author scale in world space instead of inheriting parent's scale."),
+                editorOnly(Declare<&TransformComponent::editorPivotOffset>("editorPivotOffset","Pivot Offset",kPropertyTypeVector3)),
+                editorOnly(WithRange(Declare<&TransformComponent::editorLocationLocks>("editorLocationLocks","Location Lock",kPropertyTypeUInt8),0,7,1)),
+                editorOnly(WithRange(Declare<&TransformComponent::editorRotationLocks>("editorRotationLocks","Rotation Lock",kPropertyTypeUInt8),0,7,1)),
+                editorOnly(WithRange(Declare<&TransformComponent::editorScaleLocks>("editorScaleLocks","Scale Lock",kPropertyTypeUInt8),0,7,1)),
             }));
 
     // visibilityParent holds an entity reference, which a text field cannot author and which the

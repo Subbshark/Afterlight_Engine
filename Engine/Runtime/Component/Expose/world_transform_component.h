@@ -53,6 +53,11 @@ struct WorldTransformComponent final {
     const WorldTransformComponent& parentWorld, const TransformComponent& local,
     bool dirty = false) noexcept;
 
+/// Convert a world pose to the authored local channels under these inheritance settings.
+/// Returns false without changing `local` if an inherited parent channel cannot be inverted.
+[[nodiscard]] bool TryResolveLocalFromWorld(const WorldTransformComponent& parent, const WorldTransformComponent& wanted,
+                                            TransformComponent& local) noexcept;
+
 /// Builds the 4x4 world matrix (`ComposeTrs`) for `transform`.
 [[nodiscard]] Math::Matrix4x4 BuildWorldTransformMatrix(
     const WorldTransformComponent& transform) noexcept;

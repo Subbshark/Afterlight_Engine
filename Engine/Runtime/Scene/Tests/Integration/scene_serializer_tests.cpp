@@ -3851,6 +3851,22 @@ TEST_F(SceneSerializerTest, SaveThenLoad_MultipleRoots_AllPresentInFileOrder) {
     std::filesystem::remove(path);
 }
 
+TEST_F(SceneSerializerTest, AdvancedTransformSettingsRoundTrip) {
+    SceneGraph graph;
+    const Entity e=entityManager.CreateEntity();
+    TransformComponent desired{};
+    desired.absoluteLocation=true;desired.absoluteScale=true;
+    desired.editorPivotOffset={1.F,2.F,-3.F};desired.editorLocationLocks=1U;desired.editorRotationLocks=2U;desired.editorScaleLocks=4U;
+    desired.eulerOrder=Math::EulerOrder::ZYX;desired.rotationEditMode=RotationEditMode::Quaternion;
+    ASSERT_TRUE(Math::TryMakeEuler({.2F,.3F,.4F},desired.localRotation));
+    graph.AttachTransform(entityManager,e,desired);
+    const auto snapshot=serializer.Capture(entityManager,{e},SceneAssetType::Scene);
+    ASSERT_TRUE(snapshot.has_value());
+    EntityManager fresh(memoryManager.GetDefaultAllocator(),eventSystem);
+    const auto roots=serializer.Restore(fresh,*snapshot);
+    ASSERT_EQ(roots.size(),1U);EXPECT_EQ(fresh.GetComponent<TransformComponent>(roots[0]),desired);
+}
+
 TEST_F(SceneSerializerTest, Save_NeverSerializesWorldTransformComponent_AndSceneGraphRecomputesAfterLoad) {
     SceneGraph sceneGraph;
     const Entity entity = entityManager.CreateEntity();

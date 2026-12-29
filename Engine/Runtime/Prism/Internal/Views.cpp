@@ -879,6 +879,12 @@ void PropertyGrid::addRow(int cat, std::string label, Ref<Widget> editor, std::s
   }
 }
 
+void PropertyGrid::addStackedRow(int cat, std::string label, Ref<Widget> editor, std::string tip, Ref<Widget> labelExtra) {
+  addRow(cat, std::move(label), std::move(editor), std::move(tip), std::move(labelExtra));
+  m_cats[size_t(cat)].rows.back().forceStack = true;
+  relayout();
+}
+
 void PropertyGrid::clear() {
   m_cats.clear();
   clearChildren();
@@ -961,10 +967,15 @@ Vec2 PropertyGrid::measure(Vec2 avail) {
     if (!c.open) continue;
     for (auto& r : c.rows) {
       if (!r.editor->visible()) continue;
-      const bool rowStack = stack || (m_sectionCards && wideInspectorField(r.editor.get(), w - lw - 16.f));
+      const bool rowStack = r.forceStack || stack || (m_sectionCards && wideInspectorField(r.editor.get(), w - lw - 16.f));
       Vec2 d = r.editor->measure({std::max(0.f, w - (rowStack ? 16.f : lw + 16.f)), 1e4f});
-      r.h = std::max(26.f, d.y + 4) + (rowStack ? kStackLabelH : 0.f);
-      if (r.extra) r.extra->measure({rowStack ? w : lw, rowStack ? kStackLabelH : r.h});
+      const float fieldHeight=std::max(26.f,d.y+4.f);
+      r.labelH=rowStack?kStackLabelH:0.f;
+      if(r.extra) {
+        const Vec2 extra=r.extra->measure({rowStack?w:lw,rowStack?kStackLabelH:fieldHeight});
+        if(rowStack && r.forceStack) r.labelH=std::max(r.labelH,extra.y+4.f);
+      }
+      r.h=fieldHeight+r.labelH;
       h += r.h;
     }
   }
@@ -990,10 +1001,10 @@ void PropertyGrid::arrange(Rect r) {
     for (auto& row : c.rows) {
       if (!row.editor->visible()) { row.rect = {}; continue; }
       row.rect = {r.x + inset, y, std::max(0.f, r.w-inset), row.h};
-      const bool rowStack = stack || (m_sectionCards && wideInspectorField(row.editor.get(), r.w - lw - 16.f));
+      const bool rowStack = row.forceStack || stack || (m_sectionCards && wideInspectorField(row.editor.get(), r.w - lw - 16.f));
       const float labelW = rowStack ? r.w : lw;
       float ex = r.x + (rowStack ? (m_sectionCards ? 10.f : 6.f) + inset : lw + 6.f), ew = r.right() - ex - 10;
-      const float labelH = rowStack ? kStackLabelH : row.h;
+      const float labelH = rowStack ? row.labelH : row.h;
       const float fieldH = rowStack ? row.h - labelH : row.h;
       const float fieldY = rowStack ? y + labelH : y;
       Vec2 d = row.editor->desired();
@@ -1105,22 +1116,32 @@ void PropertyGrid::paint(Canvas& c) {
                    cards ? t.borderSoft : Color(255, 255, 255, 7));
       }
       const float extraW = r.extra && r.extra->visible() ? r.extra->rect().w + 8 : 0.f;
-      const bool rowStack = stack || (m_sectionCards && wideInspectorField(r.editor.get(), m_rect.w - lw - 16.f));
+      const bool rowStack = r.forceStack || stack || (m_sectionCards && wideInspectorField(r.editor.get(), m_rect.w - lw - 16.f));
       const float labelInset = matte() ? 16.f : m_sectionCards ? 12.f : 24.f;
       const float labelWidth = rowStack ? r.rect.w : lw - (r.rect.x-m_rect.x);
-      c.textIn(*t.ui, {r.rect.x + labelInset, r.rect.y, std::max(10.f, labelWidth - labelInset - 6.f - extraW), rowStack ? kStackLabelH : r.rect.h}, r.label, t.textDim, HAlign::Left, true);
-      if (!rowStack && (!m_sectionCards || m_dragDiv))
-        c.fillRect({m_rect.x + lw, r.rect.y, 1, r.rect.h},
-                   matte() ? t.border : cards ? inspector_surface::selectedEdge(t) : Color(255, 255, 255, m_dragDiv ? 40 : 10));
+      c.textIn(*t.ui, {r.rect.x + labelInset, r.rect.y, std::max(10.f, labelWidth - labelInset - 6.f - extraW), rowStack ? r.labelH : r.rect.h}, r.label, t.textDim, HAlign::Left, true);
+      // The split between the property name and editor remains visible at rest in the
+      // editor's matte grid. It is a single crisp pixel, not an extra panel border.
+      // Full-width/stacked rows have no vertical split to draw or grab.
+      if (!rowStack && m_rect.x + lw >= r.rect.x && (editor_surface::enabled() || !m_sectionCards || m_dragDiv))
+        c.fillRect({m_rect.x + lw, r.rect.y, 1.f, r.rect.h},
+                   editor_surface::enabled() ? (m_dragDiv ? t.borderStrong : t.borderSoft)
+                                             : cards ? inspector_surface::selectedEdge(t) : Color(255, 255, 255, m_dragDiv ? 40 : 10));
     }
   }
   paintChildren(c);
 }
 
+bool PropertyGrid::dividerAt(Vec2 point) const {
+  if (stacked(m_rect.w) || std::fabs(point.x - (m_rect.x + labelW(m_rect.w))) >= 4.f) return false;
+  for (const auto& cat : m_cats) if (cat.shown && cat.open)
+    for (const auto& row : cat.rows) if (row.editor->visible() && row.rect.contains(point))
+      return !row.forceStack && !(m_sectionCards && wideInspectorField(row.editor.get(), m_rect.w - labelW(m_rect.w) - 16.f));
+  return false;
+}
+
 Cursor PropertyGrid::cursor() const {
-  float lw = labelW(m_rect.w);
-  Vec2 m = Application::get().mousePos();
-  if (!stacked(m_rect.w) && (m_dragDiv || (std::fabs(m.x - (m_rect.x + lw)) < 4 && m_rect.contains(m)))) return Cursor::SizeWE;
+  if (m_dragDiv || dividerAt(Application::get().mousePos())) return Cursor::SizeWE;
   return Cursor::Arrow;
 }
 
@@ -1131,16 +1152,15 @@ const std::string& PropertyGrid::tooltipAt(Vec2 p) const {
     if (c.shown && c.open)
       for (auto& r : c.rows)
         if (r.editor->visible() && r.rect.contains(p)) {
-          const bool rowStack = stacked(m_rect.w) ||
+          const bool rowStack = r.forceStack || stacked(m_rect.w) ||
               (m_sectionCards && wideInspectorField(r.editor.get(), m_rect.w - lw - 16.f));
-          if (rowStack ? p.y < r.rect.y + kStackLabelH : p.x < m_rect.x + lw) return r.tip;
+          if (rowStack ? p.y < r.rect.y + r.labelH : p.x < m_rect.x + lw) return r.tip;
         }
   return none;
 }
 
 bool PropertyGrid::onMouseDown(const MouseEvent& e) {
   if (e.button != MouseButton::Left) return false;
-  float lw = labelW(m_rect.w);
   for (auto& c : m_cats) {
     if (c.shown && c.header.contains(e.pos)) {
       if (!m_query.empty()) return true;
@@ -1151,7 +1171,7 @@ bool PropertyGrid::onMouseDown(const MouseEvent& e) {
       return true;
     }
   }
-  if (!stacked(m_rect.w) && std::fabs(e.pos.x - (m_rect.x + lw)) < 4) { m_dragDiv = true; return true; }
+  if (dividerAt(e.pos)) { m_dragDiv = true; return true; }
   return false;
 }
 

@@ -50,18 +50,19 @@ void BakeTransformIntoChildren(IEntityManager& entityManager, const Entity objec
     std::vector<Entity> children;
     entityManager.ForEach<HierarchyComponent, TransformComponent>(
         [&children, object](const Entity entity, HierarchyComponent& hierarchy, TransformComponent& local) {
-            if (hierarchy.parent == object && !local.topLevel) {
+            if (hierarchy.parent == object && local.InheritsAnyTransform()) {
                 children.push_back(entity);
             }
         });
     for (const Entity child : children) {
         TransformComponent& local = entityManager.GetComponent<TransformComponent>(child);
-        const Math::Vector3 scaled = objectTransform.localScale * local.localPosition;
-        local.localPosition =
-            objectTransform.localPosition + Math::RotateVector(objectTransform.localRotation, scaled);
-        const bool rotationChanged = !(objectTransform.localRotation == Math::Quaternion{});
-        local.localRotation = Math::Multiply(objectTransform.localRotation, local.localRotation);
-        local.localScale = objectTransform.localScale * local.localScale;
+        if (local.InheritsLocation()) {
+            const Math::Vector3 scaled = objectTransform.localScale * local.localPosition;
+            local.localPosition = objectTransform.localPosition + Math::RotateVector(objectTransform.localRotation, scaled);
+        }
+        const bool rotationChanged = local.InheritsRotation() && !(objectTransform.localRotation == Math::Quaternion{});
+        if (local.InheritsRotation()) local.localRotation = Math::Multiply(objectTransform.localRotation, local.localRotation);
+        if (local.InheritsScale()) local.localScale = objectTransform.localScale * local.localScale;
         if (rotationChanged) {
             // The stored Euler angles described the old rotation. Making the quaternion the truth is
             // what a gizmo drag does too; without it the next Euler edit would snap the child back.

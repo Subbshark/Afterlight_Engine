@@ -226,7 +226,8 @@ Entity FindBoneGimbalOwner(IEntityManager& entities, const Entity camera, const 
     if (!entities.IsAlive(camera) || !entities.HasComponent<CameraComponent>(camera) ||
         (requireEnabled && !entities.GetComponent<CameraComponent>(camera).boneMotionGimbal) ||
         !entities.HasComponent<TransformComponent>(camera) ||
-        entities.GetComponent<TransformComponent>(camera).topLevel ||
+        (!entities.GetComponent<TransformComponent>(camera).InheritsLocation() ||
+         !entities.GetComponent<TransformComponent>(camera).InheritsRotation()) ||
         !entities.HasComponent<HierarchyComponent>(camera)) return kInvalidEntity;
     Entity parent = entities.GetComponent<HierarchyComponent>(camera).parent;
     if (!entities.IsAlive(parent) || !entities.HasComponent<BoneAttachment3DComponent>(parent))

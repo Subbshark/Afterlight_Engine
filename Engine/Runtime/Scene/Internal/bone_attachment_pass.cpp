@@ -140,18 +140,16 @@ BoneAttachmentPassReport SyncBoneAttachment3DObjects(IEntityManager& entityManag
                                      : kInvalidEntity;
         // A top-level attachment ignores its parent's transform - its local values ARE its world
         // values - so it is written in world units deliberately, exactly as propagation reads them.
-        const bool composesFromParent =
-            parent != kInvalidEntity && !local.topLevel &&
-            entityManager.HasComponent<TransformComponent>(parent);
-        Math::Vector3 localPosition = attachmentWorld.position;
-        Math::Quaternion localRotation = attachmentWorld.rotation;
-        Math::Vector3 localScale = attachmentWorld.scale;
-        if (composesFromParent &&
-            !TryMakeBoneAttachmentLocalTransform(attachmentWorld, worldFrameOf(parent), localPosition,
-                                                    localRotation, localScale)) {
-            ++report.unbound;
-            continue;
-        }
+        const bool composesFromParent = parent != kInvalidEntity && local.InheritsAnyTransform() &&
+                                        entityManager.HasComponent<TransformComponent>(parent);
+        auto resolved=local;
+        const auto frame=composesFromParent ? worldFrameOf(parent) : ObjectWorldFrame{};
+        const WorldTransformComponent parentWorld{frame.position,frame.rotation,frame.scale,false};
+        const WorldTransformComponent desired{attachmentWorld.position,attachmentWorld.rotation,attachmentWorld.scale,false};
+        if (!TryResolveLocalFromWorld(parentWorld,desired,resolved)) { ++report.unbound; continue; }
+        const auto localPosition=resolved.localPosition;
+        const auto localRotation=resolved.localRotation;
+        const auto localScale=resolved.localScale;
         Math::Quaternion normalized{};
         if (!Math::TryNormalize(localRotation, normalized)) {
             ++report.unbound;

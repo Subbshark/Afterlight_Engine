@@ -100,14 +100,7 @@ inline constexpr float kMaximum2DCanvasZoom = 4.00F;
 
 [[nodiscard]] inline bool AreTransformsEqual(const Scene::TransformComponent& lhs,
                                              const Scene::TransformComponent& rhs) noexcept {
-    return lhs.localPosition.x == rhs.localPosition.x &&
-           lhs.localPosition.y == rhs.localPosition.y &&
-           lhs.localPosition.z == rhs.localPosition.z &&
-           lhs.localRotation.x == rhs.localRotation.x &&
-           lhs.localRotation.y == rhs.localRotation.y &&
-           lhs.localRotation.z == rhs.localRotation.z &&
-           lhs.localRotation.w == rhs.localRotation.w && lhs.localScale.x == rhs.localScale.x &&
-           lhs.localScale.y == rhs.localScale.y && lhs.localScale.z == rhs.localScale.z;
+    return lhs == rhs;
 }
 
 [[nodiscard]] inline std::filesystem::path MakeRecoveryPath(const std::filesystem::path& scenePath) {

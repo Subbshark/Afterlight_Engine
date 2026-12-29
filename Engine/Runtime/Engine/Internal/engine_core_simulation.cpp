@@ -800,7 +800,7 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep,
         const Scene::Entity parent = m_entityManager->HasComponent<Scene::HierarchyComponent>(movedEntity)
                                             ? m_entityManager->GetComponent<Scene::HierarchyComponent>(movedEntity).parent
                                             : Scene::kInvalidEntity;
-        const Frame parentFrame = worldFrameOf(parent);
+        const Frame parentFrame = moved->InheritsLocation() ? worldFrameOf(parent) : Frame{};
         Math::Quaternion inverse{};
         if (!Math::TryInverse(parentFrame.rotation, inverse)) {
             inverse = Math::Quaternion{};
