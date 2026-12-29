@@ -24,6 +24,7 @@
 
 #include "prism/Application.h"
 #include "prism/Containers.h"
+#include "prism/Cards.h"
 #include "prism/Controls.h"
 #include "prism/Layouts.h"
 #include "prism/Menu.h"
@@ -252,11 +253,21 @@ prism::Ref<prism::Widget> EditorAnimGraphPanel::Build() {
         return problem.empty();
     };
     // The side panel lives in the Entity Editor's Details column (Side), not beside the graph.
+    m_liveInspectorGrid.reset();
     m_side = prism::make<prism::ScrollBox>();
     auto sideBox = prism::make<prism::SizeBox>();
     auto sideFrame = prism::make<prism::Border>();
     sideFrame->setBackground(prism::ThemeColor(&prism::Theme::panel));
-    sideFrame->setChild(m_side);
+    auto sideColumn=prism::vbox(2.f);
+    auto search=prism::makeSearchField("Search properties");
+    search->setText(m_inspectorSearch);
+    search->onChanged=[this](const std::string& query) {
+        m_inspectorSearch=query;
+        if(m_liveInspectorGrid)m_liveInspectorGrid->setFilter(query);
+    };
+    sideColumn->add(search,prism::Slot{0.f,prism::Margin(4.f,1.f)});
+    sideColumn->add(m_side,prism::Slot{1.f});
+    sideFrame->setChild(sideColumn);
     sideBox->setContent(sideFrame);
     m_sidePanel = sideBox;
 
@@ -1277,6 +1288,14 @@ void EditorAnimGraphPanel::Refresh(const double deltaSeconds, const bool shown) 
 void EditorAnimGraphPanel::RefreshLiveValues(const Graph& graph) {
     const Editor::AnimationGraphViewState& state = m_editor.m_animGraph;
     const Scene::IEntityManager& em = m_editor.m_services->GetEntityManager();
+    if (m_graph) {
+        const bool live=state.previewing && m_view.skeleton!=Scene::kInvalidEntity &&
+            graph.nodeStates.size()==graph.nodes.size();
+        std::map<int,float> weights;
+        if(live) for(std::size_t i=0;i<graph.nodes.size();++i)
+            if(graph.nodeStates[i].weight>.001f)weights.emplace(static_cast<int>(graph.nodes[i].id),graph.nodeStates[i].weight);
+        m_graph->setLivePoseFlow(std::move(weights),state.previewClock,live);
+    }
     if (m_graphButton) {
         m_graphButton->setVisible(m_view.graphs.size() > 1U);
         const std::string name = NameOf(em, m_view.tree, "AnimationGraph");
@@ -1548,8 +1567,11 @@ void EditorAnimGraphPanel::RebuildSide(const Graph& graph) {
     m_shownPickedTransition = m_editor.m_animGraph.pickedTransition;
     const Scene::IEntityManager& em = m_editor.m_services->GetEntityManager();
     // Built like the entity's Details: categories, a label column, one control per row.
-    auto grid = prism::make<prism::PropertyGrid>();
-
+    if (!m_liveInspectorGrid)m_liveInspectorGrid=prism::make<prism::PropertyGrid>();
+    auto grid=m_liveInspectorGrid;
+    grid->clear();
+    grid->setExpansionScope(std::to_string(m_view.tree.index)+":"+std::to_string(m_view.tree.generation));
+    grid->setFilter(m_inspectorSearch);
     const int graphCategory = grid->addCategory("Graph");
     const auto picker = [](const std::string& text, std::function<void(prism::Vec2)> open) {
         auto button = prism::make<prism::Button>(text, prism::Icon::ChevronDown, prism::ButtonStyle::Default);
@@ -1582,7 +1604,7 @@ void EditorAnimGraphPanel::RebuildSide(const Graph& graph) {
     }
     BuildParameters(*grid, graph);
     BuildPreview(*grid);
-    m_side->setContent(prism::make<FitWidth>(grid));
+    if (!grid->parent()) m_side->setContent(prism::make<FitWidth>(grid));
 }
 
 void EditorAnimGraphPanel::BuildParameters(prism::PropertyGrid& grid, const Graph& graph) {

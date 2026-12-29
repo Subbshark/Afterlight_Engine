@@ -440,7 +440,25 @@ void BlueprintGraph::setPreset(BlueprintGraphPreset preset) {
   touch();
 }
 
+float BlueprintGraph::livePoseWeight(int node) const {
+  if (!m_livePoseActive) return 0.f;
+  const auto at=m_livePoseWeights.find(node);
+  return at==m_livePoseWeights.end()?0.f:at->second;
+}
+void BlueprintGraph::setLivePoseFlow(std::map<int,float> weights,double seconds,bool active) {
+  for(auto it=weights.begin();it!=weights.end();) {
+    if(!std::isfinite(it->second)||it->second<.001f)it=weights.erase(it);
+    else {it->second=std::clamp(it->second,0.f,1.f);++it;}
+  }
+  if(!active) {weights.clear();seconds=0;}
+  if(!std::isfinite(seconds))seconds=0;
+  if(weights.empty())seconds=0;
+  if(m_livePoseWeights==weights && m_livePoseSeconds==seconds && m_livePoseActive==active)return;
+  m_livePoseWeights=std::move(weights);m_livePoseSeconds=seconds;m_livePoseActive=active;
+  invalidate();
+}
 void BlueprintGraph::clear() {
+  setLivePoseFlow({},0,false);
   m_hoverPinLabel = {};
   clearNodeBodies();
   m_nodes.clear(); m_wires.clear(); m_comments.clear(); m_vars.clear(); m_subs.clear(); m_breaks.clear();

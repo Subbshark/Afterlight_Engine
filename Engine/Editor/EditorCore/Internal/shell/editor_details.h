@@ -29,6 +29,7 @@ class Widget;
 } // namespace prism
 
 namespace AE::Editor {
+class AssetThumbnail;
 
 /// The Details panel (#17-#22) drawn with PRISM widgets. Everything it shows and edits is the
 /// engine's: the selected entity's components and their declared properties come from the scene
@@ -86,6 +87,10 @@ private:
     };
     [[nodiscard]] static PickerSpec PickerSpecFor(const std::vector<std::string>& extensions);
     void ShowPicker(const PickerSpec& spec, PickerActions actions, prism::Rect anchor);
+    prism::Ref<prism::Widget> BuildAssetReference(
+        prism::Ref<AssetThumbnail> thumbnail, prism::Ref<prism::Button> picker,
+        PickerSpec spec, std::function<void(const std::filesystem::path&)> assign,
+        std::function<void()> clear);
     /// The asset a picked file becomes for a slot: a model source its typed .asset Mesh, an image its typed .asset Texture.
     [[nodiscard]] Asset::AssetGuid PublishPicked(const std::filesystem::path& absolute);
     /// A native material, or a Shader Material wrapper for an authored graph. Binary shaders

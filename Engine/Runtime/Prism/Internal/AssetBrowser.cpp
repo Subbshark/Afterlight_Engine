@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "prism/AssetBrowser.h"
+#include "prism/EditorSurface.h"
 #include "prism/Frames.h"
 #include "prism/Application.h"
 #include "prism/PbrRenderer.h"
@@ -391,12 +392,17 @@ void drawAssetThumbnail(Canvas& c, const AssetRecord& asset, Rect thumb) {
 // kind of asset it is is said in words. Shared by AssetBrowser and host asset tables.
 float assetTileWellHeight(Rect tile) {
   // Square, leaving the footer its two lines.
-  return std::max(0.0f, std::min(tile.w - 8.0f, tile.h - 40.0f));
+  const float footer=editor_surface::enabled() && theme().gloss<=0.f ? 48.f : 40.f;
+  return std::max(0.0f, std::min(tile.w - 8.0f, tile.h - footer));
 }
 
 void paintAssetTile(Canvas& c, Rect tr, const AssetRecord& asset, bool isSel, bool isHov) {
   const Theme& t = theme();
-  if (isSel) c.fillRoundRect(tr, t.radiusCard, t.rowSelected);
+  const bool matte=editor_surface::enabled() && t.gloss<=0.f;
+  if (matte) {
+    c.fillRoundRect(tr,2.f,isSel?t.rowSelected:isHov?t.rowHover:t.panel.mix(t.window,.10f));
+    c.strokeRoundRect(tr,2.f,isSel?t.highlight:t.borderSoft);
+  } else if (isSel) c.fillRoundRect(tr, t.radiusCard, t.rowSelected);
   else if (isHov) c.fillRoundRect(tr, t.radiusCard, t.rowHover);
 
   // Thumbnail well: square, as the thumbnails are, so the picture fills it exactly.
@@ -420,16 +426,39 @@ void paintAssetTile(Canvas& c, Rect tr, const AssetRecord& asset, bool isSel, bo
     c.fillCircle(dc, 3.0f, t.warning);
   }
 
-  // Footer: the name, and under it what it is.
+  // Footer: separate type strip and two readable name lines, without stretching the thumbnail.
   Rect footerRect{tr.x + 4.0f, thumbRect.bottom() + 4.0f, tr.w - 8.0f, tr.bottom() - thumbRect.bottom() - 6.0f};
-  Rect nameBox{footerRect.x, footerRect.y, footerRect.w, 15.0f};
-  c.pushClip(nameBox);
-  c.textIn(*t.medium, nameBox, cleanAssetName(asset.name), isSel ? t.textBright : t.text, HAlign::Left);
-  c.popClip();
-  Rect typeBox{footerRect.x, footerRect.y + 15.0f, footerRect.w, 14.0f};
-  c.pushClip(typeBox);
-  c.textIn(*t.small, typeBox, asset.type, t.textDim, HAlign::Left);
-  c.popClip();
+  std::string name=cleanAssetName(asset.name);
+  if(matte) {
+    c.fillRect({thumbRect.x,thumbRect.bottom(),thumbRect.w,2.f},asset.badgeColor);
+    std::string a=name,b;
+    if(t.medium->width(a)>footerRect.w) {
+      size_t split=0;
+      // Split on descriptive name boundaries if possible; never split a UTF-8 continuation byte.
+      for(size_t i=1;i<name.size();++i) {
+        if((static_cast<unsigned char>(name[i])&0xc0)==0x80)continue;
+        if(t.medium->width(name.substr(0,i))>footerRect.w)break;
+        split=i;
+      }
+      if(split>0) {
+        const auto boundary=name.find_last_of("_- ",split-1);
+        if(boundary!=std::string::npos && boundary>split/2) split=boundary+1;
+        a=name.substr(0,split);b=name.substr(split);
+      }
+    }
+    c.textIn(*t.medium,{footerRect.x,footerRect.y,footerRect.w,15.f},a,t.text,HAlign::Left,true);
+    if(!b.empty())c.textIn(*t.medium,{footerRect.x,footerRect.y+15.f,footerRect.w,15.f},b,t.text,HAlign::Left,true);
+    c.textIn(*t.small,{footerRect.x,tr.bottom()-18.f,footerRect.w,16.f},asset.type,t.textDim,HAlign::Left,true);
+  } else {
+    Rect nameBox{footerRect.x, footerRect.y, footerRect.w, 15.0f};
+    c.pushClip(nameBox);
+    c.textIn(*t.medium, nameBox, name, isSel ? t.textBright : t.text, HAlign::Left);
+    c.popClip();
+    Rect typeBox{footerRect.x, footerRect.y + 15.0f, footerRect.w, 14.0f};
+    c.pushClip(typeBox);
+    c.textIn(*t.small, typeBox, asset.type, t.textDim, HAlign::Left);
+    c.popClip();
+  }
 }
 
 void AssetBrowser::paint(Canvas& c) {

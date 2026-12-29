@@ -14,6 +14,6 @@ namespace prism {
 // `flyouts` (the standard Asset Table Add): with no query, each top-level submenu is one row that opens beside
 // the menu instead of a group of rows; MenuItem::Header rows title the sections ("GET", "CREATE").
 void showSearchMenu(std::vector<MenuItem> items, Rect anchor, PopupPlacement placement, std::string placeholder = "Search",
-                    bool flyouts = false);
+                    bool flyouts = false, std::string dragTitle = {});
 
 } // namespace prism

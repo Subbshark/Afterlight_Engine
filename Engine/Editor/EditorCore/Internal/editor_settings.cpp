@@ -46,7 +46,7 @@ void ApplyInterfaceTokens(const double cornerRadiusPx, const std::int64_t spacin
 void ApplyThemePreset(const std::int64_t preset, const std::string& customThemeFile) {
     prism::Theme& theme = prism::themeMutable();
     const prism::Density density = theme.density;
-    theme.adoptStyle(preset == 1 ? prism::Theme::light() : prism::Theme::dark());
+    theme.adoptStyle(preset == 1 ? prism::Theme::light() : prism::Theme::editorDark());
     if (preset == 3 && !customThemeFile.empty()) {
         std::ifstream stream(customThemeFile);
         if (stream) {

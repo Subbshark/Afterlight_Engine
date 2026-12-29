@@ -133,6 +133,13 @@ private:
     /// Deletes content-relative paths for good, refreshes the index once and drops them from the pick.
     void DeleteContent(const std::vector<std::filesystem::path>& relativePaths);
     void GoToFolder(const std::filesystem::path& directory);
+    void MoveFolderHistory(int direction);
+    void RefreshFolderNavigation(const std::filesystem::path& directory);
+    bool FolderExists(const std::filesystem::path& directory) const;
+    std::vector<std::filesystem::path> m_folderHistory;
+    std::size_t m_historyCursor = 0;
+    bool m_historyTraversal = false;
+    std::shared_ptr<prism::Button> m_back, m_forward, m_up;
     void Reveal(const std::filesystem::path& relativePath);
     void Changed();
     [[nodiscard]] std::string DisplayName(const Asset::ProjectFileEntry& entry) const;
@@ -160,7 +167,7 @@ private:
     std::shared_ptr<prism::Button> m_viewButton;
     std::shared_ptr<prism::Button> m_filterButton;
     std::shared_ptr<prism::TextInput> m_itemSearch;
-    std::shared_ptr<prism::Label> m_path;
+    std::shared_ptr<prism::Button> m_path;
     std::shared_ptr<prism::Border> m_itemsHost;     // holds the current mode's view
     std::shared_ptr<prism::TableView> m_table;
     std::shared_ptr<prism::Label> m_status;

@@ -376,9 +376,11 @@ void EditorDetails::AddMaterialSection(const std::filesystem::path& absolutePath
                 ShowPicker(PickerSpecFor({".texture", ".png"}), std::move(actions), button->rect());
             }
         };
-        auto slot = prism::hbox(6.0F);
-        slot->add(thumb, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Top});
-        slot->add(b, prism::Slot{1.0F, {}, prism::HAlign::Fill, prism::VAlign::Top});
+        auto slot=BuildAssetReference(thumb,b,PickerSpecFor({".texture",".png"}),useFile,
+            [this,edit,field,show,path=absolutePath] {
+                edit([&](Material& m){m.*field=Asset::AssetGuid{};PackSeparateMaps(m,path,false,false);});
+                show(Asset::AssetGuid{});
+            });
         auto row = std::make_shared<Row>();
         row->sync = [weakThumb](const void*) {
             // A preview still being made shows up as soon as it is ready.

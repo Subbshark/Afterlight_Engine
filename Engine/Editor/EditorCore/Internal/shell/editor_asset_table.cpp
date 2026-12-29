@@ -597,18 +597,14 @@ prism::Ref<prism::Widget> EditorAssetTable::Build() {
     addButton->onClick = [this, weakAdd] {
         const auto anchor = weakAdd.lock();
         prism::showSearchMenu(CatalogueMenu(), anchor ? anchor->rect() : prism::Rect{}, prism::PopupPlacement::Below,
-                              "Start typing to search", true);
+                              "Search assets to create", true, "Add Assets");
     };
     auto saveAllButton = prism::make<prism::Button>("Save All", prism::Icon::Save, prism::ButtonStyle::Toolbar);
     saveAllButton->setTooltip("Save everything (Ctrl+Shift+S)");
     saveAllButton->onClick = [this] { static_cast<void>(m_editor.RunEditorCommand("file.saveAll")); };
-    auto createRow = prism::make<DockToolbar>(prism::Margin(4.0F, 3.0F, 4.0F, 3.0F));
-    createRow->AddAction(addButton);
-    createRow->AddAction(saveAllButton);
-    auto createBar = prism::make<prism::Border>();
-    createBar->setBackground(prism::ThemeColor(&prism::Theme::header));
-    createBar->setChild(createRow);
-
+    auto importButton = prism::make<prism::Button>("Import",prism::Icon::Open,prism::ButtonStyle::Toolbar);
+    importButton->setTooltip("Import Files to Current Folder");
+    importButton->onClick=[this] { CreateCatalogueItem(""); };
 
     m_favorites = prism::make<prism::TreeView>();
     m_favorites->onSelect = [this](const std::vector<prism::TreeNode*>& nodes) {
@@ -723,7 +719,7 @@ prism::Ref<prism::Widget> EditorAssetTable::Build() {
         prism::showMenu(std::move(items), prism::Rect{at.x, at.y, 1.0F, 1.0F}, prism::PopupPlacement::Below);
     };
     auto contentSection = prism::vbox(0.0F);
-    contentSection->add(SectionHeader("Content", true, m_folders, searchToggle));
+    contentSection->add(SectionHeader("Sources", true, m_folders, searchToggle));
     contentSection->add(m_folderSearch, prism::Slot{0.0F, prism::Margin(4.0F, 2.0F, 4.0F, 2.0F)});
     contentSection->add(m_folders, prism::Slot{1.0F});
 
@@ -750,7 +746,6 @@ prism::Ref<prism::Widget> EditorAssetTable::Build() {
     sections->add(favoritesSection, prism::Splitter::Pane{66.0F, 24.0F, 400.0F, false});
     sections->add(contentSection, prism::Splitter::Pane{160.0F, 60.0F, 1e9F, true});
     EditorLayoutStore::Instance().BindSplitter("assetTable.sections", *sections);
-    left->add(createBar);
     left->add(sections, prism::Slot{1.0F});
     left->add(shelvesSection);
     auto sidebar = prism::make<prism::Border>();
@@ -781,14 +776,38 @@ prism::Ref<prism::Widget> EditorAssetTable::Build() {
         m_editor.m_assetFilter = text;
         Changed();
     };
+    bar->AddAction(addButton);
+    bar->AddAction(importButton);
+    bar->AddAction(saveAllButton);
+    m_back=prism::make<prism::Button>("",prism::Icon::ChevronLeft,prism::ButtonStyle::Toolbar);
+    m_forward=prism::make<prism::Button>("",prism::Icon::ChevronRight,prism::ButtonStyle::Toolbar);
+    m_up=prism::make<prism::Button>("",prism::Icon::ChevronUp,prism::ButtonStyle::Toolbar);
+    m_back->setTooltip("Back to previous folder");
+    m_forward->setTooltip("Forward to next folder");
+    m_up->setTooltip("Parent folder");
+    m_back->setAccessName("Back");m_forward->setAccessName("Forward");m_up->setAccessName("Up");
+    m_back->onClick=[this]{MoveFolderHistory(-1);};
+    m_forward->onClick=[this]{MoveFolderHistory(1);};
+    m_up->onClick=[this]{GoToFolder(m_editor.m_assetTableDirectory.parent_path());};
+    bar->AddAction(m_back);bar->AddAction(m_forward);bar->AddAction(m_up);
+    m_path=prism::make<prism::Button>("Content",prism::Icon::Folder,prism::ButtonStyle::Toolbar);
+    m_path->setTooltip("Navigate to parent folder");
+    m_path->onClick=[this] {
+      std::vector<prism::MenuItem> items;
+      std::filesystem::path path;
+      items.push_back(prism::MenuItem::Item("Content",[this]{GoToFolder({});},"",prism::Icon::Folder));
+      for (const auto& part:m_editor.m_assetTableDirectory) {
+        path/=part;
+        items.push_back(prism::MenuItem::Item(path.generic_string(),[this,path]{GoToFolder(path);},"",prism::Icon::Folder));
+      }
+      prism::showMenu(std::move(items),m_path->rect(),prism::PopupPlacement::Below);
+    };
+    bar->AddAction(m_path);
     bar->AddAction(m_viewButton);
     bar->AddAction(previousLayout);
     bar->AddAction(nextLayout);
     bar->AddAction(m_filterButton);
     bar->SetInput(m_itemSearch);
-    m_path = prism::make<prism::Label>("Content", prism::FontRole::Small);
-    m_path->setColor(prism::ThemeColor(&prism::Theme::textDim));
-    right->add(m_path);
     m_itemsHost = prism::make<ItemsArea>(*this);
     right->add(m_itemsHost, prism::Slot{1.0F});
     m_status = prism::make<prism::Label>("", prism::FontRole::Small);
@@ -872,8 +891,44 @@ void EditorAssetTable::Changed() {
     m_tileSignature = 0;
 }
 
+bool EditorAssetTable::FolderExists(const std::filesystem::path& directory) const {
+    if (directory.empty() || directory == ".") return true;
+    if (directory.is_absolute()) return false;
+    const auto snapshot=m_editor.m_services->GetProjectFileIndex().GetSnapshot();
+    return std::any_of(snapshot.entries.begin(),snapshot.entries.end(),[&](const auto& e) {
+        return e.kind==Asset::ProjectFileEntryKind::Directory && e.relativePath==directory;
+    });
+}
+void EditorAssetTable::RefreshFolderNavigation(const std::filesystem::path& directory) {
+    if (m_folderHistory.empty()) { m_folderHistory.push_back(directory); m_historyCursor=0; }
+    else if (!m_historyTraversal && m_folderHistory[m_historyCursor]!=directory) {
+        m_folderHistory.resize(m_historyCursor+1);
+        m_folderHistory.push_back(directory);
+        if (m_folderHistory.size()>100) m_folderHistory.erase(m_folderHistory.begin());
+        m_historyCursor=m_folderHistory.size()-1;
+    }
+    if(m_back)m_back->setEnabled(m_historyCursor>0);
+    if(m_forward)m_forward->setEnabled(m_historyCursor+1<m_folderHistory.size());
+    if(m_up)m_up->setEnabled(!directory.empty());
+}
+void EditorAssetTable::MoveFolderHistory(int direction) {
+    if(m_folderHistory.empty())return;
+    int cursor=static_cast<int>(m_historyCursor)+direction;
+    while(cursor>=0 && cursor<static_cast<int>(m_folderHistory.size())) {
+        const auto path=m_folderHistory[static_cast<std::size_t>(cursor)];
+        if(FolderExists(path)) {
+            m_historyCursor=static_cast<std::size_t>(cursor);
+            m_historyTraversal=true;GoToFolder(path);m_historyTraversal=false;
+            return;
+        }
+        cursor+=direction;
+    }
+}
 void EditorAssetTable::GoToFolder(const std::filesystem::path& directory) {
+    if (!FolderExists(directory)) return;
+    if(m_folderHistory.empty())RefreshFolderNavigation(m_editor.m_assetTableDirectory);
     m_editor.m_assetTableDirectory = directory;
+    RefreshFolderNavigation(directory);
     m_editor.m_assetTableShelf.clear();
     m_editor.m_selectedProjectFile.reset();
     m_editor.m_selectedAsset.reset();
@@ -1084,6 +1139,7 @@ void EditorAssetTable::RebuildItems() {
     }
     const Asset::ProjectFileSnapshot snapshot = index.GetSnapshot();
     m_editor.ReconcileAssetTableDirectory(snapshot);
+    if(m_contentRoot!=snapshot.contentRoot) {m_folderHistory.clear();m_historyCursor=0;}
     m_contentRoot = snapshot.contentRoot;
     m_tileSignature = h;
     m_pickSignature = pick;
@@ -1272,11 +1328,11 @@ void EditorAssetTable::RebuildItems() {
     }
 
     if (m_path) {
-        static constexpr std::array<const char*, 5> kModeNames{"Tiles", "Columns", "Details", "Recent", "Board"};
         const std::string where = shelf != nullptr ? "Shelf / " + shelf->name
                                   : directory.empty() ? std::string("Content")
                                                       : "Content / " + directory.generic_string();
-        m_path->setText(where + "   -   " + kModeNames[static_cast<std::size_t>(mode)]);
+        m_path->setText(where);
+        RefreshFolderNavigation(directory);
     }
     if (m_status && m_editor.m_contentStatusMessage.empty()) {
         m_status->setText(m_factsRequest != 0U

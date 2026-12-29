@@ -30,6 +30,8 @@ public:
     void setAsset(const std::filesystem::path& absolute);
     /// Picks up a preview that was rendered or re-rendered since the last call.
     void refresh();
+    [[nodiscard]] const std::filesystem::path& relativePath() const { return m_relative; }
+    [[nodiscard]] const std::string& assetTypeLabel() const { return m_typeLabel; }
     prism::Vec2 measure(prism::Vec2) override;
     void paint(prism::Canvas& c) override;
     bool onMouseDown(const prism::MouseEvent& e) override;
@@ -39,6 +41,7 @@ private:
     Kind m_kind;
     float m_side = 64.0F;
     std::filesystem::path m_relative;
+    std::string m_typeLabel;
     bool m_hasAsset = false;
     std::uintptr_t m_texture = 0U;
     std::uint64_t m_generation = 0U;

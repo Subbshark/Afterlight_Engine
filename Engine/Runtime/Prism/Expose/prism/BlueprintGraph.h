@@ -266,6 +266,9 @@ public:
   int commentCount() const { return int(m_comments.size()); }
   const std::vector<BlueprintNode>& nodes() const { return m_nodes; }
   const std::vector<BlueprintWire>& wires() const { return m_wires; }
+  // Render-only runtime contribution trace. It is never serialized or added to undo history.
+  void setLivePoseFlow(std::map<int,float> weights, double seconds, bool active);
+  [[nodiscard]] float livePoseWeight(int node) const;
   const std::vector<BlueprintComment>& comments() const { return m_comments; }
 
   // ---- selection
@@ -527,6 +530,9 @@ private:
   BlueprintCompileReport m_report;
   bool m_compiled = false;
   float m_flowTime = 0;
+  std::map<int,float> m_livePoseWeights;
+  double m_livePoseSeconds = 0;
+  bool m_livePoseActive = false;
   // history / clipboard
   TransactionService m_history{200};
   std::string m_lastSnapshot;

@@ -713,6 +713,7 @@ prism::Ref<prism::Widget> EditorEntityEditor::BuildComponents() {
 
     m_components = prism::make<prism::TreeView>();
     m_components->setShowGuides(true);
+    m_components->setObjectColumns(true);
     m_components->onSelect = [this](const std::vector<prism::TreeNode*>& nodes) {
         if (m_syncingSelection || nodes.empty()) {
             return;
@@ -786,6 +787,7 @@ prism::Ref<prism::Widget> EditorEntityEditor::BuildComponents() {
         };
         EditorObjectMenu::Show(m_editor, entity, node, at, hooks);
     };
+    page->add(prism::TreeView::objectColumnHeader());
     page->add(m_components, prism::Slot{1.0F});
 
     auto tabs = prism::make<prism::TabView>();

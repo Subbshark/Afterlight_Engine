@@ -32,6 +32,8 @@ public:
   void setCurrent(int i);
   int current() const { return m_cur; }
   int count() const { return int(m_tabs.size()); }
+  void setStripLeading(Ref<Widget> w);
+  void setBodyCollapsed(bool on) { m_bodyCollapsed=on;relayout(); }
   void setStripExtras(Ref<Widget> w);            // widget docked to the right end of the strip
 
   enum class DockZone : uint8_t {
@@ -81,7 +83,8 @@ private:
   void endDrag();
   Rect closeRect(const Tab& t) const { return {t.rect.right() - 22, t.rect.y + (t.rect.h - 16) * 0.5f + 1, 16, 16}; }
   std::vector<Tab> m_tabs;
-  Ref<Widget> m_extras;
+  Ref<Widget> m_extras, m_leading;
+  bool m_bodyCollapsed=false;
   int m_cur = 0, m_hot = -1;
   // drag state
   int m_pressTab = -1;

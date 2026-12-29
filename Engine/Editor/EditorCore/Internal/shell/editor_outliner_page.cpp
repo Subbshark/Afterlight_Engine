@@ -110,7 +110,10 @@ void OutlinerPage::Attach(const prism::Ref<prism::TextInput>& input, const prism
                           const prism::Ref<prism::Widget>& tree) {
     m_input = input;
     m_prefabToggle = prefabToggle;
-    m_tree = tree;
+    auto columns = prism::vbox(0.f);
+    columns->add(prism::TreeView::objectColumnHeader());
+    columns->add(tree, prism::Slot{1.0F});
+    m_tree = columns;
     m_title = prism::make<prism::Label>("", prism::FontRole::Semibold);
     results = prism::make<OutlinerResults>();
     m_notice = prism::make<prism::Label>("", prism::FontRole::Small);

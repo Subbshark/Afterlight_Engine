@@ -21,6 +21,11 @@ inline void well(Canvas& c, Rect r, bool enabled, bool hovered, bool active) {
   if (r.empty()) return;
   const auto& t = theme();
   const bool dark = t.panel.luminance() < 0.5f;
+  if (editor_surface::enabled() && t.gloss <= 0.f) {
+    c.fillRoundRect(r, 2.f, enabled ? t.field : t.field.mix(t.panel, .4f));
+    c.strokeRoundRect(r, 2.f, active ? t.highlight : hovered ? t.borderStrong : t.borderSoft);
+    return;
+  }
   const Color base = dark ? t.field.mix(t.window, 0.18f) : t.field.mix(t.panel, 0.40f);
   const Color surface = enabled ? base : base.mix(t.panel, 0.36f);
   const Color rim = !enabled ? t.borderSoft : active ? selectedEdge(t) :
