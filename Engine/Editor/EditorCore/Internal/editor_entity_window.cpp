@@ -128,19 +128,11 @@ struct EntitySimulation final {
     bool paused = false;
     std::vector<Script> scripts;
     std::vector<Scene::Entity> buttonPresses;
-    Scene::SocketBindingPassState socketPoses;
-    Scene::LocalSocketTransformState socketTransforms;
     std::unordered_map<std::uint64_t, Asset::AssetHandle<Asset::AnimationClipAsset>> animationClips;
 };
 
-struct EntitySocketPreviewState final {
-    Scene::SocketBindingPassState poses;
-    Scene::LocalSocketTransformState transforms;
-    std::unordered_map<std::uint64_t, Asset::AssetHandle<Asset::AnimationClipAsset>> clips;
-};
 
 Scene::Entity Editor::LoadEntityIntoDocument(const Asset::AssetGuid guid) {
-    if (m_entityEditSession) m_entityEditSession->socketPreview.reset();
     Scene::IEntityManager& entityManager = m_services->GetEntityManager();
     const Scene::Entity root = m_services->GetPrefabSystem().Instantiate(
         entityManager, m_services->GetSceneGraph(), m_services->GetAssetDatabase(), guid, Scene::kInvalidEntity);
@@ -492,7 +484,6 @@ bool Editor::SaveEntityEditor() {
     }
     // The entity is saved in its own pose, never the pose the Sequencer is previewing on it (the
     // preview writes it again next frame).
-    RestoreEntitySocketPreview();
     RestoreAnimationTimelineObject();
     if (m_saveOpenBlueprint) {
         m_saveOpenBlueprint();   // Ctrl+S saves the graph and the entity together
@@ -753,7 +744,6 @@ void Editor::CompletePendingEntityRevert() {
         m_entityEditSession->simulation.reset();
     }
 
-    m_entityEditSession->socketPreview.reset();
     std::unique_ptr<Core::DocumentScene> oldScene = std::move(m_entityScene);
     m_entityScene = std::move(m_entityRevertStagingScene);
     // The replacement is a fresh document: no selection, undo history, dirty state or transient
@@ -1300,7 +1290,6 @@ bool Editor::PlayEntitySimulation() {
         return false;
     }
     Scene::IEntityManager& entityManager = m_services->GetEntityManager();
-    RestoreEntitySocketPreview();
     StopAnimationTimelinePreview();
     StopAnimationGraphPreview();
     // Stop any live Edit-mode ragdoll preview before taking the Stop-restore snapshot.
@@ -1434,7 +1423,6 @@ bool Editor::StopEntitySimulation() {
     const std::shared_ptr<EntitySimulation> simulation = std::move(m_entityEditSession->simulation);
     m_entityEditSession->simulation.reset();
     m_timeline.playing=false;
-    m_entityEditSession->socketPreview.reset();
     // The scripts go first: they hold the objects about to be replaced.
     const Scene::SceneSnapshot snapshot = simulation->snapshot;
     const bool dirtyBefore = simulation->dirtyBefore;
@@ -1481,8 +1469,6 @@ void Editor::TickEntitySimulation(const double deltaSeconds, const bool allowInp
     const double dt = std::min(deltaSeconds, 0.1);
     auto& input = m_services->GetInputSystem();
     auto& simulation = *m_entityEditSession->simulation;
-    Scene::RestoreSocketBindings(entityManager, simulation.socketPoses);
-    Scene::RestoreLocalSocketTransforms(entityManager, simulation.socketTransforms);
     const auto buttonPresses = std::exchange(simulation.buttonPresses, {});
     for (EntitySimulation::Script& script : simulation.scripts) {
         if (script.instance == nullptr || !entityManager.IsAlive(script.entity)) {
@@ -1536,8 +1522,7 @@ void Editor::TickEntitySimulation(const double deltaSeconds, const bool allowInp
                     m_services->GetAssetManager().Load<Asset::AnimationClipAsset>(guid, m_services->GetAssetDatabase())).first;
             return it->second.TryGet();
         };
-        // Entity Play evaluates real skeletal drivers even with their dock closed. The socket
-        // consumes the evaluated prop pose below; it must not be the object's animation player.
+        // Entity Play evaluates real skeletal drivers even with their dock closed.
         const auto driverOf = [&entityManager](Scene::Entity e) {
             return entityManager.HasComponent<Scene::AnimationDriverComponent>(e)
                 ? entityManager.GetComponent<Scene::AnimationDriverComponent>(e) : Scene::AnimationDriverComponent{};
@@ -1547,7 +1532,7 @@ void Editor::TickEntitySimulation(const double deltaSeconds, const bool allowInp
             if (!mixer.active) return;
             const auto* clip=resolveClip(player.clip);
             if (!clip || !clip->IsSkeletal()) return;
-            const auto target=Scene::ResolveSocketAnimationSkeleton(entityManager,sceneGraph,e,mixer.target);
+            const auto target=Scene::ResolveAnimationDriverSkeleton(entityManager,sceneGraph,e,mixer.target);
             if (target==Scene::kInvalidEntity) return;
             if (player.playRequested || (!player.hasStartPose && player.autoplay) ||
                 (player.isPlaying && player.playingClip!=player.clip)) {
@@ -1560,7 +1545,7 @@ void Editor::TickEntitySimulation(const double deltaSeconds, const bool allowInp
         entityManager.ForEach<Scene::AnimationGraphComponent>([&](Scene::Entity e, Scene::AnimationGraphComponent& tree) {
             const auto mixer=driverOf(e);
             if (!mixer.active) return;
-            const auto target=Scene::ResolveSocketAnimationSkeleton(entityManager,sceneGraph,e,mixer.target);
+            const auto target=Scene::ResolveAnimationDriverSkeleton(entityManager,sceneGraph,e,mixer.target);
             if (target==Scene::kInvalidEntity) return;
             Scene::ResolveAnimationGraphObjectTargets(entityManager,target,tree);
             const Scene::AnimationSceneGripTargetResolver resolvePrimitive=[this,&entityManager,target](Scene::Entity prop,bool preferMesh) {
@@ -1569,15 +1554,10 @@ void Editor::TickEntitySimulation(const double deltaSeconds, const bool allowInp
             };
             const bool posed=Scene::StepSkeletalAnimationGraph(tree,resolveClip,dtFloat*mixer.speedScale,
                 entityManager.GetComponent<Scene::Skeleton3DComponent>(target),mixer,e,resolvePrimitive);
-            if (posed && !tree.socketTracks.empty()) tree.socketSource=target;
             if (posed && !tree.adaptivePoseChannels.empty()) tree.adaptivePoseSource=target;
         });
         static_cast<void>(Scene::UpdateRagdoll3DObjects(entityManager, dtFloat, /*editorPreviewOnly=*/false,
                                                         /*fallbackFloorPlaneY=*/0.0F));
-        Scene::SyncLocalSocketBindings(entityManager, sceneGraph, resolveClip, true,
-            simulation.socketPoses, simulation.socketTransforms, [&entityManager](const std::vector<Scene::Entity>& affected) {
-                static_cast<void>(Scene::FinalizeAdaptiveAnimationPoses(entityManager,affected));
-            });
         static_cast<void>(Scene::SyncBoneAttachment3DObjects(entityManager, sceneGraph));
         Scene::UpdateBoneChildCameraGimbals(entityManager, dtFloat, Scene::ResolvePossessedPlayer(entityManager));
         static_cast<void>(Scene::UpdateSpringBoneSimulator3DObjects(entityManager, dtFloat));
@@ -1585,15 +1565,6 @@ void Editor::TickEntitySimulation(const double deltaSeconds, const bool allowInp
     }
 }
 
-void Editor::RestoreEntitySocketPreview() {
-    if (!m_entityEditSession || !m_entityEditSession->socketPreview) return;
-    const EntityDocumentScope scope(*this);
-    if (!scope.Active()) return;
-    auto& entities=m_services->GetEntityManager();
-    auto& preview=*m_entityEditSession->socketPreview;
-    Scene::RestoreSocketBindings(entities,preview.poses);
-    Scene::RestoreLocalSocketTransforms(entities,preview.transforms);
-}
 
 void Editor::TickEntityPosePreview(const double deltaSeconds) {
     if (!m_entityEditSession.has_value() || GetEntitySimulationState() != EntitySimulationState::Stopped) {
@@ -1618,29 +1589,11 @@ void Editor::TickEntityPosePreview(const double deltaSeconds) {
         static_cast<void>(Scene::UpdateRagdoll3DObjects(entities, stepDt, /*editorPreviewOnly=*/true,
                                                         /*fallbackFloorPlaneY=*/0.0F));
     }
-    // The timeline already evaluated the source pose and owns its cursor; this is only a
-    // reversible preview overlay, also used for the first frame and scrubbing.
-    if (!m_entityEditSession->socketPreview)
-        m_entityEditSession->socketPreview=std::make_shared<EntitySocketPreviewState>();
-    auto& preview=*m_entityEditSession->socketPreview;
-    const Scene::AnimationClipResolver resolve=[this,&preview](Asset::AssetGuid guid)->const Asset::AnimationClipAsset* {
-        if (guid==Asset::kInvalidAssetGuid) return nullptr;
-        if (guid==m_timeline.clipGuid && m_timeline.clip) return m_timeline.clip.get();
-        auto it=preview.clips.find(guid.value);
-        if (it==preview.clips.end())
-            it=preview.clips.emplace(guid.value,m_services->GetAssetManager().Load<Asset::AnimationClipAsset>(
-                guid,m_services->GetAssetDatabase())).first;
-        return it->second.TryGet();
-    };
-    Scene::SyncLocalSocketBindings(entities,sceneGraph,resolve,false,preview.poses,preview.transforms,
-        [&entities](const std::vector<Scene::Entity>& affected) {
-            static_cast<void>(Scene::FinalizeAdaptiveAnimationPoses(entities,affected));
-        });
     // The graph or sequencer has already written this preview frame's pose. Ordinary and held
     // poses also need to resolve attachment edits, including on the first (zero-delta) frame.
     const auto attachments = Scene::SyncBoneAttachment3DObjects(entities, sceneGraph);
     const bool gimbalChanged = Scene::UpdateBoneChildCameraGimbals(entities, static_cast<float>(deltaSeconds));
-    if (ragdollPreview || attachments.bound != 0U || gimbalChanged || !preview.transforms.empty()) sceneGraph.Update(entities);
+    if (ragdollPreview || attachments.bound != 0U || gimbalChanged) sceneGraph.Update(entities);
 }
 
 } // namespace AE::Editor

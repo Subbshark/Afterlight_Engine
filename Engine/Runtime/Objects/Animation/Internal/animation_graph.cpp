@@ -52,7 +52,6 @@ struct Result final {
     AnimationGraphRootWarp warp;
     AnimationFootWeights contacts{};
     std::optional<AnimationLookTarget> lookTarget{};
-    std::vector<AnimationSocketTrack> socketTracks;
 };
 
 // Markers describe intervals, not impulses. Sampling the interval at the actual
@@ -124,51 +123,6 @@ struct Result final {
     return nullptr;
 }
 
-/// Mix sparse ownership as well as pose. An absent bone reduces coverage, not the
-/// weight of a rest-pose sample that was never authored.
-[[nodiscard]] std::vector<AnimationSocketTrack> MixSocketTracks(
-    const std::vector<AnimationSocketTrack>& from, const std::vector<AnimationSocketTrack>& to,
-    const float alpha) {
-    std::vector<AnimationSocketTrack> out;
-    out.reserve(from.size() + to.size());
-    std::size_t i = 0, j = 0;
-    while (i < from.size() || j < to.size()) {
-        if (j == to.size() || (i < from.size() && from[i].bone < to[j].bone)) {
-            auto track = from[i++];
-            track.weight *= 1.0F - alpha;
-            if (track.weight > 0.0F) out.push_back(std::move(track));
-        } else if (i == from.size() || to[j].bone < from[i].bone) {
-            auto track = to[j++];
-            track.weight *= alpha;
-            if (track.weight > 0.0F) out.push_back(std::move(track));
-        } else {
-            const auto& a = from[i++];
-            const auto& b = to[j++];
-            const float aw = a.weight * (1.0F - alpha), bw = b.weight * alpha;
-            if (aw + bw <= 0.0F) continue;
-            const auto value = MixPose({a.pose.position, a.pose.rotation, a.pose.scale},
-                                       {b.pose.position, b.pose.rotation, b.pose.scale}, bw / (aw + bw));
-            out.push_back({a.bone, {value.position, value.rotation, value.scale}, aw + bw});
-        }
-    }
-    return out;
-}
-
-/// A layer never takes ownership of a base track it has not actually keyed.
-[[nodiscard]] std::vector<AnimationSocketTrack> OverlaySocketTracks(
-    const std::vector<AnimationSocketTrack>& base, const std::vector<AnimationSocketTrack>& layer,
-    const float amount) {
-    auto mixed = MixSocketTracks(base, layer, amount);
-    for (const auto& original : base) {
-        if (std::ranges::find(layer, original.bone, &AnimationSocketTrack::bone) != layer.end()) continue;
-        auto current = std::lower_bound(mixed.begin(), mixed.end(), original.bone,
-            [](const AnimationSocketTrack& track, const std::string& name) { return track.bone < name; });
-        if (current != mixed.end() && current->bone == original.bone) *current = original;
-        else mixed.insert(current, original);
-    }
-    return mixed;
-}
-
 /// Mixes two results channel by channel; a side without a pose leaves the other as it is.
 [[nodiscard]] Result Mix(const Result& from, const Result& to, const float weight) {
     const float alpha = std::clamp(weight, 0.0F, 1.0F);
@@ -176,14 +130,12 @@ struct Result final {
     mixed.atEnd = alpha < 0.5F ? from.atEnd : to.atEnd;
     mixed.phase = alpha < 0.5F ? (from.phase ? from.phase : to.phase) : (to.phase ? to.phase : from.phase);
     if (!from.pose.has_value()) {
-        mixed.socketTracks = to.socketTracks;
         mixed.contacts = to.contacts;
         mixed.pose = to.pose;
         mixed.rootMotion = to.rootMotion;
         return mixed;
     }
     if (!to.pose.has_value() || to.pose->size() != from.pose->size()) {
-        mixed.socketTracks = from.socketTracks;
         mixed.contacts = from.contacts;
         mixed.pose = from.pose;
         mixed.rootMotion = from.rootMotion;
@@ -200,7 +152,6 @@ struct Result final {
     };
     mixed.contacts = {contact(from.contacts.left, to.contacts.left),
                       contact(from.contacts.right, to.contacts.right)};
-    mixed.socketTracks = MixSocketTracks(from.socketTracks, to.socketTracks, alpha);
     mixed.pose = std::move(channels);
     mixed.rootMotion = Lerp(from.rootMotion, to.rootMotion, alpha);
     return mixed;
@@ -269,18 +220,7 @@ public:
         const AnimationGraphNode& node = m_tree.nodes[index];
         AnimationGraphNodeState& state = m_tree.nodeStates[index];
         state.weight = std::clamp(weight, 0.0F, 1.0F);
-        // External playback/modification is not guaranteed to carry authored track ownership.
-        // Ordinary procedural modifiers retain incoming clip tracks but never invent new ones.
-        if (m_collectSocket && weight > 0.0F && node.kind == Kind::External) m_socketUnsupported = true;
         switch (node.kind) {
-            case Kind::SocketBinding: {
-                m_collectSocket = m_skeleton != nullptr && m_liveOwner != kInvalidEntity;
-                m_socketUnsupported = false;
-                Result result = EvaluateInput(node, 0U, deltaSeconds, weight, phase);
-                m_collectSocket = false;
-                if (m_socketUnsupported) result.socketTracks.clear();
-                return result;
-            }
             case Kind::Output:
                 return EvaluatePoseInput(node, deltaSeconds, weight, phase, m_previewRestPose);
             case Kind::TimeScale:
@@ -994,19 +934,6 @@ private:
             result.pose = Channels{SampleAnimationClipAsset(*clip, time)};
             return result;
         }
-        if (m_collectSocket && weight > 0.0F && clip->bones.size() <= Asset::kMaximumAnimationAssetBoneTracks) {
-            result.socketTracks.reserve(clip->bones.size());
-            for (const auto& track : clip->bones) {
-                if (track.bone.empty() || track.samples.empty()) continue;
-                const Pose sample = SampleAnimationTrack(track.samples, time);
-                result.socketTracks.push_back({track.bone, {sample.position, sample.rotation, sample.scale}, 1.0F});
-            }
-            std::ranges::sort(result.socketTracks, {}, &AnimationSocketTrack::bone);
-            // Duplicate names have no unique destination. Fail closed instead of picking one.
-            if (std::adjacent_find(result.socketTracks.begin(), result.socketTracks.end(),
-                [](const auto& a, const auto& b) { return a.bone == b.bone; }) != result.socketTracks.end())
-                result.socketTracks.clear();
-        }
         const auto& tracks = TracksOf(*clip);
         const Retarget::ConformedPlayback conformed = PlanConformedPlaybackFor(*clip, *m_skeleton);
         Channels pose(m_skeleton->bones.size());
@@ -1038,11 +965,6 @@ private:
                     }
                     if (!firstStep) {
                         result.rootMotion = Math::Vector3{travel.x, 0.0F, travel.z};
-                    }
-                    if (m_collectSocket) {
-                        std::erase_if(result.socketTracks, [&](const AnimationSocketTrack& track) {
-                            return track.bone == rootName;
-                        });
                     }
                     pose[*root].position.x = m_skeleton->bones[*root].localPosition.x;
                     pose[*root].position.z = m_skeleton->bones[*root].localPosition.z;
@@ -1251,7 +1173,6 @@ private:
         }
         // A target-only additive bone has no source bind reference in this evaluator.
         // Keep the prop's additive pose, but refuse to publish an ambiguous absolute transfer.
-        if (m_collectSocket && amount > 0.F && weight > 0.F && !layer.socketTracks.empty()) m_socketUnsupported = true;
         // The layer is a difference: from the bone's rest pose on a skeleton, as it stands on an
         // object. Its position adds, its rotation turns, its scale multiplies.
         Result result = base;
@@ -1389,8 +1310,6 @@ private:
         if (!(state.inertialSeconds > 0.0F) || !result.pose.has_value() || state.inertialPosition.size() != result.pose->size()) {
             return;
         }
-        // Sparse tracks have no inertial history. Never publish a misleading sample during the handover.
-        result.socketTracks.clear();
         state.inertialElapsedSeconds += deltaSeconds;
         const float decay = AnimationInertialDecay(state.inertialElapsedSeconds / state.inertialSeconds);
         for (std::size_t index = 0U; index < result.pose->size(); ++index) {
@@ -1594,24 +1513,6 @@ private:
         }
         const std::vector<float>& mask = LayerMask(index, node);
         Result result = base;
-        if (m_collectSocket && !layer.socketTracks.empty()) {
-            // Layer only owns explicitly keyed tracks that its bone mask allows. Target-only
-            // tracks are accepted by exact name (no guessed ancestry without a source bone).
-            std::vector<AnimationSocketTrack> layerTracks;
-            for (const auto& track : layer.socketTracks) {
-                bool allowed = node.bones.empty() ||
-                    std::ranges::find(node.bones, track.bone) != node.bones.end();
-                if (!allowed && m_skeleton) {
-                    const auto bone = std::ranges::find(m_skeleton->bones, track.bone, &SkeletonBone::name);
-                    if (bone != m_skeleton->bones.end())
-                        allowed = mask[static_cast<std::size_t>(bone - m_skeleton->bones.begin())] > 0.F;
-                }
-                if (allowed) layerTracks.push_back(track);
-            }
-            // Unlike an ordinary crossfade, a layer without an authored channel must not
-            // yield ownership of that channel from its base.
-            result.socketTracks = OverlaySocketTracks(base.socketTracks, layerTracks, amount);
-        }
         for (std::size_t channel = 0U; channel < result.pose->size() && channel < mask.size(); ++channel) {
             if (mask[channel] > 0.0F) {
                 (*result.pose)[channel] = MixPose((*base.pose)[channel], (*layer.pose)[channel], amount * mask[channel]);
@@ -1660,11 +1561,6 @@ private:
             }
             m_tree.slotUsed = true;
             const float w = std::clamp(montage.weight, 0.0F, 1.0F);
-            if (m_collectSocket && w > 0.F) {
-                if (montage.socketTrackProvenance)
-                    result.socketTracks = OverlaySocketTracks(result.socketTracks, montage.socketTracks, w);
-                else m_socketUnsupported = true;
-            }
             if (!result.pose.has_value()) {
                 Channels pose;
                 pose.reserve(montage.bones.size());
@@ -2174,7 +2070,7 @@ private:
         const Result reference = EvaluateInput(node, 1U, deltaSeconds, 0.F, node.sync && !phase ? base.phase : phase);
         const float alpha = Alpha(node);
         const auto fail = [&]() -> Result { state.adaptiveInfluence = 0.F; return std::move(base); };
-        if (!node.stabilizerEnabled || !(alpha > 0.F) || !(weight > 0.F) || m_collectSocket ||
+        if (!node.stabilizerEnabled || !(alpha > 0.F) || !(weight > 0.F) ||
             !m_mixer.animatePosition || !m_mixer.animateRotation || !m_skeleton || !base.pose || !reference.pose ||
             !std::isfinite(m_skeleton->ragdollWeight) || m_skeleton->ragdollWeight > 0.F ||
             base.pose->size()!=m_skeleton->bones.size() || reference.pose->size()!=m_skeleton->bones.size() ||
@@ -2527,8 +2423,6 @@ private:
     const AnimationSceneGripTargetResolver* const m_resolvePrimitive;
     const AnimationGroundFrame* const m_ground;
     const bool m_previewRestPose;
-    bool m_collectSocket = false;
-    bool m_socketUnsupported = false;
     const CharacterAnimationMotion* m_controllerMotion;
     const Math::Quaternion* m_rigWorldRotation;
     std::unordered_map<std::uint32_t, std::size_t> m_indexById;
@@ -2571,15 +2465,10 @@ private:
                                                     const bool previewRestPose = false,
                                                     const CharacterAnimationMotion* motion = nullptr,
                                                     const Math::Quaternion* rigRotation = nullptr) {
-    tree.socketTracks.clear();
-    tree.socketSource = kInvalidEntity;
     tree.adaptivePoseChannels.clear();
     tree.adaptivePoseSource=kInvalidEntity;
     tree.adaptivePoseNode=0U;
     tree.adaptivePoseSkeletonAsset.clear();
-    tree.socketAnimatePosition = false;
-    tree.socketAnimateRotation = false;
-    tree.socketAnimateScale = false;
     tree.rootMotionDelta = Math::Vector3{};
     tree.rootWarp = {};
     if (!motion || !motion->grounded || liveOwner==kInvalidEntity) tree.swingFloor={};
@@ -2620,12 +2509,6 @@ private:
         state.adaptiveInfluence=0.F;
     }
     if (hostOverride || !result.pose) { tree.adaptivePoseChannels.clear(); tree.adaptivePoseNode=0U; }
-    if (!hostOverride && skeleton && result.pose && liveOwner != kInvalidEntity) {
-        tree.socketTracks = std::move(result.socketTracks);
-        tree.socketAnimatePosition = mixer.animatePosition;
-        tree.socketAnimateRotation = mixer.animateRotation;
-        tree.socketAnimateScale = mixer.animateScale;
-    }
     tree.activeStates = evaluator.DescribeActiveStates();
     tree.firedEvents = evaluator.TakeEvents();
     tree.rootMotionDelta = result.rootMotion;
@@ -2701,8 +2584,6 @@ std::size_t FinalizeAdaptiveAnimationPoses(IEntityManager& entities, const std::
 }
 
 void ResetAnimationGraph(AnimationGraphComponent& tree) {
-    tree.socketTracks.clear();
-    tree.socketSource = kInvalidEntity;
     tree.adaptivePoseChannels.clear();
     tree.adaptivePoseSource=kInvalidEntity;
     tree.adaptivePoseNode=0U;

@@ -3663,29 +3663,6 @@ void DeclareBoneAttachment(std::vector<TypeMetadataEntry>& entries) {
             }));
 }
 
-void DeclareLocalSocketBinding(std::vector<TypeMetadataEntry>& entries) {
-    using A = LocalSocketBinding3DComponent;
-    const auto reference = [](TypeMetadataProperty p) {
-        p.flags = TypeMetadataPropertyFlags::EntityReference;
-        return p;
-    };
-    AddValidated<A, &IsLocalSocketBinding3DComponentValid>(entries,
-        MakeEntry("component.local_socket_binding_3d", "LocalSocketBinding3DComponent", "Local Socket Binding",
-            kSectionOrderTypeSpecific, {
-                reference(Declare<&A::holder>("holder", "Character Skeleton", kPropertyTypeEntity)),
-                WithCustomDrawer(Declare<&A::holderBone>("holderBone", "Character Socket", kPropertyTypeString), "local-socket-holder"),
-                reference(WithTooltip(Declare<&A::source>("source", "Prop Skeleton", kPropertyTypeEntity),
-                    "The prop AnimationSequencer or AnimationGraph supplies its evaluated animation. This socket never plays a clip.")),
-                WithCustomDrawer(Declare<&A::sourceBone>("sourceBone", "Source Socket", kPropertyTypeString), "local-socket-source"),
-                Declare<&A::useSourceRestFrame>("useSourceRestFrame", "Preserve Source Socket Motion", kPropertyTypeBool),
-                WithCustomDrawer(Declare<&A::holderMaskRoot>("holderMaskRoot", "Transfer Mask Root", kPropertyTypeString), "local-socket-holder"),
-                Declare<&A::enabled>("enabled", "Enabled", kPropertyTypeBool),
-                Declare<&A::offsetPosition>("offsetPosition", "Position Offset", kPropertyTypeVector3),
-                Declare<&A::offsetRotation>("offsetRotation", "Rotation Offset", kPropertyTypeQuaternion),
-                InGroup(DeclareRuntimeState<&A::bound>("bound", "Bound", kPropertyTypeBool), "State"),
-                InGroup(DeclareRuntimeState<&A::matchedTracks>("matchedTracks", "Matched Tracks", kPropertyTypeUInt32), "State"),
-            }));
-}
 
 /// TwoBoneIK3D: a limb solved back from a target instead of forward from its joints. The three bone
 /// references are index-or-name pairs - the index is the reference that cannot go stale, the name
@@ -4375,7 +4352,6 @@ void DeclareObjectCommon(std::vector<TypeMetadataEntry>& entries) {
     DeclareRenderInstanceObjects(entries);
     DeclareSkeleton(entries);
     DeclareBoneAttachment(entries);
-    DeclareLocalSocketBinding(entries);
     DeclareTwoBoneIK(entries);
     DeclareRagdoll3D(entries);
     DeclareObjectCommon(entries);

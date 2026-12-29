@@ -7,7 +7,6 @@
 #include <string_view>
 
 #include "entity.h"
-#include "asset_guid.h"
 #include "quaternion.h"
 #include "vector3.h"
 #include "object_3d_common.h"
@@ -68,35 +67,6 @@ struct BoneAttachment3DComponent final {
                enabled == other.enabled;
     }
 };
-
-/// Explicit, entity-local pair of independently authored skeletons. No global bone search.
-/// References are serialized as document-local IDs; neither skeleton is copied or modified.
-struct LocalSocketBinding3DComponent final {
-    Entity holder = kInvalidEntity;
-    Entity source = kInvalidEntity;
-    std::string holderBone;
-    std::string sourceBone;
-    /// Align the authored reference socket rather than its live pose. This preserves independent
-    /// animation on the source socket/root instead of canceling it through the model transform.
-    bool useSourceRestFrame = false;
-    /// Only transfer tracks in this holder bone's subtree. Empty means the existing all-matched
-    /// behavior. Unknown or ambiguous roots fail closed; source animation is still independent.
-    std::string holderMaskRoot;
-    bool enabled = true;
-    Math::Vector3 offsetPosition{};
-    Math::Quaternion offsetRotation{};
-
-    // Runtime diagnostics only. The source AnimationSequencer/graph owns the playback clock.
-    bool bound = false;
-    std::uint32_t matchedTracks = 0U;
-    [[nodiscard]] bool operator==(const LocalSocketBinding3DComponent& b) const {
-        return holder == b.holder && source == b.source && holderBone == b.holderBone &&
-            sourceBone == b.sourceBone && useSourceRestFrame == b.useSourceRestFrame &&
-            holderMaskRoot == b.holderMaskRoot && enabled == b.enabled &&
-            offsetPosition == b.offsetPosition && offsetRotation == b.offsetRotation;
-    }
-};
-[[nodiscard]] bool IsLocalSocketBinding3DComponentValid(const LocalSocketBinding3DComponent& value) noexcept;
 
 [[nodiscard]] bool IsBoneAttachment3DObjectComponentValid(const BoneAttachment3DComponent& value) noexcept;
 

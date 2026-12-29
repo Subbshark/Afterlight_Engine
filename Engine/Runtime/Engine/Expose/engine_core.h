@@ -1175,8 +1175,6 @@ private:
         std::vector<Scene::SkeletonBonePose> written;
     };
     std::unordered_map<Scene::Entity, AuthoredIkPose> m_authoredIkPoses;
-    Scene::SocketBindingPassState m_socketBindingOverlays;
-    Scene::LocalSocketTransformState m_localSocketTransforms;
     std::unique_ptr<Save::ISaveGameSystem> m_saveGameSystem;
     std::unique_ptr<Save::ICheckpointManager> m_checkpointManager;
     std::unique_ptr<Config::IConfigManager> m_configManager;

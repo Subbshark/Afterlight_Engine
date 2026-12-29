@@ -731,18 +731,7 @@ void EditorDetails::AddBonePicker(const int category, const Entry& entry, const 
         const Scene::IEntityManager& em = m_editor.m_services->GetEntityManager();
         const Scene::Entity selected = m_editor.GetSelectedEntity();
         Scene::Entity skeletonEntity = Scene::kInvalidEntity;
-        if (e->typeIndex == std::type_index(typeid(Scene::LocalSocketBinding3DComponent)) && em.HasComponent<Scene::LocalSocketBinding3DComponent>(selected)) {
-            const auto& binding = em.GetComponent<Scene::LocalSocketBinding3DComponent>(selected);
-            const bool holder = p->customDrawerId == "local-socket-holder";
-            skeletonEntity = holder ? binding.holder : binding.source;
-            const Scene::Entity other = holder ? binding.source : binding.holder;
-            if (skeletonEntity == Scene::kInvalidEntity && other != Scene::kInvalidEntity) {
-                std::vector<Scene::Entity> candidates;
-                for (auto candidate : m_editor.GetLocalSocketSkeletonCandidates())
-                    if (candidate != other && em.HasComponent<Scene::Skeleton3DComponent>(candidate)) candidates.push_back(candidate);
-                if (candidates.size() == 1U) skeletonEntity = candidates.front();
-            }
-        } else if (e->typeIndex == std::type_index(typeid(Scene::BoneAttachment3DComponent)) && em.HasComponent<Scene::BoneAttachment3DComponent>(selected)) {
+        if (e->typeIndex == std::type_index(typeid(Scene::BoneAttachment3DComponent)) && em.HasComponent<Scene::BoneAttachment3DComponent>(selected)) {
             skeletonEntity = em.GetComponent<Scene::BoneAttachment3DComponent>(selected).skeleton;
         } else if (e->typeIndex == std::type_index(typeid(Scene::TwoBoneIK3DComponent)) &&
                    em.HasComponent<Scene::TwoBoneIK3DComponent>(selected)) {

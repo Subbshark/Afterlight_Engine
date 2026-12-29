@@ -129,108 +129,10 @@ protected:
 
 } // namespace
 
-TEST_F(AnimationGraphBoneNodesTest, SocketBindingPublishesOnlyActualKeyedTracksIncludingExternalNames) {
-    auto graph = Chain(Node(2U, Kind::SocketBinding, {3U}));
-    clip.bones.erase(clip.bones.begin(), clip.bones.begin() + 2);  // Hand only.
-    Asset::AnimationAssetBoneTrack extra = clip.bones.front();
-    extra.bone = "PropReceiver";
-    extra.samples[0].pose.position.x = 0.F;
-    extra.samples[1].pose.position.x = 2.F;
-    clip.bones.push_back(extra);
-    AnimationDriverComponent mixer;
-    mixer.animateScale = false;
-    ASSERT_TRUE(IsAnimationGraphComponentValid(graph));
-    ASSERT_TRUE(StepSkeletalAnimationGraph(graph, clipFor, .25F, skeleton, mixer, Entity{10U,1U}));
-    ASSERT_EQ(graph.socketTracks.size(), 2U);
-    EXPECT_EQ(graph.socketTracks[0].bone, "Hand");
-    EXPECT_EQ(graph.socketTracks[1].bone, "PropReceiver");
-    EXPECT_NEAR(graph.socketTracks[1].pose.position.x, .5F, 1.e-4F);
-    EXPECT_FALSE(graph.socketAnimateScale);
-    ASSERT_TRUE(StepSkeletalAnimationGraphPreview(graph, clipFor, .1F, skeleton, mixer));
-    EXPECT_TRUE(graph.socketTracks.empty());
-}
 
-TEST_F(AnimationGraphBoneNodesTest, SocketBindingRejectsNestedOrDuplicateNodes) {
-    auto graph = Chain(Node(2U, Kind::SocketBinding, {3U}));
-    ASSERT_TRUE(IsAnimationGraphComponentValid(graph));
-    graph.nodes[0].inputs = {4U};
-    graph.nodes.push_back(Node(4U, Kind::TimeScale, {2U}));
-    EXPECT_FALSE(IsAnimationGraphComponentValid(graph));
-    graph.nodes[0].inputs = {2U};
-    graph.nodes.back() = Node(4U, Kind::SocketBinding, {0U});
-    EXPECT_FALSE(IsAnimationGraphComponentValid(graph));
-}
 
-TEST_F(AnimationGraphBoneNodesTest, SocketBindingSparseBlendNeverClaimsUnkeyedBones) {
-    clip.bones.erase(clip.bones.begin(), clip.bones.begin() + 2);
-    auto second = clip;
-    second.bones[0].bone = "PropReceiver";
-    auto graph = Chain(Node(2U, Kind::SocketBinding, {4U}));
-    auto blend = Node(4U, Kind::Blend2, {3U, 5U});
-    blend.value = .25F;
-    auto other = Node(5U, Kind::Clip, {});
-    other.clip = Asset::AssetGuid{8U};
-    graph.nodes.push_back(blend);
-    graph.nodes.push_back(other);
-    const AnimationClipResolver resolver = [&](const Asset::AssetGuid guid) {
-        return guid.value == 7U ? &clip : guid.value == 8U ? &second : nullptr;
-    };
-    ASSERT_TRUE(StepSkeletalAnimationGraph(graph, resolver, .1F, skeleton, {}, Entity{10U,1U}));
-    ASSERT_EQ(graph.socketTracks.size(), 2U);
-    EXPECT_FLOAT_EQ(graph.socketTracks[0].weight, .75F);
-    EXPECT_FLOAT_EQ(graph.socketTracks[1].weight, .25F);
-    graph.nodes[3].value = 0.F;
-    ASSERT_TRUE(StepSkeletalAnimationGraph(graph, resolver, .1F, skeleton, {}, Entity{10U,1U}));
-    ASSERT_EQ(graph.socketTracks.size(), 1U);
-    EXPECT_EQ(graph.socketTracks[0].bone, "Hand");
-}
 
-TEST_F(AnimationGraphBoneNodesTest, SocketBindingSlotUsesProvenanceAndDoesNotTakeUnkeyedTracks) {
-    clip.bones.erase(clip.bones.begin(), clip.bones.begin() + 2);
-    auto graph = Chain(Node(2U, Kind::SocketBinding, {4U}));
-    auto slot = Node(4U, Kind::Slot, {3U});
-    slot.parameter = "DefaultSlot";
-    graph.nodes.push_back(slot);
-    AnimationGraphSlotPose montage;
-    montage.slot = "DefaultSlot";
-    montage.weight = .5F;
-    montage.bones.resize(skeleton.bones.size());
-    montage.socketTrackProvenance = true;
-    montage.socketTracks = {{"OtherHand", {{4.F,0.F,0.F}, {}, {1.F,1.F,1.F}}, 1.F}};
-    graph.slotPoses = {montage};
-    ASSERT_TRUE(StepSkeletalAnimationGraph(graph, clipFor, .1F, skeleton, {}, Entity{10U,1U}));
-    ASSERT_EQ(graph.socketTracks.size(), 2U);
-    EXPECT_EQ(graph.socketTracks[0].bone, "Hand");
-    EXPECT_FLOAT_EQ(graph.socketTracks[0].weight, 1.F);
-    EXPECT_EQ(graph.socketTracks[1].bone, "OtherHand");
-    EXPECT_FLOAT_EQ(graph.socketTracks[1].weight, .5F);
-    graph.slotPoses[0].socketTrackProvenance = false;
-    ASSERT_TRUE(StepSkeletalAnimationGraph(graph, clipFor, .1F, skeleton, {}, Entity{10U,1U}));
-    EXPECT_TRUE(graph.socketTracks.empty());
-}
 
-TEST_F(AnimationGraphBoneNodesTest, SocketBindingLayerMaskRejectsUnrelatedTracks) {
-    clip.bones.erase(clip.bones.begin(), clip.bones.begin() + 2);
-    auto second = RestClip(skeleton);
-    second.bones[0].bone = "OtherHand";
-    auto graph = Chain(Node(2U, Kind::SocketBinding, {4U}));
-    auto layer = Node(4U, Kind::LayeredBlend, {3U, 5U});
-    layer.bones = {"OtherHand"};
-    layer.value = .5F;
-    auto other = Node(5U, Kind::Clip, {});
-    other.clip = Asset::AssetGuid{8U};
-    graph.nodes.push_back(layer);
-    graph.nodes.push_back(other);
-    const AnimationClipResolver resolver = [&](const Asset::AssetGuid guid) {
-        return guid.value == 7U ? &clip : guid.value == 8U ? &second : nullptr;
-    };
-    ASSERT_TRUE(StepSkeletalAnimationGraph(graph, resolver, .1F, skeleton, {}, Entity{10U,1U}));
-    ASSERT_EQ(graph.socketTracks.size(), 2U);
-    EXPECT_EQ(graph.socketTracks[0].bone, "Hand");
-    EXPECT_FLOAT_EQ(graph.socketTracks[0].weight, 1.F);
-    EXPECT_EQ(graph.socketTracks[1].bone, "OtherHand");
-    EXPECT_FLOAT_EQ(graph.socketTracks[1].weight, .5F);
-}
 
 TEST_F(AnimationGraphBoneNodesTest, ProceduralIKAndLookAtDoNotRequireAClip) {
     auto ik = Node(2U, Kind::TwoBoneIK, {0U});

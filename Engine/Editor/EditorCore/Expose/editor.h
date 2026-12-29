@@ -525,7 +525,6 @@ class EditorViewportGizmos;
 
 /// The Entity Editor's running Simulate (editor_entity_window.cpp).
 struct EntitySimulation;
-struct EntitySocketPreviewState;
 
 // A rendered thumbnail's texture and exact mip-zero extent travel together.
 struct ThumbnailTexture final {
@@ -1435,7 +1434,6 @@ public:
     void QueueEntitySimulationButton(Scene::Entity button);
     /// Updates bone followers after the Entity Editor has sampled the graph/clip preview pose.
     void TickEntityPosePreview(double deltaSeconds);
-    void RestoreEntitySocketPreview();
     /// One place the open entity mentions a searched text: an object's name or type, a component,
     /// or a property name or value of one of its components (a script path, a material, ...).
     struct EntityFindRow final {
@@ -1854,7 +1852,6 @@ public:
     /// reference-list drawer, so both offer exactly the same choices in the same order.
     [[nodiscard]] std::vector<Scene::Entity> GetEntityReferenceCandidates();
     /// Skeletons within the local binding's owning entity subtree, in outliner order.
-    [[nodiscard]] std::vector<Scene::Entity> GetLocalSocketSkeletonCandidates();
 
     /// The document's single scene-root entity (the top of the hierarchy), or invalid when the
     /// document somehow has none. Structural only by design: name + identity transform.
@@ -2240,7 +2237,6 @@ private:
         bool confirmClose = false;
         /// The running Simulate (scripts and the snapshot to go back to); null while stopped.
         std::shared_ptr<EntitySimulation> simulation;
-        std::shared_ptr<EntitySocketPreviewState> socketPreview;
         EntityEditorTab tab = EntityEditorTab::Viewport;
         std::vector<EntityCompileProblem> problems;
         bool compiled = false;

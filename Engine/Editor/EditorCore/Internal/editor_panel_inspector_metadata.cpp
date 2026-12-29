@@ -804,24 +804,6 @@ bool Editor::SetSelectedComponentProperty(const TypeMetadataEntry& entry,
         if (property.name == "middleBoneName") ik.middleBoneIndex = Scene::kInvalidSkeletonBoneIndex;
         if (property.name == "endBoneName") ik.endBoneIndex = Scene::kInvalidSkeletonBoneIndex;
     }
-    const bool localSocket = entry.typeIndex == std::type_index(typeid(Scene::LocalSocketBinding3DComponent));
-    if (localSocket && (property.name == "holder" || property.name == "source")) {
-        auto& b = *static_cast<Scene::LocalSocketBinding3DComponent*>(instance);
-        const bool holderSlot = property.name == "holder";
-        Scene::Entity& selected = holderSlot ? b.holder : b.source;
-        Scene::Entity& other = holderSlot ? b.source : b.holder;
-        (holderSlot ? b.holderBone : b.sourceBone).clear();
-        if (holderSlot) b.holderMaskRoot.clear();
-        auto candidates = GetLocalSocketSkeletonCandidates();
-        if (selected != Scene::kInvalidEntity &&
-            (std::ranges::find(candidates, selected) == candidates.end() || selected == other)) {
-            *static_cast<Scene::LocalSocketBinding3DComponent*>(instance) =
-                *static_cast<const Scene::LocalSocketBinding3DComponent*>(before.Get());
-            return false;
-        }
-        if (selected != Scene::kInvalidEntity && other == Scene::kInvalidEntity && candidates.size() == 2U)
-            other = candidates[0] == selected ? candidates[1] : candidates[0];
-    }
     // A collider that has just been switched to Capsule inherits a Box's numbers, and the fields'
     // own defaults (height 1.0, radius 0.5) make the two caps meet exactly: no barrel, so the
     // author picks Capsule and is shown a sphere. The fit runs here rather than on every height
@@ -864,8 +846,6 @@ bool Editor::SetSelectedComponentProperty(const TypeMetadataEntry& entry,
     const bool unchanged = pickedAttachmentBone
         ? *static_cast<const Scene::BoneAttachment3DComponent*>(before.Get()) ==
               *static_cast<const Scene::BoneAttachment3DComponent*>(instance)
-        : localSocket ? *static_cast<const Scene::LocalSocketBinding3DComponent*>(before.Get()) ==
-              *static_cast<const Scene::LocalSocketBinding3DComponent*>(instance)
         : property.areEqual != nullptr && property.areEqual(before.Get(), instance);
     if (unchanged) {
         if (pickedAttachmentBone) {
@@ -1056,24 +1036,6 @@ std::vector<Scene::Entity> Editor::GetEntityReferenceCandidates() {
     return candidates;
 }
 
-std::vector<Scene::Entity> Editor::GetLocalSocketSkeletonCandidates() {
-    const auto& em = m_services->GetEntityManager();
-    if (!em.IsAlive(m_selectedEntity) || !em.HasComponent<Scene::HierarchyComponent>(m_selectedEntity)) return {};
-    const auto scope = em.GetComponent<Scene::HierarchyComponent>(m_selectedEntity).parent;
-    if (!em.IsAlive(scope)) return {};
-    auto candidates = GetEntityReferenceCandidates();
-    std::erase_if(candidates, [&](Scene::Entity candidate) {
-        if (!em.HasComponent<Scene::Skeleton3DComponent>(candidate)) return true;
-        auto cursor = candidate;
-        for (int depth=0; depth<128 && em.IsAlive(cursor); ++depth) {
-            if (cursor == scope) return false;
-            if (!em.HasComponent<Scene::HierarchyComponent>(cursor)) break;
-            cursor = em.GetComponent<Scene::HierarchyComponent>(cursor).parent;
-        }
-        return true;
-    });
-    return candidates;
-}
 
 bool Editor::ResetSelectedComponentProperty(const TypeMetadataEntry& entry,
                                                   const TypeMetadataProperty& property) {

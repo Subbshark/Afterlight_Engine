@@ -549,8 +549,7 @@ void Editor::StepAnimationTimeline(const double deltaSeconds) {
         player.isPlaying = m_timeline.playing;
         player.currentTimeSeconds = static_cast<float>(m_timeline.timeSeconds);
     }
-    // Publish the same cursor used by the preview so a Local Socket can transfer the keyframes
-    // of a target-only bone too. There is no second clock.
+    // Publish the cursor used by the preview.
     player.currentTimeSeconds=static_cast<float>(m_timeline.timeSeconds);
     player.playingClip=player.clip;
     // ---- Preview on the skeleton, then the blend shapes (which play with or without a rig) -------

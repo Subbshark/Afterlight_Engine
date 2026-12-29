@@ -53,7 +53,6 @@ constexpr float kRow = 25.0F;
 [[nodiscard]] std::size_t BodyRows(const Kind kind) noexcept {
     switch (kind) {
         case Kind::Output: return 0U;
-        case Kind::SocketBinding: return 0U;
         case Kind::BodyStabilizer: return 6U;
         case Kind::AdaptiveBodyStabilizer: return 9U;
         case Kind::Slot: return 2U;
@@ -246,7 +245,6 @@ std::string EditorAnimGraphPanel::Summary(const Node& node) {
             }
             return node.externalType;
         }
-        case Kind::SocketBinding: return "Current holder · exact keyed bones";
         case Kind::AdaptiveBodyStabilizer: return node.stabilizerEnabled ? "Dual-pose · FPS-V2" : "Bypassed";
         case Kind::BodyStabilizer:
             if (!node.stabilizerEnabled) return "Bypassed";
@@ -703,7 +701,6 @@ prism::Ref<prism::Widget> EditorAnimGraphPanel::BuildBody(const Node& node) {
             body->add(Row("Bones", picker));
             break;
         }
-        case Kind::SocketBinding:
         case Kind::Output: break;
         case Kind::Clip: {
             const std::vector<Asset::AssetGuid> clips = ClipChoices();

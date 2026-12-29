@@ -977,6 +977,18 @@ void ResolveParallelTargets(std::vector<Key>& keys, Entity Key::*member,
             object.areaMax = Math::Vector2{hi.x + marginX, hi.y + marginY};
         }
     }
+    // Remove the retired terminal pose-pass-through node from older serialized graphs.
+    // The numeric value is reserved; never reinterpret it as another animation node.
+    const auto retiredKind = static_cast<AnimationGraphNodeKind>(
+        static_cast<unsigned>(AnimationGraphNodeKind::External) + 1U);
+    for (const auto& retired : tree.nodes) {
+        if (retired.kind != retiredKind) continue;
+        const auto input = retired.inputs.empty() ? 0U : retired.inputs.front();
+        for (auto& node : tree.nodes) {
+            for (auto& id : node.inputs) if (id == retired.id) id = input;
+        }
+    }
+    std::erase_if(tree.nodes, [retiredKind](const auto& node) { return node.kind == retiredKind; });
     if (json.contains("comments") && json["comments"].is_array()) {
         for (const nlohmann::json& item : json["comments"]) {
             if (!item.is_object()) {
@@ -1520,24 +1532,6 @@ template <typename VectorT>
     return value;
 }
 
-[[nodiscard]] nlohmann::json ToJson(const LocalSocketBinding3DComponent& value) {
-    return {{"holderBone", value.holderBone}, {"sourceBone", value.sourceBone},
-            {"useSourceRestFrame", value.useSourceRestFrame}, {"holderMaskRoot", value.holderMaskRoot},
-            {"enabled", value.enabled}, {"offsetPosition", ToJson(value.offsetPosition)},
-            {"offsetRotation", ToJson(value.offsetRotation)}};
-}
-[[nodiscard]] LocalSocketBinding3DComponent LocalSocketBindingFromJson(const nlohmann::json& json) {
-    LocalSocketBinding3DComponent value;
-    value.holderBone = json.value("holderBone", std::string{});
-    value.sourceBone = json.value("sourceBone", std::string{});
-    value.useSourceRestFrame = json.value("useSourceRestFrame", false);
-    value.holderMaskRoot = json.value("holderMaskRoot", std::string{});
-    value.enabled = json.value("enabled", true);
-    if (json.contains("offsetPosition")) value.offsetPosition = Vector3FromJson(json.at("offsetPosition"));
-    if (json.contains("offsetRotation")) value.offsetRotation = QuaternionFromJson(json.at("offsetRotation"));
-    if (!IsLocalSocketBinding3DComponentValid(value)) throw std::runtime_error("Invalid LocalSocketBinding3DComponent payload");
-    return value;
-}
 
 /// The three `*LocalId` keys are deliberately NOT written here - they are entity references, and
 /// only the save pass can turn one into a file-local id (see the reference pass in Save, which
@@ -3232,8 +3226,6 @@ void ReadColliderPayload(const nlohmann::json& json, ColliderComponent& collider
                 }
                 return value;
             }, IsSkeleton3DObjectComponentValid));
-        table.emplace("LocalSocketBinding3DComponent", MakeRegistration<LocalSocketBinding3DComponent>(
-            LocalSocketBindingFromJson, IsLocalSocketBinding3DComponentValid));
         table.emplace("BoneAttachment3DComponent", MakeRegistration<BoneAttachment3DComponent>(
             [](const nlohmann::json& json) {
                 const BoneAttachment3DComponent value = BoneAttachment3DObjectFromJson(json);
@@ -3948,15 +3940,6 @@ void EntityRefsToLocalIds(nlohmann::json& value, const std::unordered_map<Entity
                 writePlayerRef("cameraLookTargetLocalId", player.cameraLookTarget);
                 writePlayerRef("cameraGimbalAnchorLocalId", player.cameraGimbalAnchor);
             }
-            if (type == std::type_index(typeid(LocalSocketBinding3DComponent))) {
-                const auto& binding = entityManager.GetComponent<LocalSocketBinding3DComponent>(entity);
-                const auto localIdOf = [&](Entity ref) {
-                    const auto it = entityToLocalId.find(ref);
-                    return it == entityToLocalId.end() ? std::int64_t{-1} : static_cast<std::int64_t>(it->second);
-                };
-                componentsJson[*name]["holderLocalId"] = localIdOf(binding.holder);
-                componentsJson[*name]["sourceLocalId"] = localIdOf(binding.source);
-            }
             if (type == std::type_index(typeid(BoneAttachment3DComponent))) {
                 // A bone attachment's skeleton is an entity reference too, written under the id key
                 // this component has always used so documents saved before it resolved still load.
@@ -4335,6 +4318,7 @@ void RollbackRestoredEntities(IEntityManager& entityManager, std::vector<Entity>
                     }
                     continue;
                 }
+                if (CanonicalComponentName(componentName) == "LocalSocketBinding3DComponent") continue; // Retired component.
                 if (GetRegistrationsByName().find(std::string{CanonicalComponentName(componentName)}) ==
                     GetRegistrationsByName().end()) {
                     if (!keepUnrestorable) {
@@ -4420,10 +4404,6 @@ void RollbackRestoredEntities(IEntityManager& entityManager, std::vector<Entity>
         }
     }
 
-    // Only old scene payloads can have a socket clip. Move that authored playback to a
-    // normal source player, never back into the socket or over an existing source driver.
-    struct LegacyLocalPlayback { Entity source; AnimationSequencerComponent player; };
-    std::vector<LegacyLocalPlayback> legacyLocalPlayback;
     std::unordered_map<std::uint32_t, Entity> localIdToEntity;
     localIdToEntity.reserve(orderedEntities.size());
     std::vector<Entity> createdEntities;
@@ -4460,6 +4440,7 @@ void RollbackRestoredEntities(IEntityManager& entityManager, std::vector<Entity>
             for (const auto& [componentName, componentJson] : componentsJson.items()) {
               try {
                 const std::string_view canonicalKey = CanonicalComponentName(componentName);
+                if (canonicalKey == "LocalSocketBinding3DComponent") continue; // Retired component.
                 if (componentName == kUnresolvedWrapperKey) {
                     // A snapshot's parked components: restored as parked, ids turned back into handles.
                     for (const nlohmann::json& parked : componentJson.at("entries")) {
@@ -4538,32 +4519,6 @@ void RollbackRestoredEntities(IEntityManager& entityManager, std::vector<Entity>
                 if (CanonicalComponentName(componentName) == "Projectile3DComponent") {
                     entityManager.AddComponent<Projectile3DComponent>(
                         entity, Projectile3DComponentWithResolvedIgnore(componentJson, localIdToEntity));
-                    continue;
-                }
-                if (CanonicalComponentName(componentName) == "LocalSocketBinding3DComponent") {
-                    auto value = LocalSocketBindingFromJson(componentJson);
-                    const auto resolve = [&](const char* key) {
-                        const auto id = componentJson.value(key, std::int64_t{-1});
-                        if (id < 0 || id > std::numeric_limits<std::uint32_t>::max()) return kInvalidEntity;
-                        const auto it = localIdToEntity.find(static_cast<std::uint32_t>(id));
-                        return it == localIdToEntity.end() ? kInvalidEntity : it->second;
-                    };
-                    value.holder = resolve("holderLocalId");
-                    value.source = resolve("sourceLocalId");
-                    if (!IsLocalSocketBinding3DComponentValid(value)) throw std::runtime_error("Invalid local binding references");
-                    if (componentJson.contains("clip") && componentJson.at("clip").is_number_unsigned()) {
-                        const Asset::AssetGuid oldClip{componentJson.at("clip").get<std::uint64_t>()};
-                        if (oldClip!=Asset::kInvalidAssetGuid && value.source!=kInvalidEntity) {
-                            AnimationSequencerComponent player;
-                            player.clip=oldClip;
-                            player.autoplay=value.enabled && componentJson.value("autoplay",true);
-                            player.loopMode=componentJson.value("loop",true)?AnimationLoopMode::Loop:AnimationLoopMode::Once;
-                            player.speed=componentJson.value("speed",1.F);
-                            if (IsAnimationSequencerComponentValid(player))
-                                legacyLocalPlayback.push_back({value.source,std::move(player)});
-                        }
-                    }
-                    entityManager.AddComponent<LocalSocketBinding3DComponent>(entity, std::move(value));
                     continue;
                 }
                 if (CanonicalComponentName(componentName) == "BoneAttachment3DComponent") {
@@ -4742,50 +4697,6 @@ void RollbackRestoredEntities(IEntityManager& entityManager, std::vector<Entity>
             if (isRoot) {
                 roots.push_back(entity);
             }
-        }
-        const auto within=[&](Entity child, Entity parent) {
-            for (std::size_t depth=0;depth<createdEntities.size() && entityManager.IsAlive(child);++depth) {
-                if (child==parent) return true;
-                if (!entityManager.HasComponent<HierarchyComponent>(child)) return false;
-                child=entityManager.GetComponent<HierarchyComponent>(child).parent;
-            }
-            return false;
-        };
-        // Do not silently replace any animation already assigned to the prop. A legacy clip is
-        // migrated only when a uniquely selected source has no existing sequencer or graph.
-        std::unordered_set<Entity> migrated;
-        for (const auto& legacy:legacyLocalPlayback) {
-            if (!entityManager.IsAlive(legacy.source) ||
-                !entityManager.HasComponent<Skeleton3DComponent>(legacy.source) ||
-                !migrated.insert(legacy.source).second) continue;
-            bool existing=false;
-            for (const Entity e:createdEntities) {
-                if (!entityManager.HasComponent<AnimationSequencerComponent>(e) &&
-                    !entityManager.HasComponent<AnimationGraphComponent>(e) &&
-                    !entityManager.HasComponent<MontageSequencerComponent>(e)) continue;
-                Entity target=entityManager.HasComponent<AnimationDriverComponent>(e)?
-                    entityManager.GetComponent<AnimationDriverComponent>(e).target:kInvalidEntity;
-                if (!entityManager.IsAlive(target) && entityManager.HasComponent<HierarchyComponent>(e))
-                    target=entityManager.GetComponent<HierarchyComponent>(e).parent;
-                if (target==legacy.source || within(legacy.source,target) || within(e,legacy.source)) {
-                    existing=true;break;
-                }
-            }
-            if (existing) continue;
-            const auto conflicting=std::ranges::count_if(legacyLocalPlayback,[&](const LegacyLocalPlayback& other){
-                return other.source==legacy.source && !other.player.HasSameSettings(legacy.player);
-            });
-            if (conflicting!=0) {
-                AE_WARNING("SceneSerializer: multiple legacy Local Socket clips for one prop; select its Animation Sequencer clip explicitly");
-                continue;
-            }
-            AnimationSequencerObjectDefinition definition;
-            definition.player=legacy.player;
-            definition.mixer.target=legacy.source;
-            const Entity player=entityManager.CreateEntity();
-            createdEntities.push_back(player);
-            ApplyAnimationSequencerObjectDefinition(entityManager,player,definition);
-            AssignParentAndAdvanceSiblingOrder(entityManager.GetComponent<HierarchyComponent>(player),legacy.source);
         }
     } catch (const nlohmann::json::exception& jsonError) {
         AE_ERROR("SceneSerializer: malformed component data in \"{}\": {}", sourceDescription,

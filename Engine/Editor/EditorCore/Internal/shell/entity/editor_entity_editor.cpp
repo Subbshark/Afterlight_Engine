@@ -4069,7 +4069,6 @@ void EditorEntityEditor::Refresh() {
         m_editor.TickEntitySimulation(dt, ownsInput);
     }
     m_host.App().runInWindow(m_window, [this, dt] {
-        m_editor.RestoreEntitySocketPreview();
         RefreshComponents();
         m_details.Refresh();
         m_viewToolbar.Refresh();

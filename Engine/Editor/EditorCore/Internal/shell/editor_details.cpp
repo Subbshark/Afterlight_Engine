@@ -1015,8 +1015,7 @@ void EditorDetails::AddProperty(const int category, const Entry& entry, const Pr
     if ((entry.typeIndex == std::type_index(typeid(Scene::BoneAttachment3DComponent)) && property.name == "boneName") ||
         (entry.typeIndex == std::type_index(typeid(Scene::TwoBoneIK3DComponent)) &&
             (property.name == "rootBoneName" || property.name == "middleBoneName" || property.name == "endBoneName")) ||
-        (entry.typeIndex == std::type_index(typeid(Scene::Ragdoll3DComponent)) && property.name == "partialRootBoneName") ||
-        property.customDrawerId == "local-socket-holder" || property.customDrawerId == "local-socket-source") {
+        (entry.typeIndex == std::type_index(typeid(Scene::Ragdoll3DComponent)) && property.name == "partialRootBoneName")) {
         AddBonePicker(category, entry, property, instance, writable);
         return;
     }
@@ -1743,24 +1742,14 @@ void EditorDetails::AddProperty(const int category, const Entry& entry, const Pr
                 static_cast<void>(m_editor.SetSelectedComponentProperty(*e, *p, &none));
             }));
             items.push_back(prism::MenuItem::Sep());
-            const bool localSocket = e->typeIndex == std::type_index(typeid(Scene::LocalSocketBinding3DComponent));
-            const auto& em = m_editor.m_services->GetEntityManager();
-            const auto selected = m_editor.GetSelectedEntity();
-            Scene::Entity other = Scene::kInvalidEntity;
-            if (localSocket && em.HasComponent<Scene::LocalSocketBinding3DComponent>(selected)) {
-                const auto& b = em.GetComponent<Scene::LocalSocketBinding3DComponent>(selected);
-                other = p->name == "holder" ? b.source : b.holder;
-            }
-            const auto candidates = localSocket ? m_editor.GetLocalSocketSkeletonCandidates() : m_editor.GetEntityReferenceCandidates();
+            const auto candidates = m_editor.GetEntityReferenceCandidates();
             for (const Scene::Entity candidate : candidates) {
-                if (localSocket && (!em.HasComponent<Scene::Skeleton3DComponent>(candidate) || candidate == other)) continue;
                 items.push_back(prism::MenuItem::Item(m_editor.GetEntityDisplayLabel(candidate), [this, e, p, candidate] {
                     static_cast<void>(m_editor.SetSelectedComponentProperty(*e, *p, &candidate));
                 }));
             }
             if (auto b = weak.lock()) {
-                if (localSocket) prism::showSearchMenu(std::move(items), b->rect(), prism::PopupPlacement::Below, "Search skeletons...");
-                else prism::showMenu(std::move(items), b->rect(), prism::PopupPlacement::Below);
+                prism::showMenu(std::move(items), b->rect(), prism::PopupPlacement::Below);
             }
         };
         editor = button;

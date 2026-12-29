@@ -59,11 +59,11 @@ bool IsPoseSetting(const Scene::AnimationGraphNode& node) {
 }
 
 // Keep legacy bone ops loadable and editable, but lead new authoring to Look At.
-constexpr std::array<Kind, 18> kAddableKinds{Kind::Clip,       Kind::Blend2,      Kind::BlendSpace1D, Kind::BlendSpace2D,
+constexpr std::array<Kind, 17> kAddableKinds{Kind::Clip,       Kind::Blend2,      Kind::BlendSpace1D, Kind::BlendSpace2D,
                                                 Kind::Select,     Kind::BlendByBool, Kind::Additive,     Kind::LayeredBlend,
                                                 Kind::OneShot,    Kind::TimeScale,   Kind::TimeSeek,     Kind::StateMachine,
                                                 Kind::Slot,       Kind::LookAt,
-                                                Kind::SavePose,   Kind::UsePose, Kind::SocketBinding, Kind::AdaptiveBodyStabilizer};
+                                                Kind::SavePose,   Kind::UsePose, Kind::AdaptiveBodyStabilizer};
 
 /// The registered External node types whose settings the type describes, by name.
 [[nodiscard]] std::vector<std::string> ExternalNodeTypesWithFields() {
@@ -392,7 +392,6 @@ prism::BlueprintNode EditorAnimGraphPanel::MakeNode(const Node& node) const {
         case Kind::TwoBoneIK: n.icon = prism::Icon::TwoBoneIK; break;
         case Kind::ModifyBone: n.icon = prism::Icon::ModifyBone; break;
         case Kind::LookAt: n.icon = prism::Icon::LookAt; break;
-        case Kind::SocketBinding: n.icon = prism::Icon::BoneAttachment; break;
         case Kind::AdaptiveBodyStabilizer:
         case Kind::BodyStabilizer: n.icon = prism::Icon::NodeFilter; break;
         case Kind::BlendByBool: n.icon = prism::Icon::BlendByBool; break;
@@ -443,7 +442,7 @@ std::vector<prism::BlueprintNodeSpec> EditorAnimGraphPanel::NodeLibrary() const 
         prism::BlueprintNodeSpec spec;
         spec.category = kind == Kind::StateMachine                                                ? "State Machines"
                         : kind == Kind::Clip || kind == Kind::Slot                                   ? "Sources"
-                        : kind == Kind::TwoBoneIK || kind == Kind::ModifyBone || kind == Kind::LookAt || kind == Kind::SocketBinding || kind == Kind::BodyStabilizer || kind == Kind::AdaptiveBodyStabilizer ? "Bones"
+                        : kind == Kind::TwoBoneIK || kind == Kind::ModifyBone || kind == Kind::LookAt || kind == Kind::BodyStabilizer || kind == Kind::AdaptiveBodyStabilizer ? "Bones"
                                                                                                       : "Blends";
         spec.name = AnimationGraphKindLabel(kind);
         spec.keywords = AnimationGraphKindHelp(kind);

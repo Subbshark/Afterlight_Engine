@@ -54,7 +54,6 @@ struct InputRule final {
         case Kind::TwoBoneIK:
         case Kind::ModifyBone:
         case Kind::LookAt:
-        case Kind::SocketBinding:
         case Kind::BodyStabilizer:
             return {1U, false};
         case Kind::BlendByBool:
@@ -87,7 +86,6 @@ struct InputRule final {
         case Kind::SavePose: return "SavePose";
         case Kind::UsePose: return "UsePose";
         case Kind::External: return "External";
-        case Kind::SocketBinding: return "SocketBinding";
         case Kind::BodyStabilizer: return "BodyStabilizer";
         case Kind::AdaptiveBodyStabilizer: return "AdaptiveBodyStabilizer";
     }
@@ -136,23 +134,13 @@ std::string DescribeAnimationGraphProblem(const AnimationGraphComponent& compone
         if (node.id == 0U || !indexById.emplace(node.id, index).second) {
             return "node ids must be unique and non-zero";
         }
-        if (node.kind > Kind::AdaptiveBodyStabilizer || !IsNameValid(node.name)) {
+        if ((node.kind > Kind::AdaptiveBodyStabilizer || node.kind == static_cast<Kind>(static_cast<unsigned>(Kind::External) + 1U)) || !IsNameValid(node.name)) {
             return "a node has an invalid kind or name";
         }
         outputs += node.kind == Kind::Output ? 1U : 0U;
     }
     if (outputs != 1U) {
         return "a graph needs exactly one Output node";
-    }
-
-    std::size_t socketCount = 0U;
-    for (const AnimationGraphNode& node : nodes) {
-        if (node.kind != Kind::SocketBinding) continue;
-        if (++socketCount > 1U) return "a graph may have only one Socket Binding";
-        for (const AnimationGraphNode& parent : nodes) {
-            if (std::ranges::find(parent.inputs, node.id) != parent.inputs.end() &&
-                parent.kind != Kind::Output) return "Socket Binding must connect directly to Output";
-        }
     }
 
     std::unordered_set<std::string> savedPoses;
