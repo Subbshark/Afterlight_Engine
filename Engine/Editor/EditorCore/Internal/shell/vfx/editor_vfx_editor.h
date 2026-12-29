@@ -29,6 +29,7 @@ class Button;
 class ComboBox;
 class EngineView;
 class Label;
+class TextBlock;
 class Profiler;
 class ScrollBox;
 class TableView;
@@ -114,7 +115,7 @@ private:
     std::shared_ptr<prism::Label> m_timecodeLabel;
     std::shared_ptr<prism::Label> m_compileSummaryLabel;
     std::shared_ptr<prism::Label> m_lowerPanelTitle;
-    std::shared_ptr<prism::Label> m_particleDetailsLabel;
+    std::shared_ptr<prism::TextBlock> m_particleDetailsLabel;
     std::shared_ptr<prism::Profiler> m_vfxProfiler;
     std::shared_ptr<prism::TableView> m_vfxProfilerTable;
     std::shared_ptr<prism::Label> m_status;
@@ -127,7 +128,7 @@ private:
     std::shared_ptr<prism::ScrollBox> m_parametersScroll;
 
     std::shared_ptr<prism::EngineView> m_viewport;
-    std::shared_ptr<prism::Label> m_statsOverlayLabel;
+    std::shared_ptr<prism::TextBlock> m_statsOverlayLabel;
     std::shared_ptr<prism::BlueprintGraph> m_graph;
     std::shared_ptr<VfxTimelineWidget> m_timeline;
     std::shared_ptr<prism::TableView> m_compileTable;

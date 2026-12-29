@@ -37,7 +37,7 @@ struct PlayerComponent final {
     float cameraYawLimitDegrees = 60.0F;
     /// The object look turns: yaw (third person, within the limit above) and pitch go to its rotation. Put the camera
     /// pivot here - an Object3D with the spring arm and the camera under it - so the engine does not have to guess
-    /// which child is the view. Unset, look drives the player's own spring arm or camera child, as it always did.
+    /// which child is the view. Unset, look discovers a spring arm, direct camera, or an attached camera.
     Entity cameraRoot = kInvalidEntity;
     /// Runtime: the camera root's yaw relative to the body, in [-cameraYawLimitDegrees, cameraYawLimitDegrees].
     float cameraYawDegrees = 0.0F;
@@ -92,9 +92,12 @@ void MaintainPlayerPossession(IEntityManager& entityManager);
 [[nodiscard]] bool ShouldSpawnDefaultPlayer(IEntityManager& entityManager);
 
 /// The object that look drives: the player's `cameraRoot` when one is set (a live object with a transform); otherwise
-/// the player's own spring arm or camera child (the spring arm preferred). Yaw (third person) and pitch are written to
-/// its rotation.
+/// the player's own spring arm, direct camera, or bone-attached camera. Yaw (third person) and pitch are
+/// written to its rotation unless evaluated by the direct-child Camera3D gimbal.
 [[nodiscard]] Entity FindPlayerLookTarget(IEntityManager& entityManager, Entity player);
+
+/// Owning player when this camera is an enabled direct child of a bone attachment.
+[[nodiscard]] Entity FindBoneGimbalOwner(IEntityManager& entityManager, Entity camera, bool requireEnabled = true);
 
 /// True when the look target is, or holds, a spring arm: a third-person camera, whose yaw may run ahead of the body.
 [[nodiscard]] bool IsThirdPersonLookTarget(IEntityManager& entityManager, Entity lookTarget);

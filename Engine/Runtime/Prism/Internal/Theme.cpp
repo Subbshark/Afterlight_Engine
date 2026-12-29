@@ -50,6 +50,44 @@ Theme Theme::dark() {
   return t;
 }
 
+Theme Theme::editorDark() {
+  Theme t = dark();
+  t.window = Color::hex(0x151515);
+  t.panel = Color::hex(0x242424);
+  t.header = Color::hex(0x303030);
+  t.control = Color::hex(0x3d3d3d);
+  t.controlHover = Color::hex(0x484848);
+  t.controlPress = Color::hex(0x242424);
+  t.field = Color::hex(0x101010);
+  t.border = Color::hex(0x151515);
+  t.borderSoft = Color::hex(0x444444);
+  t.borderStrong = Color::hex(0x666666);
+  t.text = Color::hex(0xe1e1e1);
+  t.textDim = Color::hex(0xbbbbbb);
+  t.textDisabled = Color::hex(0x858585);
+  t.textBright = Color::hex(0xf4f4f4);
+  t.accent = Color::hex(0x0070e0);
+  t.accentHover = Color::hex(0x2789ea);
+  t.accentDim = Color::hex(0x284965);
+  t.accentText = Color::hex(0xffffff);
+  t.highlight = Color::hex(0x56a9ee);
+  t.rowSelected = Color::hex(0x284965);
+  t.rowSelectedInactive = Color::hex(0x343434);
+  t.rowHover = Color::hex(0x343434);
+  t.logBg = t.panel;
+  t.statusBar = Color::hex(0x1a1a1a);
+  t.popup = Color::hex(0x252525);
+  t.card = Color::hex(0x303030);
+  t.frame = Color::hex(0x444444);
+  t.frameActive = t.highlight;
+  t.gloss = 0.f;
+  t.radius = 3.f;
+  t.radiusCard = 3.f;
+  t.radiusPanel = 2.f;
+  t.splitter = 2.f;
+  return t;
+}
+
 void Theme::setDensity(Density d) {
   density = d;
   if (d == Density::Touch) {

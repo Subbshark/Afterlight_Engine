@@ -119,6 +119,36 @@ void VirtualList::ensureVisible(int row) {
 }
 
 // ------------------------------------------------------------------ TreeView
+namespace {
+float treeIndent(Rect r, int depth, bool columns) {
+  return r.x + (columns ? 49.f : 8.f) + float(depth)*14.f;
+}
+float objectTypeStart(Rect r) { return r.right()-std::clamp(r.w*.30f, 70.f, 150.f); }
+Rect treeEye(Rect r, bool columns) {
+  return {columns ? r.x+5.f : r.right()-24.f,r.center().y-8.f,16.f,16.f};
+}
+Rect treeLock(Rect r, bool columns) {
+  return {columns ? r.x+25.f : r.right()-46.f,r.center().y-8.f,16.f,16.f};
+}
+class ObjectTreeHeader final : public Widget {
+public:
+  Vec2 measure(Vec2 size) override { return m_desired=constrain({size.x,22.f}); }
+  void paint(Canvas& c) override {
+    const auto& t=theme(); const auto r=rect();
+    c.fillRect(r,t.header);
+    const float x=objectTypeStart(r);
+    c.fillRect({r.x+45.f,r.y,1.f,r.h},t.borderSoft);
+    c.fillRect({x,r.y,1.f,r.h},t.borderSoft);
+    drawIcon(c,Icon::Eye,treeEye(r,true),t.textDim);
+    drawIcon(c,Icon::Lock,treeLock(r,true),t.textDim);
+    c.textIn(*t.small,{r.x+51.f,r.y,std::max(0.f,x-r.x-55.f),r.h},"Object Name",t.textDim,HAlign::Left,true);
+    c.textIn(*t.small,{x+6.f,r.y,std::max(0.f,r.right()-x-8.f),r.h},"Type",t.textDim,HAlign::Left,true);
+    c.hline(r.x,r.right(),r.bottom()-1.f,t.border);
+  }
+};
+}
+Ref<Widget> TreeView::objectColumnHeader() { return make<ObjectTreeHeader>(); }
+
 TreeView::TreeView() {
   setRowHeightFromTheme(0);
   m_edit = make<TextInput>();
@@ -248,7 +278,7 @@ bool TreeView::onRowDown(int row, const MouseEvent& e, Rect r) {
     return true;
   }
   if (e.button != MouseButton::Left) return false;
-  float x0 = r.x + 8 + float(rw.depth) * 14;
+  float x0 = treeIndent(r, rw.depth, m_objectColumns);
   bool kids = !n->kids.empty();
   if (kids && e.pos.x >= x0 - 2 && e.pos.x < x0 + 14) {
     n->expanded = !n->expanded;
@@ -257,7 +287,7 @@ bool TreeView::onRowDown(int row, const MouseEvent& e, Rect r) {
     return true;
   }
   if (n->toggles) {
-    Rect eye{r.right() - 24, r.y + 3, 16, 16}, lock{r.right() - 46, r.y + 3, 16, 16};
+    Rect eye=treeEye(r,m_objectColumns), lock=treeLock(r,m_objectColumns);
     if (eye.inflated(2).contains(e.pos)) { n->visible = !n->visible; if (onVisibilityToggle) onVisibilityToggle(n); invalidate(); return true; }
     if (lock.inflated(2).contains(e.pos)) { n->locked = !n->locked; if (onLockToggle) onLockToggle(n); invalidate(); return true; }
   }
@@ -369,19 +399,21 @@ void TreeView::paintRow(Canvas& c, int row, Rect r, bool hover) {
   const Row& rw = rows()[size_t(row)];
   TreeNode* n = rw.n;
   bool sel = isSelected(n);
+  if (m_objectColumns && !sel && !hover)
+    c.fillRect(r, row % 2 ? t.panel : t.panel.mix(t.window,.25f));
   if (sel) {
     const Color selected = m_focused ? t.rowSelected : t.rowSelectedInactive;
-    if (editor_surface::enabled()) editor_surface::raised(c, r.deflated(Margin(2.f, 1.f)), t, selected, 4.f);
+    if (editor_surface::enabled() && !m_objectColumns) editor_surface::raised(c, r.deflated(Margin(2.f, 1.f)), t, selected, 4.f);
     else c.fillRect(r, selected);
     if (m_focused) c.fillRect({r.x, r.y, 2, r.h}, t.highlight);
   } else if (hover) {
     c.fillRect(r, t.rowHover);
   }
-  float x = r.x + 8 + float(rw.depth) * 14;
+  float x = treeIndent(r, rw.depth, m_objectColumns);
   bool filt = !m_filter.empty();
   if (m_guides && rw.depth > 0) {
     // Column of level j: the centre of the expander arrow of the object at depth j - 1.
-    const auto col = [&](int depth) { return std::floor(r.x + 8 + float(depth - 1) * 14 + 6) + 0.5f; };
+    const auto col = [&](int depth) { return std::floor(treeIndent(r, depth - 1, m_objectColumns) + 6) + 0.5f; };
     const auto isLast = [](const TreeNode* node) {
       const TreeNode* p = node->parent;
       return p == nullptr || p->kids.empty() || p->kids.back().get() == node;
@@ -413,13 +445,20 @@ void TreeView::paintRow(Canvas& c, int row, Rect r, bool hover) {
   x += 22;
   float rightEdge = r.right() - 6;
   if (n->toggles) {
-    Rect eye{r.right() - 24, r.y + (r.h - 16) * 0.5f, 16, 16}, lock{r.right() - 46, r.y + (r.h - 16) * 0.5f, 16, 16};
+    Rect eye=treeEye(r,m_objectColumns), lock=treeLock(r,m_objectColumns);
     drawIcon(c, n->visible ? Icon::Eye : Icon::EyeOff, eye, n->visible ? t.textDim.alpha(0.8f) : t.textDisabled, 1.2f);
     if (n->locked) drawIcon(c, Icon::Lock, lock, t.warning, 1.2f);
     else if (hover || sel) drawIcon(c, Icon::Unlock, lock, t.textDisabled, 1.2f);
-    rightEdge = r.right() - 52;
+    if (!m_objectColumns) rightEdge = r.right() - 52;
   }
-  if (!n->badge.empty()) {
+  if (m_objectColumns) {
+    const float colX = objectTypeStart(r);
+    c.fillRect({r.x+45.f,r.y,1.f,r.h},t.border);
+    c.fillRect({colX,r.y,1.f,r.h},t.border);
+    if (!n->badge.empty())
+      c.textIn(*t.small,{colX+6.f,r.y,std::max(0.f,r.right()-colX-8.f),r.h},n->badge,t.textDim,HAlign::Left,true);
+    rightEdge=colX-4.f;
+  } else if (!n->badge.empty()) {
     // Fixed-width, left-aligned "type" column so every row's type starts at the same x.
     const float colW = 76;
     float colX = rightEdge - colW;
@@ -438,7 +477,7 @@ void TreeView::paintOverlay(Canvas& c) {
     for (int i = 0; i < rowCount(); i++) {
       if (rows()[size_t(i)].n->id != m_dropId) continue;
       Rect rr = rowRect(i);
-      const float x = rr.x + 8 + float(rows()[size_t(i)].depth) * 14;
+      const float x = treeIndent(rr, rows()[size_t(i)].depth, m_objectColumns);
       const Color accent = theme().highlight;
       if (m_dropWhere == DropWhere::Inside) {
         c.strokeRoundRect(rr.deflated(1), 3, accent, 2);
@@ -454,8 +493,8 @@ void TreeView::paintOverlay(Canvas& c) {
   for (int i = 0; i < rowCount(); i++) if (rows()[size_t(i)].n == m_renaming) idx = i;
   if (idx < 0) { endRename(false); return; }
   Rect rr = rowRect(idx);
-  float x = rr.x + 8 + float(rows()[size_t(idx)].depth) * 14 + 16 + 22 - 5;
-  Rect er{x, rr.y + 1, std::max(60.f, rr.w - (x - rr.x) - 56), rr.h - 2};
+  float x = treeIndent(rr, rows()[size_t(idx)].depth,m_objectColumns) + 16 + 22 - 5;
+  Rect er{x, rr.y + 1, std::max(0.f, (m_objectColumns ? objectTypeStart(rr)-4.f : rr.right()-56.f)-x), rr.h - 2};
   m_edit->measure(er.size());
   m_edit->arrange(er);
   m_edit->paint(c);
@@ -787,7 +826,36 @@ bool wideInspectorField(const Widget* field, float available) {
 }
 } // namespace
 int PropertyGrid::addCategory(std::string name, bool expanded) {
-  m_cats.push_back({std::move(name), expanded, {}, {}});
+  int parent = -1;
+  if (matte()) {
+    const auto split = name.rfind(" / ");
+    if (split != std::string::npos && split > 0 && split + 3 < name.size()) {
+      const std::string path = name.substr(0, split);
+      for (int i = 0; i < int(m_cats.size()); ++i)
+        if (m_cats[size_t(i)].name == path) { parent = i; break; }
+      if (parent < 0) {
+        parent = addCategory(path, expanded);
+        m_cats[size_t(parent)].synthetic = true;
+      }
+    }
+    for (int i = 0; i < int(m_cats.size()); ++i) {
+      auto& candidate = m_cats[size_t(i)];
+      if (candidate.synthetic && candidate.name == name) {
+        candidate.synthetic = false;
+        candidate.initialExpanded = expanded;
+        updatePresentation();
+        return i;
+      }
+    }
+  }
+  Cat cat;
+  cat.name = std::move(name);
+  cat.initialExpanded = cat.expanded = expanded;
+  cat.parent = parent;
+  cat.depth = parent >= 0 ? m_cats[size_t(parent)].depth + 1 : 0;
+  if (auto it = m_fold.find(stateKey(cat)); it != m_fold.end()) cat.expanded = it->second;
+  m_cats.push_back(std::move(cat));
+  updatePresentation();
   relayout();
   return int(m_cats.size()) - 1;
 }
@@ -816,10 +884,70 @@ void PropertyGrid::clear() {
   clearChildren();
 }
 
-void PropertyGrid::applyVisibility() {
-  for (auto& c : m_cats) for (auto& r : c.rows) {
-    r.editor->setVisible(c.expanded);
-    if (r.extra) r.extra->setVisible(c.expanded);
+bool PropertyGrid::matte() const {
+  return editor_surface::enabled() && theme().gloss <= 0.f;
+}
+float PropertyGrid::indent(const Cat& cat) const {
+  return matte() ? std::min(float(cat.depth) * 14.f, std::max(0.f, m_rect.w - 100.f)) : 0.f;
+}
+std::string PropertyGrid::stateKey(const Cat& cat) const { return m_scope + '\n' + cat.name; }
+void PropertyGrid::remember(const Cat& cat) {
+  if (m_fold.size() >= 4096 && !m_fold.contains(stateKey(cat))) m_fold.erase(m_fold.begin());
+  m_fold[stateKey(cat)] = cat.expanded;
+}
+void PropertyGrid::setExpansionScope(std::string scope) {
+  if (scope == m_scope) return;
+  m_scope = std::move(scope);
+  for (auto& cat : m_cats) {
+    auto at = m_fold.find(stateKey(cat));
+    cat.expanded = at == m_fold.end() ? cat.initialExpanded : at->second;
+  }
+  updatePresentation();
+  relayout();
+}
+void PropertyGrid::setFilter(std::string query) {
+  query = lower(std::move(query));
+  if (m_query == query) return;
+  m_query = std::move(query);
+  updatePresentation();
+  relayout();
+}
+bool PropertyGrid::categoryExpanded(int i) const {
+  return i >= 0 && size_t(i) < m_cats.size() && m_cats[size_t(i)].expanded;
+}
+void PropertyGrid::setAllExpanded(bool expanded) {
+  for (auto& cat : m_cats) { cat.expanded = expanded; remember(cat); }
+  updatePresentation(); relayout();
+}
+void PropertyGrid::resetExpansion() {
+  for (auto& cat : m_cats) { cat.expanded = cat.initialExpanded; remember(cat); }
+  updatePresentation(); relayout();
+}
+void PropertyGrid::applyVisibility() { updatePresentation(); }
+void PropertyGrid::updatePresentation() {
+  const bool filtering = !m_query.empty();
+  auto rowMatches = [&](const Cat& cat, const Row& row) {
+    return !filtering || lower(cat.name + " " + row.label + " " + row.tip).find(m_query) != std::string::npos;
+  };
+  for (auto& cat : m_cats) {
+    cat.shown = !filtering || lower(cat.name).find(m_query) != std::string::npos ||
+                std::any_of(cat.rows.begin(), cat.rows.end(), [&](const Row& row) { return rowMatches(cat,row); });
+    cat.open = filtering || cat.expanded;
+  }
+  // Parent categories precede descendants. Bubble visibility up before applying fold state.
+  if (filtering)
+    for (size_t i = m_cats.size(); i-- > 0;)
+      if (m_cats[i].shown && m_cats[i].parent >= 0) m_cats[size_t(m_cats[i].parent)].shown = true;
+  for (auto& cat : m_cats) {
+    if (cat.parent >= 0) {
+      const auto& parent = m_cats[size_t(cat.parent)];
+      cat.shown = cat.shown && parent.shown && parent.open;
+    }
+    for (auto& row : cat.rows) {
+      const bool visible = cat.shown && cat.open && rowMatches(cat,row);
+      row.editor->setVisible(visible);
+      if (row.extra) row.extra->setVisible(visible);
+    }
   }
 }
 
@@ -827,9 +955,11 @@ Vec2 PropertyGrid::measure(Vec2 avail) {
   float w = avail.x, lw = labelW(w), h = 0;
   const bool stack = stacked(w);
   for (auto& c : m_cats) {
-    h += m_sectionCards ? 37.f : editor_surface::enabled() ? 31.f : 26.f;
-    if (!c.expanded) continue;
+    if (!c.shown) continue;
+    h += matte() ? 28.f : m_sectionCards ? 37.f : editor_surface::enabled() ? 31.f : 26.f;
+    if (!c.open) continue;
     for (auto& r : c.rows) {
+      if (!r.editor->visible()) continue;
       const bool rowStack = stack || (m_sectionCards && wideInspectorField(r.editor.get(), w - lw - 16.f));
       Vec2 d = r.editor->measure({std::max(0.f, w - (rowStack ? 16.f : lw + 16.f)), 1e4f});
       r.h = std::max(26.f, d.y + 4) + (rowStack ? kStackLabelH : 0.f);
@@ -845,17 +975,21 @@ void PropertyGrid::arrange(Rect r) {
   const bool stack = stacked(r.w);
   float lw = stack ? r.w : labelW(r.w), y = r.y;
   for (auto& c : m_cats) {
-    if (m_sectionCards) y += 7.f;
+    if (!c.shown) { c.header = {}; continue; }
+    if (matte()) y += 2.f;
+    else if (m_sectionCards) y += 7.f;
     else if (editor_surface::enabled()) y += 5.f;
-    const float headerH = m_sectionCards ? 30.f : 26.f;
-    c.header = {r.x, y, r.w, headerH};
+    const float headerH = matte() ? 26.f : m_sectionCards ? 30.f : 26.f;
+    const float inset = indent(c);
+    c.header = {r.x + inset, y, std::max(0.f, r.w - inset), headerH};
     y += headerH;
-    if (!c.expanded) continue;
+    if (!c.open) continue;
     for (auto& row : c.rows) {
-      row.rect = {r.x, y, r.w, row.h};
+      if (!row.editor->visible()) { row.rect = {}; continue; }
+      row.rect = {r.x + inset, y, std::max(0.f, r.w-inset), row.h};
       const bool rowStack = stack || (m_sectionCards && wideInspectorField(row.editor.get(), r.w - lw - 16.f));
       const float labelW = rowStack ? r.w : lw;
-      float ex = r.x + (rowStack ? (m_sectionCards ? 10.f : 6.f) : lw + 6.f), ew = r.right() - ex - 10;
+      float ex = r.x + (rowStack ? (m_sectionCards ? 10.f : 6.f) + inset : lw + 6.f), ew = r.right() - ex - 10;
       const float labelH = rowStack ? kStackLabelH : row.h;
       const float fieldH = rowStack ? row.h - labelH : row.h;
       const float fieldY = rowStack ? y + labelH : y;
@@ -881,7 +1015,24 @@ void PropertyGrid::paint(Canvas& c) {
   float lw = stack ? m_rect.w : labelW(m_rect.w);
   const bool cards = m_sectionCards || editor_surface::enabled();
   for (auto& cat : m_cats) {
-    if (cards) {
+    if (!cat.shown) continue;
+    if (matte()) {
+      const float d = indent(cat);
+      const Rect h = cat.header;
+      for (int level = 0; level < cat.depth && float(level)*14.f < d; ++level) {
+        const float x = m_rect.x + float(level)*14.f;
+        c.fillRect({x,h.y,12.f,h.h},t.panel.mix(t.header,.12f));
+        c.fillRect({x,h.y,1.f,h.h},t.borderSoft);
+        c.fillRect({x+12.f,h.y,1.f,h.h},t.border);
+      }
+      c.fillRect(h,t.header);
+      c.hline(h.x,h.right(),h.y,t.borderSoft);
+      c.hline(h.x,h.right(),h.bottom()-1.f,t.border);
+      drawIcon(c,cat.open ? Icon::TriDown : Icon::TriRight,{h.x+3.f,h.center().y-7.f,14.f,14.f},t.textDim);
+      const auto split=cat.name.rfind(" / ");
+      const std::string label=split==std::string::npos?cat.name:cat.name.substr(split+3);
+      c.textIn(*t.semibold,{h.x+22.f,h.y,std::max(0.f,h.w-28.f),h.h},label,t.textBright,HAlign::Left,true);
+    } else if (cards) {
       Rect card = cat.header;
       if (cat.expanded && !cat.rows.empty()) card.h = cat.rows.back().rect.bottom() - card.y;
       const bool nested = cat.name.find(" / ") != std::string::npos;
@@ -930,21 +1081,32 @@ void PropertyGrid::paint(Canvas& c) {
       c.textIn(*t.semibold, {cat.header.x + inset, cat.header.y,
                            std::max(0.f, cat.header.w - inset - 6.f), cat.header.h}, cat.name, t.text);
     }
-    if (!cat.expanded) continue;
+    if (!cat.open) continue;
     for (auto& r : cat.rows) {
-      if (!cards || &r != &cat.rows.back()) {
+      if (!r.editor->visible()) continue;
+      if (matte()) {
+        const float d=indent(cat);
+        for (int level=0;level<cat.depth && float(level)*14.f<d;++level) {
+          const float x=m_rect.x+float(level)*14.f;
+          c.fillRect({x,r.rect.y,12.f,r.rect.h},t.panel.mix(t.header,.12f));
+          c.fillRect({x,r.rect.y,1.f,r.rect.h},t.borderSoft);
+          c.fillRect({x+12.f,r.rect.y,1.f,r.rect.h},t.border);
+        }
+        c.fillRect(r.rect,t.panel.mix(t.header,.08f));
+        c.hline(r.rect.x,r.rect.right(),r.rect.bottom()-1.f,t.border);
+      } else if (!cards || &r != &cat.rows.back()) {
         const float inset = cards ? 9.f : 0.f;
         c.fillRect({r.rect.x + inset, r.rect.bottom() - 1, std::max(0.f, r.rect.w - 2.f * inset), 1},
                    cards ? t.borderSoft : Color(255, 255, 255, 7));
       }
       const float extraW = r.extra && r.extra->visible() ? r.extra->rect().w + 8 : 0.f;
       const bool rowStack = stack || (m_sectionCards && wideInspectorField(r.editor.get(), m_rect.w - lw - 16.f));
-      const float labelInset = m_sectionCards ? 12.f : 24.f;
-      const float labelWidth = rowStack ? m_rect.w : lw;
+      const float labelInset = matte() ? 16.f : m_sectionCards ? 12.f : 24.f;
+      const float labelWidth = rowStack ? r.rect.w : lw - (r.rect.x-m_rect.x);
       c.textIn(*t.ui, {r.rect.x + labelInset, r.rect.y, std::max(10.f, labelWidth - labelInset - 6.f - extraW), rowStack ? kStackLabelH : r.rect.h}, r.label, t.textDim, HAlign::Left, true);
       if (!rowStack && (!m_sectionCards || m_dragDiv))
-        c.fillRect({r.rect.x + lw, r.rect.y, 1, r.rect.h},
-                   cards ? inspector_surface::selectedEdge(t) : Color(255, 255, 255, m_dragDiv ? 40 : 10));
+        c.fillRect({m_rect.x + lw, r.rect.y, 1, r.rect.h},
+                   matte() ? t.border : cards ? inspector_surface::selectedEdge(t) : Color(255, 255, 255, m_dragDiv ? 40 : 10));
     }
   }
   paintChildren(c);
@@ -961,9 +1123,9 @@ const std::string& PropertyGrid::tooltipAt(Vec2 p) const {
   static const std::string none;
   float lw = labelW(m_rect.w);
   for (auto& c : m_cats)
-    if (c.expanded)
+    if (c.shown && c.open)
       for (auto& r : c.rows)
-        if (r.rect.contains(p)) {
+        if (r.editor->visible() && r.rect.contains(p)) {
           const bool rowStack = stacked(m_rect.w) ||
               (m_sectionCards && wideInspectorField(r.editor.get(), m_rect.w - lw - 16.f));
           if (rowStack ? p.y < r.rect.y + kStackLabelH : p.x < m_rect.x + lw) return r.tip;
@@ -975,8 +1137,9 @@ bool PropertyGrid::onMouseDown(const MouseEvent& e) {
   if (e.button != MouseButton::Left) return false;
   float lw = labelW(m_rect.w);
   for (auto& c : m_cats) {
-    if (c.header.contains(e.pos)) {
+    if (c.shown && c.header.contains(e.pos)) {
       c.expanded = !c.expanded;
+      remember(c);
       applyVisibility();
       relayout();
       return true;

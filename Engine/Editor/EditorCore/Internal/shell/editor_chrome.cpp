@@ -480,7 +480,8 @@ public:
     prism::Vec2 measure(prism::Vec2) override {
         // As tall as the title row allows, a little wider than tall; a finger gets the Touch density's sizes.
         const float h = std::max(18.0F, TitleRowHeight() - 2.0F);
-        return m_desired = constrain(prism::Vec2(h + 8.0F, h));
+        const bool touch=prism::Application::exists() && prism::Application::get().platform().singleSurface();
+        return m_desired = constrain(prism::Vec2(touch ? 86.0F : h+8.0F,touch?std::max(34.0F,h):h));
     }
 
     const std::string& tooltipAt(prism::Vec2) const override {
@@ -508,6 +509,14 @@ public:
         }
         const prism::Color fg = (danger && (m_hovered || m_pressed)) ? t.textBright
                                 : (m_hovered ? t.textBright : t.textDim);
+        const bool touch=prism::Application::exists() && prism::Application::get().platform().singleSurface();
+        if(touch) {
+            c.fillRoundRect(r.deflated(prism::Margin(2.f)),3.f,m_pressed?t.controlPress:m_hovered?t.controlHover:t.control);
+            c.strokeRoundRect(r.deflated(prism::Margin(2.f)),3.f,t.borderSoft);
+            const char* label=m_kind==Kind::Minimize?"Minimize":m_kind==Kind::Close?"Close":IsMaximized()?"Float":"Full Screen";
+            c.textIn(*t.ui,r,label,fg,prism::HAlign::Center,true);
+            return;
+        }
         if (m_kind == Kind::Minimize) {
             const float y = std::floor(r.y + r.h * 0.5F + 2.0F);
             c.hline(r.x + 8.0F, r.right() - 8.0F, y, fg);
@@ -630,7 +639,7 @@ void AddWindowButtons(prism::Box& row, std::function<void()> onClose, const bool
     if (singleSurface && mainWindow) {
         return;
     }
-    if (!singleSurface) {
+    {
         auto minimize = prism::make<WindowChromeButton>(
             WindowChromeButton::Kind::Minimize,
             [] { prism::Application::get().platform().minimizeWindow(CurrentWindow()); });
@@ -733,7 +742,8 @@ public:
         const auto r = rect();
         if (m_lane == Lane::Command) {
             // The active document tab joins this surface with no accent cap.
-            c.gradientV(r, t.panel, t.panel.mix(t.window, 0.38F));
+            if(t.gloss<=0.f)c.fillRect(r,t.panel);
+            else c.gradientV(r, t.panel, t.panel.mix(t.window, 0.38F));
             if (r.h > 0.0F) c.hline(r.x, r.right(), r.bottom() - 1.0F, t.border);
         } else if (m_lane == Lane::Viewport) {
             prism::editor_surface::band(c, r, t, t.panel);

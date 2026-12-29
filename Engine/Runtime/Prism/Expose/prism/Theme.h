@@ -69,6 +69,8 @@ struct Theme {
   Ref<Font> ui, medium, semibold, small, mono, monoLarge;
 
   static Theme dark();
+  // Editor-only PRISM slate palette. Standalone runtime widgets keep their theme.
+  static Theme editorDark();
   static Theme light();
   void loadFonts(const std::string& assetDir);
   std::string fontDir;   // asset directory the fonts were loaded from (lets widgets create extra sizes)

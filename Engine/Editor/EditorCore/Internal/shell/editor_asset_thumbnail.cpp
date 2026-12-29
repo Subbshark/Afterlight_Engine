@@ -172,6 +172,13 @@ void AssetThumbnail::setAsset(const std::filesystem::path& absolute) {
     if (relative != m_relative || has != m_hasAsset) {
         m_relative = relative;
         m_hasAsset = has;
+        m_typeLabel.clear();
+        if(has) {
+            const auto snapshot=m_editor.m_services->GetProjectFileIndex().GetSnapshot();
+            for(const auto& entry:snapshot.entries) if(entry.relativePath==relative) {
+                m_typeLabel=Editor::GetAssetTableItemTypeLabel(m_editor.GetAssetTableEntryType(entry));break;
+            }
+        }
         m_texture = 0U;
         m_generation = 0U;
         m_pixels.clear();

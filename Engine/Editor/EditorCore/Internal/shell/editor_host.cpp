@@ -1046,6 +1046,13 @@ bool EditorHost::Initialize(GLFWwindow* const window, const std::filesystem::pat
 
     g_activeHost = this;
     prism::editor_surface::setEnabled(true);
+    if (prism::theme().accent == prism::Theme::dark().accent &&
+        prism::theme().panel == prism::Theme::dark().panel) {
+        auto& theme = prism::themeMutable();
+        const auto density = theme.density;
+        theme.adoptStyle(prism::Theme::editorDark());
+        theme.setDensity(density);
+    }
     m_chain = std::make_unique<Chain>();
     m_chain->cursorPos = glfwSetCursorPosCallback(window, &Chain::CursorPos);
     m_chain->mouseButton = glfwSetMouseButtonCallback(window, &Chain::MouseButton);
@@ -1160,6 +1167,13 @@ bool EditorHost::InitializeRhi(GLFWwindow* const window, const std::filesystem::
 
     g_activeHost = this;
     prism::editor_surface::setEnabled(true);
+    if (prism::theme().accent == prism::Theme::dark().accent &&
+        prism::theme().panel == prism::Theme::dark().panel) {
+        auto& theme = prism::themeMutable();
+        const auto density = theme.density;
+        theme.adoptStyle(prism::Theme::editorDark());
+        theme.setDensity(density);
+    }
     m_chain = std::make_unique<Chain>();
     m_chain->cursorPos = glfwSetCursorPosCallback(window, &Chain::CursorPos);
     m_chain->mouseButton = glfwSetMouseButtonCallback(window, &Chain::MouseButton);

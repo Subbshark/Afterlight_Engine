@@ -32,7 +32,7 @@ BASELINE = {
     "Engine/Editor/EditorCore/Internal/shell/editor_icons.cpp": 2,
     "Engine/Editor/EditorCore/Internal/shell/editor_keyframe_view.cpp": 7,
     "Engine/Editor/EditorCore/Internal/shell/editor_settings_window.cpp": 1,
-    "Engine/Editor/EditorCore/Internal/shell/editor_timeline_draw.cpp": 13,
+    "Engine/Editor/EditorCore/Internal/shell/editor_timeline_draw.cpp": 12,
     "Engine/Editor/EditorCore/Internal/shell/editor_view_toolbar.cpp": 1,
     "Engine/Editor/EditorCore/Internal/shell/editor_viewport_gizmos.cpp": 28,
     "Engine/Editor/EditorCore/Internal/shell/entity/editor_entity_editor.cpp": 1,

@@ -41,6 +41,12 @@ int TabView::indexOf(const Widget* page) const {
   return -1;
 }
 
+void TabView::setStripLeading(Ref<Widget> w) {
+  if(m_leading)removeChild(m_leading.get());
+  m_leading=w;
+  if(w)addChild(std::move(w));
+  relayout();
+}
 void TabView::setStripExtras(Ref<Widget> w) {
   if (m_extras) removeChild(m_extras.get());
   m_extras = w;
@@ -59,7 +65,10 @@ void TabView::arrange(Rect r) {
   const Theme& t = theme();
   Vec2 extras{};
   if (m_extras) extras = m_extras->measure({r.w, t.tabH});
-  const float width = std::max(0.0f, r.w - (m_extras ? extras.x + 4.0f : 0.0f));
+  Vec2 leading{};
+  if(m_leading)leading=m_leading->measure({r.w,t.tabH});
+  const float startX=r.x+leading.x;
+  const float width = std::max(0.0f, r.w - leading.x - (m_extras ? extras.x + 4.0f : 0.0f));
   std::vector<Tab*> shown;
   shown.reserve(m_tabs.size());
   for (auto& tab : m_tabs) {
@@ -67,7 +76,7 @@ void TabView::arrange(Rect r) {
     else tab.rect = {};
   }
   const int shownCount = static_cast<int>(shown.size());
-  m_stripHeight = (shownCount == 0 && m_stripFilter && !m_extras) ? 0.0f : t.tabH;
+  m_stripHeight = (shownCount == 0 && m_stripFilter && !m_extras && !m_leading) ? 0.0f : t.tabH;
   if (m_adaptiveStrip && shownCount > 0) {
     // Preserve natural widths when there is room, then compress. Wrap only when a
     // single strip would make targets too small, and leave room for the page.
@@ -81,7 +90,7 @@ void TabView::arrange(Rect r) {
       float natural = 0.0f;
       for (int i = start; i < end; ++i) natural += tabWidth(*shown[size_t(i)]);
       const float equal = width / float(end - start);
-      float x = r.x;
+      float x = startX;
       for (int i = start; i < end; ++i) {
         auto& tab = *shown[size_t(i)];
         const float w = natural <= width ? tabWidth(tab) : equal;
@@ -90,16 +99,17 @@ void TabView::arrange(Rect r) {
       }
     }
   } else {
-    float x = r.x;
+    float x = startX;
     for (auto* tab : shown) {
       const float w = tabWidth(*tab);
       tab->rect = {x, r.y, w, t.tabH};
       x += w;
     }
   }
+  if(m_leading)m_leading->arrange({r.x,r.y,leading.x,t.tabH});
   if (m_extras) m_extras->arrange({r.right() - extras.x - 4, r.y, extras.x, t.tabH});
   Rect body{r.x, r.y + m_stripHeight, r.w, std::max(0.f, r.h - m_stripHeight)};
-  if (m_cur >= 0 && m_cur < count()) {
+  if (!m_bodyCollapsed && m_cur >= 0 && m_cur < count()) {
     m_tabs[size_t(m_cur)].page->measure(body.size());
     m_tabs[size_t(m_cur)].page->arrange(body);
   }
@@ -119,9 +129,10 @@ int TabView::tabAt(Vec2 p) const {
 
 Widget* TabView::hitTest(Vec2 p) {
   if (!m_visible || !m_rect.contains(p)) return nullptr;
+  if(m_leading && m_leading->visible())if(auto* h=m_leading->hitTest(p))return h;
   if (m_extras && m_extras->visible())
     if (Widget* h = m_extras->hitTest(p)) return h;
-  if (p.y >= m_rect.y + m_stripHeight && m_cur >= 0 && m_cur < count())
+  if (!m_bodyCollapsed && p.y >= m_rect.y + m_stripHeight && m_cur >= 0 && m_cur < count())
     if (Widget* h = m_tabs[size_t(m_cur)].page->hitTest(p)) return h;
   return this;
 }
@@ -352,8 +363,9 @@ void TabView::paint(Canvas& c) {
   }
   if (m_tabs.empty() && !emptyText.empty())
     c.textIn(*t.ui, {m_rect.x, m_rect.y + t.tabH, m_rect.w, std::max(0.f, m_rect.h - t.tabH)}, emptyText, t.textDisabled, HAlign::Center);
+  if(m_leading)m_leading->paint(c);
   if (m_extras) m_extras->paint(c);
-  if (m_cur >= 0 && m_cur < count()) {
+  if (!m_bodyCollapsed && m_cur >= 0 && m_cur < count()) {
     if (m_adaptiveStrip) c.pushClip({strip.x, strip.bottom(), strip.w, std::max(0.f, m_rect.bottom() - strip.bottom())});
     m_tabs[size_t(m_cur)].page->paint(c);
     if (m_adaptiveStrip) c.popClip();

@@ -24,6 +24,7 @@
 
 #include "prism/Application.h"
 #include "prism/Containers.h"
+#include "prism/Cards.h"
 #include "prism/Controls.h"
 #include "prism/Layouts.h"
 #include "prism/Menu.h"
@@ -58,11 +59,11 @@ bool IsPoseSetting(const Scene::AnimationGraphNode& node) {
 }
 
 // Keep legacy bone ops loadable and editable, but lead new authoring to Look At.
-constexpr std::array<Kind, 18> kAddableKinds{Kind::Clip,       Kind::Blend2,      Kind::BlendSpace1D, Kind::BlendSpace2D,
+constexpr std::array<Kind, 17> kAddableKinds{Kind::Clip,       Kind::Blend2,      Kind::BlendSpace1D, Kind::BlendSpace2D,
                                                 Kind::Select,     Kind::BlendByBool, Kind::Additive,     Kind::LayeredBlend,
                                                 Kind::OneShot,    Kind::TimeScale,   Kind::TimeSeek,     Kind::StateMachine,
                                                 Kind::Slot,       Kind::LookAt,
-                                                Kind::SavePose,   Kind::UsePose, Kind::SocketBinding, Kind::AdaptiveBodyStabilizer};
+                                                Kind::SavePose,   Kind::UsePose, Kind::AdaptiveBodyStabilizer};
 
 /// The registered External node types whose settings the type describes, by name.
 [[nodiscard]] std::vector<std::string> ExternalNodeTypesWithFields() {
@@ -252,11 +253,21 @@ prism::Ref<prism::Widget> EditorAnimGraphPanel::Build() {
         return problem.empty();
     };
     // The side panel lives in the Entity Editor's Details column (Side), not beside the graph.
+    m_liveInspectorGrid.reset();
     m_side = prism::make<prism::ScrollBox>();
     auto sideBox = prism::make<prism::SizeBox>();
     auto sideFrame = prism::make<prism::Border>();
     sideFrame->setBackground(prism::ThemeColor(&prism::Theme::panel));
-    sideFrame->setChild(m_side);
+    auto sideColumn=prism::vbox(2.f);
+    auto search=prism::makeSearchField("Search properties");
+    search->setText(m_inspectorSearch);
+    search->onChanged=[this](const std::string& query) {
+        m_inspectorSearch=query;
+        if(m_liveInspectorGrid)m_liveInspectorGrid->setFilter(query);
+    };
+    sideColumn->add(search,prism::Slot{0.f,prism::Margin(4.f,1.f)});
+    sideColumn->add(m_side,prism::Slot{1.f});
+    sideFrame->setChild(sideColumn);
     sideBox->setContent(sideFrame);
     m_sidePanel = sideBox;
 
@@ -381,7 +392,6 @@ prism::BlueprintNode EditorAnimGraphPanel::MakeNode(const Node& node) const {
         case Kind::TwoBoneIK: n.icon = prism::Icon::TwoBoneIK; break;
         case Kind::ModifyBone: n.icon = prism::Icon::ModifyBone; break;
         case Kind::LookAt: n.icon = prism::Icon::LookAt; break;
-        case Kind::SocketBinding: n.icon = prism::Icon::BoneAttachment; break;
         case Kind::AdaptiveBodyStabilizer:
         case Kind::BodyStabilizer: n.icon = prism::Icon::NodeFilter; break;
         case Kind::BlendByBool: n.icon = prism::Icon::BlendByBool; break;
@@ -432,7 +442,7 @@ std::vector<prism::BlueprintNodeSpec> EditorAnimGraphPanel::NodeLibrary() const 
         prism::BlueprintNodeSpec spec;
         spec.category = kind == Kind::StateMachine                                                ? "State Machines"
                         : kind == Kind::Clip || kind == Kind::Slot                                   ? "Sources"
-                        : kind == Kind::TwoBoneIK || kind == Kind::ModifyBone || kind == Kind::LookAt || kind == Kind::SocketBinding || kind == Kind::BodyStabilizer || kind == Kind::AdaptiveBodyStabilizer ? "Bones"
+                        : kind == Kind::TwoBoneIK || kind == Kind::ModifyBone || kind == Kind::LookAt || kind == Kind::BodyStabilizer || kind == Kind::AdaptiveBodyStabilizer ? "Bones"
                                                                                                       : "Blends";
         spec.name = AnimationGraphKindLabel(kind);
         spec.keywords = AnimationGraphKindHelp(kind);
@@ -1231,7 +1241,8 @@ void EditorAnimGraphPanel::Refresh(const double deltaSeconds, const bool shown) 
     // Play through compatible value edits, but keep the last pose for invalid or structural drafts.
     // Widgets still rebuild only after the gesture closes so they don't lose focus or capture.
     const bool mayStep = !m_liveBefore.has_value() || m_livePreviewSafe;
-    if (m_graph && mayStep && (shown || m_editor.m_animGraph.previewSkeleton != Scene::kInvalidEntity)) {
+    if (m_editor.GetEntitySimulationState() == Editor::EntitySimulationState::Stopped &&
+        m_graph && mayStep && (shown || m_editor.m_animGraph.previewSkeleton != Scene::kInvalidEntity)) {
         m_editor.StepAnimationGraphPreview(deltaSeconds);
     }
     auto resolved = m_editor.SyncAnimationGraphView();
@@ -1276,6 +1287,14 @@ void EditorAnimGraphPanel::Refresh(const double deltaSeconds, const bool shown) 
 void EditorAnimGraphPanel::RefreshLiveValues(const Graph& graph) {
     const Editor::AnimationGraphViewState& state = m_editor.m_animGraph;
     const Scene::IEntityManager& em = m_editor.m_services->GetEntityManager();
+    if (m_graph) {
+        const bool live=state.previewing && m_view.skeleton!=Scene::kInvalidEntity &&
+            graph.nodeStates.size()==graph.nodes.size();
+        std::map<int,float> weights;
+        if(live) for(std::size_t i=0;i<graph.nodes.size();++i)
+            if(graph.nodeStates[i].weight>.001f)weights.emplace(static_cast<int>(graph.nodes[i].id),graph.nodeStates[i].weight);
+        m_graph->setLivePoseFlow(std::move(weights),state.previewClock,live);
+    }
     if (m_graphButton) {
         m_graphButton->setVisible(m_view.graphs.size() > 1U);
         const std::string name = NameOf(em, m_view.tree, "AnimationGraph");
@@ -1547,8 +1566,11 @@ void EditorAnimGraphPanel::RebuildSide(const Graph& graph) {
     m_shownPickedTransition = m_editor.m_animGraph.pickedTransition;
     const Scene::IEntityManager& em = m_editor.m_services->GetEntityManager();
     // Built like the entity's Details: categories, a label column, one control per row.
-    auto grid = prism::make<prism::PropertyGrid>();
-
+    if (!m_liveInspectorGrid)m_liveInspectorGrid=prism::make<prism::PropertyGrid>();
+    auto grid=m_liveInspectorGrid;
+    grid->clear();
+    grid->setExpansionScope(std::to_string(m_view.tree.index)+":"+std::to_string(m_view.tree.generation));
+    grid->setFilter(m_inspectorSearch);
     const int graphCategory = grid->addCategory("Graph");
     const auto picker = [](const std::string& text, std::function<void(prism::Vec2)> open) {
         auto button = prism::make<prism::Button>(text, prism::Icon::ChevronDown, prism::ButtonStyle::Default);
@@ -1581,7 +1603,7 @@ void EditorAnimGraphPanel::RebuildSide(const Graph& graph) {
     }
     BuildParameters(*grid, graph);
     BuildPreview(*grid);
-    m_side->setContent(prism::make<FitWidth>(grid));
+    if (!grid->parent()) m_side->setContent(prism::make<FitWidth>(grid));
 }
 
 void EditorAnimGraphPanel::BuildParameters(prism::PropertyGrid& grid, const Graph& graph) {

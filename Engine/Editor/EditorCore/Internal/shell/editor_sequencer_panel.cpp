@@ -356,15 +356,22 @@ void EditorSequencerPanel::Refresh(const double deltaSeconds, const bool shown) 
     m_editor.m_timeline.panelShown = shown;
     // The preview belongs to the entity, not to the panel: closing the dock does not stop it.
     // Only what was already running (or is being looked at): an entity whose Sequencer was never opened keeps its pose.
-    if (shown || m_editor.m_timeline.playing || m_editor.m_timeline.previewSkeleton != Scene::kInvalidEntity) {
+    if (m_editor.GetEntitySimulationState() == Editor::EntitySimulationState::Stopped &&
+        (shown || m_editor.m_timeline.playing || m_editor.m_timeline.previewSkeleton != Scene::kInvalidEntity)) {
         m_editor.StepAnimationTimeline(deltaSeconds);
     }
     if (!shown) {
         return;
     }
     const Editor::AnimationTimelineView& view = Resync();
-    const Editor::AnimationTimelineState& state = m_editor.m_timeline;
     const Scene::IEntityManager& em = m_editor.m_services->GetEntityManager();
+    if (m_editor.GetEntitySimulationState()!=Editor::EntitySimulationState::Stopped &&
+        em.IsAlive(view.player) && em.HasComponent<Scene::AnimationSequencerComponent>(view.player)) {
+        const auto& player=em.GetComponent<Scene::AnimationSequencerComponent>(view.player);
+        m_editor.m_timeline.timeSeconds=player.currentTimeSeconds;
+        m_editor.m_timeline.playing=player.isPlaying;
+    }
+    const Editor::AnimationTimelineState& state = m_editor.m_timeline;
 
     if (m_playerButton) {
         m_playerButton->setVisible(view.players.size() > 1U);

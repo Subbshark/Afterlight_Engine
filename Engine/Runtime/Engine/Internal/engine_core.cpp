@@ -1328,8 +1328,6 @@ void EngineCore::BeginFrame() {
 }
 
 void EngineCore::Update() {
-    Scene::RestoreSocketBindings(*m_entityManager, m_socketBindingOverlays);
-    Scene::RestoreLocalSocketTransforms(*m_entityManager, m_localSocketTransforms);
     m_levelInteraction.reset();
     ProfilerCapture* const capture = ResolveProfilerCapture();
     ScopedDiagnosticSpan updateSpan(capture, DiagnosticCategory::Cpu,
@@ -1428,7 +1426,7 @@ void EngineCore::Update() {
                                       static_cast<float>(m_timer->GetDeltaTime()),
                                       Scene::IsThirdPersonLookTarget(*m_entityManager, lookTarget));
             m_sceneGraph->SetLocalTransform(*m_entityManager, player, body);
-            if (lookPointer != nullptr) {
+            if (lookPointer != nullptr && Scene::FindBoneGimbalOwner(*m_entityManager, lookTarget) != player) {
                 m_sceneGraph->SetLocalTransform(*m_entityManager, lookTarget, lookTransform);
             }
         }
@@ -1532,22 +1530,14 @@ void EngineCore::Update() {
     // Ragdolls finalize the skeleton pose before bone attachments & spring bones sample it, so
     // weapons/helmets attached to a simulated limb stay glued in the exact same frame.
     SyncRagdoll3DObjects();
-    if (m_simulationExecutionMode == SimulationExecutionMode::Running || m_transientSimulationSessionActive) {
-        const Scene::AnimationClipResolver localClip = [this](Asset::AssetGuid guid) -> const Asset::AnimationClipAsset* {
-            if (guid == Asset::kInvalidAssetGuid) return nullptr;
-            auto it = m_animationClips.find(guid.value);
-            if (it == m_animationClips.end())
-                it = m_animationClips.emplace(guid.value, m_assetManager->Load<Asset::AnimationClipAsset>(guid, *m_assetDatabase)).first;
-            return it->second.TryGet();
-        };
-        Scene::SyncLocalSocketBindings(*m_entityManager, *m_sceneGraph, localClip,
-            static_cast<float>(m_timer->GetDeltaTime()) * frameSimScale,
-            m_simulationExecutionMode == SimulationExecutionMode::Running,
-            m_socketBindingOverlays, m_localSocketTransforms, [this](const std::vector<Scene::Entity>& affected) {
-                static_cast<void>(Scene::FinalizeAdaptiveAnimationPoses(*m_entityManager, affected));
-            });
-    }
     SyncBoneAttachment3DObjects();
+    const bool runningOrHeldPlay = m_simulationExecutionMode == SimulationExecutionMode::Running ||
+        m_transientSimulationSessionActive;
+    Scene::UpdateBoneChildCameraGimbals(*m_entityManager,
+        static_cast<float>(m_timer->GetDeltaTime()) *
+            (m_simulationExecutionMode == SimulationExecutionMode::Paused && m_transientSimulationSessionActive
+                ? 0.F : 1.F),
+        runningOrHeldPlay ? Scene::ResolvePossessedPlayer(*m_entityManager) : Scene::kInvalidEntity);
     if (m_simulationExecutionMode == SimulationExecutionMode::Running) {
         Scene::UpdatePlayerCameraGimbal(*m_entityManager, *m_sceneGraph,
             Scene::ResolvePossessedPlayer(*m_entityManager), static_cast<float>(m_timer->GetDeltaTime()));

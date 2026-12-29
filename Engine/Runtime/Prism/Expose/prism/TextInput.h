@@ -133,6 +133,12 @@ public:
   void setValue(float x, float y, float z, bool notify = false);
   float get(int i) const { return m_f[size_t(i)]->value(); }
   void setSuffix(const std::string& s) { for (auto& f : m_f) f->setSuffix(s); }
+  void setAxisLabelsVisible(bool visible) {
+    const auto& t=theme();
+    const Color axes[]={t.axisX,t.axisY,t.axisZ};
+    const char* names[]={"X","Y","Z"};
+    for(int i=0;i<3;++i)m_f[size_t(i)]->setAxisLabel(visible?names[i]:"",axes[i]);
+  }
   void setScrubbable(bool s) { for (auto& f : m_f) f->setScrubbable(s); }
   bool scrubbable() const { return m_f[0]->scrubbable(); }
   Callback<int, float> onChange;

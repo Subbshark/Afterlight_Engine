@@ -15,9 +15,12 @@ void ResolveAnimationGraphObjectTargets(IEntityManager& entities, Entity skeleto
 
 /// Supplies the optional CameraLookTarget Vector3 parameter to a graph driving the anchor rig.
 void BindPlayerCameraLookParameter(IEntityManager& entities, Entity player, Entity skeleton,
-                                   AnimationGraphComponent& graph);
+                                   AnimationGraphComponent& graph, ISceneGraph* scene = nullptr);
 
 /// After bone attachments and before world propagation. The input-driven pivot supplies rotation;
 /// a separate attachment may supply a smoothed eye position. Never reads the target as input.
 void UpdatePlayerCameraGimbal(IEntityManager& entities, ISceneGraph& scene, Entity player, float dt);
+
+/// Resolve the evaluated camera pose after the attachment pass, including editor preview.
+bool UpdateBoneChildCameraGimbals(IEntityManager& entities, float dt, Entity inputPlayer = kInvalidEntity);
 } // namespace AE::Scene

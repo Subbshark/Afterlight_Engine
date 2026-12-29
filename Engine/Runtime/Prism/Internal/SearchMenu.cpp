@@ -25,7 +25,7 @@ public:
   struct Entry { MenuItem item; std::string group; bool flyout = false; };
   struct Row { int entry = -1; bool header = false, separator = false; std::string text; };
 
-  SearchMenuPopup(std::vector<MenuItem> items, std::string placeholder, bool flyouts) : m_flyouts(flyouts) {
+  SearchMenuPopup(std::vector<MenuItem> items, std::string placeholder, bool flyouts, std::string dragTitle) : m_flyouts(flyouts), m_dragTitle(std::move(dragTitle)) {
     collect(items, "");
     const bool compact = isCompact();
     float labels = 0;
@@ -61,7 +61,7 @@ public:
     m_rect = r;
     const float inputH = isCompact() ? 26.f : 28.f;
     m_input->measure({r.w - 12.f, inputH});
-    m_input->arrange({r.x + 6.f, r.y + 5.f, r.w - 12.f, inputH});
+    m_input->arrange({r.x + 6.f, r.y + 5.f + gripHeight(), r.w - 12.f, inputH});
   }
   bool hitSelf() const override { return true; }
 
@@ -71,6 +71,13 @@ public:
     c.shadow(m_rect, 5, 14, Color(0, 0, 0, 150));
     editor_surface::raised(c, m_rect, t, t.popup, 5.f);
     c.strokeRoundRect(m_rect, 5, t.borderStrong, 1);
+    if (!m_dragTitle.empty()) {
+      const Rect grip={m_rect.x,m_rect.y,m_rect.w,gripHeight()};
+      c.fillRect(grip,t.header);
+      c.textIn(*t.semibold,{grip.x+10.f,grip.y,grip.w-34.f,grip.h},m_dragTitle,t.textBright);
+      drawIcon(c,Icon::Move,{grip.right()-24.f,grip.center().y-8.f,16.f,16.f},t.textDim);
+      c.hline(grip.x,grip.right(),grip.bottom()-1.f,t.border);
+    }
     m_input->paint(c);
     const Rect list = listRect();
     const float totalH = contentHeight();
@@ -129,6 +136,10 @@ public:
   }
 
   bool onMouseMove(const MouseEvent& e) override {
+    if (m_draggingMenu) {
+      Application::get().movePopup(this,e.pos-m_dragOffset);
+      return true;
+    }
     if (m_listPressed && contentHeight() > listRect().h + 0.5f) {
       const float dy = e.pos.y - m_pressY;
       if (!m_didDragScroll && std::abs(dy) > 6.f) {
@@ -149,6 +160,12 @@ public:
   }
   bool onMouseDown(const MouseEvent& e) override {
     if (e.button == MouseButton::Left) {
+      if (!m_dragTitle.empty() && Rect{m_rect.x,m_rect.y,m_rect.w,gripHeight()}.contains(e.pos)) {
+        closeSub();
+        m_draggingMenu=true;
+        m_dragOffset = e.pos - Vec2{m_rect.x,m_rect.y};
+        return true;
+      }
       if (listRect().contains(e.pos)) {
         m_listPressed = true;
         m_didDragScroll = false;
@@ -162,6 +179,7 @@ public:
   }
   bool onMouseUp(const MouseEvent& e) override {
     if (e.button != MouseButton::Left) return true;
+    if (m_draggingMenu) { m_draggingMenu=false; return true; }
     const bool wasPressed = m_listPressed;
     const bool dragged = m_didDragScroll;
     m_listPressed = false;
@@ -197,7 +215,8 @@ private:
   }
   static float rowPx() { return isCompact() ? 24.f : 26.f; }
   static float headerPx() { return isCompact() ? 22.f : 25.f; }
-  static float topHeight() { return isCompact() ? 34.f : 40.f; }
+  float gripHeight() const { return m_dragTitle.empty()?0.f:(isCompact()?30.f:26.f); }
+  float topHeight() const { return (isCompact() ? 34.f : 40.f)+gripHeight(); }
   static constexpr float kSep = 7.f;
 
   void collect(const std::vector<MenuItem>& items, const std::string& group) {
@@ -366,6 +385,9 @@ private:
   float m_width = 300;
   float m_height = 0;
   bool m_flyouts = false;
+  std::string m_dragTitle;
+  bool m_draggingMenu = false;
+  Vec2 m_dragOffset{};
   Ref<Widget> m_sub;
   int m_subRow = -1;
   int m_sel = -1;
@@ -378,8 +400,8 @@ private:
 
 } // namespace
 
-void showSearchMenu(std::vector<MenuItem> items, Rect anchor, PopupPlacement placement, std::string placeholder, bool flyouts) {
-  auto popup = make<SearchMenuPopup>(std::move(items), std::move(placeholder), flyouts);
+void showSearchMenu(std::vector<MenuItem> items, Rect anchor, PopupPlacement placement, std::string placeholder, bool flyouts, std::string dragTitle) {
+  auto popup = make<SearchMenuPopup>(std::move(items), std::move(placeholder), flyouts, std::move(dragTitle));
   PopupOptions o;
   o.placement = placement;
   o.anchor = anchor;

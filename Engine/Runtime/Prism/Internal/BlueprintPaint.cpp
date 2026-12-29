@@ -3,6 +3,7 @@
 #include "BlueprintInternal.h"
 #include "BlueprintNodeIcons.h"
 #include "prism/Application.h"
+#include "prism/EditorSurface.h"
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -304,7 +305,21 @@ void BlueprintPaint::node(const BlueprintGraph& g, Canvas& c, const BlueprintNod
   const Rect r = g.nodeScreenRect(n);
   const Chrome ch = chromeFor(n.category);
   const bool compact = n.style == BlueprintNodeStyle::Compact;
-  const float rad = std::min(r.h * 0.5f, std::max(2.f, (compact ? 17.f : 9.f) * s));
+  const bool matte=editor_surface::enabled() && theme().gloss<=0.f;
+  const bool terminal=matte && g.preset()==BlueprintGraphPreset::AnimationGraph &&
+      n.inputs.size()==1 && n.inputs[0].type==PT::Pose && n.outputs.empty() && nodeIconFor(n)==Icon::NodeOutput;
+  const Color tint=[&]{
+    switch(n.category) {
+      case BlueprintNodeCategory::Animation:return Color(31,75,85);
+      case BlueprintNodeCategory::State:return Color(67,73,109);
+      case BlueprintNodeCategory::Event:return Color(119,42,46);
+      case BlueprintNodeCategory::Function:return Color(38,77,119);
+      case BlueprintNodeCategory::PureMath:return Color(42,90,62);
+      case BlueprintNodeCategory::Variable:return Color(83,78,120);
+      default:return ch.edge.mix(Color(40,40,40),.35f);
+    }
+  }();
+  const float rad = std::min(r.h * 0.5f, std::max(2.f, (matte?5.f:compact ? 17.f : 9.f) * s));
   const bool labels = s >= 0.5f;
   const bool hover = g.m_hoverNode == n.id;
 
@@ -318,6 +333,10 @@ void BlueprintPaint::node(const BlueprintGraph& g, Canvas& c, const BlueprintNod
     }
   }
 
+  if(matte && n.style!=BlueprintNodeStyle::Reroute) {
+    c.fillRoundRect({r.x,r.y+std::max(1.f,2.f*s),r.w,r.h},rad,Color(8,8,8,180));
+    c.fillRoundRect(r,rad,terminal?Color(26,26,26):compact?tint.mix(Color(40,40,40),.5f):Color(38,40,43));
+  } else {
   c.shadow(r, rad, std::max(2, int(8 * s)), Color(0, 0, 0, 85));
   c.fillRoundRect(r, rad, compact ? ch.edge : ch.bodyDark);
   if (compact) {
@@ -327,6 +346,7 @@ void BlueprintPaint::node(const BlueprintGraph& g, Canvas& c, const BlueprintNod
     const float inset = std::max(1.f, rad * 0.35f);
     c.gradientV(r.deflated(inset), ch.body, ch.bodyDark);
   }
+  }
 
   if (n.style == BlueprintNodeStyle::Reroute) {
     c.fillRoundRect(r, r.h * 0.5f, Color(30, 33, 40));
@@ -335,25 +355,25 @@ void BlueprintPaint::node(const BlueprintGraph& g, Canvas& c, const BlueprintNod
     float hh = (n.subtitle.empty() ? kHeaderShort : kHeaderTall) * s;
     // Keep both corners neutral; let the category color peak in the middle of the title strip.
     c.pushClip({r.x, r.y, r.w, hh});
-    c.fillRoundRect({r.x, r.y, r.w, hh + rad}, rad, ch.edge);
-    paintCategoryFade(c, {r.x, r.y, r.w, hh}, rad, ch, 0.34f);
+    c.fillRoundRect({r.x, r.y, r.w, hh + rad}, rad, matte?(terminal?Color(48,52,58):tint):ch.edge);
+    if(!matte)paintCategoryFade(c, {r.x, r.y, r.w, hh}, rad, ch, 0.34f);
     c.fillRect({r.x + 1.f, r.y + hh - 1.f, std::max(0.f, r.w - 2.f), 1.f}, Color(255, 255, 255, 19));
     c.popClip();
     const Rect fold = g.settingsFoldRect(n);
     const float foldSpace = n.settingsFoldable ? fold.w : 0.f;
-    const bool shortAnimTitle = !labels && n.category == BlueprintNodeCategory::Animation && !n.title.empty();
+    const bool shortAnimTitle = !labels && (n.category == BlueprintNodeCategory::Animation || terminal) && !n.title.empty();
     const bool keepGlyph = shortAnimTitle && n.keepOverviewTitle;
     const Font& titleFont = font(kTitlePx, nodeTitleWeight(n), shortAnimTitle ? std::max(s, kOverviewTitlePx / kTitlePx) : s);
-    const bool titleNeedsIconSpace = shortAnimTitle && !keepGlyph && titleFont.width(n.title) > r.w - 44 * s - foldSpace;
+    const bool titleNeedsIconSpace = shortAnimTitle && !keepGlyph && titleFont.width(n.title) > r.w - (terminal?24.f:44.f) * s - foldSpace;
     const float iconSize = keepGlyph ? std::max(kOverviewIconPx, 20 * s) : 20 * s;
     const float iconLeft = keepGlyph ? kOverviewSidePx : 9 * s;
-    if (!titleNeedsIconSpace)
+    if (!titleNeedsIconSpace && !terminal)
       drawBlueprintNodeIcon(c, nodeIconFor(n), {r.x + iconLeft, r.y + (hh - iconSize) * 0.5f, iconSize, iconSize});
     const Color titleInk(255, 255, 255);
     if (shortAnimTitle) {
       // A fitted animation graph can go below 50%. Keep the useful row; hosts
       // can also reserve enough width to retain both the glyph and the full title.
-      const float left = keepGlyph ? iconLeft + iconSize + kOverviewGapPx
+      const float left = terminal ? 7.f*s : keepGlyph ? iconLeft + iconSize + kOverviewGapPx
                                     : titleNeedsIconSpace ? 3.f : 36 * s;
       const float right = (keepGlyph ? kOverviewSidePx : titleNeedsIconSpace ? 3.f : 8 * s) + foldSpace;
       c.pushClip({r.x, r.y, r.w, hh});
@@ -361,15 +381,15 @@ void BlueprintPaint::node(const BlueprintGraph& g, Canvas& c, const BlueprintNod
                n.title, titleInk, HAlign::Left, true);
       c.popClip();
     } else if (labels) {
-      const float tx = r.x + 36 * s;
+      const float tx = r.x + (terminal?12.f:36.f) * s;
       if (n.subtitle.empty()) {
-        c.textIn(titleFont, {tx, r.y, std::max(0.f, r.w - 44 * s - foldSpace), hh}, n.title, titleInk, HAlign::Left, true);
+        c.textIn(titleFont, {tx, r.y, std::max(0.f, r.w - (terminal?24.f:44.f) * s - foldSpace), hh}, n.title, titleInk, HAlign::Left, true);
       } else {
         // Title over subtitle, the pair centred in the header like the icon beside it.
         const float titleH = 18 * s, subH = 13 * s, gap = 1 * s;
         const float top = r.y + std::max(0.f, (hh - (titleH + gap + subH)) * 0.5f);
-        c.textIn(titleFont, {tx, top, std::max(0.f, r.w - 44 * s - foldSpace), titleH}, n.title, titleInk, HAlign::Left, true);
-        c.textIn(font(kSubPx, Weight::Regular, s), {tx, top + titleH + gap, std::max(0.f, r.w - 44 * s - foldSpace), subH}, n.subtitle, ch.sub, HAlign::Left, true);
+        c.textIn(titleFont, {tx, top, std::max(0.f, r.w - (terminal?24.f:44.f) * s - foldSpace), titleH}, n.title, titleInk, HAlign::Left, true);
+        c.textIn(font(kSubPx, Weight::Regular, s), {tx, top + titleH + gap, std::max(0.f, r.w - (terminal?24.f:44.f) * s - foldSpace), subH}, n.subtitle, ch.sub, HAlign::Left, true);
       }
     }
     if (n.settingsFoldable) {
@@ -426,10 +446,10 @@ void BlueprintPaint::node(const BlueprintGraph& g, Canvas& c, const BlueprintNod
   }
 
   // outline
-  const Color border = n.selected ? Color(252, 241, 219)
+  const Color border = matte ? (n.selected?theme().highlight:hover?theme().borderStrong:Color(12,14,17)) : n.selected ? Color(252, 241, 219)
       : hover ? Color(219, 214, 206, 235) : Color(166, 164, 160, 109);
   if (n.style != BlueprintNodeStyle::Reroute) {
-    if (n.selected) c.strokeRoundRect(r.inflated(2 * s), rad + 2 * s, Color(248, 226, 194, 27), std::max(2, int(3 * s)));
+    if (n.selected && !matte) c.strokeRoundRect(r.inflated(2 * s), rad + 2 * s, Color(248, 226, 194, 27), std::max(2, int(3 * s)));
     c.strokeRoundRect(r, rad, border, n.selected ? std::max(2, int(std::lround(1.6f * s))) : 1);
   }
   if (done > 0) {
@@ -584,7 +604,32 @@ void BlueprintGraph::paint(Canvas& c) {
     if (lit) col = col.lighten(0.22f);
     if (dimOn && !(m_related.count(w.fromNodeId) && m_related.count(w.toNodeId))) col = col.alpha(0.18f);
     auto pts = wirePoints(pa, pb, 40);
+    const bool live=m_livePoseActive && t==PT::Pose;
+    const float contribution=live?livePoseWeight(w.fromNodeId):0.f;
+    if(live) {
+      col=col.mix(Color(29,29,30),.72f*(1.f-contribution));
+      th*=.9f+.32f*contribution;
+    }
     polyline(c, pts, col, th);
+    // Advancing highlights travel along the existing spline, not an independent simulated graph.
+    if(live && contribution>.001f && pts.size()>1) {
+      const float period=std::max(10.f,22.f*s);
+      float distance=period-static_cast<float>(std::fmod(m_livePoseSeconds*(50.0+45.0*contribution),period));
+      const Color pulse=blueprintPinColor(PT::Pose).mix(Color(230,255,255),.65f).alpha(.45f+.55f*contribution);
+      for(size_t i=1;i<pts.size();++i) {
+        const Vec2 d=pts[i]-pts[i-1]; const float len=d.length();
+        if(len<.001f)continue;
+        float at=0.f;
+        while(at<len) {
+          const float phase=std::fmod(distance+at,period);
+          const float piece=std::min(len-at,(phase<period*.32f?period*.32f:period)-phase);
+          if(piece<=.0001f)break;
+          if(phase<period*.32f)c.line(pts[i-1]+d*(at/len),pts[i-1]+d*((at+piece)/len),pulse,std::max(1.f,th*.78f));
+          at+=piece;
+        }
+        distance=std::fmod(distance+len,period);
+      }
+    }
     if (m_pinStyle == BlueprintPinStyle::Directional) {
       auto collectLead = [&](const BlueprintNode& node, bool input) {
         if (node.style == BlueprintNodeStyle::Reroute) return;
@@ -726,8 +771,9 @@ void BlueprintGraph::paintScaledBody(Canvas& c, const BlueprintNode& n, Widget& 
   const Rect nr = nodeScreenRect(n);
   const float t0 = nr.h > 0 ? std::clamp((br.y - nr.y) / nr.h, 0.f, 1.f) : 0.f;
   const float t1 = nr.h > 0 ? std::clamp((br.bottom() - nr.y) / nr.h, 0.f, 1.f) : 1.f;
-  off.clear(ch.body.mix(ch.bodyDark, t0));
-  off.gradientV(Rect{0, 0, float(nw), float(nh)}, ch.body.mix(ch.bodyDark, t0), ch.body.mix(ch.bodyDark, t1));
+  const bool matte=editor_surface::enabled() && theme().gloss<=0.f;
+  off.clear(matte?Color(38,40,43):ch.body.mix(ch.bodyDark,t0));
+  if(!matte)off.gradientV(Rect{0, 0, float(nw), float(nh)}, ch.body.mix(ch.bodyDark, t0), ch.body.mix(ch.bodyDark, t1));
   body.measure({float(nw), float(nh)});
   body.arrange(Rect{0, 0, float(nw), float(nh)});
   body.paint(off);

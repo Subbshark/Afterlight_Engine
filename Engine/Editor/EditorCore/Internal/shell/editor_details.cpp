@@ -386,6 +386,12 @@ prism::Ref<prism::Widget> EditorDetails::Build() {
                 }));
         };
         add("All properties", "");
+        if (m_grid) {
+            items.push_back(prism::MenuItem::Sep());
+            items.push_back(prism::MenuItem::Item("Expand All", [this] { if (m_grid) m_grid->setAllExpanded(true); }));
+            items.push_back(prism::MenuItem::Item("Collapse All", [this] { if (m_grid) m_grid->setAllExpanded(false); }));
+            items.push_back(prism::MenuItem::Item("Reset Layout", [this] { if (m_grid) m_grid->resetExpansion(); }));
+        }
         const Scene::Entity entity = m_editor.GetSelectedEntity();
         if (m_editor.HasSingleDocumentSelection() && m_editor.IsDocumentEntity(entity)) {
             items.push_back(prism::MenuItem::Sep());
@@ -424,6 +430,67 @@ prism::Ref<prism::Widget> EditorDetails::Build() {
     auto backdrop = prism::make<InspectorBackdrop>();
     backdrop->setChild(page);
     return backdrop;
+}
+
+prism::Ref<prism::Widget> EditorDetails::BuildAssetReference(
+    prism::Ref<AssetThumbnail> thumbnail, prism::Ref<prism::Button> picker, PickerSpec spec,
+    std::function<void(const std::filesystem::path&)> assign, std::function<void()> clear) {
+    const auto target=m_editor.GetSelectedEntity();
+    const auto targetValid=[this,target] { return m_editor.GetSelectedEntity()==target; };
+    // The existing picker retains all import, shape, and custom-material actions.
+    picker->setIcon(prism::Icon::ChevronDown);
+    class TypeLine final : public prism::Widget {
+    public:
+        TypeLine(std::weak_ptr<AssetThumbnail> thumb,std::string fallback):m_thumb(std::move(thumb)),m_fallback(std::move(fallback)) {}
+        prism::Vec2 measure(prism::Vec2 avail) override {
+            return m_desired=constrain({avail.x,prism::theme().small->lineHeight()});
+        }
+        void paint(prism::Canvas& c)override {
+            const auto thumb=m_thumb.lock();const auto& t=prism::theme();
+            const auto& label=thumb && !thumb->assetTypeLabel().empty()?thumb->assetTypeLabel():m_fallback;
+            c.textIn(*t.small,rect(),label,t.textDim,prism::HAlign::Left,true);
+        }
+    private:
+        std::weak_ptr<AssetThumbnail> m_thumb;
+        std::string m_fallback;
+    };
+    auto text=prism::make<TypeLine>(thumbnail,spec.title=="Texture"?"Texture 2D":spec.title);
+    auto selected=prism::make<prism::Button>("",prism::Icon::ChevronLeft,prism::ButtonStyle::Flat);
+    selected->setTooltip("Use Selected Asset");
+    selected->onClick=[this,spec,assign,targetValid] {
+        if(!targetValid() || !m_editor.m_selectedProjectFile || !assign)return;
+        const auto& item=*m_editor.m_selectedProjectFile;
+        if(item.kind==Asset::ProjectFileEntryKind::Directory)return;
+        auto path=m_editor.m_services->GetProjectFileIndex().GetSnapshot().contentRoot/item.relativePath;
+        const auto kind=Asset::ExpectedAssetKindForPath(path);
+        if(kind && !spec.assetKinds.empty() && std::find(spec.assetKinds.begin(),spec.assetKinds.end(),*kind)==spec.assetKinds.end())return;
+        std::string ext=Lower(path.extension().string());
+        if(std::find(spec.loadable.begin(),spec.loadable.end(),ext)==spec.loadable.end() && !kind)return;
+        assign(path);
+    };
+    auto find=prism::make<prism::Button>("",prism::Icon::Search,prism::ButtonStyle::Flat);
+    find->setTooltip("Find in Asset Table");
+    std::weak_ptr<AssetThumbnail> weak=thumbnail;
+    find->onClick=[this,weak] {
+        auto thumb=weak.lock();if(!thumb || thumb->relativePath().empty())return;
+        const auto snapshot=m_editor.m_services->GetProjectFileIndex().GetSnapshot();
+        for(const auto& file:snapshot.entries) if(file.relativePath==thumb->relativePath()) {
+            m_editor.m_assetTableDirectory=file.relativePath.parent_path();
+            m_editor.m_assetTableShelf.clear();m_editor.m_contentSelection.Clear();
+            m_editor.m_selectedProjectFile=file;break;
+        }
+    };
+    auto reset=prism::make<prism::Button>("",prism::Icon::Undo,prism::ButtonStyle::Flat);
+    reset->setTooltip("Reset to Default");
+    reset->onClick=[clear,targetValid]{if(clear && targetValid())clear();};
+    auto actions=prism::hbox(0.f);
+    actions->add(selected);actions->add(find);actions->add(reset);
+    auto body=prism::vbox(1.f);
+    body->add(picker);body->add(text);body->add(actions);
+    auto box=prism::hbox(4.f);
+    box->add(thumbnail,prism::Slot{0.f,{},prism::HAlign::Left,prism::VAlign::Top});
+    box->add(body,prism::Slot{1.f,{},prism::HAlign::Fill,prism::VAlign::Top});
+    return box;
 }
 
 bool EditorDetails::MatchesFilter(const std::string& text) const {
@@ -539,6 +606,11 @@ void EditorDetails::Refresh() {
 
 void EditorDetails::Rebuild(const Scene::Entity entity) {
     m_grid->clear();
+    std::string scope = std::to_string(entity.index) + ":" + std::to_string(entity.generation);
+    if (!m_editor.IsDocumentEntity(entity) && m_editor.m_selectedProjectFile)
+        scope = m_editor.m_selectedProjectFile->relativePath.generic_string();
+    m_grid->setExpansionScope(std::move(scope));
+    m_grid->setFilter(m_filter);
     m_rows.clear();
     if (m_editor.m_selectedEntities.empty() || !m_editor.IsDocumentEntity(entity)) {
         if (m_editor.m_selectedProjectFile.has_value() && !m_editor.m_selectedProjectFile->relativePath.empty()) {
@@ -760,6 +832,7 @@ void EditorDetails::AddTransform(int category, const Scene::Entity entity) {
     }};
     for (std::size_t which = 0; which < kRows.size(); ++which) {
         auto field = prism::make<prism::Vec3Field>(kRows[which].step, which == 1 ? 2 : 3);
+        field->setAxisLabelsVisible(false);
         if (which == 1) {
             field->setSuffix("\xC2\xB0");
         }
@@ -942,8 +1015,7 @@ void EditorDetails::AddProperty(const int category, const Entry& entry, const Pr
     if ((entry.typeIndex == std::type_index(typeid(Scene::BoneAttachment3DComponent)) && property.name == "boneName") ||
         (entry.typeIndex == std::type_index(typeid(Scene::TwoBoneIK3DComponent)) &&
             (property.name == "rootBoneName" || property.name == "middleBoneName" || property.name == "endBoneName")) ||
-        (entry.typeIndex == std::type_index(typeid(Scene::Ragdoll3DComponent)) && property.name == "partialRootBoneName") ||
-        property.customDrawerId == "local-socket-holder" || property.customDrawerId == "local-socket-source") {
+        (entry.typeIndex == std::type_index(typeid(Scene::Ragdoll3DComponent)) && property.name == "partialRootBoneName")) {
         AddBonePicker(category, entry, property, instance, writable);
         return;
     }
@@ -1406,10 +1478,10 @@ void EditorDetails::AddProperty(const int category, const Entry& entry, const Pr
                                                        : m_editor.m_services->GetProjectFileIndex().GetSnapshot().contentRoot / stored);
                     }
                 };
-                auto box = prism::hbox(6.0F);
-                box->add(thumb, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Top});
-                box->add(pick, prism::Slot{1.0F, {}, prism::HAlign::Fill, prism::VAlign::Top});
-                editor = box;
+                editor=BuildAssetReference(thumb,pick,PickerSpecFor(extensions),useFile,[this,e,p] {
+                    const std::string none;
+                    static_cast<void>(m_editor.SetSelectedComponentProperty(*e,*p,&none));
+                });
             } else {
                 editor = pick;
             }
@@ -1636,10 +1708,11 @@ void EditorDetails::AddProperty(const int category, const Entry& entry, const Pr
                     t->setAsset(PathOfGuid(readValue(inst)));
                 }
             };
-            auto box = prism::hbox(6.0F);
-            box->add(thumb, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Top});
-            box->add(button, prism::Slot{1.0F, {}, prism::HAlign::Fill, prism::VAlign::Top});
-            editor = box;
+            editor=BuildAssetReference(thumb,button,PickerSpecFor(extensions),useFile,[this,e,p,meshSource,meshMaterial] {
+                if(meshSource)static_cast<void>(m_editor.SetSelectedMeshSource(Asset::AssetGuid{},std::nullopt));
+                else if(meshMaterial)static_cast<void>(m_editor.SetSelectedMeshMaterial(Asset::AssetGuid{}));
+                else {const Asset::AssetGuid none{};static_cast<void>(m_editor.SetSelectedComponentProperty(*e,*p,&none));}
+            });
         } else {
             editor = button;
         }
@@ -1669,24 +1742,14 @@ void EditorDetails::AddProperty(const int category, const Entry& entry, const Pr
                 static_cast<void>(m_editor.SetSelectedComponentProperty(*e, *p, &none));
             }));
             items.push_back(prism::MenuItem::Sep());
-            const bool localSocket = e->typeIndex == std::type_index(typeid(Scene::LocalSocketBinding3DComponent));
-            const auto& em = m_editor.m_services->GetEntityManager();
-            const auto selected = m_editor.GetSelectedEntity();
-            Scene::Entity other = Scene::kInvalidEntity;
-            if (localSocket && em.HasComponent<Scene::LocalSocketBinding3DComponent>(selected)) {
-                const auto& b = em.GetComponent<Scene::LocalSocketBinding3DComponent>(selected);
-                other = p->name == "holder" ? b.source : b.holder;
-            }
-            const auto candidates = localSocket ? m_editor.GetLocalSocketSkeletonCandidates() : m_editor.GetEntityReferenceCandidates();
+            const auto candidates = m_editor.GetEntityReferenceCandidates();
             for (const Scene::Entity candidate : candidates) {
-                if (localSocket && (!em.HasComponent<Scene::Skeleton3DComponent>(candidate) || candidate == other)) continue;
                 items.push_back(prism::MenuItem::Item(m_editor.GetEntityDisplayLabel(candidate), [this, e, p, candidate] {
                     static_cast<void>(m_editor.SetSelectedComponentProperty(*e, *p, &candidate));
                 }));
             }
             if (auto b = weak.lock()) {
-                if (localSocket) prism::showSearchMenu(std::move(items), b->rect(), prism::PopupPlacement::Below, "Search skeletons...");
-                else prism::showMenu(std::move(items), b->rect(), prism::PopupPlacement::Below);
+                prism::showMenu(std::move(items), b->rect(), prism::PopupPlacement::Below);
             }
         };
         editor = button;

@@ -1762,6 +1762,100 @@ static void testSharedEditorSurfaces() {
   CHECK(grid->measure({320, 96}).y == compact.y);
 }
 
+static void testRecoveredPrismStudio(Application& app) {
+  SECTION("recovered_prism_studio");
+  Theme old=theme();
+  auto restored=Theme::editorDark();
+  CHECK(restored.gloss==0.f);
+  CHECK(restored.accent==Color::hex(0x0070e0));
+  CHECK(restored.panel==Color::hex(0x242424));
+  // Runtime styling remains the original preset.
+  CHECK(Theme::dark().accent!=restored.accent);
+  themeMutable().adoptStyle(restored);
+  editor_surface::setEnabled(true);
+  auto grid=make<PropertyGrid>();
+  grid->setExpansionScope("actor-a");
+  int root=grid->addCategory("Collider");
+  int child=grid->addCategory("Collider / Shape / Nested");
+  auto entry=make<TextInput>("Capsule");
+  grid->addRow(child,"Collision Radius",entry);
+  CHECK(entry->visible());
+  grid->setAllExpanded(false);
+  CHECK(!entry->visible());
+  CHECK(!grid->categoryExpanded(root));
+  grid->setFilter("collision radius");
+  CHECK(entry->visible());
+  grid->setFilter("");
+  CHECK(!entry->visible());
+  grid->clear();
+  root=grid->addCategory("Collider");
+  child=grid->addCategory("Collider / Shape / Nested");
+  auto another=make<TextInput>("Sphere");
+  grid->addRow(child,"Collision Radius",another);
+  CHECK(!another->visible());
+  CHECK(!grid->categoryExpanded(root));
+  grid->setExpansionScope("actor-b");
+  CHECK(another->visible());
+  grid->measure({320,600});
+  grid->arrange({0,0,320,600});
+  CHECK(another->rect().right()<=320.f);
+  Canvas c;c.resize(360,600);
+  grid->paint(c);
+  CHECK(another->text()=="Sphere");
+  auto tree=make<TreeView>();
+  tree->setObjectColumns(true);
+  auto node=tree->addNode(nullptr,"Floor",Icon::Cube,42);
+  int toggled=0;
+  tree->onVisibilityToggle=[&](TreeNode* item){CHECK(item==node);++toggled;};
+  tree->arrange({0,0,300,100});
+  MouseEvent e;e.button=MouseButton::Left;e.pos={13,10};
+  CHECK(tree->onMouseDown(e));
+  CHECK(toggled==1 && !node->visible);
+  tree->paint(c);
+  auto graph=make<BlueprintGraph>();graph->setPreset(BlueprintGraphPreset::AnimationGraph);
+  const auto previous=graph->serialize();
+  graph->setLivePoseFlow({{10,.7f},{20,0.f},{21,2.f}},1.2,true);
+  CHECK(near(graph->livePoseWeight(10),.7f));
+  CHECK(graph->livePoseWeight(20)==0.f);
+  CHECK(graph->livePoseWeight(21)==1.f);
+  CHECK(graph->serialize()==previous);
+  graph->setLivePoseFlow({},0,false);
+  CHECK(graph->livePoseWeight(10)==0.f);
+  auto home=make<TabView>();
+  DockSpace dock("recovery-studio");
+  dock.attach(*home);
+  auto pane=make<Spacer>();
+  home->addTab("Inspector",Icon::Properties,pane,true);
+  // A floating tab keeps its own one-strip content on desktop and returns to the original dock.
+  auto floating=dock.floatPage(home->takeTab(0),{120,120},home.get());
+  app.tick();
+  CHECK(floating!=nullptr && floating->count()==1);
+  CHECK(floating->indexOf("Inspector")==0);
+  app.closeAllPopups();app.tick();
+  CHECK(home->count()==1);
+  bool selected=false;
+  std::vector<MenuItem> catalogue;
+  catalogue.push_back(MenuItem::Item("Create Level",[&]{selected=true;}));
+  showSearchMenu(std::move(catalogue),{40,30,100,20},PopupPlacement::Below,"Search",true,"Add Assets");
+  app.tick();
+  if(auto* popup=app.topPopup()) {
+    const Rect before=popup->rect();
+    const Vec2 grip=before.pos()+Vec2{18.f,12.f};
+    app.injectMouseButton(grip,MouseButton::Left,true);
+    app.injectMouseMove(grip+Vec2{50.f,36.f});
+    app.injectMouseButton(grip+Vec2{50.f,36.f},MouseButton::Left,false);
+    app.tick();
+    CHECK(!selected);
+    const Rect moved=popup->rect();
+    CHECK(moved.x>before.x || moved.y>before.y);
+    CHECK(moved.x>=0.f && moved.y>=0.f);
+    CHECK(moved.right()<=app.windowSize().x+1.f && moved.bottom()<=app.windowSize().y+1.f);
+  } else CHECK(false);
+  app.closeAllPopups();app.tick();
+  editor_surface::setEnabled(false);
+  themeMutable().adoptStyle(old);
+}
+
 static void testUtilityPanelDocking(Application& app, TestPlatform& plat) {
   SECTION("utility_panel_docking");
   DockSpace docks("utility-panels");
@@ -5755,6 +5849,7 @@ int main(int argc, char** argv) {
   testPropertyReflection();
   testDockEdgeSplitting(app);
   testSharedEditorSurfaces();
+  testRecoveredPrismStudio(app);
   testAdaptiveDockAllocation(app);
   testUtilityPanelDocking(app, *plat);
   testExternalDockLauncher(app);

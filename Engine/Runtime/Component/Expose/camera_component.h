@@ -4,6 +4,10 @@
 
 #include <cstdint>
 
+#include "entity.h"
+#include "quaternion.h"
+#include "vector3.h"
+
 namespace AE::Scene {
 
 inline constexpr float kMinimumCameraFieldOfViewDegrees = 0.1F;
@@ -28,6 +32,16 @@ struct CameraComponent final {
     float apertureFStop = 8.0F;
     float shutterSpeedSeconds = 1.0F / 125.0F;
     float iso = 100.0F;
+    /// Automatic only for a Camera3D directly below a BoneAttachment3D in a Player3D.
+    bool boneMotionGimbal = true;
+    float boneGimbalHalfLife = 0.10F;
+    // Evaluated pose, never serialized or exposed as authored transform properties.
+    bool boneGimbalActive = false;
+    Entity boneGimbalOwner = kInvalidEntity;
+    Entity boneGimbalAnchor = kInvalidEntity;
+    Math::Vector3 boneGimbalBodyPosition{};
+    Math::Vector3 boneGimbalLocalPosition{};
+    Math::Quaternion boneGimbalLocalRotation{};
 };
 
 [[nodiscard]] bool IsCameraComponentValid(const CameraComponent& camera) noexcept;

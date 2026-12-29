@@ -168,6 +168,7 @@ prism::Ref<prism::Widget> EditorRetargetWindow::Build() {
     m_animations = prism::make<prism::TableView>();
     m_animations->addColumn(prism::TableColumn{"file", "Animation", 170.0F});
     m_animations->addColumn(prism::TableColumn{"state", "State", 110.0F});
+    m_animations->setFitColumns(true);
     m_animations->cellText = [this](const int row, const int col) -> std::string {
         if (!m_editor.m_retargetWindow.has_value()) {
             return {};
@@ -255,6 +256,7 @@ prism::Ref<prism::Widget> EditorRetargetWindow::Build() {
     m_bones->addColumn(prism::TableColumn{"humanoid", "Humanoid bone", 170.0F});
     m_bones->addColumn(prism::TableColumn{"character", "Character bone", 170.0F});
     m_bones->addColumn(prism::TableColumn{"found", "Found by", 90.0F});
+    m_bones->setFitColumns(true);
     m_bones->cellText = [this](const int row, const int col) -> std::string {
         if (!m_editor.m_retargetWindow.has_value() || row < 0 || static_cast<std::size_t>(row) >= m_boneRows.size()) {
             return {};

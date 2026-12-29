@@ -87,6 +87,9 @@ public:
   void refresh() { m_dirty = true; invalidate(); }
   // Guide lines joining each object to its parent (a vertical line per open level, an elbow per row).
   void setShowGuides(bool on) { m_guides = on; invalidate(); }
+  // Object outliners use leading eye/lock controls and a shared type column.
+  void setObjectColumns(bool on) { m_objectColumns = on; invalidate(); }
+  static Ref<Widget> objectColumnHeader();
   // The node on the row under canvas point p (drops, context menus), or null.
   TreeNode* nodeAt(Vec2 p) const {
     const int r = rowAt(p);
@@ -129,7 +132,7 @@ private:
   mutable std::vector<Row> m_rows;
   Ref<TextInput> m_edit;
   TreeNode* m_renaming = nullptr;
-  bool m_guides = false;
+  bool m_guides = false, m_objectColumns = false;
   // Row drag: armed on press, live past a few pixels.
   int m_dragId = 0;
   Vec2 m_dragFrom;
@@ -202,6 +205,11 @@ public:
   // `labelExtra` sits at the label column's right edge, by the divider (small buttons: reset, a toggle).
   void addRow(int category, std::string label, Ref<Widget> editor, std::string tip, Ref<Widget> labelExtra);
   void clear();
+  void setFilter(std::string query);
+  void setExpansionScope(std::string scope);
+  void setAllExpanded(bool expanded);
+  void resetExpansion();
+  [[nodiscard]] bool categoryExpanded(int index) const;
   void setStackNarrow(bool enabled) { m_stackNarrow = enabled; relayout(); }
   void setSectionCards(bool enabled) { if (m_sectionCards != enabled) { m_sectionCards = enabled; relayout(); } }
   [[nodiscard]] bool sectionCards() const { return m_sectionCards; }
@@ -215,7 +223,25 @@ public:
   const std::string& tooltipAt(Vec2 p) const override;
 private:
   struct Row { std::string label, tip; Ref<Widget> editor; Ref<Widget> extra; Rect rect; float h = 26; };
-  struct Cat { std::string name; bool expanded; std::vector<Row> rows; Rect header; };
+  struct Cat {
+    std::string name;
+    bool expanded = true;
+    std::vector<Row> rows;
+    Rect header;
+    int parent = -1;
+    int depth = 0;
+    bool initialExpanded = true;
+    bool synthetic = false;
+    bool shown = true;
+    bool open = true;
+  };
+  bool matte() const;
+  float indent(const Cat& cat) const;
+  void updatePresentation();
+  void remember(const Cat& cat);
+  std::string stateKey(const Cat& cat) const;
+  std::map<std::string, bool> m_fold;
+  std::string m_scope, m_query;
   float labelW(float w) const { return std::clamp(std::floor(w * m_ratio), 90.f, std::max(90.f, w - 110)); }
   void applyVisibility();
   std::vector<Cat> m_cats;

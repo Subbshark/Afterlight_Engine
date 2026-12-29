@@ -6,6 +6,7 @@
 #include "prism/Controls.h"
 #include "prism/TextInput.h"
 #include <algorithm>
+#include <utility>
 
 namespace prism {
 
@@ -34,6 +35,17 @@ public:
       for (float x = hatch.x - hatch.h; x < hatch.right(); x += 6.0f)
         c.line(Vec2(x, hatch.bottom()), Vec2(x + hatch.h, hatch.y), Color(255, 255, 255, 12), 1.0f);
       c.popClip();
+    }
+    if(editor_surface::enabled() && t.gloss<=0.f) {
+      if(!m_title.empty()) {
+        float x=m_rect.x+6.f;
+        if(hasBrandMark()) {drawBrandMark(c,{x,m_rect.center().y-9.f,18.f,18.f});x+=24.f;}
+        if(m_icon!=Icon::None){drawIcon(c,m_icon,{x,m_rect.center().y-8.f,16.f,16.f},t.highlight);x+=22.f;}
+        c.textIn(*t.semibold,{x,m_rect.y,std::max(0.f,btnLeft()-x-4.f),m_rect.h},m_title,t.textBright,HAlign::Left,true);
+      }
+      if(m_shadeable)drawBtn(c,shadeRect(),shaded?Icon::TriRight:Icon::Minus,m_hover==1,false);
+      drawBtn(c,closeRect(),Icon::Close,m_hover==2,true);
+      return;
     }
     // chamfered title tab
     float tw = tabRight() - m_rect.x;
@@ -75,8 +87,8 @@ private:
     return m_rect.x + 12.0f + (m_icon != Icon::None ? 22.0f : 0.0f) + std::ceil(t.semibold->width(m_title)) + 16.0f;
   }
   float btnLeft() const { return (m_shadeable ? shadeRect() : closeRect()).x; }
-  Rect closeRect() const { return Rect{m_rect.right() - 32.0f, m_rect.y + 4.0f, 28.0f, 20.0f}; }
-  Rect shadeRect() const { return Rect{m_rect.right() - 62.0f, m_rect.y + 4.0f, 28.0f, 20.0f}; }
+  Rect closeRect() const { const float h=std::min(20.f,m_rect.h);return {m_rect.right()-32.f,m_rect.center().y-h*.5f,28.f,h}; }
+  Rect shadeRect() const { const float h=std::min(20.f,m_rect.h);return {m_rect.right()-62.f,m_rect.center().y-h*.5f,28.f,h}; }
   void drawBtn(Canvas& c, Rect r, Icon icon, bool hot, bool danger) {
     const Theme& t = theme();
     if (hot) {   // chamfered hover plate
@@ -96,6 +108,33 @@ private:
   Vec2 m_grab;
 public:
   void setShadeHandler(std::function<void()> f) { m_shade = std::move(f); }
+};
+
+class DockBrandGrip final : public Widget {
+public:
+  explicit DockBrandGrip(std::weak_ptr<Widget> root):m_root(std::move(root)){}
+  Vec2 measure(Vec2 avail)override{return m_desired=constrain({26.f,avail.y});}
+  void paint(Canvas& c)override {
+    const auto r=rect();
+    if(hasBrandMark())drawBrandMark(c,r.deflated(4.f));
+    else drawLogo(c,r.deflated(4.f));
+  }
+  bool onMouseDown(const MouseEvent& e)override {
+    if(e.button!=MouseButton::Left)return false;
+    if(auto root=m_root.lock()) {m_grab=e.pos-root->rect().pos();m_drag=true;return true;}
+    return false;
+  }
+  bool onMouseMove(const MouseEvent& e)override {
+    if(!m_drag)return false;
+    if(auto root=m_root.lock())Application::get().movePopup(root.get(),e.pos-m_grab);
+    return true;
+  }
+  bool onMouseUp(const MouseEvent&)override {return std::exchange(m_drag,false);}
+  Cursor cursor()const override{return Cursor::SizeAll;}
+private:
+  std::weak_ptr<Widget> m_root;
+  Vec2 m_grab{};
+  bool m_drag=false;
 };
 
 } // namespace
@@ -281,20 +320,32 @@ Ref<Widget> showFloatingWindow(Ref<Widget> content, FloatingWindowOptions o) {
   auto bar = make<WindowTitleBar>(o.title, o.icon, o.shadeable, close,
       [wr](Vec2 p) { if (auto r = wr.lock()) Application::get().movePopup(r.get(), p); }, nullptr);
   bar->window = root.get();
-  col->add(bar);
+  auto tabs=std::dynamic_pointer_cast<TabView>(content);
+  const bool oneStrip=tabs && editor_surface::enabled() && theme().gloss<=0.f;
+  if(oneStrip) {
+    bar=make<WindowTitleBar>("",Icon::None,o.shadeable,close,
+         [wr](Vec2 p){if(auto r=wr.lock())Application::get().movePopup(r.get(),p);},nullptr);
+    bar->window=root.get();bar->setFixedWidth(o.shadeable?66.f:36.f);
+    tabs->setStripLeading(make<DockBrandGrip>(root));
+    tabs->setStripExtras(bar);
+    tabs->setAdaptiveStrip(true);
+  } else col->add(bar);
   col->add(std::move(content), {.fill = 1});
   // shade toggle needs the finished widgets, so wire it after construction
   std::weak_ptr<WindowTitleBar> wb = bar;
-  bar->setShadeHandler([wr, wb, shaded, savedH, wasResizable, contentRef] {
+  std::weak_ptr<Widget> wc=contentRef;
+  bar->setShadeHandler([wr, wb, shaded, savedH, wasResizable, wc, oneStrip] {
     auto r = wr.lock();
     auto b = wb.lock();
-    if (!r || !b) return;
+    auto contentRef=wc.lock();
+    if (!r || !b || !contentRef) return;
     *shaded = !*shaded;
     b->shaded = *shaded;
     if (*shaded) *savedH = r->rect().h;
     r->resizable = !*shaded && wasResizable;
-    contentRef->setVisible(!*shaded);
-    r->setFixedHeight(*shaded ? WindowTitleBar::kH + 2.0f : *savedH);
+    if(oneStrip)std::static_pointer_cast<TabView>(contentRef)->setBodyCollapsed(*shaded);
+    else contentRef->setVisible(!*shaded);
+    r->setFixedHeight(*shaded ? (oneStrip?theme().tabH:WindowTitleBar::kH)+2.f : *savedH);
     Application::get().invalidateLayout();
   });
   root->setChild(col);

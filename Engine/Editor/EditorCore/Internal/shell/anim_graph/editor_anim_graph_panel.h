@@ -193,6 +193,8 @@ private:
     int m_shownPickedState = -1;
     int m_shownPickedTransition = -1;
     std::shared_ptr<prism::ScrollBox> m_side;
+    std::shared_ptr<prism::PropertyGrid> m_liveInspectorGrid;
+    std::string m_inspectorSearch;
     std::shared_ptr<prism::Widget> m_sidePanel;
     std::shared_ptr<prism::Button> m_graphButton;
     std::shared_ptr<prism::Button> m_previewButton;

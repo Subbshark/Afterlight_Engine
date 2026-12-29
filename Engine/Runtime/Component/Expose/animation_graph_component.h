@@ -102,10 +102,9 @@ enum class AnimationGraphNodeKind : std::uint8_t {
     /// type either supplies playback (no inputs) or modifies one input pose. A missing modifier passes its input
     /// through; a missing playback source shows no pose (see animation_external_node.h).
     External,
-    /// Publishes the final keyed pose to the currently attached holder. One pose input.
-    SocketBinding,
+    // The retired graph node value is reserved for serialized graph compatibility.
     /// Temporally smooths explicitly selected local bone rotations while retaining the input pose.
-    BodyStabilizer,
+    BodyStabilizer = External + 2,
     /// Independent base and authored reference poses; component-space character correction.
     AdaptiveBodyStabilizer,
 };
@@ -146,13 +145,6 @@ struct AnimationGraphSlotBone final {
     [[nodiscard]] bool operator==(const AnimationGraphSlotBone&) const = default;
 };
 
-/// A sparse named track, sampled by the active graph only. A missing track never owns a bone.
-struct AnimationSocketTrack final {
-    std::string bone;
-    AnimationGraphSlotBone pose;
-    float weight = 0.0F;
-    [[nodiscard]] bool operator==(const AnimationSocketTrack&) const = default;
-};
 
 /// The terminal adaptive node's selected channels, for the final visual pose stage.
 struct AnimationAdaptivePoseChannel final {
@@ -169,8 +161,6 @@ struct AnimationGraphSlotPose final {
     std::string slot;
     float weight = 0.0F;
     std::vector<AnimationGraphSlotBone> bones;
-    std::vector<AnimationSocketTrack> socketTracks;
-    bool socketTrackProvenance = false;
     [[nodiscard]] bool operator==(const AnimationGraphSlotPose&) const = default;
 };
 
@@ -791,13 +781,6 @@ struct AnimationGraphComponent final {
     Entity adaptivePoseSource = kInvalidEntity;
     std::uint32_t adaptivePoseNode = 0U;
     std::string adaptivePoseSkeletonAsset;
-    /// The active Socket Binding's sparse output; runtime only, cleared each evaluation.
-    std::vector<AnimationSocketTrack> socketTracks;
-    /// Which skeleton the evaluator posed; set by the scene engine, never serialized.
-    Entity socketSource = kInvalidEntity;
-    bool socketAnimatePosition = false;
-    bool socketAnimateRotation = false;
-    bool socketAnimateScale = false;
 
     [[nodiscard]] static std::vector<AnimationGraphNode> MakeDefaultAnimationGraph() {
         AnimationGraphNode output;

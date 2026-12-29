@@ -403,7 +403,6 @@ namespace {
         outGraph.nodes.push_back(std::move(out));
         return outGraph.nodes.back().id;
     }
-    case AnimationGraphNodeKind::SocketBinding:
     case AnimationGraphNodeKind::TimeSeek:
     case AnimationGraphNodeKind::SavePose:
     case AnimationGraphNodeKind::Slot:

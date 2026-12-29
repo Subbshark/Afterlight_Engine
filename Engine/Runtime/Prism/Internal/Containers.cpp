@@ -367,7 +367,13 @@ bool Splitter::onMouseUp(const MouseEvent&) {
 void Splitter::paint(Canvas& c) {
   const Theme& t = theme();
   for (size_t i = 0; i < m_handles.size(); i++) {
-    c.fillRect(m_handles[i], t.window);
+    const Rect handle = m_handles[i];
+    c.fillRect(handle, editor_surface::enabled() && t.gloss <= 0.f ? t.panel : t.window);
+    if (editor_surface::enabled() && t.gloss <= 0.f) {
+      if (m_orient == Orientation::Horizontal)
+        c.fillRect({std::floor(handle.center().x), handle.y, 1.f, handle.h}, t.border);
+      else c.fillRect({handle.x, std::floor(handle.center().y), handle.w, 1.f}, t.border);
+    }
     bool active = int(i) == m_drag || (m_hovered && handleAt(Application::get().mousePos()) == int(i));
     if (active) {
       Rect h = m_handles[i];

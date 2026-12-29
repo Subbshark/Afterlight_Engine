@@ -116,8 +116,9 @@ void DrawTimelineKey(prism::Canvas& c, const prism::Vec2 centre, const float hal
     };
     // A dark rim first, so a key reads on any row colour (and two touching keys stay two).
     diamond(half + 1.5F, selected ? prism::Color(255, 255, 255) : prism::Color(12, 13, 16, 230));
-    const prism::Color fill = selected ? prism::Color(255, 186, 64) : color;
+    const prism::Color fill = selected ? prism::theme().highlight : color;
     diamond(half, fill);
+    if(prism::theme().gloss<=0.f)return;
     // A lighter cap on the upper half: the key looks cut, not flat.
     const auto lighter = [](const std::uint8_t v) { return static_cast<std::uint8_t>(std::min(255, v + (255 - v) / 2)); };
     const prism::Color cap{lighter(fill.r), lighter(fill.g), lighter(fill.b), 150};

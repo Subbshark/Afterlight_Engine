@@ -1387,6 +1387,7 @@ prism::Ref<prism::Widget> EditorShell::BuildOutliner() {
 
     m_outliner = prism::make<OutlinerTree>();
     m_outliner->setShowGuides(true);
+    m_outliner->setObjectColumns(true);
     m_outliner->onSelect = [this](const std::vector<prism::TreeNode*>& nodes) {
         if (m_syncingSelection) {
             return;

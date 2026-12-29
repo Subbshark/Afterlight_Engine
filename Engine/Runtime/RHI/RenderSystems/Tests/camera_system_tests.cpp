@@ -225,6 +225,15 @@ TEST_F(CameraSystemTest, GetWorldPosition_ReturnsEntityWorldPosition) {
 
 TEST(CameraComponentTest, IsCameraComponentValid_RejectsProjectionUnsafeValues) {
     EXPECT_TRUE(Scene::IsCameraComponentValid(Scene::CameraComponent{}));
+    Scene::CameraComponent gimbal{};
+    gimbal.boneGimbalHalfLife = -1.F;
+    EXPECT_FALSE(Scene::IsCameraComponentValid(gimbal));
+    gimbal.boneGimbalHalfLife = 1.1F;
+    EXPECT_FALSE(Scene::IsCameraComponentValid(gimbal));
+    gimbal.boneGimbalHalfLife = std::numeric_limits<float>::quiet_NaN();
+    EXPECT_FALSE(Scene::IsCameraComponentValid(gimbal));
+    gimbal.boneGimbalHalfLife = 0.F;
+    EXPECT_TRUE(Scene::IsCameraComponentValid(gimbal));
 
     Scene::CameraComponent invalidFov = {};
     invalidFov.fieldOfViewDegrees = 0.0F;

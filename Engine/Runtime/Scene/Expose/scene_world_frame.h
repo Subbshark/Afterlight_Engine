@@ -3,11 +3,16 @@
 #pragma once
 
 #include "entity.h"
+#include "transform_component.h"
 #include "skeleton_3d.h"
 
 namespace AE::Scene {
 
 class IEntityManager;
+
+/// Effective local pose used for evaluation, not authoring or serialization.
+[[nodiscard]] TransformComponent ResolveEvaluatedLocalTransform(
+    IEntityManager& entities, Entity entity, const TransformComponent& authored);
 
 /// The world frame the scene graph will compose for `entity`: every local transform up its parent
 /// chain, outermost first, stopping where the graph stops - at `topLevel`, at a parent with no
