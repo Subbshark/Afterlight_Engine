@@ -83,11 +83,36 @@ void TextInput::setText(std::string t, bool notify) {
   if (notify) changed();
 }
 
+bool TextInput::editorSearch() const {
+  return editor_surface::enabled() && m_icon == Icon::Search && !m_frameless;
+}
+bool TextInput::canClear() const {
+  return (m_clearable || editorSearch()) && !m_readOnly && enabled() && !m_ed.text.empty();
+}
+Rect TextInput::clearRect() const {
+  if(!canClear()) return {};
+  const float width=editorSearch()?std::min(std::max(0.f,m_rect.w-33.f),std::max(28.f,theme().minTarget)):22.f;
+  return {m_rect.right()-width,m_rect.y,width,m_rect.h};
+}
+Vec2 TextInput::measure(Vec2) {
+  return m_desired=constrain({120.f,editorSearch()?std::max(theme().controlH,theme().minTarget):theme().controlH});
+}
+Cursor TextInput::cursor() const {
+  if(editorSearch() && Application::exists() && clearRect().contains(Application::get().mousePos()))return Cursor::Hand;
+  return Cursor::IBeam;
+}
+const std::string& TextInput::tooltipAt(Vec2 point) const {
+  static const std::string clear="Clear search";
+  if(editorSearch() && clearRect().contains(point))return clear;
+  return Widget::tooltipAt(point);
+}
 Rect TextInput::textRect() const {
-  float px = m_frameless ? 2.f : 7.f;
-  Rect r{m_rect.x + px, m_rect.y, m_rect.w - 2 * px, m_rect.h};
-  if (m_icon != Icon::None) { r.x += 18; r.w -= 18; }
-  if (m_clearable && !m_ed.text.empty()) r.w -= 18;
+  const bool search=editorSearch();
+  const float px=m_frameless?2.f:search?9.f:7.f;
+  Rect r{m_rect.x+px,m_rect.y,std::max(0.f,m_rect.w-2.f*px),m_rect.h};
+  if(m_icon!=Icon::None){const float inset=search?20.f:18.f;r.x+=inset;r.w-=inset;}
+  if(canClear())r.w-=search?std::max(0.f,clearRect().w-px+3.f):18.f;
+  r.w=std::max(0.f,r.w);
   return r;
 }
 
@@ -122,8 +147,14 @@ void TextInput::changed() {
 void TextInput::paint(Canvas& c) {
   const Theme& t = theme();
   const Font& f = fontFor(m_font);
+  const bool search=editorSearch();
   if (!m_frameless) {
-    if (inspector_surface::appliesTo(*this)) {
+    if(search) {
+      // Search is a dedicated matte pill, distinct from ordinary editable property wells.
+      const float radius=std::min(m_rect.h*.5f,14.f);
+      c.fillRoundRect(m_rect,radius,enabled()?t.field:t.field.mix(t.panel,.4f));
+      c.strokeRoundRect(m_rect,radius,m_focused?t.highlight:(m_hovered?t.borderStrong:t.borderSoft));
+    } else if (inspector_surface::appliesTo(*this)) {
       inspector_surface::well(c, m_rect, enabled(), m_hovered, m_focused);
     } else {
       c.fillRoundRect(m_rect, 3, t.field);
@@ -131,10 +162,17 @@ void TextInput::paint(Canvas& c) {
     }
   }
   if (m_icon != Icon::None)
-    drawIcon(c, m_icon, {m_rect.x + 5, m_rect.y + (m_rect.h - 16) * 0.5f, 16, 16}, t.textDim, 1.3f);
-  bool showClear = m_clearable && !m_ed.text.empty() && (m_hovered || m_focused);
-  if (m_clearable && !m_ed.text.empty())
-    if (showClear) drawIcon(c, Icon::Close, {m_rect.right() - 20, m_rect.y + (m_rect.h - 16) * 0.5f, 16, 16}, t.textDim, 1.3f);
+    drawIcon(c,m_icon,{m_rect.x+(search?8.f:5.f),m_rect.y+(m_rect.h-16.f)*.5f,16.f,16.f},enabled()?t.textDim:t.textDisabled,1.4f);
+  const Rect clear=clearRect();
+  if(!clear.empty() && (search || m_hovered || m_focused)) {
+    const bool hot=search && Application::exists() && clear.contains(Application::get().mousePos()) && m_hovered;
+    const auto center=clear.center();
+    if(search) {
+      const float side=std::min(18.f,std::min(clear.w-4.f,clear.h-4.f));
+      if(side>0.f)c.fillRoundRect({center.x-side*.5f,center.y-side*.5f,side,side},side*.5f,hot?t.controlHover:t.control);
+    }
+    drawIcon(c,Icon::Close,{search?center.x-8.f:m_rect.right()-20.f,center.y-8.f,16.f,16.f},hot?t.textBright:t.textDim,1.3f);
+  }
   Rect tr = textRect();
   ensureCaretVisible();
   float ox = originX(tr);
@@ -157,7 +195,8 @@ void TextInput::paint(Canvas& c) {
 
 bool TextInput::onMouseDown(const MouseEvent& e) {
   if (e.button != MouseButton::Left) return false;
-  if (m_clearable && !m_ed.text.empty() && e.pos.x > m_rect.right() - 22) {
+  if (canClear() && clearRect().contains(e.pos)) {
+    m_dragSel=false;
     setText("", true);
     return true;
   }
@@ -188,7 +227,7 @@ bool TextInput::onKeyDown(const KeyEvent& e) {
   case Key::Backspace: if (m_readOnly) return true; m_ed.backspace(ctrl); changed(); break;
   case Key::Delete: if (m_readOnly) return true; m_ed.del(ctrl); changed(); break;
   case Key::Enter: if (onCommit) onCommit(m_ed.text); resetBlink(); return true;
-  case Key::Escape: if (onCancel) { onCancel(); return true; } return false;
+  case Key::Escape: if (onCancel) { onCancel(); return true; } if (editorSearch() && canClear()) { setText("",true); return true; } return false;
   case Key::A: if (!ctrl) return false; m_ed.selectAll(); break;
   case Key::C: if (!ctrl) return false; if (m_ed.hasSelection()) app.setClipboard(m_ed.selected()); break;
   case Key::X:
@@ -280,7 +319,7 @@ void NumberField::paint(Canvas& c) {
       c.fillRoundRect(tagRect, 2.0f, en ? m_strip : t.textDisabled);
       c.textIn(*t.small, Rect{tagRect.x, tagRect.y - 1.0f, tagRect.w, tagRect.h}, m_axisLabel, Color(255, 255, 255), HAlign::Center);
     } else {
-      c.fillRoundRect({m_rect.x, m_rect.y, 4, m_rect.h}, 2, en ? m_strip : t.textDisabled);
+      c.fillRoundRect({m_rect.x + 1.f, m_rect.y + 1.f, 2.f, std::max(0.f, m_rect.h - 2.f)}, 1.f, en ? m_strip : t.textDisabled);
     }
   }
   if (!inspector) c.strokeRoundRect(m_rect, 3, border);

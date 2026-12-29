@@ -1041,6 +1041,54 @@ TEST_F(SceneGraphTest, Update_TopLevelIgnoresTheParentTransform) {
     EXPECT_NEAR(world.worldScale.x, 1.0F, kEpsilon) << "nor the parent's scale";
 }
 
+TEST_F(SceneGraphTest, Update_IndependentAbsoluteChannelsAndHierarchy) {
+    const auto parent=entityManager.CreateEntity(),child=entityManager.CreateEntity();
+    TransformComponent p{},t{};
+    p.localPosition={10.F,20.F,30.F};p.localScale={2.F,3.F,4.F};
+    ASSERT_TRUE(Math::TryMakeEuler({.2F,.3F,.4F},p.localRotation));
+    t.localPosition={1.F,2.F,3.F};t.localScale={2.F,1.F,3.F};
+    ASSERT_TRUE(Math::TryMakeEuler({.1F,.2F,.3F},t.localRotation));
+    sceneGraph.AttachTransform(entityManager,parent,p);sceneGraph.AttachTransform(entityManager,child,t);
+    sceneGraph.SetParent(entityManager,child,parent);
+    auto check=[&](const TransformComponent& local){
+        sceneGraph.SetLocalTransform(entityManager,child,local);sceneGraph.Update(entityManager);
+        const auto actual=entityManager.GetComponent<WorldTransformComponent>(child);
+        const auto normal=Math::Compose({p.localPosition,p.localRotation,p.localScale},{local.localPosition,local.localRotation,local.localScale});
+        EXPECT_EQ(actual.worldPosition,local.InheritsLocation()?normal.translation:local.localPosition);
+        EXPECT_TRUE(RepresentSameRotationForTransform(actual.worldRotation,local.InheritsRotation()?normal.rotation:local.localRotation));
+        EXPECT_EQ(actual.worldScale,local.InheritsScale()?normal.scale:local.localScale);
+        EXPECT_EQ(entityManager.GetComponent<HierarchyComponent>(child).parent,parent);
+    };
+    for(unsigned mask=0;mask<8;++mask){t.absoluteLocation=(mask&1U)!=0;t.absoluteRotation=(mask&2U)!=0;t.absoluteScale=(mask&4U)!=0;check(t);}
+    p.localPosition={9.F,8.F,7.F};p.localScale={4.F,4.F,4.F};sceneGraph.SetLocalTransform(entityManager,parent,p);
+    t.absoluteLocation=true;t.absoluteRotation=false;t.absoluteScale=true;check(t);
+    t.topLevel=true;check(t);
+}
+
+TEST_F(SceneGraphTest, AbsoluteChannelRebaseKeepsWorldAndUpdatesInheritedChannels) {
+    const auto parent=entityManager.CreateEntity(),child=entityManager.CreateEntity();
+    TransformComponent p{},t{};p.localPosition={4.F,5.F,6.F};p.localScale={2.F,3.F,4.F};
+    t.localPosition={1.F,2.F,3.F};
+    sceneGraph.AttachTransform(entityManager,parent,p);sceneGraph.AttachTransform(entityManager,child,t);
+    sceneGraph.SetParent(entityManager,child,parent);sceneGraph.Update(entityManager);
+    const auto original=entityManager.GetComponent<WorldTransformComponent>(child);
+    t.absoluteLocation=true;t.absoluteScale=true;
+    ASSERT_TRUE(TryResolveLocalFromWorld(entityManager.GetComponent<WorldTransformComponent>(parent),original,t));
+    sceneGraph.SetLocalTransform(entityManager,child,t);sceneGraph.Update(entityManager);
+    EXPECT_EQ(entityManager.GetComponent<WorldTransformComponent>(child).worldPosition,original.worldPosition);
+    EXPECT_EQ(entityManager.GetComponent<WorldTransformComponent>(child).worldScale,original.worldScale);
+    p.localPosition={8.F,10.F,12.F};p.localScale={4.F,6.F,8.F};ASSERT_TRUE(Math::TryMakeEuler({0.F,.8F,0.F},p.localRotation));
+    sceneGraph.SetLocalTransform(entityManager,parent,p);sceneGraph.Update(entityManager);
+    auto world=entityManager.GetComponent<WorldTransformComponent>(child);
+    EXPECT_EQ(world.worldPosition,original.worldPosition);EXPECT_EQ(world.worldScale,original.worldScale);
+    EXPECT_TRUE(RepresentSameRotationForTransform(world.worldRotation,p.localRotation));
+    // All independent channels cut the transform dependency just like Top Level.
+    t.absoluteRotation=true;sceneGraph.SetLocalTransform(entityManager,child,t);
+    entityManager.GetComponent<TransformComponent>(parent).localPosition.x=std::numeric_limits<float>::quiet_NaN();
+    entityManager.GetComponent<WorldTransformComponent>(parent).dirty=true;sceneGraph.Update(entityManager);
+    EXPECT_FALSE(entityManager.GetComponent<WorldTransformComponent>(child).dirty);
+}
+
 TEST_F(SceneGraphTest, Update_TopLevelStillInheritsVisibility) {
     // Top level cuts the TRANSFORM chain only. If it also detached visibility there would be no
     // way to get the organisational half - saved and deleted with the parent - without losing the

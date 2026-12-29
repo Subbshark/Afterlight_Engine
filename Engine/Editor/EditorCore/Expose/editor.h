@@ -1529,7 +1529,8 @@ public:
     /// Applies one validated local transform through ISceneGraph, ensuring derived world
     /// transforms are marked dirty for EngineCore's next scene-graph update. Returns false for
     /// invalid/deleted/non-transform entities or non-finite transform values.
-    [[nodiscard]] bool SetSelectedLocalTransform(const Scene::TransformComponent& transform);
+    // respectAuthoringConstraints=false is used by explicit settings/clipboard commands, not drags.
+    [[nodiscard]] bool SetSelectedLocalTransform(const Scene::TransformComponent& transform, bool respectAuthoringConstraints = true);
     /// Inspector section clipboard. Copy takes the selected entity's whole component of `entry`'s
     /// type; Paste writes a copied value back onto a component of the same type (any entity) as one
     /// undoable edit, refused when the clipboard holds another type or the value breaks the
@@ -2790,6 +2791,8 @@ private:
     [[nodiscard]] bool TryComputeSelectedGestureTransform(
         EditorToolSessionMode mode, EditorTransformAxis axis, float amount,
         Scene::TransformComponent& outTransform) const;
+    [[nodiscard]] bool ApplyTransformAuthoringConstraints(Scene::Entity entity, const Scene::TransformComponent& baseline,
+                                 Scene::TransformComponent& candidate, bool preservePivot) const;
     [[nodiscard]] bool ApplyLocalTransform(Scene::Entity entity,
                                                const Scene::TransformComponent& transform);
     [[nodiscard]] bool ApplyEntityNameState(Scene::Entity entity,

@@ -2,7 +2,11 @@
 #include "asset_type_registry.h"
 #include "particle_system_asset.h"
 #include "prism/EditorSurface.h"
+#include "prism/InspectorControls.h"
 #include "editor_details.h"
+#include "editor_transform_fields.h"
+#include "hierarchy_component.h"
+#include "world_transform_component.h"
 #include "editor_icons.h"
 #include "editor_prefab_overrides.h"
 #include "editor_collision_inspector_registration.h"
@@ -71,21 +75,6 @@ using TypeFlags = Core::TypeMetadataPropertyFlags;
 
 constexpr float kRadToDeg = 57.29577951F;
 constexpr float kDegToRad = 0.01745329252F;
-
-/// The Euler angles Details shows: the authored ones while they still make the object's rotation,
-/// else read back from the rotation itself (the gizmo, a script or the Sequencer turned it).
-[[nodiscard]] Math::Vector3 ShownEuler(const Scene::TransformComponent& t) noexcept {
-    Math::Quaternion fromEuler{};
-    if (Math::TryMakeEuler(t.localEulerRadians, fromEuler)) {
-        const Math::Quaternion& r = t.localRotation;
-        const float dot = fromEuler.x * r.x + fromEuler.y * r.y + fromEuler.z * r.z + fromEuler.w * r.w;
-        if (std::abs(dot) > 0.99999F) {
-            return t.localEulerRadians;
-        }
-    }
-    Math::Vector3 derived{};
-    return Math::TryToEuler(t.localRotation, derived) ? derived : t.localEulerRadians;
-}
 
 /// The component types whose authoring is not a field write (see the Inspector's own list): the
 /// name routes through SetSelectedEntityName, the transform through the gesture API, and the
@@ -289,26 +278,6 @@ public:
     }
 };
 
-class InspectorSectionsButton final : public prism::Button {
-public:
-    InspectorSectionsButton() : Button("", prism::Icon::None, prism::ButtonStyle::Flat) {
-        setAccessName("Browse Inspector sections");
-        setTooltip("Browse Inspector sections");
-    }
-    void paint(prism::Canvas& canvas) override {
-        const auto& theme = prism::theme();
-        const auto center = rect().center();
-        const auto ink = enabled() ? theme.textDim : theme.textDisabled;
-        const float x = std::round(center.x - 7.0F), y = std::round(center.y - 5.5F);
-        for (int row = 0; row < 3; ++row) {
-            const float dy = static_cast<float>(row) * 4.0F;
-            canvas.fillRoundRect({x, y + dy, 2.5F, 2.0F}, 0.6F, ink);
-            canvas.fillRoundRect({x + 5.0F, y + dy, 9.0F - static_cast<float>(row) * 2.0F, 2.0F}, 0.6F, ink);
-        }
-        prism::drawFocusRing(canvas, *this, rect());
-    }
-};
-
 class InspectorIdentityMark final : public prism::Widget {
 public:
     using Kind = Scene::Objects::SceneObjectKind;
@@ -374,7 +343,7 @@ prism::Ref<prism::Widget> EditorDetails::Build() {
         m_signature = 0;
     };
     const std::weak_ptr<prism::TextInput> search = m_search;
-    auto browse = prism::make<InspectorSectionsButton>();
+    auto browse = prism::makeInspectorSearchOptionsButton();
     const std::weak_ptr<prism::Button> anchor = browse;
     browse->onClick = [this, search, anchor] {
         const auto button = anchor.lock();
@@ -441,22 +410,8 @@ prism::Ref<prism::Widget> EditorDetails::BuildAssetReference(
     const auto targetValid=[this,target] { return m_editor.GetSelectedEntity()==target; };
     // The existing picker retains all import, shape, and custom-material actions.
     picker->setIcon(prism::Icon::ChevronDown);
-    class TypeLine final : public prism::Widget {
-    public:
-        TypeLine(std::weak_ptr<AssetThumbnail> thumb,std::string fallback):m_thumb(std::move(thumb)),m_fallback(std::move(fallback)) {}
-        prism::Vec2 measure(prism::Vec2 avail) override {
-            return m_desired=constrain({avail.x,prism::theme().small->lineHeight()});
-        }
-        void paint(prism::Canvas& c)override {
-            const auto thumb=m_thumb.lock();const auto& t=prism::theme();
-            const auto& label=thumb && !thumb->assetTypeLabel().empty()?thumb->assetTypeLabel():m_fallback;
-            c.textIn(*t.small,rect(),label,t.textDim,prism::HAlign::Left,true);
-        }
-    private:
-        std::weak_ptr<AssetThumbnail> m_thumb;
-        std::string m_fallback;
-    };
-    auto text=prism::make<TypeLine>(thumbnail,spec.title=="Texture"?"Texture 2D":spec.title);
+    // The owning property already identifies the asset category. Keep the slot compact:
+    // thumbnail + picker above the three commands; no repeated type/placeholder line.
     auto selected=prism::make<prism::Button>("",prism::Icon::ChevronLeft,prism::ButtonStyle::Flat);
     selected->setTooltip("Use Selected Asset");
     selected->onClick=[this,spec,assign,targetValid] {
@@ -485,14 +440,8 @@ prism::Ref<prism::Widget> EditorDetails::BuildAssetReference(
     auto reset=prism::make<prism::Button>("",prism::Icon::Undo,prism::ButtonStyle::Flat);
     reset->setTooltip("Reset to Default");
     reset->onClick=[clear,targetValid]{if(clear && targetValid())clear();};
-    auto actions=prism::hbox(0.f);
-    actions->add(selected);actions->add(find);actions->add(reset);
-    auto body=prism::vbox(1.f);
-    body->add(picker);body->add(text);body->add(actions);
-    auto box=prism::hbox(4.f);
-    box->add(thumbnail,prism::Slot{0.f,{},prism::HAlign::Left,prism::VAlign::Top});
-    box->add(body,prism::Slot{1.f,{},prism::HAlign::Fill,prism::VAlign::Top});
-    return box;
+    return prism::make<prism::CompactAssetReference>(thumbnail,picker,
+        std::array<prism::Ref<prism::Button>,3>{selected,find,reset});
 }
 
 bool EditorDetails::MatchesFilter(const std::string& text) const {
@@ -842,15 +791,13 @@ void EditorDetails::Rebuild(const Scene::Entity entity) {
 }
 
 void EditorDetails::AddTransform(int category, const Scene::Entity entity) {
-    if (!MatchesFilter("Transform") && !MatchesFilter("Location") && !MatchesFilter("Rotation") &&
-        !MatchesFilter("Scale")) {
-        return;
-    }
+    // PropertyGrid is the single matching authority for every Transform row, including
+    // compound names such as Absolute Location and the collapsed Advanced section.
     if (category < 0) {
         category = m_grid->addCategory("Transform", true);
     }
     const bool authoring = m_editor.IsAuthoringCommandAllowed();
-    static_cast<void>(entity);
+
     struct Axis final {
         const char* label;
         EditorToolSessionMode mode;
@@ -861,167 +808,235 @@ void EditorDetails::AddTransform(int category, const Scene::Entity entity) {
         {"Rotation", EditorToolSessionMode::Rotate, 0.5F},
         {"Scale", EditorToolSessionMode::Scale, 0.01F},
     }};
+    using TransformFields::Channel;
+    static constexpr std::array<Channel, 3> channels{Channel::Location, Channel::Rotation, Channel::Scale};
     for (std::size_t which = 0; which < kRows.size(); ++which) {
-        auto field = prism::make<prism::Vec3Field>(kRows[which].step, which == 1 ? 2 : 3);
-        field->setAxisLabelsVisible(false);
-        if (which == 1) {
-            field->setSuffix("\xC2\xB0");
-        }
+        auto controls=prism::makeTransformRowControls(kRows[which].step,which==1,which==2,m_transformWorld[which],m_scaleLocked);
+        auto field=controls.field;
+        auto mode=controls.mode;
+        mode->setTooltip("Choose the coordinate space for this row; parent inheritance stays unchanged");
         field->setEnabled(authoring);
         auto row = std::make_shared<Row>();
         row->editor = field.get();
         std::weak_ptr<Row> weakRow = row;
         std::weak_ptr<prism::Vec3Field> weakField = field;
-        const auto current = [this](Scene::TransformComponent& out) {
+        std::weak_ptr<prism::ComboBox> weakMode = mode;
+        const auto current = [this, entity](Scene::TransformComponent& out) {
             const Scene::IEntityManager& em = m_editor.m_services->GetEntityManager();
-            const Scene::Entity selected = m_editor.GetSelectedEntity();
-            if (!m_editor.IsDocumentEntity(selected) || !em.HasComponent<Scene::TransformComponent>(selected)) {
-                return false;
-            }
-            out = em.GetComponent<Scene::TransformComponent>(selected);
+            if (m_editor.GetSelectedEntity() != entity || !m_editor.IsDocumentEntity(entity) ||
+                !em.HasComponent<Scene::TransformComponent>(entity)) return false;
+            out = em.GetComponent<Scene::TransformComponent>(entity);
             return true;
         };
-        field->onBegin = [this, weakRow, mode = kRows[which].mode] {
-            if (auto r = weakRow.lock()) {
-                r->editing = true;
-            }
-            if (m_editor.GetToolSessionPhase() == EditorToolSessionPhase::Previewing) {
-                static_cast<void>(m_editor.CommitTransformGesture());
-            }
-            static_cast<void>(m_editor.BeginTransformGesture(mode));
+        // Resolve the same composing parent as the scene graph, respecting top-level transforms.
+        const auto parentFor = [this, entity, which](const Scene::TransformComponent& t,
+                              std::optional<Math::Trs>& parent) {
+            parent.reset();
+            const bool inherits=which==0?t.InheritsLocation():which==1?t.InheritsRotation():t.InheritsScale();
+            if (!m_transformWorld[which] || !inherits) return true;
+            const auto& em = m_editor.m_services->GetEntityManager();
+            if (!em.HasComponent<Scene::HierarchyComponent>(entity)) return false;
+            const auto parentEntity = em.GetComponent<Scene::HierarchyComponent>(entity).parent;
+            if (parentEntity == Scene::kInvalidEntity) return true;
+            const auto world = m_editor.TryGetComposingParentWorld(parentEntity);
+            if (!world || world->dirty || !Scene::IsWorldTransformComponentValid(*world)) return false;
+            parent = Scene::ToWorldTrs(*world);
+            return true;
         };
-        field->onChange = [this, current, which](const int axis, const float value) {
+        const auto ptr = [](const std::optional<Math::Trs>& parent) { return parent ? &*parent : nullptr; };
+        mode->onChange = [this, which, weakRow](int selection) {
+            if (m_editor.GetToolSessionPhase() == EditorToolSessionPhase::Previewing)
+                static_cast<void>(m_editor.CommitTransformGesture());
+            m_transformWorld[which] = selection == 1;
+            if (auto r=weakRow.lock()) { r->editing=false; if (r->sync) r->sync(nullptr); }
+        };
+        field->onBegin = [this, weakRow, gesture = kRows[which].mode] {
+            if (auto r = weakRow.lock()) r->editing = true;
+            if (m_editor.GetToolSessionPhase() == EditorToolSessionPhase::Previewing)
+                static_cast<void>(m_editor.CommitTransformGesture());
+            static_cast<void>(m_editor.BeginTransformGesture(gesture));
+        };
+        field->onChange = [this, current, parentFor, ptr, which](const int axis, const float number) {
             Scene::TransformComponent t{};
-            if (!current(t)) {
-                return;
-            }
-            if (which == 0) {
-                (axis == 0 ? t.localPosition.x : axis == 1 ? t.localPosition.y : t.localPosition.z) = value;
-            } else if (which == 2) {
-                float& edited = axis == 0 ? t.localScale.x : axis == 1 ? t.localScale.y : t.localScale.z;
-                if (m_scaleLocked) {
-                    // All three together: in proportion, or all equal when the edited one was zero.
-                    const float before = edited;
-                    if (std::abs(before) > 1e-6F) {
-                        const float factor = value / before;
-                        t.localScale = Math::Vector3{t.localScale.x * factor, t.localScale.y * factor, t.localScale.z * factor};
-                    } else {
-                        t.localScale = Math::Vector3{value, value, value};
-                    }
-                } else {
-                    edited = value;
-                }
-            } else {
-                // The authored Euler angles are the edited view of the rotation (see
-                // TransformComponent::localEulerRadians); both are written together.
-                Math::Vector3 e = ShownEuler(t);
-                (axis == 0 ? e.x : axis == 1 ? e.y : e.z) = value * kDegToRad;
-                Math::Quaternion q{};
-                if (!Math::TryMakeEuler(e, q)) {
-                    return;
-                }
-                t.localEulerRadians = e;
-                t.localRotation = q;
-            }
-            if (m_editor.GetToolSessionPhase() != EditorToolSessionPhase::Previewing ||
-                !m_editor.PreviewTransformGestureValue(t)) {
-                static_cast<void>(m_editor.SetSelectedLocalTransform(t));
-            }
+            std::optional<Math::Trs> parent;
+            Math::Vector3 value{};
+            if (!current(t) || !parentFor(t,parent) || !TransformFields::Read(t,channels[which],ptr(parent),value)) return;
+            float& edited = axis == 0 ? value.x : axis == 1 ? value.y : value.z;
+            if (which == 2 && m_scaleLocked) {
+                const float before=edited;
+                if (std::abs(before)>1e-6F) {
+                    const float factor=number/before;
+                    value={value.x*factor,value.y*factor,value.z*factor};
+                } else value={number,number,number};
+            } else edited=which==1 ? number*kDegToRad : number;
+            if (!TransformFields::Write(t,channels[which],ptr(parent),value)) return;
+            if (m_editor.GetToolSessionPhase() == EditorToolSessionPhase::Previewing)
+                static_cast<void>(m_editor.PreviewTransformGestureValue(t));
+            else static_cast<void>(m_editor.SetSelectedLocalTransform(t));
         };
         field->onCommit = [this, weakRow] {
-            if (m_editor.GetToolSessionPhase() == EditorToolSessionPhase::Previewing) {
+            if (m_editor.GetToolSessionPhase() == EditorToolSessionPhase::Previewing)
                 static_cast<void>(m_editor.CommitTransformGesture());
-            }
-            if (auto r = weakRow.lock()) {
-                r->editing = false;
-            }
+            if (auto r=weakRow.lock()) { r->editing=false; if(r->sync) r->sync(nullptr); }
         };
-        // Reset: Location and Rotation to zero, Scale to one (one undo step).
-        auto reset = prism::make<prism::Button>("", prism::Icon::Undo, prism::ButtonStyle::Flat);
-        reset->setTooltip(which == 2 ? "Reset the scale to 1, 1, 1" : which == 1 ? "Reset the rotation to 0, 0, 0" : "Reset the location to 0, 0, 0");
-        reset->setEnabled(authoring);
-        reset->onClick = [this, current, which] {
+        // Keep all controls in the label header and reserve the whole lower row for the numbers.
+        auto reset = controls.reset;
+        reset->setTooltip(which==2 ? "Reset scale to one in the selected space" : "Reset to zero in the selected space");
+        reset->onClick = [this,current,parentFor,ptr,which] {
             Scene::TransformComponent t{};
-            if (!current(t)) {
-                return;
-            }
-            if (which == 0) {
-                t.localPosition = Math::Vector3{};
-            } else if (which == 2) {
-                t.localScale = Math::Vector3{1.0F, 1.0F, 1.0F};
-            } else {
-                t.localEulerRadians = Math::Vector3{};
-                t.localRotation = Math::Quaternion{};
-            }
-            static_cast<void>(m_editor.SetSelectedLocalTransform(t));
+            std::optional<Math::Trs> parent;
+            const Math::Vector3 value=which==2 ? Math::Vector3{1.F,1.F,1.F} : Math::Vector3{};
+            if (current(t) && parentFor(t,parent) && TransformFields::Write(t,channels[which],ptr(parent),value))
+                static_cast<void>(m_editor.SetSelectedLocalTransform(t));
         };
-        // Key: shown only while the Animation Sequencer is open on this object; a filled diamond
-        // when the clip already has a key at the playhead.
-        auto key = prism::make<prism::Button>("", prism::Icon::Key, prism::ButtonStyle::Flat);
+        auto key = controls.key;
         key->setTooltip("Key this object's transform at the Sequencer's playhead");
         key->onClick = [this] { static_cast<void>(m_editor.KeyAnimationTimelineObject()); };
         key->setVisible(false);
-        std::weak_ptr<prism::Button> weakKey = key;
-        std::weak_ptr<prism::Button> weakReset = reset;
-        auto line = prism::hbox(2.0F);
-        line->add(field, prism::Slot{1.0F, {}, prism::HAlign::Fill, prism::VAlign::Center});
-        line->add(key, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Center});
-        // Beside the label: reset, and on Scale the lock (X, Y, Z together).
-        auto labelTools = prism::hbox(2.0F);
-        labelTools->add(reset, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Center});
+        std::weak_ptr<prism::Button> weakKey=key, weakReset=reset;
+        auto labelTools=controls.header;
         if (which == 2) {
-            auto lock = prism::make<prism::Button>("", m_scaleLocked ? prism::Icon::Lock : prism::Icon::Unlock, prism::ButtonStyle::Flat);
-            lock->setCheckable(true);
-            lock->setChecked(m_scaleLocked);
+            auto lock=controls.lock;
             lock->setTooltip("Lock: X, Y and Z scale together. Off: one axis at a time");
-            std::weak_ptr<prism::Button> weakLock = lock;
-            lock->onToggle = [this, weakLock](const bool on) {
-                m_scaleLocked = on;
-                if (auto l = weakLock.lock()) {
-                    l->setIcon(on ? prism::Icon::Lock : prism::Icon::Unlock);
-                }
-            };
-            labelTools->add(lock, prism::Slot{0.0F, {}, prism::HAlign::Left, prism::VAlign::Center});
-            m_scaleLockButton = lock;
+            std::weak_ptr<prism::Button> weakLock=lock;
+            lock->onToggle=[this,weakLock](bool on){m_scaleLocked=on;if(auto l=weakLock.lock())l->setIcon(on?prism::Icon::Lock:prism::Icon::Unlock);};
+            m_scaleLockButton=lock;
         }
-        row->sync = [this, current, weakField, weakKey, weakReset, which](const void*) {
-            if (auto k = weakKey.lock()) {
-                const bool keyable = m_editor.CanKeyAnimationTimelineObject(m_editor.GetSelectedEntity());
-                if (k->visible() != keyable) {
-                    k->setVisible(keyable);
-                }
-                // Only when it changes: a new icon lays the row out again.
-                const bool keyed = keyable && m_editor.HasAnimationTimelineObjectKeyAtPlayhead();
-                if (keyable && keyed != k->checked()) {
-                    k->setCheckable(true);
-                    k->setChecked(keyed);
-                }
+        row->sync=[this,current,parentFor,ptr,weakField,weakKey,weakReset,weakMode,which,authoring](const void*) {
+            if (auto k=weakKey.lock()) {
+                const bool keyable=m_editor.CanKeyAnimationTimelineObject(m_editor.GetSelectedEntity());
+                k->setVisible(keyable);
+                const bool keyed=keyable && m_editor.HasAnimationTimelineObjectKeyAtPlayhead();
+                if(keyable && keyed!=k->checked()){k->setCheckable(true);k->setChecked(keyed);}
             }
+            auto f=weakField.lock();
+            if(!f)return;
             Scene::TransformComponent t{};
-            auto f = weakField.lock();
-            if (!f || !current(t)) {
-                return;
+            std::optional<Math::Trs> parent;
+            Math::Vector3 value{};
+            const bool valid=current(t) && parentFor(t,parent) && TransformFields::Read(t,channels[which],ptr(parent),value);
+            // A singular frame cannot be edited in world space. Do not write bogus values.
+            bool writable=valid && authoring;
+            if (writable && parent && which!=1) {
+                const auto scale=parent->scale;
+                writable=std::abs(scale.x)>1e-6F && std::abs(scale.y)>1e-6F && std::abs(scale.z)>1e-6F;
             }
-            Math::Vector3 v = which == 0 ? t.localPosition : which == 2 ? t.localScale : ShownEuler(t);
-            // Reset shows once the value is not its default (0, or 1 for scale), Sequencer or not.
-            if (auto r = weakReset.lock()) {
-                const float d = which == 2 ? 1.0F : 0.0F;
-                const bool changed = std::abs(v.x - d) > 1e-5F || std::abs(v.y - d) > 1e-5F || std::abs(v.z - d) > 1e-5F;
-                if (r->visible() != changed) {
-                    r->setVisible(changed);
-                }
+            f->setEnabled(writable);
+            const bool inherits=which==0?t.InheritsLocation():which==1?t.InheritsRotation():t.InheritsScale();
+            if(auto m=weakMode.lock()) {
+                m->setSelected(!inherits || m_transformWorld[which] ? 1 : 0);
+                m->setEnabled(inherits);
             }
-            if (which == 1) {
-                v = Math::Vector3{v.x * kRadToDeg, v.y * kRadToDeg, v.z * kRadToDeg};
+            const auto locks=TransformFields::Locks(t,channels[which]);
+            for(int axis=0;axis<3;++axis) f->setAxisEnabled(axis, parent ? locks!=7U : (locks & (1U<<axis))==0U);
+            if(auto reset=weakReset.lock()) {
+                const float d=which==2 ? 1.F : 0.F;
+                reset->setEnabled(writable && locks!=7U && (std::abs(value.x-d)>1e-5F||std::abs(value.y-d)>1e-5F||std::abs(value.z-d)>1e-5F));
             }
-            if (std::abs(f->get(0) - v.x) > 1e-5F || std::abs(f->get(1) - v.y) > 1e-5F || std::abs(f->get(2) - v.z) > 1e-5F) {
-                f->setValue(v.x, v.y, v.z);
-            }
+            if(!valid)return;
+            if(which==1)value={value.x*kRadToDeg,value.y*kRadToDeg,value.z*kRadToDeg};
+            if(std::abs(f->get(0)-value.x)>1e-5F||std::abs(f->get(1)-value.y)>1e-5F||std::abs(f->get(2)-value.z)>1e-5F)
+                f->setValue(value.x,value.y,value.z);
         };
         row->sync(nullptr);
         m_rows.push_back(row);
-        m_grid->addRow(category, kRows[which].label, line, "", labelTools);
+        m_grid->addStackedRow(category,kRows[which].label,field,"Edit in Relative or World coordinates",labelTools);
     }
+    AddAdvancedTransform(entity);
+}
+
+void EditorDetails::AddAdvancedTransform(Scene::Entity entity) {
+    const int category=m_grid->addCategory("Transform / Advanced",false);
+    auto ui=prism::addAdvancedTransformControls(*m_grid,category);
+    const bool authoring=m_editor.IsAuthoringCommandAllowed();
+    using T=Scene::TransformComponent;
+    const auto current=[this,entity](T& out) {
+        const auto& em=m_editor.m_services->GetEntityManager();
+        if(m_editor.GetSelectedEntity()!=entity || !m_editor.IsDocumentEntity(entity) || !em.HasComponent<T>(entity))return false;
+        out=em.GetComponent<T>(entity);return true;
+    };
+    const auto mutate=[this,current](const std::function<bool(T&)>& change) {
+        T t{};if(current(t) && change(t))static_cast<void>(m_editor.SetSelectedLocalTransform(t,false));
+    };
+    // Toggling inheritance rebases the authored coordinates to keep the current world pose.
+    const auto inheritance=[this,current,entity](bool T::*member,bool value) {
+        T t{};if(!current(t)||t.*member==value)return;
+        auto& em=m_editor.m_services->GetEntityManager();
+        m_editor.m_services->GetSceneGraph().Update(em);
+        const auto parent=em.HasComponent<Scene::HierarchyComponent>(entity)?em.GetComponent<Scene::HierarchyComponent>(entity).parent:Scene::kInvalidEntity;
+        const auto frame=m_editor.TryGetComposingParentWorld(parent);
+        if(!frame || !em.HasComponent<Scene::WorldTransformComponent>(entity))return;
+        const auto world=em.GetComponent<Scene::WorldTransformComponent>(entity);
+        if(world.dirty)return;
+        t.*member=value;
+        if((!t.InheritsAnyTransform() || !frame->dirty) && Scene::TryResolveLocalFromWorld(*frame,world,t))
+            static_cast<void>(m_editor.SetSelectedLocalTransform(t,false));
+    };
+    ui.topLevel->onChange=[inheritance](bool on){inheritance(&T::topLevel,on);};
+    static constexpr std::array<bool T::*,3> absolute{&T::absoluteLocation,&T::absoluteRotation,&T::absoluteScale};
+    static constexpr std::array<std::uint8_t T::*,3> locks{&T::editorLocationLocks,&T::editorRotationLocks,&T::editorScaleLocks};
+    for(std::size_t i=0;i<3;++i) {
+        ui.absolute[i]->onChange=[inheritance,i](bool on){inheritance(absolute[i],on);};
+        for(std::size_t axis=0;axis<3;++axis)ui.locks[i][axis]->onChange=[mutate,i,axis](bool on){
+            mutate([=](T& t){auto& mask=t.*locks[i];const auto bit=static_cast<std::uint8_t>(1U<<axis);
+                mask=on?static_cast<std::uint8_t>(mask|bit):static_cast<std::uint8_t>(mask&~bit);return true;});
+        };
+    }
+    ui.order->onChange=[mutate](int value){if(value>=0&&value<6)mutate([=](T& t){return TransformFields::SetRotationOrder(t,static_cast<Math::EulerOrder>(value));});};
+    ui.rotationMode->onChange=[mutate](int value){mutate([=](T& t){return TransformFields::SetRotationMode(t,value==1?Scene::RotationEditMode::Quaternion:Scene::RotationEditMode::Euler);});};
+    ui.resetPivot->setTooltip("Reset editor pivot offset to zero");
+    ui.resetPivot->onClick=[mutate]{mutate([](T& t){t.editorPivotOffset={};return true;});};
+    const auto registerControl=[this,current](prism::Widget* widget, std::function<void(const T&)> sync) {
+        auto row=std::make_shared<Row>();row->editor=widget;
+        row->sync=[current,sync=std::move(sync)](const void*){T t{};if(current(t))sync(t);};
+        row->sync(nullptr);m_rows.push_back(row);return row;
+    };
+    auto top=ui.topLevel;
+    registerControl(top.get(),[top,authoring](const T& t){top->setEnabled(authoring);top->setChecked(t.topLevel);});
+    for(std::size_t i=0;i<3;++i) {
+        auto control=ui.absolute[i];registerControl(control.get(),[control,i,authoring](const T& t){
+            control->setEnabled(authoring&&!t.topLevel);control->setChecked(t.*absolute[i]);});
+        for(std::size_t axis=0;axis<3;++axis){auto lock=ui.locks[i][axis];registerControl(lock.get(),[lock,i,axis,authoring](const T& t){
+            lock->setEnabled(authoring);lock->setChecked((t.*locks[i]&(1U<<axis))!=0U);});}
+    }
+    auto order=ui.order,rotationMode=ui.rotationMode;
+    registerControl(order.get(),[order,authoring](const T& t){order->setEnabled(authoring);order->setSelected(static_cast<int>(t.eulerOrder));});
+    registerControl(rotationMode.get(),[rotationMode,authoring](const T& t){rotationMode->setEnabled(authoring);rotationMode->setSelected(static_cast<int>(t.rotationEditMode));});
+    // Each continuous edit goes through one normal undo transaction, just like the main Transform rows.
+    const auto begin=[this](EditorToolSessionMode mode){if(m_editor.GetToolSessionPhase()==EditorToolSessionPhase::Previewing)static_cast<void>(m_editor.CommitTransformGesture());
+        static_cast<void>(m_editor.BeginTransformGesture(mode));};
+    const auto finish=[this]{if(m_editor.GetToolSessionPhase()==EditorToolSessionPhase::Previewing)static_cast<void>(m_editor.CommitTransformGesture());};
+    const auto preview=[this](const T& t){if(m_editor.GetToolSessionPhase()==EditorToolSessionPhase::Previewing)
+        static_cast<void>(m_editor.PreviewTransformGestureValue(t));else static_cast<void>(m_editor.SetSelectedLocalTransform(t));};
+    auto pivot=ui.pivot;
+    auto pivotRow=registerControl(pivot.get(),[pivot,authoring](const T& t){pivot->setEnabled(authoring);pivot->setValue(t.editorPivotOffset.x,t.editorPivotOffset.y,t.editorPivotOffset.z);});
+    std::weak_ptr<Row> weakPivot=pivotRow;
+    pivot->onBegin=[begin,weakPivot]{if(auto row=weakPivot.lock())row->editing=true;begin(EditorToolSessionMode::Translate);};
+    pivot->onChange=[current,preview](int axis,float value){T t{};if(!current(t))return;(axis==0?t.editorPivotOffset.x:axis==1?t.editorPivotOffset.y:t.editorPivotOffset.z)=value;preview(t);};
+    pivot->onCommit=[finish,weakPivot]{finish();if(auto row=weakPivot.lock()){row->editing=false;row->sync(nullptr);}};
+    for(std::size_t axis=0;axis<4;++axis) {
+        auto field=ui.quaternion[axis];
+        auto row=registerControl(field.get(),[field,axis,authoring](const T& t){
+            const auto q=t.localRotation;const std::array<float,4> values{q.x,q.y,q.z,q.w};
+            field->setEnabled(authoring&&t.rotationEditMode==Scene::RotationEditMode::Quaternion&&t.editorRotationLocks==0U);
+            field->setValue(values[axis]);});
+        std::weak_ptr<Row> weak=row;
+        field->onBegin=[begin,weak]{if(auto r=weak.lock())r->editing=true;begin(EditorToolSessionMode::Rotate);};
+        field->onChange=[current,preview,axis](float value){T t{};if(!current(t)||t.rotationEditMode!=Scene::RotationEditMode::Quaternion)return;
+            auto q=t.localRotation;(axis==0?q.x:axis==1?q.y:axis==2?q.z:q.w)=value;
+            if(Math::TryNormalize(q,t.localRotation)&&Math::TryToEulerOrdered(t.localRotation,t.eulerOrder,t.localEulerRadians))preview(t);};
+        field->onCommit=[finish,weak](float){finish();if(auto r=weak.lock()){r->editing=false;r->sync(nullptr);}};
+    }
+    ui.actions->setEnabled(authoring);
+    ui.actions->setTooltip("Explicit pose operations; Paste and Reset All bypass manual axis locks, preserving advanced settings");
+    std::weak_ptr<prism::Button> weakActions=ui.actions;
+    ui.actions->onClick=[this,current,weakActions]{T t{};auto button=weakActions.lock();if(!button||!current(t))return;
+        auto copy=prism::MenuItem::Item("Copy Transform",[this,current]{T v{};if(current(v))static_cast<void>(m_editor.CopySelectedTransform());});
+        auto paste=prism::MenuItem::Item("Paste Transform",[this,current]{T v{};if(current(v))static_cast<void>(m_editor.PasteSelectedTransform());});
+        paste.enabled=m_editor.CanPasteSelectedTransform();
+        auto reset=prism::MenuItem::Item("Reset All",[this,current]{T v{};if(current(v))static_cast<void>(m_editor.ResetSelectedTransform());});
+        prism::showMenu({std::move(copy),std::move(paste),prism::MenuItem::Sep(),std::move(reset)},button->rect(),prism::PopupPlacement::Below);
+    };
 }
 
 void EditorDetails::AddProperty(const int category, const Entry& entry, const Property& property,

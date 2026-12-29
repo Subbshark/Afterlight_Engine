@@ -45,10 +45,41 @@ WorldTransformComponent MakeWorldTransformFromLocal(const TransformComponent& lo
 WorldTransformComponent ComposeWorldTransform(const WorldTransformComponent& parentWorld,
                                                     const TransformComponent& local,
                                                     const bool dirty) noexcept {
-    const Math::Trs composed = Math::Compose(
-        ToWorldTrs(parentWorld),
-        Math::Trs{local.localPosition, local.localRotation, local.localScale});
+    Math::Trs composed = Math::Compose(
+        ToWorldTrs(parentWorld), Math::Trs{local.localPosition, local.localRotation, local.localScale});
+    if (!local.InheritsLocation()) composed.translation = local.localPosition;
+    if (!local.InheritsRotation()) composed.rotation = local.localRotation;
+    if (!local.InheritsScale()) composed.scale = local.localScale;
     return FromWorldTrs(composed, dirty);
+}
+
+bool TryResolveLocalFromWorld(const WorldTransformComponent& parent, const WorldTransformComponent& wanted,
+                              TransformComponent& local) noexcept {
+    if (!IsWorldTransformComponentValid(wanted)) return false;
+    auto candidate = local;
+    const auto oldRotation = candidate.localRotation;
+    candidate.localPosition = wanted.worldPosition;
+    candidate.localScale = wanted.worldScale;
+    candidate.localRotation = wanted.worldRotation;
+    if (candidate.InheritsLocation() || candidate.InheritsScale()) {
+        const auto s=parent.worldScale;
+        if (!Math::IsFinite(s) || std::abs(s.x)<=1e-6F || std::abs(s.y)<=1e-6F || std::abs(s.z)<=1e-6F) return false;
+    }
+    if (candidate.InheritsLocation() && !TryInverseTransformWorldPoint(parent, wanted.worldPosition, candidate.localPosition)) return false;
+    if (candidate.InheritsRotation()) {
+        Math::Quaternion inverse{};
+        if (!Math::TryInverse(parent.worldRotation, inverse) ||
+            !Math::TryNormalize(Math::Multiply(inverse, wanted.worldRotation), candidate.localRotation)) return false;
+    }
+    if (candidate.InheritsScale()) {
+        const auto scale = parent.worldScale;
+        candidate.localScale = {wanted.worldScale.x/scale.x, wanted.worldScale.y/scale.y, wanted.worldScale.z/scale.z};
+    }
+    if (candidate.localRotation != oldRotation &&
+        !Math::TryToEulerOrdered(candidate.localRotation, candidate.eulerOrder, candidate.localEulerRadians)) return false;
+    if (!IsTransformComponentValid(candidate)) return false;
+    local = candidate;
+    return true;
 }
 
 Math::Matrix4x4 BuildWorldTransformMatrix(

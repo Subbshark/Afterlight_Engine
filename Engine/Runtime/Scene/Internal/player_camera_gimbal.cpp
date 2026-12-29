@@ -205,7 +205,7 @@ void BindPlayerCameraLookParameter(IEntityManager& entities, const Entity player
                 IndependentOf(entities, pivot, marker) && IndependentOf(entities, player, marker) &&
                 !Has<BoneAttachment3DComponent>(entities, marker)) {
                 auto markerPose = entities.GetComponent<TransformComponent>(marker);
-                const Entity parent = markerPose.topLevel ? kInvalidEntity : Parent(entities, marker);
+                const Entity parent = !markerPose.InheritsLocation() ? kInvalidEntity : Parent(entities, marker);
                 if (ToLocalPoint(entities, parent, worldPoint, markerPose.localPosition) &&
                     IsTransformComponentValid(markerPose)) {
                     scene->SetLocalTransform(entities, marker, markerPose);
@@ -236,7 +236,7 @@ void UpdatePlayerCameraGimbal(IEntityManager& entities, ISceneGraph& scene, cons
         auto pose = entities.GetComponent<TransformComponent>(pivot);
         Math::Vector3 desired;
         const auto worldAnchor = ComposeSceneObjectWorldFrame(entities, anchor);
-        if (!pose.topLevel && ToLocalPoint(entities, player, worldAnchor.position, desired)) {
+        if (pose.InheritsLocation() && ToLocalPoint(entities, player, worldAnchor.position, desired)) {
             const auto displacement = desired - pose.localPosition;
             // Body motion is inherited immediately. Only the bone's local displacement is filtered.
             const bool snap = !state.cameraGimbalSeeded || state.cameraGimbalHalfLife == 0.0F ||
@@ -260,7 +260,7 @@ void UpdatePlayerCameraGimbal(IEntityManager& entities, ISceneGraph& scene, cons
     Math::Vector3 worldPoint{};
     if (!CameraViewPoint(entities, pivot, state.cameraLookDistance, worldPoint)) return;
     auto pose = entities.GetComponent<TransformComponent>(marker);
-    const Entity parent = pose.topLevel ? kInvalidEntity : Parent(entities, marker);
+    const Entity parent = !pose.InheritsLocation() ? kInvalidEntity : Parent(entities, marker);
     if (ToLocalPoint(entities, parent, worldPoint, pose.localPosition) &&
         IsTransformComponentValid(pose)) {
         scene.SetLocalTransform(entities, marker, pose);

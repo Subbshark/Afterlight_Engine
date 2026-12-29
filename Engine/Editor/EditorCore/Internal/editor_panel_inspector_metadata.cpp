@@ -701,7 +701,7 @@ bool Editor::PasteSelectedTransform() {
         return false;
     }
     return SetSelectedLocalTransform(WithLocalPose(
-        entityManager.GetComponent<Scene::TransformComponent>(m_selectedEntity), *m_transformClipboard));
+        entityManager.GetComponent<Scene::TransformComponent>(m_selectedEntity), *m_transformClipboard),false);
 }
 
 bool Editor::ResetSelectedTransform() {
@@ -711,7 +711,7 @@ bool Editor::ResetSelectedTransform() {
         return false;
     }
     return SetSelectedLocalTransform(WithLocalPose(
-        entityManager.GetComponent<Scene::TransformComponent>(m_selectedEntity), Scene::TransformComponent{}));
+        entityManager.GetComponent<Scene::TransformComponent>(m_selectedEntity), Scene::TransformComponent{}),false);
 }
 
 bool Editor::SetEntityVisible(const Scene::Entity entity, const bool visible) {

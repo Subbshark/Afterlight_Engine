@@ -499,7 +499,7 @@ void SceneGraph::Update(IEntityManager& entityManager) {
             // Object: there is no parent transform to compose from. Distinct from hasParent because
             // both still ARE children - visibility and the modes still inherit, and the pass state
             // is still keyed off the real parent - so only the transform chain is cut.
-            const bool composesFromParent = hasParent && !item.local->topLevel && parentIt->second.spatial;
+            const bool composesFromParent = hasParent && item.local->InheritsAnyTransform() && parentIt->second.spatial;
 
             WorldTransformComponent& world = *item.world;
             // `composesFromParent`, not `hasParent`: an entity that does not read its parent's

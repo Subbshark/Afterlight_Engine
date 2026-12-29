@@ -193,6 +193,9 @@ namespace {
         {"eulerOrder", static_cast<std::uint8_t>(component.eulerOrder)},
         {"rotationEditMode", static_cast<std::uint8_t>(component.rotationEditMode)},
         {"topLevel", component.topLevel},
+        {"absoluteLocation",component.absoluteLocation}, {"absoluteRotation",component.absoluteRotation}, {"absoluteScale",component.absoluteScale},
+        {"editorPivotOffset",ToJson(component.editorPivotOffset)},
+        {"editorLocationLocks",component.editorLocationLocks}, {"editorRotationLocks",component.editorRotationLocks}, {"editorScaleLocks",component.editorScaleLocks},
     };
 }
 
@@ -2951,6 +2954,18 @@ void ReadColliderPayload(const nlohmann::json& json, ColliderComponent& collider
                           // Absent in scenes written before the flag existed, and false is what
                           // they meant: every transform in them composed from its parent.
                           transform.topLevel = json.value("topLevel", false);
+                          transform.absoluteLocation = json.value("absoluteLocation",false);
+                          transform.absoluteRotation = json.value("absoluteRotation",false);
+                          transform.absoluteScale = json.value("absoluteScale",false);
+                          if (json.contains("editorPivotOffset")) transform.editorPivotOffset=Vector3FromJson(json.at("editorPivotOffset"));
+                          const auto readLocks=[&](const char* name) {
+                              const int mask=json.value(name,0);
+                              if(mask<0 || mask>7) throw std::runtime_error("Invalid editor axis lock mask");
+                              return static_cast<std::uint8_t>(mask);
+                          };
+                          transform.editorLocationLocks=readLocks("editorLocationLocks");
+                          transform.editorRotationLocks=readLocks("editorRotationLocks");
+                          transform.editorScaleLocks=readLocks("editorScaleLocks");
                           if (json.contains("localEulerRadians")) {
                               transform.localEulerRadians = Vector3FromJson(json.at("localEulerRadians"));
                               transform.eulerOrder = ReadEulerOrder(json);
@@ -3839,9 +3854,7 @@ void EntityRefsToLocalIds(nlohmann::json& value, const std::unordered_map<Entity
 /// True when the entity's transform is still the untouched stand-in a failed transform load left.
 [[nodiscard]] bool IsUntouchedTransformPlaceholder(const TransformComponent& transform) {
     const TransformComponent fresh{};
-    return transform.localPosition == fresh.localPosition && transform.localRotation == fresh.localRotation &&
-           transform.localScale == fresh.localScale && transform.localEulerRadians == fresh.localEulerRadians &&
-           transform.rotationEditMode == fresh.rotationEditMode;
+    return transform == fresh;
 }
 
 [[nodiscard]] std::optional<std::vector<std::byte>> EncodeScenePayload(

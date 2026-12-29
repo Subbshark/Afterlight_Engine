@@ -9,6 +9,7 @@
 
 #include "prism/Widget.h"
 
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -127,6 +128,7 @@ private:
     void AddBonePicker(int category, const Entry& entry, const Property& property, const void* instance,
                           bool writable);
     void AddTransform(int category, Scene::Entity entity);
+    void AddAdvancedTransform(Scene::Entity entity);
     /// The material file at `absolutePath`, edited in place (editor_details_material.cpp).
     void AddMaterialSection(const std::filesystem::path& absolutePath, const std::string& slotLabel);
     void AddProperty(int category, const Entry& entry, const Property& property, const void* instance,
@@ -145,6 +147,8 @@ private:
     std::weak_ptr<prism::Button> m_scaleLockButton;
     /// Scale lock: on, a change to one axis of Scale takes the other two with it (in proportion).
     bool m_scaleLocked = false;
+    // Inspector editing space only: never changes the authored hierarchy or inheritance.
+    std::array<bool, 3> m_transformWorld{};
     std::vector<std::shared_ptr<Row>> m_rows;
     Scene::Entity m_entity = Scene::kInvalidEntity;
     std::uint64_t m_signature = 0;

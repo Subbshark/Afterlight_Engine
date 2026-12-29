@@ -204,6 +204,8 @@ public:
   void addRow(int category, std::string label, Ref<Widget> editor, std::string tip = "");
   // `labelExtra` sits at the label column's right edge, by the divider (small buttons: reset, a toggle).
   void addRow(int category, std::string label, Ref<Widget> editor, std::string tip, Ref<Widget> labelExtra);
+  // Full-width values below a label/action header, regardless of panel width.
+  void addStackedRow(int category, std::string label, Ref<Widget> editor, std::string tip, Ref<Widget> labelExtra);
   void clear();
   void setFilter(std::string query);
   void setExpansionScope(std::string scope);
@@ -222,7 +224,7 @@ public:
   Cursor cursor() const override;
   const std::string& tooltipAt(Vec2 p) const override;
 private:
-  struct Row { std::string label, tip; Ref<Widget> editor; Ref<Widget> extra; Rect rect; float h = 26; };
+  struct Row { std::string label, tip; Ref<Widget> editor; Ref<Widget> extra; Rect rect; float h = 26, labelH = 0; bool forceStack = false; };
   struct Cat {
     std::string name;
     bool expanded = true;
@@ -248,6 +250,7 @@ private:
   float m_ratio = 0.40f;
   static constexpr float kStackBelow = 245.0f;
   static constexpr float kStackLabelH = 24.0f;
+  bool dividerAt(Vec2 point) const;
   bool stacked(float w) const { return m_stackNarrow && w < kStackBelow; }
   bool m_dragDiv = false, m_stackNarrow = false, m_sectionCards = false;
 };

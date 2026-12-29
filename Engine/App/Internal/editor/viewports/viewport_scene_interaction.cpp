@@ -1058,7 +1058,10 @@ void ViewportSceneInteraction::UpdateSelectionGizmo() {
             continue;
         }
         const auto& worldTransform = m_entityManager.GetComponent<Scene::WorldTransformComponent>(entity);
-        centroid += ae::integration::FromAeVector3(worldTransform.worldPosition);
+        const auto pivot=m_entityManager.HasComponent<Scene::TransformComponent>(entity)
+            ? Scene::TransformWorldPoint(worldTransform,m_entityManager.GetComponent<Scene::TransformComponent>(entity).editorPivotOffset)
+            : worldTransform.worldPosition;
+        centroid += ae::integration::FromAeVector3(pivot);
         ++contributing;
     }
     if (contributing > 0) {

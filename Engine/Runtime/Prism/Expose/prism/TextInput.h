@@ -40,7 +40,7 @@ public:
   void setPlaceholder(std::string p) { m_placeholder = std::move(p); invalidate(); }
   const std::string& placeholder() const { return m_placeholder; }
   void setLeadingIcon(Icon i) { m_icon = i; invalidate(); }
-  void setClearable(bool c) { m_clearable = c; }
+  void setClearable(bool c) { if(m_clearable!=c){m_clearable=c;invalidate();} }
   void setFrameless(bool f) { m_frameless = f; invalidate(); }
   void setCentered(bool c) { m_center = c; invalidate(); }
   void setReadOnly(bool r) { m_readOnly = r; }
@@ -56,7 +56,7 @@ public:
   void setTypingDelegated(bool on) { m_delegated = on; }
   bool typingDelegated() const { return m_delegated; }
 
-  Vec2 measure(Vec2) override { return m_desired = constrain({120, theme().controlH}); }
+  Vec2 measure(Vec2) override;
   void paint(Canvas& c) override;
   bool onMouseDown(const MouseEvent& e) override;
   bool onMouseMove(const MouseEvent& e) override;
@@ -64,11 +64,15 @@ public:
   bool onKeyDown(const KeyEvent& e) override;
   bool onTextInput(const std::string& s) override;
   void onFocusChanged(bool f) override;
-  Cursor cursor() const override { return Cursor::IBeam; }
+  Cursor cursor() const override;
+  const std::string& tooltipAt(Vec2 p) const override;
   bool focusable() const override { return !m_readOnly || true; }
   bool capturesTyping() const override { return true; }
 
 private:
+  bool editorSearch() const;
+  bool canClear() const;
+  Rect clearRect() const;
   Rect textRect() const;
   float originX(const Rect& tr) const;
   size_t indexAtX(float x) const;
@@ -139,6 +143,7 @@ public:
     const char* names[]={"X","Y","Z"};
     for(int i=0;i<3;++i)m_f[size_t(i)]->setAxisLabel(visible?names[i]:"",axes[i]);
   }
+  void setAxisEnabled(int axis,bool enabled) { if(axis>=0 && axis<3)m_f[size_t(axis)]->setEnabled(enabled); }
   void setScrubbable(bool s) { for (auto& f : m_f) f->setScrubbable(s); }
   bool scrubbable() const { return m_f[0]->scrubbable(); }
   Callback<int, float> onChange;
