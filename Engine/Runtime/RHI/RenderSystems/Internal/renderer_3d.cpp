@@ -417,6 +417,7 @@ Renderer3D::Renderer3D(IRenderDevice& renderDevice, IRenderSystem& renderSystem,
                    BufferMemory::Auto, BufferUpdateFrequency::Dynamic});
 
     m_impl->vfxSpriteRenderer.Initialize(renderDevice, shaderManager);
+    m_impl->vfxHeatRenderer.Initialize(shaderManager);
 
     Impl* const implPtr = m_impl.get();
     static_cast<void>(m_impl->indirectCull.Initialize());
@@ -429,8 +430,10 @@ Renderer3D::Renderer3D(IRenderDevice& renderDevice, IRenderSystem& renderSystem,
 Renderer3D::~Renderer3D() {
     m_impl->eventSystem.Unsubscribe(m_impl->reloadSubscription);
     m_impl->eventSystem.Unsubscribe(m_impl->loadCompletedSubscription);
+    m_impl->vfxHeatRenderer.Destroy(m_impl->renderDevice);
     m_impl->vfxSpriteRenderer.Destroy(m_impl->renderDevice);
     m_impl->vfxMaterialHandles.clear();
+    m_impl->vfxGraphMaterials.clear();
     m_impl->vfxReferencedTextureGuids.clear();
     m_impl->DestroyOcclusionProbes();
     m_impl->DestroyGpuTimestampRing();

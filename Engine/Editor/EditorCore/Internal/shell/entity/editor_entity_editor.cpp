@@ -1,5 +1,8 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "editor_entity_editor.h"
+#include "asset_type_registry.h"
+#include "i_project_file_index.h"
+#include "prism/Canvas.h"
 #include "prism/Frames.h"
 #include "editor_layout_store.h"
 #include "editor_object_menu.h"
@@ -138,6 +141,47 @@ void Hash(std::uint64_t& h, const std::string& s) {
 } // namespace
 
 namespace {
+
+// The three-dimensional Entity Editor has its own Asset Table. Keep the
+// existing tree-row reorder logic and accept only native VFX assets here.
+template<class Base> class EntityVfxDrop final : public Base {
+public:
+    std::function<bool(const std::string&)> accepts;
+    std::function<bool(const std::string&,prism::Vec2)> drop;
+    std::function<void(std::optional<prism::Vec2>)> preview;
+    bool onDragEnter(const prism::DragDropEvent& e) override {return onDragOver(e);}
+    bool onDragOver(const prism::DragDropEvent& e) override {
+        const auto* path=Path(e);
+        const bool ok=path && accepts && accepts(*path);
+        if(preview)preview(ok?std::optional<prism::Vec2>(e.pos):std::nullopt);
+        if(m_hot!=ok){m_hot=ok;this->invalidate();}
+        return ok;
+    }
+    void onDragLeave() override {m_hot=false;if(preview)preview(std::nullopt);this->invalidate();}
+    bool onDrop(const prism::DragDropEvent& e) override {
+        const auto* path=Path(e);
+        onDragLeave();
+        return path && accepts && accepts(*path) && drop && drop(*path,e.pos);
+    }
+    void paint(prism::Canvas& c) override {
+        Base::paint(c);
+        if(m_hot)c.strokeRoundRect(this->rect(),3.F,prism::theme().highlight,2);
+    }
+private:
+    static const std::string* Path(const prism::DragDropEvent& e) {
+        return e.operation && e.operation->tag()==EditorAssetTable::kDragTag?
+            e.operation->getPayload<std::string>():nullptr;
+    }
+    bool m_hot=false;
+};
+
+bool AcceptEntityVfxAsset(Editor& editor,const std::string& relative) {
+    const std::filesystem::path rel(relative);
+    if(rel.empty() || rel.has_root_path() ||
+       std::find(rel.begin(),rel.end(),std::filesystem::path(".."))!=rel.end())return false;
+    return Asset::ExpectedAssetKindForPath(editor.GetActiveServices().GetProjectFileIndex().GetContentRoot()/rel)
+        ==Asset::AssetKind::ParticleSystem;
+}
 
 /// The entity window's root: Ctrl+Space anywhere in it toggles the Content Drawer.
 class ContentKeys final : public prism::Border {
@@ -788,7 +832,20 @@ prism::Ref<prism::Widget> EditorEntityEditor::BuildComponents() {
         EditorObjectMenu::Show(m_editor, entity, node, at, hooks);
     };
     page->add(prism::TreeView::objectColumnHeader());
-    page->add(m_components, prism::Slot{1.0F});
+    auto drop=prism::make<EntityVfxDrop<prism::Border>>();
+    drop->setChild(m_components);
+    drop->accepts=[this](const std::string& path) {
+        return !m_widgetMode && m_editor.IsAuthoringCommandAllowed() && AcceptEntityVfxAsset(m_editor,path);
+    };
+    drop->drop=[this](const std::string& path,prism::Vec2 at) {
+        auto parent=m_editor.GetEntityEditorRoot();
+        if(auto* target=m_components->nodeAt(at)) {
+            const auto entity=EntityForTreeId(target->id);
+            if(entity!=Scene::kInvalidEntity)parent=entity;
+        }
+        return m_editor.PlaceParticleSystemAsset(path,parent)!=Scene::kInvalidEntity;
+    };
+    page->add(drop, prism::Slot{1.0F});
 
     auto tabs = prism::make<prism::TabView>();
     tabs->addTab(m_widgetMode ? "Hierarchy" : "Components", prism::Icon::Components, Panel(page));
@@ -806,7 +863,18 @@ prism::Ref<prism::Widget> EditorEntityEditor::BuildCentre() {
     m_gizmos->SetAnimGraphPanel(&m_animGraphPanel);
     m_cameraScreen = prism::make<CameraScreen>();
     m_cameraScreen->setVisible(false);
-    auto view = prism::make<prism::Overlay>();
+    auto view = prism::make<EntityVfxDrop<prism::Overlay>>();
+    view->accepts=[this](const std::string& path) {
+        return !m_widgetMode && m_editor.IsAuthoringCommandAllowed() && AcceptEntityVfxAsset(m_editor,path);
+    };
+    view->preview=[this](std::optional<prism::Vec2> point) {
+        if(m_gizmos)m_gizmos->SetDropPreview(point?m_gizmos->WorldPointUnder(*point):std::nullopt);
+    };
+    view->drop=[this](const std::string& path,prism::Vec2 at) {
+        if(m_gizmos)if(auto point=m_gizmos->WorldPointUnder(at))
+            m_editor.m_nextPlacementPoint=Math::Vector3{(*point)[0],(*point)[1],(*point)[2]};
+        return m_editor.PlaceParticleSystemAsset(path,m_editor.GetEntityEditorRoot())!=Scene::kInvalidEntity;
+    };
     if (m_widgetMode) {
         // A widget is designed flat, at its screen resolution: the Designer, not a 3D view.
         m_viewport->setVisible(false);

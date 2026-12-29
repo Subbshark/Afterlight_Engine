@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 #include "asset_type_registry.h"
+#include "particle_system_asset.h"
 #include "prism/EditorSurface.h"
 #include "editor_details.h"
 #include "editor_icons.h"
@@ -46,6 +47,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cctype>
 #include <cmath>
 #include <cstdint>
@@ -538,10 +540,38 @@ std::uint64_t EditorDetails::StructureSignature(const Scene::Entity entity) cons
                 property.getValue(instance, &value);
                 Hash(h, value.value);
             } else if (property.typeId == Scene::kPropertyTypeString && instance != nullptr &&
-                       (property.customDrawerId == "file:material")) {
+                       (property.customDrawerId == "file:material" || property.customDrawerId == "file:particle-system")) {
                 std::string value;
                 property.getValue(instance, &value);
                 Hash(h, value);
+            }
+            if(property.customDrawerId=="vfx-parameters" && instance!=nullptr && visible) {
+                const auto& emitter=*static_cast<const Scene::ParticleEmitterComponent*>(instance);
+                const auto path=m_editor.m_services->GetProjectFileIndex().GetContentRoot()/emitter.systemAssetPath;
+                const auto now=std::chrono::steady_clock::now();
+                const bool changedPath=path!=m_vfxSchemaPath;
+                if(changedPath || now>=m_vfxSchemaCheck) {
+                    std::error_code ec;
+                    const auto stamp=std::filesystem::last_write_time(path,ec);
+                    bool exists=!ec;
+                    const auto size=exists?std::filesystem::file_size(path,ec):0U;
+                    exists=exists&&!ec;
+                    if(changedPath || exists!=m_vfxSchemaExists ||
+                       (exists && (stamp!=m_vfxSchemaWrite || size!=m_vfxSchemaSize)))
+                        ++m_vfxSchemaRevision;
+                    m_vfxSchemaPath=path;m_vfxSchemaWrite=stamp;m_vfxSchemaSize=size;
+                    m_vfxSchemaExists=exists;m_vfxSchemaCheck=now+std::chrono::milliseconds(500);
+                }
+                Hash(h,m_vfxSchemaRevision);
+                Hash(h,static_cast<std::uint64_t>(emitter.parameterOverrides.size()));
+                for(const auto& value:emitter.parameterOverrides) {
+                    Hash(h,value.name);
+                    Hash(h,static_cast<std::uint64_t>(value.type));
+                    Hash(h,std::bit_cast<std::uint32_t>(value.value.x));
+                    Hash(h,std::bit_cast<std::uint32_t>(value.value.y));
+                    Hash(h,std::bit_cast<std::uint32_t>(value.value.z));
+                    Hash(h,std::bit_cast<std::uint32_t>(value.alpha));
+                }
             }
             // A skeleton's bones are drawn as a tree: a new source re-lays it.
             if (property.customDrawerId == "skeleton-source" && instance != nullptr) {
@@ -771,7 +801,8 @@ void EditorDetails::Rebuild(const Scene::Entity entity) {
                 continue;
             }
             const std::string label = property.displayName.empty() ? property.name : property.displayName;
-            if (!sectionMatches && !MatchesFilter(label) && !MatchesFilter(property.section)) {
+            if (!sectionMatches && !MatchesFilter(label) && !MatchesFilter(property.section) &&
+                property.customDrawerId!="vfx-parameters") {
                 continue;
             }
             if (category < 0 || property.section != group) {
@@ -1002,6 +1033,10 @@ void EditorDetails::AddProperty(const int category, const Entry& entry, const Pr
     }
     if (property.customDrawerId == "skeleton-bones") {
         AddSkeletonBones(category, instance);
+        return;
+    }
+    if(property.customDrawerId=="vfx-parameters") {
+        AddVfxInstanceParameters(category,entry,property,instance,writable);
         return;
     }
     if (property.customDrawerId == "script-exports") {
@@ -1361,8 +1396,16 @@ void EditorDetails::AddProperty(const int category, const Entry& entry, const Pr
             };
             // Content-relative, as these rows have always stored it; a file outside Content keeps its full path.
             const bool materialSlot = property.customDrawerId == "file:material";
+            const bool vfxSlot = property.customDrawerId == "file:particle-system";
             const std::function<void(const std::filesystem::path&)> useFile =
-                [this, e, p, scriptSlot, skySlot, materialSlot](const std::filesystem::path& picked) {
+                [this, e, p, scriptSlot, skySlot, materialSlot, vfxSlot](const std::filesystem::path& picked) {
+                if (vfxSlot) {
+                    Asset::ParticleSystemAsset asset;
+                    if (!Asset::LoadParticleSystemAsset(picked, asset)) {
+                        m_editor.m_contentStatusMessage = "Cannot load the selected VFX asset.";
+                        return;
+                    }
+                }
                 // A graph picked for a material slot stands for the material made for it.
                 std::filesystem::path absolute = picked;
                 if (materialSlot) {
@@ -1393,7 +1436,7 @@ void EditorDetails::AddProperty(const int category, const Entry& entry, const Pr
                 // The renderer finds a path slot's file through the asset database (Override and
                 // Overlay materials). A file the author just picked is not in it yet, so the slot
                 // would name a file nothing can resolve and the mesh would draw nothing.
-                if (!skySlot && !materialSlot) {
+                if (!skySlot && !materialSlot && !vfxSlot) {
                     static_cast<void>(PublishPicked(absolute));
                 }
                 static_cast<void>(m_editor.SetSelectedComponentProperty(*e, *p, &value));
@@ -1773,6 +1816,117 @@ void EditorDetails::AddProperty(const int category, const Entry& entry, const Pr
 
 
 // ---------------------------------------------------------------------------------- script exports
+
+void EditorDetails::AddVfxInstanceParameters(int category,const Entry& entry,const Property& property,
+                                              const void* instance,bool writable) {
+    if(!instance)return;
+    using Param=Asset::ParticleUserParameter;
+    using Type=Asset::ParticleUserParameterType;
+    const auto& emitter=*static_cast<const Scene::ParticleEmitterComponent*>(instance);
+    const auto assetPath=emitter.systemAssetPath;
+    const auto entity=m_editor.GetSelectedEntity();
+    const auto path=m_editor.m_services->GetProjectFileIndex().GetContentRoot()/assetPath;
+    Asset::ParticleSystemAsset system;
+    if(!Asset::LoadParticleSystemAsset(path,system)) {
+        if(MatchesFilter("Instance Parameters"))
+            m_grid->addRow(category,"Instance Parameters",prism::make<prism::Label>("Asset unavailable"));
+        return;
+    }
+    if(system.parameters.empty()) {
+        if(MatchesFilter("Instance Parameters"))
+            m_grid->addRow(category,"Instance Parameters",prism::make<prism::Label>("Expose parameters in the VFX Editor"));
+        return;
+    }
+    const Entry* e=&entry;const Property* p=&property;
+    for(const auto& declared:system.parameters) {
+        if(!MatchesFilter("Instance Parameters") && !MatchesFilter("ParticleEmitter3D") &&
+           !MatchesFilter(declared.name))continue;
+        auto value=declared;
+        const auto match=std::find_if(emitter.parameterOverrides.begin(),emitter.parameterOverrides.end(),
+            [&](const Param& o){return o.name==declared.name && o.type==declared.type;});
+        const bool overridden=match!=emitter.parameterOverrides.end();
+        if(overridden)value=*match;
+        const auto update=[this,e,p,assetPath,entity,declared](const std::function<void(Param&)>& mut,bool reset=false) {
+            if(m_editor.GetSelectedEntity()!=entity || !m_editor.IsAuthoringCommandAllowed())return;
+            auto& em=m_editor.m_services->GetEntityManager();
+            if(!em.HasComponent<Scene::ParticleEmitterComponent>(entity))return;
+            const auto& live=em.GetComponent<Scene::ParticleEmitterComponent>(entity);
+            if(live.systemAssetPath!=assetPath)return;
+            // Revalidate against the current schema at commit, not a stale menu/popup.
+            Asset::ParticleSystemAsset current;
+            if(!Asset::LoadParticleSystemAsset(m_editor.m_services->GetProjectFileIndex().GetContentRoot()/assetPath,current))
+                return;
+            const auto def=std::find_if(current.parameters.begin(),current.parameters.end(),
+                [&](const Param& v){return v.name==declared.name && v.type==declared.type;});
+            if(def==current.parameters.end())return;
+            auto next=live.parameterOverrides;
+            auto v=std::find_if(next.begin(),next.end(),[&](const Param& a){return a.name==declared.name;});
+            Param edited=(v!=next.end() && v->type==def->type)?*v:*def;
+            if(!reset)mut(edited);
+            if(v!=next.end())next.erase(v);
+            if(!reset && edited!=*def)next.push_back(edited);
+            std::sort(next.begin(),next.end(),[](const Param& a,const Param& b){return a.name<b.name;});
+            if(Asset::IsParticleParameterOverrideListValid(next))
+                static_cast<void>(m_editor.SetSelectedComponentProperty(*e,*p,&next));
+        };
+        auto field=prism::vbox(3.F);
+        auto row=prism::hbox(3.F);
+        const auto number=[&](float initial,float step,int decimals,std::function<void(float)> commit) {
+            auto n=prism::make<prism::NumberField>(initial,step,decimals);
+            n->setScrubbable(false);n->setEnabled(writable);n->onCommit=std::move(commit);
+            return n;
+        };
+        if(value.type==Type::Bool) {
+            auto box=prism::make<prism::CheckBox>("",value.value.x>=0.5F);
+            box->setEnabled(writable);
+            box->onChange=[update](bool on){update([on](Param& v){v.value.x=on?1.F:0.F;});};
+            field->add(box);
+        } else if(value.type==Type::Float || value.type==Type::Int) {
+            const bool integer=value.type==Type::Int;
+            field->add(number(value.value.x,integer?1.F:0.01F,integer?0:3,
+                [update,integer](float x){update([x,integer](Param& v){v.value.x=integer?std::round(x):x;});}));
+        } else {
+            // Numeric channels preserve HDR values; the standard picker offers an
+            // additional visual RGB selection without silently clamping saved values.
+            if(value.type==Type::Color) {
+                auto color=prism::make<prism::ColorField>(ToPrismColor(value.value.x,value.value.y,value.value.z));
+                color->setRgbOnly(true);color->setEnabled(writable);
+                color->onCommit=[update,weak=std::weak_ptr<prism::ColorField>(color)] {
+                    if(auto f=weak.lock()) {
+                        const auto rgb=FromPrismColor(f->color());
+                        update([rgb](Param& v){v.value=rgb;});
+                    }
+                };
+                field->add(color);
+            }
+            auto axes=prism::hbox(3.F);
+            const std::array<float,3> parts{value.value.x,value.value.y,value.value.z};
+            for(int axis=0;axis<3;++axis) {
+                auto n=number(parts[axis],0.01F,3,[update,axis](float x) {
+                    update([axis,x](Param& v){if(axis==0)v.value.x=x;else if(axis==1)v.value.y=x;else v.value.z=x;});
+                });
+                const std::array<std::string,3> labels=value.type==Type::Color?
+                    std::array<std::string,3>{"Red","Green","Blue"}:std::array<std::string,3>{"X","Y","Z"};
+                n->setTooltip(labels[axis]);n->setAccessName(declared.name+" "+labels[axis]);
+                axes->add(n,prism::Slot{1.F});
+            }
+            field->add(axes);
+            if(value.type==Type::Color) {
+                auto alpha=number(value.alpha,0.01F,3,[update](float x){update([x](Param& v){v.alpha=x;});});
+                alpha->setTooltip("Alpha");alpha->setAccessName(declared.name+" Alpha");
+                field->add(alpha);
+            }
+        }
+        row->add(field,prism::Slot{1.F});
+        if(overridden) {
+            auto reset=prism::make<prism::Button>("",prism::Icon::Undo,prism::ButtonStyle::Flat);
+            reset->setTooltip("Reset to asset default");reset->setEnabled(writable);
+            reset->onClick=[update]{update([](Param&){},true);};
+            row->add(reset);
+        }
+        m_grid->addRow(category,declared.name,row,overridden?"Instance override":"Inherited from VFX asset");
+    }
+}
 
 void EditorDetails::AddScriptExports(const int category, const bool writable) {
     // One row per `export` field of the object's script, typed; a changed value is marked, and its

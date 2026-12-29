@@ -105,6 +105,14 @@ EditorDetails::PickerSpec EditorDetails::PickerSpecFor(const std::vector<std::st
         spec.listed = {".amcast", ".acast"};
         spec.loadable = spec.listed;
         spec.assetKinds = {Asset::AssetKind::MotionMontage};
+    } else if (has(".particle-system")) {
+        spec.title = "VFX Asset";
+        spec.assetKinds = {Asset::AssetKind::ParticleSystem};
+        spec.listed = {".asset", ".aefx", ".avfx"};
+        if (const auto canonical = Asset::CanonicalAssetExtensionForKind(spec.assetKinds.front())) {
+            spec.listed.insert(spec.listed.begin(), "." + std::string(*canonical));
+        }
+        spec.loadable = spec.listed;
     } else if (has(".audio")) {
         spec.title = "Sound";
         spec.listed = {".audio", ".asset", ".wav", ".ogg", ".mp3", ".flac"};
@@ -373,7 +381,8 @@ void EditorDetails::ShowPicker(const PickerSpec& spec, PickerActions actions, co
         // A remaining typed candidate needs at most one header probe to find its kind.
         if (!imageSource && !modelSource && !spec.assetKinds.empty()) {
             const std::optional<Asset::AssetKind> kind = Asset::ExpectedAssetKindForPath(absolute);
-            if (kind.has_value() && std::find(spec.assetKinds.begin(), spec.assetKinds.end(), *kind) == spec.assetKinds.end()) {
+            if ((!kind.has_value() && spec.title == "VFX Asset") ||
+                (kind.has_value() && std::find(spec.assetKinds.begin(), spec.assetKinds.end(), *kind) == spec.assetKinds.end())) {
                 continue;
             }
         }
@@ -434,8 +443,9 @@ void EditorDetails::ShowPicker(const PickerSpec& spec, PickerActions actions, co
         request.mode = FilePickerMode::Open;
         request.title = "Load " + spec.title;
         request.extensions = spec.loadable;
-        if (spec.assetKinds.size() == 1U && spec.assetKinds.front() == Asset::AssetKind::AnimationLibrary) {
-            request.requiredAssetKind = Asset::AssetKind::AnimationLibrary;
+        if (spec.assetKinds.size() == 1U && (spec.assetKinds.front() == Asset::AssetKind::AnimationLibrary ||
+            spec.assetKinds.front() == Asset::AssetKind::ParticleSystem)) {
+            request.requiredAssetKind = spec.assetKinds.front();
         }
         request.startDirectory = start;
         request.onPick = [this, spec, shared, onTarget](const std::filesystem::path& picked) {
@@ -458,8 +468,9 @@ void EditorDetails::ShowPicker(const PickerSpec& spec, PickerActions actions, co
         request.mode = FilePickerMode::Open;
         request.title = "Import " + spec.title;
         request.extensions = spec.loadable;
-        if (spec.assetKinds.size() == 1U && spec.assetKinds.front() == Asset::AssetKind::AnimationLibrary) {
-            request.requiredAssetKind = Asset::AssetKind::AnimationLibrary;
+        if (spec.assetKinds.size() == 1U && (spec.assetKinds.front() == Asset::AssetKind::AnimationLibrary ||
+            spec.assetKinds.front() == Asset::AssetKind::ParticleSystem)) {
+            request.requiredAssetKind = spec.assetKinds.front();
         }
         request.quickImport = true;
         // Importing usually starts from outside the project: the person's own folders.

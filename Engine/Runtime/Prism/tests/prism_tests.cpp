@@ -1785,6 +1785,14 @@ static void testRecoveredPrismStudio(Application& app) {
   CHECK(!grid->categoryExpanded(root));
   grid->setFilter("collision radius");
   CHECK(entry->visible());
+  grid->measure({320,600});
+  grid->arrange({0,0,320,600});
+  MouseEvent filteredClick;
+  filteredClick.button = MouseButton::Left;
+  filteredClick.pos = {16.f, 14.f};
+  CHECK(grid->onMouseDown(filteredClick));
+  CHECK(!grid->categoryExpanded(root));
+  CHECK(entry->visible());
   grid->setFilter("");
   CHECK(!entry->visible());
   grid->clear();

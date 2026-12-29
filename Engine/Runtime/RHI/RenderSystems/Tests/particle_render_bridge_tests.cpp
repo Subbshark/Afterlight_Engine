@@ -7,15 +7,152 @@
 #include "scalar.h"
 #include "particle_system_asset.h"
 #include "vfx_templates.h"
+#include "vfx_flipbook.h"
 #include "vfx_gpu_compute_shaders.h"
 #include "vfx_world.h"
 
 #include <limits>
+#include <cmath>
 
 #include <gtest/gtest.h>
 
 namespace AE::Render::Tests {
 
+TEST(ParticleRenderBridgeTest, ArcRendererBuildsAllCriticalCinderRingsWithBoundedLowTessellation) {
+    const auto system=VFX::CreateParticleTemplate(VFX::ParticleTemplateKind::CinderRings);
+    const auto run=[&](std::uint8_t quality){VFX::VfxWorld world;world.SetQualityLevel(quality);
+        const auto h=world.SpawnFromAsset("cinder-ring-test",system);EXPECT_TRUE(h.IsValid());
+        for(int i=0;i<58;++i)world.Tick(1.F/30.F);
+        VfxDrawList draw;ParticleRenderBridge::ExtractVfx(world,draw,{3,3,8},{0,0,-1});
+        EXPECT_GE(draw.ribbonBatches.size(),6U); // two planar arcs for each of three rolling rings
+        for(const auto& b:draw.ribbonBatches)EXPECT_FALSE(b.connectedTrail);
+        EXPECT_GT(draw.lightCandidates.size(),0U);
+        return draw.stats.ribbonVerticesExtracted;};
+    EXPECT_GT(run(2U),run(0U));
+}
+TEST(ParticleRenderBridgeTest, CastRelativeArcOrientationIsCapturedForEachWorldSpaceBirth) {
+    auto system = VFX::CreateParticleTemplate(VFX::ParticleTemplateKind::Empty);
+    auto& em = system.emitters[0];
+    em.space = Asset::ParticleSimSpace::World;
+    em.emitterUpdate.clear();
+    auto burst = Asset::MakeDefaultParticleModule(17U, Asset::ParticleModuleType::SpawnBurst);
+    burst.ints["Count"] = 1;
+    burst.ints["Cycles"] = 2;
+    burst.floats["Interval"].constant = 0.3F;
+    em.emitterUpdate.push_back(burst);
+    auto arc = Asset::MakeDefaultParticleModule(18U, Asset::ParticleModuleType::ArcRenderer);
+    arc.vectors["Axis"].constant = {0.F, 0.F, 1.F};
+    arc.ints["AxisSpace"] = 1;
+    em.render = {arc};
+    VFX::VfxOwner owner{};
+    ASSERT_TRUE(Math::TryMakeAxisAngle({0.F, 1.F, 0.F}, Math::kPi / 2.F, owner.rotation));
+    VFX::VfxWorld world;
+    const auto h = world.SpawnFromAsset("cast-axis",system,owner);
+    ASSERT_TRUE(h.IsValid());
+    world.Tick(0.1F);
+    const auto* instance = world.TryGetInstance(h);
+    ASSERT_NE(instance,nullptr);
+    ASSERT_EQ(instance->GetEmitterState(0).spawnOrientation.size(),1U);
+    owner.rotation = {};
+    ASSERT_TRUE(world.SetOwner(h,owner));
+    for (int i=0;i<3;++i) world.Tick(0.1F);
+    VfxDrawList draw;
+    ParticleRenderBridge::ExtractVfx(world,draw,{0,0,6},{0,0,-1});
+    ASSERT_EQ(draw.ribbonBatches.size(),2U);
+    bool xPlane=false,zPlane=false;
+    for (const auto& batch:draw.ribbonBatches) {
+        float minX=100.F,maxX=-100.F,minZ=100.F,maxZ=-100.F;
+        for (const auto& v:batch.vertices) {
+            minX=std::min(minX,v.position.x);maxX=std::max(maxX,v.position.x);
+            minZ=std::min(minZ,v.position.z);maxZ=std::max(maxZ,v.position.z);
+        }
+        xPlane |= (maxX-minX<1e-4F && maxZ-minZ>1.F);
+        zPlane |= (maxZ-minZ<1e-4F && maxX-minX>1.F);
+    }
+    EXPECT_TRUE(xPlane) << "first world-space arc keeps its birth orientation";
+    EXPECT_TRUE(zPlane) << "subsequent birth follows the new heading";
+
+    // Existing assets use simulation axes and must neither allocate nor rotate the new attribute.
+    em.render[0].ints["AxisSpace"] = 0;
+    VFX::VfxWorld legacy;
+    ASSERT_TRUE(Math::TryMakeAxisAngle({0.F,1.F,0.F},Math::kPi/2.F,owner.rotation));
+    const auto legacyHandle = legacy.SpawnFromAsset("legacy-axis",system,owner);
+    ASSERT_TRUE(legacyHandle.IsValid());
+    legacy.Tick(0.1F);
+    ASSERT_NE(legacy.TryGetInstance(legacyHandle),nullptr);
+    EXPECT_TRUE(legacy.TryGetInstance(legacyHandle)->GetEmitterState(0).spawnOrientation.empty());
+    ParticleRenderBridge::ExtractVfx(legacy,draw,{0,0,6},{0,0,-1});
+    ASSERT_EQ(draw.ribbonBatches.size(),1U);
+    for (const auto& v:draw.ribbonBatches.front().vertices) EXPECT_NEAR(v.position.z,0.F,1e-5F);
+}
+
+TEST(ParticleRenderBridgeTest, ArcCandidatesAreBoundedAndPreferCenteredOverOffscreen) {
+    auto system=VFX::CreateParticleTemplate(VFX::ParticleTemplateKind::Empty);system.emitters[0].emitterUpdate.clear();
+    auto burst=Asset::MakeDefaultParticleModule(17U,Asset::ParticleModuleType::SpawnBurst);burst.ints["Count"]=1;system.emitters[0].emitterUpdate.push_back(burst);
+    system.emitters[0].render={Asset::MakeDefaultParticleModule(18U,Asset::ParticleModuleType::ArcRenderer)};
+    VFX::VfxWorld world;world.SetQualityLevel(0);for(int i=0;i<28;++i){VFX::VfxOwner owner;owner.position={100.F+static_cast<float>(i),0,-5};ASSERT_TRUE(world.SpawnFromAsset("arc-budget",system,owner).IsValid());}
+    VFX::VfxOwner center;center.position={0,0,-5};ASSERT_TRUE(world.SpawnFromAsset("arc-budget",system,center).IsValid());world.Tick(1.F/30.F);
+    VfxDrawList draw;ParticleRenderBridge::ExtractVfx(world,draw,{0,0,0},{0,0,-1});EXPECT_EQ(draw.ribbonBatches.size(),24U);
+    bool near=false;for(const auto& batch:draw.ribbonBatches)for(const auto& v:batch.vertices)if(std::abs(v.position.x)<2.F)near=true;EXPECT_TRUE(near);
+}
+
+
+TEST(ParticleRenderBridgeTest, BeamUsesCapturedOrientationAndSharedLowBudget) {
+    auto system=VFX::CreateParticleTemplate(VFX::ParticleTemplateKind::Empty);
+    auto& em=system.emitters[0];em.space=Asset::ParticleSimSpace::World;
+    em.emitterUpdate.clear();
+    auto burst=Asset::MakeDefaultParticleModule(17U,Asset::ParticleModuleType::SpawnBurst);
+    burst.ints["Count"]=1;em.emitterUpdate.push_back(burst);
+    auto beam=Asset::MakeDefaultParticleModule(18U,Asset::ParticleModuleType::BeamRenderer);
+    beam.vectors["Axis"].constant={1,0,0};beam.floats["Length"].constant=5.F;beam.ints["AxisSpace"]=1;em.render={beam};
+    VFX::VfxWorld world;world.SetQualityLevel(0);VFX::VfxOwner owner{};
+    ASSERT_TRUE(Math::TryMakeAxisAngle({0,1,0},Math::kPi/2,owner.rotation));
+    const auto h=world.SpawnFromAsset("beam-axis",system,owner);ASSERT_TRUE(h.IsValid());world.Tick(1.F/30.F);
+    const auto* instance=world.TryGetInstance(h);ASSERT_NE(instance,nullptr);
+    ASSERT_EQ(instance->GetEmitterState(0).spawnOrientation.size(),1U);
+    owner.rotation={};ASSERT_TRUE(world.SetOwner(h,owner));world.Tick(1.F/30.F);
+    VfxDrawList draw;ParticleRenderBridge::ExtractVfx(world,draw,{0,3,6},{0,0,-1});
+    ASSERT_EQ(draw.ribbonBatches.size(),1U);
+    EXPECT_EQ(draw.ribbonBatches[0].vertices.size(),8U*24U*3U);
+    EXPECT_FALSE(draw.ribbonBatches[0].connectedTrail);
+    float minZ=100.F,maxX=-100.F,minX=100.F;
+    for(const auto& v:draw.ribbonBatches[0].vertices){minZ=std::min(minZ,v.position.z);minX=std::min(minX,v.position.x);maxX=std::max(maxX,v.position.x);}
+    EXPECT_NEAR(minZ,-5.F,1e-4F);EXPECT_LT(maxX-minX,1.5F);
+}
+TEST(ParticleRenderBridgeTest, AstralRuptureKeepsCriticalStagesWithinSharedBudget) {
+    const auto system=VFX::CreateParticleTemplate(VFX::ParticleTemplateKind::AstralRupture);
+    for(std::uint8_t q:{0U,2U}) {
+        VFX::VfxWorld world;world.SetQualityLevel(q);
+        ASSERT_TRUE(world.SpawnFromAsset("astral-stress",system).IsValid());
+        std::size_t peak=0;
+        for(int i=0;i<255;++i){
+            world.Tick(1.F/30.F);
+            if(i%10!=0)continue;
+            VfxDrawList draw;ParticleRenderBridge::ExtractVfx(world,draw,{3,5,12},{0,0,-1});
+            EXPECT_LE(draw.ribbonBatches.size(),q==0?24U:64U);
+            for(const auto& b:draw.ribbonBatches)EXPECT_FALSE(b.connectedTrail);
+            EXPECT_LE(draw.stats.ribbonVerticesExtracted,(q==0?24U*24U*24U:64U*72U*24U));
+            if(i>=105&&i<=125){EXPECT_GE(draw.ribbonBatches.size(),9U);EXPECT_FALSE(draw.lightCandidates.empty());}
+            peak=std::max(peak,draw.ribbonBatches.size());
+        }
+        EXPECT_GE(peak,10U);
+    }
+}
+TEST(ParticleRenderBridgeTest, ConnectedRibbonAloneOptsIntoTiledTrailShader) {
+    auto system=VFX::CreateParticleTemplate(VFX::ParticleTemplateKind::Empty);
+    auto& em=system.emitters[0];em.emitterUpdate.clear();
+    auto burst=Asset::MakeDefaultParticleModule(17U,Asset::ParticleModuleType::SpawnBurst);
+    burst.ints["Count"]=4;em.emitterUpdate.push_back(burst);
+    for(auto& m:em.particleSpawn)if(m.type==Asset::ParticleModuleType::ShapePoint)
+        m=Asset::MakeDefaultParticleModule(m.id,Asset::ParticleModuleType::ShapeBox);
+    em.render={Asset::MakeDefaultParticleModule(18U,Asset::ParticleModuleType::RibbonRenderer)};
+    VFX::VfxWorld world;
+    ASSERT_TRUE(world.SpawnFromAsset("connected-ribbon",system).IsValid());world.Tick(.1F);
+    VfxDrawList draw;ParticleRenderBridge::ExtractVfx(world,draw,{0,0,6},{0,0,-1});
+    ASSERT_EQ(draw.ribbonBatches.size(),1U);
+    EXPECT_TRUE(draw.ribbonBatches[0].connectedTrail);
+    EXPECT_EQ(draw.ribbonBatches[0].vertices.size(),18U);
+}
 TEST(ParticleRenderBridgeTest, ExtractVfx_EmitsParticleColoredPointLightsInWorldSpace) {
     Asset::ParticleSystemAsset asset = VFX::CreateParticleTemplate(VFX::ParticleTemplateKind::Empty);
     asset.looping = true;
@@ -51,6 +188,88 @@ TEST(ParticleRenderBridgeTest, ExtractVfx_EmitsParticleColoredPointLightsInWorld
     EXPECT_FLOAT_EQ(light.range, 6.0F);
 }
 
+TEST(ParticleRenderBridgeTest, GasTemplatesEmitFractionalAtlasFramesAndBoundedLightAtLow) {
+    VFX::VfxWorld world;
+    world.SetQualityLevel(0U);
+    const auto fire = world.SpawnFromAsset("fire",VFX::CreateParticleTemplate(VFX::ParticleTemplateKind::Fire));
+    const auto smoke = world.SpawnFromAsset("smoke",VFX::CreateParticleTemplate(VFX::ParticleTemplateKind::Smoke));
+    ASSERT_TRUE(fire.IsValid()); ASSERT_TRUE(smoke.IsValid());
+    for (int i=0;i<25;++i) world.Tick(1.0F/30.0F);
+    VfxDrawList draw;
+    ParticleRenderBridge::ExtractVfx(world,draw,{}, {0.0F,0.0F,-1.0F});
+    unsigned int seen=0;
+    for (const auto& batch:draw.batches) {
+        if (VFX::ParseBuiltinFlipbook(batch.texturePath)==VFX::BuiltinFlipbook::None) continue;
+        EXPECT_EQ(batch.rows,VFX::kBuiltinFlipbookGrid);
+        EXPECT_EQ(batch.cols,VFX::kBuiltinFlipbookGrid);
+        EXPECT_EQ(batch.frameBlend,1);
+        bool fractional=false;
+        for (const auto& sprite:batch.instances) {
+            EXPECT_GE(sprite.frame,0.0F); EXPECT_LE(sprite.frame,15.0F);
+            fractional |= std::abs(sprite.frame-std::round(sprite.frame))>0.01F;
+        }
+        EXPECT_TRUE(fractional);
+        ++seen;
+    }
+    EXPECT_EQ(seen,2U);
+    EXPECT_EQ(draw.lightCandidates.size(),1U);
+}
+
+TEST(ParticleRenderBridgeTest, HeatHazeExtractsLocalRefractionWithoutColoredSprite) {
+    auto asset=VFX::CreateParticleTemplate(VFX::ParticleTemplateKind::HeatHaze);
+    ASSERT_EQ(asset.emitters.size(),1U);
+    VFX::VfxWorld world;
+    const auto heat=world.SpawnFromAsset("heat",asset);
+    ASSERT_TRUE(heat.IsValid());
+    for (int i=0;i<30;++i) world.Tick(1.0F/30.0F);
+    VfxDrawList draw;
+    ParticleRenderBridge::ExtractVfx(world,draw,{}, {0.0F,0.0F,-1.0F});
+    ASSERT_FALSE(draw.heatCandidates.empty());
+    EXPECT_TRUE(draw.batches.empty());
+    EXPECT_EQ(draw.stats.heatCandidatesExtracted,draw.heatCandidates.size());
+    for (const auto& candidate:draw.heatCandidates) {
+        EXPECT_FLOAT_EQ(candidate.radius,0.55F);
+        EXPECT_FLOAT_EQ(candidate.intensity,8.0F);
+        EXPECT_GT(candidate.opacity,0.0F);
+    }
+    asset.emitters.front().render.front().floats["Intensity"].constant=0.0F;
+    VFX::VfxWorld off;
+    ASSERT_TRUE(off.SpawnFromAsset("heat_off",asset).IsValid());
+    for (int i=0;i<30;++i) off.Tick(1.0F/30.0F);
+    ParticleRenderBridge::ExtractVfx(off,draw,{}, {0.0F,0.0F,-1.0F});
+    EXPECT_TRUE(draw.heatCandidates.empty());
+    EXPECT_EQ(draw.stats.heatCandidatesExtracted,0U);
+}
+
+TEST(ParticleRenderBridgeTest, HeatOverflowRetainsCenteredSourceRegardlessOfSpawnOrder) {
+    auto asset=VFX::CreateParticleTemplate(VFX::ParticleTemplateKind::HeatHaze);
+    asset.emitters.front().space=Asset::ParticleSimSpace::Local;
+    const auto run=[&](bool centeredFirst) {
+        VFX::VfxWorld world;
+        world.SetQualityLevel(2U);
+        const auto add=[&](float x, std::uint32_t seed) {
+            VFX::VfxOwner owner{};
+            owner.position={x,0.0F,-4.0F};
+            EXPECT_TRUE(world.SpawnFromAsset("heat_overflow",asset,owner,0U,seed).IsValid());
+        };
+        if (centeredFirst) add(0.0F,99U);
+        for (std::uint32_t i=0U;i<40U;++i) add(i%2U==0U ? 20.0F : -20.0F,i+1U);
+        if (!centeredFirst) add(0.0F,99U);
+        for (int i=0;i<45;++i) world.Tick(1.0F/30.0F);
+        VfxDrawList draw;
+        ParticleRenderBridge::ExtractVfx(world,draw,{}, {0.0F,0.0F,-1.0F});
+        EXPECT_EQ(draw.heatCandidates.size(),kMaximumVfxHeatCandidatesPerFrame);
+        EXPECT_EQ(draw.stats.heatCandidatesExtracted,draw.heatCandidates.size());
+        EXPECT_GT(draw.stats.heatCandidatesTruncated,0U);
+        return std::count_if(draw.heatCandidates.begin(),draw.heatCandidates.end(),
+            [](const auto& h){return std::abs(h.position.x)<2.0F;});
+    };
+    const auto first=run(true);
+    const auto last=run(false);
+    EXPECT_GT(first,0);
+    EXPECT_EQ(first,last);
+}
+
 TEST(ParticleRenderBridgeTest, BuildGpuParticleSeed_PacksCpuSoaAndPreservesIdentity) {
     VFX::VfxEmitterState state;
     state.liveCount = 2U;
@@ -80,6 +299,8 @@ TEST(ParticleRenderBridgeTest, BuildGpuParticleSeed_PacksCpuSoaAndPreservesIdent
     EXPECT_FLOAT_EQ(gpuParticles[1].positionZ, 6.0F);
     EXPECT_FLOAT_EQ(gpuParticles[0].velocityY, 0.3F);
     EXPECT_FLOAT_EQ(gpuParticles[1].ageSeconds, 0.5F);
+    EXPECT_FLOAT_EQ(gpuParticles[0].lifetimeSeconds,1.75F);
+    EXPECT_FLOAT_EQ(gpuParticles[1].lifetimeSeconds,2.5F);
     EXPECT_FLOAT_EQ(gpuParticles[1].colorG, 0.25F);
     EXPECT_FLOAT_EQ(gpuParticles[0].sizeY, 1.5F);
     EXPECT_FLOAT_EQ(gpuParticles[1].rotationRadians, Math::kPi / 2.0F);
@@ -294,7 +515,7 @@ TEST(ParticleRenderBridgeTest, RenderQueue_AppendsCopiesAndSortsParticleItemsDet
     EXPECT_EQ(queue.particleItems[2].entity, (Scene::Entity{9U, 1U}));
 }
 
-TEST(ParticleRenderBridgeTest, GpuProgramCompatibility_AcceptsRateAndBurstButRejectsDistanceAndSpawnModules) {
+TEST(ParticleRenderBridgeTest, GpuProgramCompatibility_AcceptsRateBurstAndBoundedRandomSpawnRejectsDistance) {
     VFX::ParticleProgram program;
     program.enabled = true;
     program.space = Asset::ParticleSimSpace::World;
@@ -321,9 +542,190 @@ TEST(ParticleRenderBridgeTest, GpuProgramCompatibility_AcceptsRateAndBurstButRej
 
     VFX::VfxParticleSpawnOp spawn;
     spawn.type = Asset::ParticleModuleType::InitialLifetime;
+    spawn.floatA.constant=2.5F;
     program.particleSpawnOps.push_back(spawn);
+    EXPECT_TRUE(IsVfxGpuEmitterProgramCompatible(program,&error)) << error;
+    program.particleSpawnOps.back().floatA.kind=Asset::ParticleValueKind::RandomRange;
+    program.particleSpawnOps.back().floatA.min=0.5F;
+    program.particleSpawnOps.back().floatA.max=2.5F;
+    EXPECT_TRUE(IsVfxGpuEmitterProgramCompatible(program,&error))<<error;
+    program.particleSpawnOps.back().floatA.min=-1.F;
     EXPECT_FALSE(IsVfxGpuEmitterProgramCompatible(program, &error));
     EXPECT_NE(error.find("particle-spawn"), std::string::npos);
+}
+
+TEST(ParticleRenderBridgeTest, LiteralFluidFlowUsesGpuAndUnsupportedControlsRetainCpu) {
+    auto sys=VFX::CreateParticleTemplate(VFX::ParticleTemplateKind::Empty);
+    sys.emitters[0].target=Asset::ParticleSimTarget::Auto;
+    sys.emitters[0].particleUpdate.push_back(Asset::MakeDefaultParticleModule(99U,Asset::ParticleModuleType::FluidFlow));
+    VFX::ParticleProgram program;std::vector<VFX::ParticleCompileMessage> messages;
+    ASSERT_TRUE(VFX::CompileParticleEmitter(sys,0U,program,messages));
+    std::string reason;ASSERT_TRUE(IsVfxGpuEmitterProgramCompatible(program,&reason))<<reason;
+    VfxGpuSimulationParams params;
+    ASSERT_TRUE(BuildVfxGpuSimulationParams(program,.02F,params,&reason,123U,0U));
+    EXPECT_NE(params.updateFlags&kVfxGpuFluidFlow,0U);
+    EXPECT_FLOAT_EQ(params.fluidWindCoupling[3],4.F);
+    EXPECT_FLOAT_EQ(params.fluidControls[0],1.5F);
+    program.maxParticles=4097U;
+    EXPECT_FALSE(IsVfxGpuEmitterProgramCompatible(program,&reason));
+    program.maxParticles=1000U;
+    program.particleUpdateOps.back().floatA.kind=Asset::ParticleValueKind::RandomRange;
+    EXPECT_FALSE(IsVfxGpuEmitterProgramCompatible(program,&reason));
+    EXPECT_FALSE(reason.empty());
+}
+
+TEST(ParticleRenderBridgeTest, GpuConstantSpawnParametersRetainUserValuesAndBoundAlphaSorting) {
+    VFX::ParticleProgram program;
+    program.maxParticles=128U;
+    program.renderers.push_back(VFX::VfxRendererDesc{});
+    VFX::VfxParticleSpawnOp velocity; velocity.type=Asset::ParticleModuleType::InitialVelocity;
+    velocity.vecA.constant={1.0F,4.0F,-2.0F};
+    VFX::VfxParticleSpawnOp lifetime; lifetime.type=Asset::ParticleModuleType::InitialLifetime;
+    lifetime.floatA.constant=2.0F;
+    VFX::VfxParticleSpawnOp color; color.type=Asset::ParticleModuleType::InitialColor;
+    color.colorA.constant={0.2F,0.5F,1.5F}; color.colorA.alpha=0.8F;
+    VFX::VfxParticleSpawnOp size; size.type=Asset::ParticleModuleType::InitialSize;
+    size.floatA.constant=0.5F; size.vecA.constant={2.0F,0.4F,1.0F};
+    program.particleSpawnOps={velocity,lifetime,color,size};
+    VfxGpuSimulationParams params;
+    std::string error;
+    ASSERT_TRUE(BuildVfxGpuSimulationParams(program,0.02F,params,&error,31U,10U))<<error;
+    EXPECT_FLOAT_EQ(params.spawnVelocityX,1.0F);
+    EXPECT_FLOAT_EQ(params.spawnVelocityY,4.0F);
+    EXPECT_FLOAT_EQ(params.spawnVelocityZ,-2.0F);
+    EXPECT_FLOAT_EQ(params.spawnLifetimeSeconds,2.0F);
+    EXPECT_FLOAT_EQ(params.spawnColorB,1.5F);
+    EXPECT_FLOAT_EQ(params.spawnColorA,0.8F);
+    EXPECT_FLOAT_EQ(params.spawnSizeX,1.0F);
+    EXPECT_FLOAT_EQ(params.spawnSizeY,0.2F);
+    program.renderers.front().blend=1;
+    EXPECT_TRUE(IsVfxGpuEmitterProgramCompatible(program,&error)) << error;
+    program.maxParticles=4096U;
+    EXPECT_TRUE(IsVfxGpuEmitterProgramCompatible(program,&error)) << error;
+    program.maxParticles=4097U;
+    EXPECT_FALSE(IsVfxGpuEmitterProgramCompatible(program,&error));
+    EXPECT_NE(error.find("Alpha"),std::string::npos);
+}
+
+TEST(ParticleRenderBridgeTest, GpuBirthProgramPreservesOrderAndRejectsUnsupportedInputs) {
+    using Module=Asset::ParticleModuleType;
+    using Kind=Asset::ParticleValueKind;
+    VFX::ParticleProgram p;p.maxParticles=128U;p.renderers.push_back(VFX::VfxRendererDesc{});
+    VFX::VfxParticleSpawnOp velocity;velocity.type=Module::InitialVelocity;
+    velocity.vecA.kind=Kind::RandomRange;velocity.vecA.min={-1.F,0.F,-2.F};velocity.vecA.max={1.F,2.F,3.F};
+    VFX::VfxParticleSpawnOp shape;shape.type=Module::ShapeTorus;
+    shape.floatA.constant=2.F;shape.floatB.constant=0.4F;shape.normalSpeed.constant=1.5F;shape.surface=1;
+    VFX::VfxParticleSpawnOp size;size.type=Module::InitialSize;
+    size.floatA.kind=Kind::RandomRange;size.floatA.min=0.1F;size.floatA.max=0.7F;size.vecA.constant={1.F,2.F,1.F};
+    p.particleSpawnOps={velocity,shape,size};
+    VfxGpuSimulationParams params;VfxGpuLifetimeTables table;
+    ASSERT_TRUE(BuildVfxGpuSimulationParams(p,0.02F,params,nullptr,42U,5U));
+    ASSERT_TRUE(BuildVfxGpuLifetimeTables(p,table));
+    EXPECT_EQ(params.spawnOpCount,3U);EXPECT_EQ(params.randomSeed,42U);
+    EXPECT_EQ(table.spawnOps[0].meta[0],static_cast<std::uint32_t>(VfxGpuSpawnOpcode::Velocity));
+    EXPECT_EQ(table.spawnOps[0].meta[1],2U);EXPECT_FLOAT_EQ(table.spawnOps[0].low[2],-2.F);
+    EXPECT_EQ(table.spawnOps[1].meta[0],static_cast<std::uint32_t>(VfxGpuSpawnOpcode::Torus));
+    EXPECT_EQ(table.spawnOps[1].meta[2],1U);EXPECT_FLOAT_EQ(table.spawnOps[1].low[3],1.5F);
+    EXPECT_EQ(table.spawnOps[2].meta[1],1U);EXPECT_FLOAT_EQ(table.spawnOps[2].high[3],0.7F);
+    p.particleSpawnOps[1].floatB.kind=Kind::UserParameter;
+    EXPECT_FALSE(IsVfxGpuEmitterProgramCompatible(p));
+    p.particleSpawnOps[1].floatB.kind=Kind::Constant;
+    p.particleSpawnOps[0].vecA.max.x=-2.F;
+    EXPECT_FALSE(IsVfxGpuEmitterProgramCompatible(p));
+    p.particleSpawnOps[0]=velocity;
+    p.particleSpawnOps.resize(kVfxGpuSpawnMaxOps+1,shape);
+    EXPECT_FALSE(IsVfxGpuEmitterProgramCompatible(p));
+}
+
+TEST(ParticleRenderBridgeTest, GpuLifetimeUsesCompiledSamplesAndRejectsVaryingCollision) {
+    VFX::ParticleProgram p;
+    p.maxParticles=64U;
+    p.renderers.push_back(VFX::VfxRendererDesc{});
+    p.renderers.front().texturePath="builtin://vfx/fire";
+    VFX::VfxCurveTable scale;
+    VFX::VfxGradientTable tint;
+    for(std::size_t i=0;i<VFX::kVfxLookupTableSize;++i) {
+        scale.samples[i]=0.5F+static_cast<float>(i)/255.F;
+        tint.samples[i]={{0.3F,0.6F,1.F},1.F-static_cast<float>(i)/255.F};
+    }
+    p.curveTables.push_back(scale); p.gradientTables.push_back(tint);
+    VFX::VfxParticleUpdateOp color; color.type=Asset::ParticleModuleType::ColorOverLife;
+    color.colorA.kind=Asset::ParticleValueKind::Gradient;
+    VFX::VfxParticleUpdateOp size; size.type=Asset::ParticleModuleType::SizeOverLife;
+    size.floatA.kind=Asset::ParticleValueKind::Curve;
+    VFX::VfxParticleUpdateOp spin; spin.type=Asset::ParticleModuleType::RotationRate;
+    spin.floatA.constant=90.F;
+    VFX::VfxParticleUpdateOp curl; curl.type=Asset::ParticleModuleType::CurlNoise;
+    curl.floatA.constant=2.F; curl.floatB.constant=1.1F; curl.floatC.constant=0.8F;
+    VFX::VfxParticleUpdateOp wind; wind.type=Asset::ParticleModuleType::Wind;
+    wind.vecA.constant={1.F,2.F,3.F}; wind.floatA.constant=0.4F;
+    p.particleUpdateOps={color,size,spin,curl,wind};
+    VfxGpuLifetimeTables tables;
+    ASSERT_TRUE(BuildVfxGpuLifetimeTables(p,tables));
+    for(std::size_t i=0;i<VFX::kVfxLookupTableSize;++i) {
+        EXPECT_FLOAT_EQ(tables.dynamics[i][0],scale.samples[i]);
+        EXPECT_FLOAT_EQ(tables.dynamics[i][1],Math::kPi/2.F);
+        EXPECT_FLOAT_EQ(tables.color[i][3],tint.samples[i].alpha);
+    }
+    VfxGpuSimulationParams params;
+    ASSERT_TRUE(BuildVfxGpuSimulationParams(p,0.016F,params));
+    EXPECT_EQ(params.updateFlags,kVfxGpuSupportedUpdateFlags & ~(kVfxGpuObjectWake|kVfxGpuFluidFlow));
+    EXPECT_EQ(params.flipbookMode,1U); EXPECT_EQ(params.flipbookFrames,16U);
+    EXPECT_FLOAT_EQ(params.windY,2.F);
+    p.particleUpdateOps.back().floatA.kind=Asset::ParticleValueKind::UserParameter;
+    EXPECT_FALSE(IsVfxGpuEmitterProgramCompatible(p));
+    p.particleUpdateOps.back()=wind;
+    VFX::VfxParticleUpdateOp collision; collision.type=Asset::ParticleModuleType::CollisionPhysics;
+    p.particleUpdateOps.push_back(collision);
+    EXPECT_TRUE(IsVfxGpuEmitterProgramCompatible(p));
+    p.particleUpdateOps.back().floatA.kind=Asset::ParticleValueKind::UserParameter;
+    EXPECT_FALSE(IsVfxGpuEmitterProgramCompatible(p));
+    p.particleUpdateOps.pop_back();
+    p.curveTables.front().samples[3]=-1.F;
+    EXPECT_FALSE(BuildVfxGpuLifetimeTables(p,tables));
+}
+
+TEST(ParticleRenderBridgeTest, GpuOwnerInheritanceAndWakeCompileAndValidate) {
+    VFX::ParticleProgram p;p.maxParticles=64U;p.renderers.push_back(VFX::VfxRendererDesc{});
+    VFX::VfxParticleSpawnOp inherit;inherit.type=Asset::ParticleModuleType::InheritOwnerVelocity;
+    inherit.floatA.kind=Asset::ParticleValueKind::RandomRange;inherit.floatA.min=0.2F;inherit.floatA.max=0.7F;
+    p.particleSpawnOps={inherit};
+    VFX::VfxParticleUpdateOp wake;wake.type=Asset::ParticleModuleType::ObjectWake;
+    wake.floatA.constant=40.F;wake.floatB.constant=30.F;wake.floatC.constant=150.F;
+    p.particleUpdateOps={wake};
+    VfxGpuSimulationParams params;VfxGpuLifetimeTables tables;
+    ASSERT_TRUE(BuildVfxGpuSimulationParams(p,0.016F,params));
+    ASSERT_TRUE(BuildVfxGpuLifetimeTables(p,tables));
+    EXPECT_EQ(params.spawnOpCount,1U);EXPECT_EQ(params.updateFlags,kVfxGpuObjectWake);
+    EXPECT_EQ(tables.spawnOps[0].meta[0],static_cast<std::uint32_t>(VfxGpuSpawnOpcode::InheritOwnerVelocity));
+    EXPECT_EQ(tables.spawnOps[0].meta[1],1U);
+    EXPECT_FLOAT_EQ(tables.spawnOps[0].low[0],0.2F);EXPECT_FLOAT_EQ(tables.spawnOps[0].high[0],0.7F);
+    EXPECT_EQ(params.wakeControls,(std::array<float,4>{20.F,20.F,100.F,0.F}));
+    p.particleUpdateOps.push_back(wake);EXPECT_FALSE(IsVfxGpuEmitterProgramCompatible(p));
+    p.particleUpdateOps.pop_back();p.particleUpdateOps[0].floatA.kind=Asset::ParticleValueKind::RandomRange;
+    EXPECT_FALSE(IsVfxGpuEmitterProgramCompatible(p));
+    p.particleUpdateOps[0]=wake;p.particleSpawnOps[0].floatA.kind=Asset::ParticleValueKind::UserParameter;
+    EXPECT_FALSE(IsVfxGpuEmitterProgramCompatible(p));
+}
+
+TEST(ParticleRenderBridgeTest, GpuCollisionUsesAuthoredControlsAndRejectsMultiplePasses) {
+    VFX::ParticleProgram p;p.maxParticles=256U;p.renderers.push_back(VFX::VfxRendererDesc{});
+    p.attributeMask|=VFX::ToMask(VFX::VfxAttributeBit::PrevPosition)|VFX::ToMask(VFX::VfxAttributeBit::Size);
+    VFX::VfxParticleUpdateOp plane;plane.type=Asset::ParticleModuleType::CollisionPlane;
+    plane.vecA.constant={0.F,1.F,0.F};plane.vecB.constant={0.F,2.F,0.F};
+    plane.floatA.constant=0.6F;plane.floatB.constant=0.2F;plane.floatC.constant=0.15F;plane.intA=1;
+    p.particleUpdateOps={plane};
+    VfxGpuSimulationParams params;
+    ASSERT_TRUE(BuildVfxGpuSimulationParams(p,0.02F,params));
+    EXPECT_EQ(params.collisionMode,1U);EXPECT_EQ(params.collisionKill,1U);EXPECT_EQ(params.collisionHasSize,1U);
+    EXPECT_FLOAT_EQ(params.collisionPlanePoint[1],1.F);EXPECT_FLOAT_EQ(params.collisionPlaneNormal[1],1.F);
+    EXPECT_FLOAT_EQ(params.collisionCoefficients[0],0.6F);EXPECT_FLOAT_EQ(params.collisionCoefficients[2],0.15F);
+    auto physics=plane;physics.type=Asset::ParticleModuleType::CollisionPhysics;physics.floatD.constant=0.4F;
+    p.particleUpdateOps.push_back(physics);EXPECT_FALSE(IsVfxGpuEmitterProgramCompatible(p));
+    p.particleUpdateOps={physics};ASSERT_TRUE(BuildVfxGpuSimulationParams(p,0.02F,params));
+    EXPECT_EQ(params.collisionMode,2U);EXPECT_FLOAT_EQ(params.collisionCoefficients[3],0.4F);
+    p.particleUpdateOps.front().floatD.kind=Asset::ParticleValueKind::RandomRange;
+    EXPECT_FALSE(IsVfxGpuEmitterProgramCompatible(p));
 }
 
 TEST(ParticleRenderBridgeTest, GpuSpawnSchedulePreservesSpawnRateFractionalCarryAcrossFrames) {
@@ -442,13 +844,20 @@ TEST(ParticleRenderBridgeTest, GpuProgramCompatibility_RejectsUnsupportedSpaceMo
     program.space = Asset::ParticleSimSpace::World;
 
     VFX::VfxParticleUpdateOp unsupported;
-    unsupported.type = Asset::ParticleModuleType::CurlNoise;
+    unsupported.type = Asset::ParticleModuleType::CollisionDepth;
     program.particleUpdateOps.push_back(unsupported);
     EXPECT_FALSE(IsVfxGpuEmitterProgramCompatible(program, &error));
     program.particleUpdateOps.clear();
 
     program.renderers.front().type = Asset::ParticleModuleType::RibbonRenderer;
-    EXPECT_FALSE(IsVfxGpuEmitterProgramCompatible(program, &error));
+    program.maxParticles=128;
+    EXPECT_TRUE(IsVfxGpuEmitterProgramCompatible(program,&error))<<error;
+    program.renderers.front().perParticle=1;
+    EXPECT_FALSE(IsVfxGpuEmitterProgramCompatible(program,&error));
+    program.renderers.front().perParticle=0;program.maxParticles=4097U;
+    EXPECT_FALSE(IsVfxGpuEmitterProgramCompatible(program,&error));
+    program.renderers.front().type=Asset::ParticleModuleType::MeshRenderer;
+    EXPECT_FALSE(IsVfxGpuEmitterProgramCompatible(program,&error));
 }
 
 TEST(ParticleRenderBridgeTest, GpuProgramCompatibility_RejectsNonLiteralGravityAndInvalidDrag) {
@@ -551,11 +960,11 @@ TEST(ParticleRenderBridgeTest, BuildGpuSimulationParamsUsesCpuEffectiveSeed) {
     EXPECT_EQ(params.randomSeed, 123U);
 }
 
-TEST(ParticleRenderBridgeTest, GpuSpawnShaderAllocatesParticleIdsOnlyAfterCapacityReservation) {
+TEST(ParticleRenderBridgeTest, GpuSpawnShaderReservesBirthHeadroomBeforeAllocatingIds) {
     const std::size_t capacityCheck =
-        Shader::VfxGpu::kSimulate.find("if (outputSlot >= capacity)");
+        Shader::VfxGpu::kSimulate.find("if (index >= sourceCount + spawnCount) return;");
     const std::size_t idAllocation =
-        Shader::VfxGpu::kSimulate.find("atomicAdd(destinationCounters.nextParticleId, 1u)");
+        Shader::VfxGpu::kSimulate.find("atomicMax(destinationCounters.nextParticleId, particleId + 1u)");
     ASSERT_NE(capacityCheck, std::string_view::npos);
     ASSERT_NE(idAllocation, std::string_view::npos);
     EXPECT_LT(capacityCheck, idAllocation);
@@ -568,6 +977,26 @@ TEST(ParticleRenderBridgeTest, GpuSpawnShaderUsesCpuParticleSeedHash) {
                   "HashVfxSeed(params.countsAndSeed.z, particleId)"),
               std::string_view::npos);
     EXPECT_EQ(Shader::VfxGpu::kSimulate.find("HashSeed(particleId ^"), std::string_view::npos);
+}
+
+TEST(ParticleRenderBridgeTest, RequestedGpuFallsBackOnUnsupportedBackendWithoutLosingSimulation) {
+    VFX::VfxWorld world;
+    world.SetQualityLevel(2U);
+    auto asset=VFX::CreateParticleTemplate(VFX::ParticleTemplateKind::Empty);
+    asset.emitters[0].target=Asset::ParticleSimTarget::Gpu;
+    asset.emitters[0].particleSpawn.clear();
+    asset.emitters[0].render[0].ints["Blend"]=0;
+    const auto handle=world.SpawnFromAsset("explicit-gpu-fallback",asset);
+    ASSERT_TRUE(handle.IsValid());
+    NullRenderDevice device;
+    VfxGpuEmitterResourceStore resources(device);
+    for (int i=0;i<30;++i) resources.TickWorld(world,1.0F/30.0F);
+    const auto* instance=world.TryGetInstance(handle);
+    ASSERT_NE(instance,nullptr);
+    EXPECT_TRUE(instance->GetSimulationOwnership().TryGet(0U)->CanSimulateCpu());
+    EXPECT_GT(instance->GetLiveCount(),0U);
+    EXPECT_EQ(resources.GetEntryCount(),0U);
+    EXPECT_TRUE(instance->GetEmitterBackendStatus(0U).starts_with("CPU fallback:"));
 }
 
 TEST(ParticleRenderBridgeTest, ResourceStoreKeepsUnsupportedProgramsOnCpuWithoutAllocatingGpuOwnership) {

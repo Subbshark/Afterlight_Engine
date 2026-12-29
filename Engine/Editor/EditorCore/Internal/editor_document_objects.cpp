@@ -6,6 +6,9 @@
 #include "shell/widget/editor_widget_icons.h"
 #include "logging_macros.h"
 #include "animation_clip_asset.h"
+#include "particle_system_asset.h"
+#include "asset_type_registry.h"
+#include "i_project_file_index.h"
 #include "animation_library_asset.h"
 #include "asset_import_queue.h"
 #include "montage_library_asset.h"
@@ -394,6 +397,55 @@ Scene::Entity Editor::CreateSceneObjectEntityInternal(const Scene::Objects::Scen
 
 Scene::Entity Editor::CreateDocumentSceneObject(
     const Scene::Objects::SceneObjectKind kind, const Scene::Entity explicitParent) {
+    return CreateDocumentSceneObjectImpl(kind,explicitParent,{});
+}
+
+Scene::Entity Editor::PlaceParticleSystemAsset(
+    const std::filesystem::path& relativePath, const Scene::Entity parent) {
+    const auto fail=[&](std::string_view reason) {
+        m_nextPlacementPoint.reset();
+        m_contentStatusMessage=std::string(reason);
+        return Scene::kInvalidEntity;
+    };
+    if(!m_services || !IsAuthoringCommandAllowed())return fail("Stop Play before placing a VFX asset.");
+    const auto root=m_services->GetProjectFileIndex().GetContentRoot();
+    if(root.empty() || relativePath.empty() || relativePath.has_root_path() ||
+       std::find(relativePath.begin(),relativePath.end(),std::filesystem::path(".."))!=relativePath.end())
+        return fail("Only project Particle System assets can be placed.");
+    std::error_code ec;
+    const auto path=std::filesystem::weakly_canonical(root/relativePath,ec);
+    if(ec)return fail("Could not resolve the Particle System asset.");
+    const auto content=std::filesystem::weakly_canonical(root,ec);
+    if(ec)return fail("Could not resolve project Content.");
+    const auto rel=path.lexically_relative(content);
+    if(rel.empty() || rel.has_root_path() || *rel.begin()==".." ||
+       !std::filesystem::is_regular_file(path,ec) || ec ||
+       Asset::ExpectedAssetKindForPath(path)!=Asset::AssetKind::ParticleSystem)
+        return fail("Selected file is not a project Particle System asset.");
+    Asset::ParticleSystemAsset system;
+    if(!Asset::LoadParticleSystemAsset(path,system))
+        return fail("Particle System asset is invalid or cannot be loaded.");
+    Scene::ParticleEmitterComponent emitter{};
+    emitter.systemAssetPath=rel.generic_string();
+    if(!Scene::IsParticleEmitterComponentValid(emitter))
+        return fail("Particle System reference is invalid.");
+    Scene::Entity target=parent;
+    if(!m_entityDocumentActive && IsOutlinerLayoutActive() && IsDocumentEntity(target)) {
+        target=ResolvePlaceableParent(target);
+        if(target==GetDocumentSceneRoot() || target==GetDocumentViewport())
+            target=ResolveNewObjectParentFor(Scene::Objects::SceneObjectKind::ParticleEmitter3D);
+    }
+    auto created=CreateDocumentSceneObjectImpl(Scene::Objects::SceneObjectKind::ParticleEmitter3D,target,
+                                                emitter.systemAssetPath);
+    m_nextPlacementPoint.reset();
+    if(created==Scene::kInvalidEntity)return fail("Could not place the Particle System asset.");
+    m_contentStatusMessage.clear();
+    return created;
+}
+
+Scene::Entity Editor::CreateDocumentSceneObjectImpl(
+    const Scene::Objects::SceneObjectKind kind, const Scene::Entity explicitParent,
+    const std::string_view particleSystemPath) {
     if (!IsAuthoringCommandAllowed() || m_selectedEntities.size() > 1U) {
         return Scene::kInvalidEntity;
     }
@@ -431,6 +483,15 @@ Scene::Entity Editor::CreateDocumentSceneObject(
     const Scene::Entity entity = CreateSceneObjectEntityInternal(kind);
     if (entity == Scene::kInvalidEntity) {
         return Scene::kInvalidEntity;
+    }
+    if(!particleSystemPath.empty()) {
+        auto& emitter=entityManager.GetComponent<Scene::ParticleEmitterComponent>(entity);
+        emitter.systemAssetPath=particleSystemPath;
+        const auto stem=std::filesystem::path(particleSystemPath).stem().string();
+        if(IsEntityNameValid(stem) && entityManager.HasComponent<Scene::NameComponent>(entity)) {
+            const auto name=MakeUniqueDocumentEntityName(stem);
+            if(IsEntityNameValid(name))entityManager.GetComponent<Scene::NameComponent>(entity).name=name;
+        }
     }
     // A new AnimationGraph's starting nodes get their parameters too, named after them, like every
     // node added to it later (the gameplay sets a node by its name).

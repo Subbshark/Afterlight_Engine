@@ -28,14 +28,14 @@ struct VfxGpuEmitterScheduleState final {
 /// This backend currently targets desktop OpenGL 4.3+ only. Other backends (including Vulkan
 /// until baked SPIR-V for these exact kernels is available) must keep using the CPU VFX path.
 /// The compute path supports basic integration, drag, lifetime culling, compaction and GPU spawn
-/// from one constant spawn record. It is not yet the full ParticleProgram/module-graph backend.
+/// from constant defaults or bounded ordered deterministic birth operations. Unsupported graphs remain CPU.
 class VfxGpuEmitterSimulation final {
 public:
     /// Owns a private buffer set. Use for standalone GPU simulations and tests.
-    VfxGpuEmitterSimulation(IRenderDevice& device, ComputeSystem& computeSystem) noexcept;
+    VfxGpuEmitterSimulation(IRenderDevice& device, IComputeSystem& computeSystem) noexcept;
     /// Binds dispatch to a resource set retained by VfxGpuEmitterResourceStore.
     /// The referenced buffers must outlive this simulation object.
-    VfxGpuEmitterSimulation(IRenderDevice& device, ComputeSystem& computeSystem,
+    VfxGpuEmitterSimulation(IRenderDevice& device, IComputeSystem& computeSystem,
                             VfxGpuEmitterBuffers& buffers) noexcept;
     ~VfxGpuEmitterSimulation();
 
@@ -44,6 +44,11 @@ public:
 
     [[nodiscard]] bool Initialize(std::size_t initialCapacity, std::string* outInfoLog = nullptr);
     [[nodiscard]] bool IsReady() const noexcept;
+    [[nodiscard]] bool EnableEvents(const VfxGpuEventRoutes& routes,std::string* error=nullptr);
+    [[nodiscard]] bool EnableFluid(std::string* error=nullptr);
+    [[nodiscard]] std::size_t GetActiveFluidCellCount() const noexcept {
+        return static_cast<std::size_t>(m_previousFluidSize)*m_previousFluidSize*m_previousFluidSize;
+    }
 
     /// One-time ownership handoff from the CPU VFX state. Subsequent Step() calls never upload
     /// particle arrays or read particle state back to the CPU.
@@ -53,9 +58,10 @@ public:
     [[nodiscard]] bool SeedFromCpuState(const VFX::VfxEmitterState& state,
                                         std::string* outInfoLog = nullptr);
 
-    /// Appends a GPU-owned sprite batch to the frame draw list. Record Step() earlier in the same
-    /// command buffer before the renderer consumes this draw list.
+    /// Appends the last submitted resident sprite buffer. Repeated draws (including paused
+    /// views) do not consume the buffer or advance the simulation.
     [[nodiscard]] bool AppendDrawBatch(VfxDrawList& drawList, VfxSpriteBatch appearance);
+    [[nodiscard]] bool AppendRibbonBatch(VfxDrawList& drawList,VfxGpuRibbonBatch batch);
 
     /// Uploads only the small per-frame parameter block, then records counter reset + simulation
     /// dispatches into the caller's existing frame command buffer.
@@ -69,7 +75,9 @@ public:
         std::size_t emitterIndex,
         float deltaSeconds,
         float effectiveSpawnScale = 1.0F,
-        std::string* outInfoLog = nullptr);
+        std::string* outInfoLog = nullptr,
+        const VFX::VfxOwner* owner = nullptr,
+        std::span<const VFX::VfxColliderVolume> colliders = {});
 
     /// Capacity may be increased only before Seed(); after GPU ownership transfer, use an
     /// explicit state migration rather than discarding the live buffer contents.
@@ -90,11 +98,15 @@ private:
     void DestroyPrograms() noexcept;
 
     IRenderDevice& m_device;
-    ComputeSystem& m_computeSystem;
+    IComputeSystem& m_computeSystem;
     VfxGpuEmitterBuffers m_ownedBuffers;
     VfxGpuEmitterBuffers* m_buffers = nullptr;
     PipelineHandle m_clearProgram = kInvalidPipelineHandle;
     PipelineHandle m_simulationProgram = kInvalidPipelineHandle;
+    PipelineHandle m_eventProgram=kInvalidPipelineHandle;
+    PipelineHandle m_fluidProgram=kInvalidPipelineHandle,m_fluidSimulation=kInvalidPipelineHandle;
+    std::array<float,4> m_previousFluidOriginDx{};
+    std::uint32_t m_previousFluidSize=0U,m_nextFluidParity=0U;
     bool m_stepRecordedThisFrame = false;
     VfxGpuEmitterScheduleState m_scheduleState;
     VfxGpuEmitterScheduleState m_pendingScheduleState;

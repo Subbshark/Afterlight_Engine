@@ -10,6 +10,12 @@
 #include <string_view>
 
 #include "engine_services.h"
+#include "i_scene_graph.h"
+#include "world_transform_component.h"
+#include "quaternion.h"
+#include "i_project_file_index.h"
+#include "particle_render_bridge.h"
+#include "integration/math_conversions.h"
 #include "gl_render_device.h"
 #include "i_entity_manager.h"
 #include "logging_macros.h"
@@ -480,7 +486,9 @@ ae::integration::EditorMeshLayerResult ViewportSurface::RenderSceneMeshLayer(
     const int height,
     const std::optional<Scene::Entity> lookThroughCamera,
     const std::optional<Math::Vector2> screenUiExtent,
-    const Render::MaterialColorPreview* materialColorPreview) {
+    const Render::MaterialColorPreview* materialColorPreview,
+    const bool authoringVfx,
+    const VFX::VfxWorld* runtimeVfx) {
     struct PreviewScope final {
         Render::IRenderer3D& renderer;
         bool active;
@@ -488,6 +496,51 @@ ae::integration::EditorMeshLayerResult ViewportSurface::RenderSceneMeshLayer(
     };
     Render::IRenderer3D& renderer = m_services.GetRenderer3D();
     const PreviewScope previewScope{renderer, materialColorPreview != nullptr};
+    struct VfxScope final {
+        Render::IRenderer3D& renderer;
+        bool active;
+        ~VfxScope() { if (active) renderer.SetVfxDrawList(nullptr); }
+    } vfxScope{renderer, authoringVfx || runtimeVfx != nullptr};
+    if (authoringVfx) {
+        const auto now = std::chrono::steady_clock::now();
+        const float dt = m_previousVfxPreviewTick
+            ? std::chrono::duration<float>(now - *m_previousVfxPreviewTick).count()
+            : 1.0F / 60.0F;
+        m_previousVfxPreviewTick = now;
+        m_services.GetSceneGraph().Update(m_entityManager);
+        m_vfxScenePreview.Update(m_entityManager,
+            m_services.GetProjectFileIndex().GetContentRoot(), dt,
+            static_cast<std::uint8_t>(renderer.GetRendererProfileResolution().effective),&m_services.GetRenderDevice());
+        const auto eye = ae::integration::ToAeVector3(camera.Eye());
+        const auto forward = ae::integration::ToAeVector3(ae::math::Normalize(camera.Target() - camera.Eye()));
+        Render::ParticleRenderBridge::ExtractVfx(m_vfxScenePreview.World(), m_authoringVfxDrawList, eye, forward);
+        m_vfxScenePreview.AppendGpuDrawBatches(m_authoringVfxDrawList);
+        renderer.SetVfxDrawList(&m_authoringVfxDrawList);
+    } else if (m_previousVfxPreviewTick) {
+        m_previousVfxPreviewTick.reset();
+        m_vfxScenePreview.Reset();
+        m_authoringVfxDrawList.Clear();
+    }
+    if (runtimeVfx != nullptr) {
+        auto eye = ae::integration::ToAeVector3(camera.Eye());
+        auto forward = ae::integration::ToAeVector3(ae::math::Normalize(camera.Target() - camera.Eye()));
+        if (lookThroughCamera && m_entityManager.IsAlive(*lookThroughCamera) &&
+            m_entityManager.HasComponent<Scene::WorldTransformComponent>(*lookThroughCamera)) {
+            const auto& pose = m_entityManager.GetComponent<Scene::WorldTransformComponent>(*lookThroughCamera);
+            if (!pose.dirty && Math::IsFinite(pose.worldPosition)) {
+                eye = pose.worldPosition;
+                Math::Quaternion rotation{};
+                if (Math::TryNormalize(pose.worldRotation, rotation)) {
+                    forward = Math::RotateVector(rotation, {0.0F,0.0F,-1.0F});
+                }
+            }
+        }
+        Render::ParticleRenderBridge::ExtractVfx(*runtimeVfx, m_authoringVfxDrawList, eye, forward);
+        if (runtimeVfx==m_services.TryGetVfxWorld()) {
+            if (auto* store=m_services.TryGetVfxGpuResources()) store->AppendWorldDrawBatches(*runtimeVfx,m_authoringVfxDrawList);
+        }
+        renderer.SetVfxDrawList(&m_authoringVfxDrawList);
+    }
     if (previewScope.active) renderer.SetMaterialColorPreview(materialColorPreview);
     m_lastRenderUsedLookThroughCamera =
         lookThroughCamera.has_value() && *lookThroughCamera != Scene::kInvalidEntity;

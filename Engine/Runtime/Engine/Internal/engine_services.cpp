@@ -270,6 +270,7 @@ Window::IWindowManager& EngineServices::GetWindowManager() const noexcept {
 }
 
 void EngineServices::SetVfxWorld(VFX::VfxWorld* const vfxWorld) noexcept {
+    if (m_vfxWorld!=vfxWorld) m_vfxGpuResources=nullptr;
     m_vfxWorld = vfxWorld;
 }
 

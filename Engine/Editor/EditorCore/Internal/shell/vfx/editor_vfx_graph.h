@@ -31,6 +31,9 @@ void BuildEmitterGraph(const Asset::ParticleSystemAsset& system,
                           std::size_t emitterIndex,
                           prism::BlueprintGraph& graph);
 
+/// Separate overlapping node bounds while retaining vertical placement and all wires.
+[[nodiscard]] bool TidyVfxGraph(prism::BlueprintGraph& graph);
+
 /// Extracts an emitter's module chains, input defaults, wire connections, and positions from
 /// `graph`, preserving curves, gradients, random ranges, and non-pin module properties from
 /// `currentSystem.emitters[emitterIndex]`.

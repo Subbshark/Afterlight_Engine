@@ -98,6 +98,8 @@
 #include "vfx_program.h"
 #include "vfx_templates.h"
 #include "vfx_world.h"
+#include "particle_render_bridge.h"
+#include "vfx_scene_interaction.h"
 #include "vfx_draw_list.h"
 #include "physics_interpolation_component.h"
 #include "primitive_mesh_component.h"
@@ -768,6 +770,9 @@ public:
         // renderer should hide editor-only overlays (grid, transform gizmo) in this mode, matching
         // Unity's own Scene/Game split, since Game is meant to preview what a player would see.
         bool gameWorkspaceActive = false;
+        bool playTrajectoryVisible = true;
+        bool playCollisionVisible = false;
+        std::vector<ViewportColliderLine> playColliderLines;
         // True while the pointer is over one of the overlay toolbar's own bubble buttons.
         //
         // The bubbles float on top of the rendered image, so the view's own hover is equally true
@@ -1776,6 +1781,10 @@ public:
     /// in core/physics/render/audio/scripting; this method only creates the authored scene façade.
     [[nodiscard]] Scene::Entity CreateDocumentSceneObject(
         Scene::Objects::SceneObjectKind kind, Scene::Entity explicitParent = Scene::kInvalidEntity);
+    /// Place a validated native Particle System as one authored emitter/undo step.
+    [[nodiscard]] Scene::Entity PlaceParticleSystemAsset(
+        const std::filesystem::path& relativePath, Scene::Entity parent = Scene::kInvalidEntity);
+
 
     /// Duplicates the selected live document entity and all descendants under the selected root's
     /// current parent, assigns the duplicate root a deterministic available name when it has name
@@ -1876,6 +1885,8 @@ public:
         std::vector<VFX::ParticleCompileMessage> compileMessages;
         std::string status;
         VFX::VfxWorld previewWorld;
+        std::unique_ptr<Render::VfxGpuEmitterResourceStore> gpuStore;
+        Core::VfxSceneInteraction sceneInteraction;
         VFX::VfxHandle previewHandle{};
         Render::VfxDrawList vfxDrawList;
         bool playing = false;
@@ -1897,6 +1908,9 @@ public:
         std::uint64_t vfxProfileFrameSerial = 0U;
         bool profilingEnabled = false;
         std::size_t lastInstancesDrawn = 0U;
+        std::size_t lastGpuDrawCalls = 0U;
+        std::size_t lastGraphDrawCalls = 0U;
+        std::size_t lastVolumeDrawCalls = 0U;
         EditorLoadSessionId compileSession = 0U;
         EditorLoadRequestId compileRequest = 0U;
         std::uint64_t compileGeneration = 0U;
@@ -1937,6 +1951,15 @@ public:
     [[nodiscard]] std::uint64_t RenderVfxPreview(const Math::Vector2& size, Math::Vector2& outUsed,
                                                     const EditorViewportInput& input);
     [[nodiscard]] VfxEditSession* VfxEditSessionPtr() noexcept { return m_vfxEdit.get(); }
+    /// Content-relative material paths suitable for a renderer slot.
+    [[nodiscard]] std::vector<std::string> ListVfxMaterialChoices() const;
+    /// Content-indexed, kind-checked native assets for VFX slots. Paths are content-relative.
+    [[nodiscard]] std::vector<std::string> ListVfxAssetChoices(Asset::AssetKind kind) const;
+    /// Creates a unique native Shader Material and reusable Flow Graph beside the
+    /// current particle system. Returns the content-relative material path.
+    [[nodiscard]] std::string CreateVfxFlowMaterial();
+    bool OpenVfxMaterialGraph(std::string_view materialPath);
+
     /// Creates a new `.asset` in `directory` from a built-in template; returns its path (empty on failure).
     [[nodiscard]] std::filesystem::path CreateParticleSystemAsset(const std::filesystem::path& directory,
                                                                      const std::string& name,
@@ -2859,6 +2882,9 @@ private:
     /// A new, typed, unparented object of `kind` with no undo step - the recipe both the Add menus
     /// and the Content catalogue build from.
     [[nodiscard]] Scene::Entity CreateSceneObjectEntityInternal(Scene::Objects::SceneObjectKind kind);
+    [[nodiscard]] Scene::Entity CreateDocumentSceneObjectImpl(
+        Scene::Objects::SceneObjectKind kind, Scene::Entity explicitParent,
+        std::string_view particleSystemPath);
     template <typename Definition, typename ApplyFunc>
     [[nodiscard]] Scene::Entity CreateObjectDefinitionEntityInternal(const Definition& definition,
                                                                          ApplyFunc applyDefinition);
@@ -3821,6 +3847,7 @@ private:
         /// Clips requested by the preview, by guid. A null value is pending or failed; workers
         /// publish the completed CPU asset only through the editor-thread callback.
         std::unordered_map<std::uint64_t, std::shared_ptr<const Asset::AnimationClipAsset>> clips;
+        std::unordered_map<std::uint64_t, std::chrono::steady_clock::time_point> clipRetryAfter;
         EditorLoadSessionId loadSession = 0U;
         /// Assigned or active AnimationSequencer in Outliner whose library feeds this graph.
         Scene::Entity sequencer = Scene::kInvalidEntity;

@@ -316,7 +316,7 @@ struct EditorExtendedPreferences final {
     bool debugAudioRadii = false;
     std::int64_t debugAssertionBehavior = 0; // 0=BreakIntoDebugger, 1=LogAndContinue, 2=Abort
 
-    std::int64_t playWindowMode = 0; // 0=EmbeddedViewport, 1=MaximisedViewport, 2=SeparateWindow
+    std::int64_t playWindowMode = 1; // 0=Embedded, 1=Maximized, 2=Legacy Separate, 3=Fullscreen
     Config::SettingVector2 playWindowSize{1280.0, 720.0};
     std::int64_t playSceneSource = 0; // 0=CurrentScene, 1=ProjectMainScene, 2=CustomScene
     bool playPauseOnError = true;

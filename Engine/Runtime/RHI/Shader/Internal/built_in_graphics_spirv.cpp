@@ -97,12 +97,15 @@ static_assert(std::endian::native == std::endian::little,
 #include "BakedSpirv/kBlob_79_water_frag.inc"
 #include "BakedSpirv/kBlob_80_wboit_composite_frag.inc"
 
+#include "BakedSpirv/kBlob_81_vfx_heat_distortion_vert.inc"
+#include "BakedSpirv/kBlob_82_vfx_heat_distortion_frag.inc"
+
 struct RelevantMaskEntry {
     std::string_view fileName;
     std::uint32_t mask;
 };
 
-constexpr std::array<RelevantMaskEntry, 34U> kRelevantMasks{{
+constexpr std::array<RelevantMaskEntry, 35U> kRelevantMasks{{
     {"basic_3d.glsl", 0x00000000U},
     {"basic_3d_textured.glsl", 0x00000000U},
     {"bloom_blur.glsl", 0x00000000U},
@@ -137,6 +140,7 @@ constexpr std::array<RelevantMaskEntry, 34U> kRelevantMasks{{
     {"vfx_sprite.glsl", 0x00000600U},
     {"water.glsl", 0x00000000U},
     {"wboit_composite.glsl", 0x00000000U},
+    {"vfx_heat_distortion.glsl", 0x00000000U},
 }};
 
 struct SpirvEntry {
@@ -147,7 +151,7 @@ struct SpirvEntry {
     std::size_t sizeBytes;
 };
 
-constexpr std::array<SpirvEntry, 222U> kEntries{{
+constexpr std::array<SpirvEntry, 224U> kEntries{{
     {"basic_3d.glsl", ShaderStage::Vertex, 0x00000000U, kBlob_0_basic_3d_vert, 1280U},
     {"basic_3d.glsl", ShaderStage::Fragment, 0x00000000U, kBlob_1_basic_3d_frag, 664U},
     {"basic_3d_textured.glsl", ShaderStage::Vertex, 0x00000000U, kBlob_2_basic_3d_textured_vert, 1468U},
@@ -370,6 +374,8 @@ constexpr std::array<SpirvEntry, 222U> kEntries{{
     {"water.glsl", ShaderStage::Fragment, 0x00000000U, kBlob_79_water_frag, 11304U},
     {"wboit_composite.glsl", ShaderStage::Vertex, 0x00000000U, kBlob_4_bloom_blur_vert, 1244U},
     {"wboit_composite.glsl", ShaderStage::Fragment, 0x00000000U, kBlob_80_wboit_composite_frag, 2036U},
+    {"vfx_heat_distortion.glsl", ShaderStage::Vertex, 0x00000000U, kBlob_81_vfx_heat_distortion_vert, 1912U},
+    {"vfx_heat_distortion.glsl", ShaderStage::Fragment, 0x00000000U, kBlob_82_vfx_heat_distortion_frag, 6732U},
 }};
 
 } // namespace

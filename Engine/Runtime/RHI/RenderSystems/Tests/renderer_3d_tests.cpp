@@ -3,6 +3,7 @@
 
 #include "renderer_3d.h"
 #include "renderer_instancing_test_shaders.h"
+#include "Support/test_scratch.h"
 
 #include <algorithm>
 #include <array>
@@ -1765,6 +1766,33 @@ TEST_F(Renderer3DTest, RenderFrame_PrimitiveWithAssignedMaterial_ShadesThroughTh
     EXPECT_FLOAT_EQ(*floatUniform("uMetallic"), 0.25F);
     ASSERT_TRUE(floatUniform("uRoughness").has_value());
     EXPECT_FLOAT_EQ(*floatUniform("uRoughness"), 0.75F);
+}
+
+TEST_F(Renderer3DTest, RenderFrame_NewPrimitiveMaterialWaitsForCpuPayloadBeforeDrawing) {
+    const auto camera = MakeCameraEntity();
+    const auto meshGuid = assetDatabase.Register("renderer3d_pending_primitive_mesh.aemodel");
+    const auto materialGuid = assetDatabase.Register("renderer3d_pending_primitive_material.aemat");
+    std::atomic<bool> ready{false};
+    assetManager.RegisterLoader<Asset::MaterialAsset>(
+        [&ready, vertex = vertexShaderGuid, fragment = fragmentShaderGuid](
+            const std::filesystem::path&, Asset::MaterialAsset& material) {
+            while (!ready.load()) std::this_thread::yield();
+            material.vertexShader = vertex;
+            material.fragmentShader = fragment;
+            return true;
+        });
+    Scene::PrimitiveMeshComponent component{Scene::PrimitiveMeshKind::Cube, {1.F, 1.F, 1.F}};
+    component.materialGuid = materialGuid;
+    MakePrimitiveEntity({0.F, 0.F, -10.F}, component);
+    renderer3D->RenderFrame(entityManager, camera);
+    const auto pending = renderer3D->GetLastFrameDiagnostics();
+    ready = true; // release the worker before any assertion
+    EXPECT_GT(pending.primitiveMaterialPending, 0U);
+    EXPECT_EQ(pending.primitiveMaterialFailed, 0U);
+    WaitUntilAssetsReady(meshGuid, materialGuid);
+    PrimeMaterialProgram(*renderer3D, camera);
+    renderer3D->RenderFrame(entityManager, camera);
+    EXPECT_EQ(renderer3D->GetLastFrameDiagnostics().primitiveDrawCallsRecorded, 1U);
 }
 
 // The Override slot replaces the object's Material, and the Overlay slot adds one more pass over the same
@@ -6649,6 +6677,55 @@ TEST_F(Renderer3DTest, HiZOcclusionCullsOccludedMeshAcrossFrames) {
 }
 
 
+TEST_F(Renderer3DTest, VfxMaterialGraph_BindsNamedParametersAndReloadsWithoutLosingDraws) {
+    const auto directory=::AE::Tests::MakeTestCaseDirectory("renderer-vfx-graph");
+    const auto graphPath=directory/"Flow.ashd";
+    auto graph=Asset::CreateDefaultVfxMaterialGraph();
+    ASSERT_TRUE(Asset::SaveMaterialGraphAsset(graph,graphPath));
+    const auto graphGuid=assetDatabase.Register(graphPath);
+    auto materialPath=(directory/"Flow.astd").string();
+    assetManager.RegisterLoader<Asset::MaterialAsset>([graphGuid](const std::filesystem::path&,Asset::MaterialAsset& mat){
+        mat.kind=Asset::MaterialKind::Shader;mat.shaderGraph=graphGuid;
+        mat.graphParameters["FlowSpeed"]={1.7F,0,0,0};return true;
+    });
+    const auto materialGuid=assetDatabase.Register(materialPath);
+    const auto camera=MakeCameraEntity();
+    VfxDrawList draw;
+    VfxSpriteBatch batch;batch.materialPath=materialPath;batch.blend=0;
+    batch.instances.push_back(MakeVfxSpriteGpuInstance({0,0,-3},0,{},0,{1,1},1,1,1,1));batch.sortDepths.push_back(3.F);
+    draw.batches.push_back(batch);
+    VfxRibbonBatch ribbon;ribbon.materialPath=materialPath;ribbon.blend=0;
+    for(const auto pos:{Math::Vector3{-1,0,-3},Math::Vector3{1,0,-3},Math::Vector3{0,1,-3}}){
+        VfxSpriteFallbackVertex v{};v.position=pos;v.red=v.green=v.blue=v.alpha=1.F;ribbon.vertices.push_back(v);
+    }
+    draw.ribbonBatches.push_back(ribbon);
+    renderer3D->SetVfxDrawList(&draw);
+    WaitUntilAssetsReady(assetDatabase.Register("vfx_unused_mesh.aemodel"),materialGuid);
+    PrimeMaterialProgram(*renderer3D,camera);
+    renderer3D->RenderFrame(entityManager,camera);
+    EXPECT_EQ(renderer3D->GetLastFrameDiagnostics().vfxMaterialGraphDrawCallsRecorded,2U);
+    EXPECT_GE(renderer3D->GetLastFrameDiagnostics().vfxDrawCallsRecorded,2U);
+    const auto commands=renderDevice.GetLastSubmittedCommands();
+    bool clock=false,speed=false;
+    for(const auto& cmd:commands)if(const auto* u=std::get_if<SetUniformFloatCommand>(&cmd)){
+        clock|=u->name=="uGraphTime";speed|=std::abs(u->value-1.7F)<1e-6F;
+    }
+    EXPECT_TRUE(clock);EXPECT_TRUE(speed);
+    // Unsupported graph output after a graph-only reload: retain both plain draws.
+    graph.links.push_back({1,0,graph.nodes.back().id,5});
+    ASSERT_TRUE(Asset::SaveMaterialGraphAsset(graph,graphPath));
+    eventSystem.Publish(Asset::AssetReloadedEvent{graphGuid});
+    PrimeMaterialProgram(*renderer3D,camera);
+    renderer3D->RenderFrame(entityManager,camera);
+    EXPECT_EQ(renderer3D->GetLastFrameDiagnostics().vfxMaterialGraphDrawCallsRecorded,0U);
+    EXPECT_GE(renderer3D->GetLastFrameDiagnostics().vfxDrawCallsRecorded,2U);
+    // Repaired graph must relink even without reassigning the material.
+    graph.links.pop_back();ASSERT_TRUE(Asset::SaveMaterialGraphAsset(graph,graphPath));
+    eventSystem.Publish(Asset::AssetReloadedEvent{graphGuid});
+    PrimeMaterialProgram(*renderer3D,camera);renderer3D->RenderFrame(entityManager,camera);
+    EXPECT_EQ(renderer3D->GetLastFrameDiagnostics().vfxMaterialGraphDrawCallsRecorded,2U);
+    renderer3D->SetVfxDrawList(nullptr);
+}
 TEST_F(Renderer3DTest, VfxMeshParticleUsesStandardMeshMaterialAndDrawPipeline) {
     const Scene::Entity cameraEntity = MakeCameraEntity();
     const std::string meshPath = "vfx_particle_mesh.aemodel";

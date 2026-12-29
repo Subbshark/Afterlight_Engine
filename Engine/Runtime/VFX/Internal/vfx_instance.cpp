@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "math_random.h"
+#include "matrix4x4.h"
 #include "scalar.h"
 #include "vfx_shapes.h"
 
@@ -71,6 +72,194 @@ constexpr float kWarmUpStepDt = 1.0F / 30.0F;
     const Math::Vector3 dir =
         w * cosTheta + (uBasis * std::cos(phi) + vBasis * std::sin(phi)) * sinTheta;
     return dir * speed;
+}
+
+// Bounded analytic curl of a periodic vector potential. Each component is independent of its
+// corresponding coordinate, so the mathematical divergence is zero. The low tier uses one
+// harmonic rather than a second octave; no per-particle allocation or noise texture is needed.
+[[nodiscard]] Math::Vector3 CurlField(Math::Vector3 position, float frequency, float phase,
+                                      std::uint8_t quality) noexcept {
+    frequency = std::clamp(frequency, 0.0F, 64.0F);
+    const auto x = std::remainder(position.x * frequency + phase, 2.0F * Math::kPi);
+    const auto y = std::remainder(position.y * frequency + phase, 2.0F * Math::kPi);
+    const auto z = std::remainder(position.z * frequency + phase, 2.0F * Math::kPi);
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) return {};
+    Math::Vector3 result{std::sin(y), std::sin(z), std::sin(x)};
+    if (quality >= 1U) {
+        result = (result + Math::Vector3{std::cos(z), std::cos(x), std::cos(y)}) * 0.5F;
+    }
+    return result;
+}
+
+[[nodiscard]] Math::Vector3 BoundedVector(Math::Vector3 value, float limit) noexcept {
+    if (!Math::IsFinite(value) || !std::isfinite(limit) || limit <= 0.0F) return {};
+    const float lenSq = Math::LengthSquared(value);
+    if (!std::isfinite(lenSq)) return {};
+    return lenSq > limit * limit ? value * (limit / std::sqrt(lenSq)) : value;
+}
+
+[[nodiscard]] float ColliderSurfaceDistance(const VfxColliderVolume& col, const Math::Vector3& world) noexcept {
+    const Math::Vector3 delta = world - col.center;
+    if (col.kind == VfxColliderShapeKind::Sphere) {
+        return std::max(0.0F, std::sqrt(Math::LengthSquared(delta)) - col.radius);
+    }
+    if (col.kind == VfxColliderShapeKind::Capsule) {
+        const auto up = Math::RotateVector(col.rotation, {0.0F, 1.0F, 0.0F});
+        const float half = std::max(0.0F, col.height * 0.5F - col.radius);
+        const auto near = delta - up * std::clamp(Math::Dot(delta, up), -half, half);
+        return std::max(0.0F, std::sqrt(Math::LengthSquared(near)) - col.radius);
+    }
+    const auto local = Math::RotateVector(Math::Conjugate(col.rotation), delta);
+    const Math::Vector3 outside{std::max(0.0F, std::abs(local.x) - col.halfExtents.x),
+                               std::max(0.0F, std::abs(local.y) - col.halfExtents.y),
+                               std::max(0.0F, std::abs(local.z) - col.halfExtents.z)};
+    return std::sqrt(Math::LengthSquared(outside));
+}
+
+// Segment entry against a radius-expanded oriented box (in its local coordinates).
+// An outside particle returns to its entry face even if its endpoint passes the center.
+// If already overlapping, inward motion is corrected at time zero while outward escape is legal.
+[[nodiscard]] bool SweepBoxEntry(const Math::Vector3& start, const Math::Vector3& end,
+    const Math::Vector3& ext, Math::Vector3& contact, Math::Vector3& normal, float& time) noexcept {
+    if (!Math::IsFinite(start) || !Math::IsFinite(end)) return false;
+    const auto delta = end - start;
+    if (std::abs(start.x) < ext.x && std::abs(start.y) < ext.y && std::abs(start.z) < ext.z) {
+        const float px=ext.x-std::abs(start.x), py=ext.y-std::abs(start.y), pz=ext.z-std::abs(start.z);
+        float penetration{};
+        if (py<=px && py<=pz) { normal={0.0F,start.y>=0.0F?1.0F:-1.0F,0.0F}; penetration=py; }
+        else if (px<=pz) { normal={start.x>=0.0F?1.0F:-1.0F,0.0F,0.0F}; penetration=px; }
+        else { normal={0.0F,0.0F,start.z>=0.0F?1.0F:-1.0F}; penetration=pz; }
+        if (Math::Dot(delta,normal)>=0.0F) return false;
+        contact=start+normal*(penetration+1.0e-4F); time=0.0F; return true;
+    }
+    const float p[3]{start.x,start.y,start.z};
+    const float d[3]{delta.x,delta.y,delta.z};
+    const float e[3]{ext.x,ext.y,ext.z};
+    float enter=0.0F, leave=1.0F;
+    int entryAxis=-1;
+    float entrySign=0.0F;
+    for (int axis=0; axis<3; ++axis) {
+        if (std::abs(d[axis]) < 1.0e-7F) {
+            if (p[axis] < -e[axis] || p[axis] > e[axis]) return false;
+            continue;
+        }
+        float a=(-e[axis]-p[axis])/d[axis];
+        float b=(e[axis]-p[axis])/d[axis];
+        const float sign=d[axis]>0.0F ? -1.0F : 1.0F;
+        if (a>b) std::swap(a,b);
+        if (a>=enter) { enter=a; entryAxis=axis; entrySign=sign; }
+        leave=std::min(leave,b);
+        if (enter>leave) return false;
+    }
+    if (entryAxis<0 || enter>1.0F || leave<0.0F) return false;
+    normal={};
+    if (entryAxis==0) normal.x=entrySign;
+    else if (entryAxis==1) normal.y=entrySign;
+    else normal.z=entrySign;
+    time=enter;
+    contact=start+delta*enter+normal*1.0e-4F;
+    return true;
+}
+
+[[nodiscard]] bool SweepSphereEntry(const Math::Vector3& start, const Math::Vector3& end,
+    const Math::Vector3& center, float radius, Math::Vector3& contact,
+    Math::Vector3& normal, float& time) noexcept {
+    const auto offset=start-center, delta=end-start;
+    const float c=Math::Dot(offset,offset)-radius*radius;
+    const float a=Math::Dot(delta,delta), b=Math::Dot(offset,delta);
+    if (c<0.0F) {
+        const float distance=Math::Length(offset);
+        if (distance<=1.0e-6F) return false;
+        normal=offset*(1.0F/distance);
+        if (Math::Dot(delta,normal)>=0.0F) return false;
+        contact=center+normal*(radius+1.0e-4F); time=0.0F; return true;
+    }
+    if (a <= 1.0e-12F || b >= 0.0F) return false;
+    const float disc=b*b-a*c;
+    if (disc<0.0F) return false;
+    const float t=(-b-std::sqrt(disc))/a;
+    if (!(t>=0.0F && t<=1.0F)) return false;
+    const auto hit=start+delta*t;
+    normal=Math::Normalize(hit-center);
+    contact=hit+normal*1.0e-4F;
+    time=t;
+    return true;
+}
+
+[[nodiscard]] bool SweepCapsuleEntry(const Math::Vector3& start, const Math::Vector3& end,
+    float halfSeg, float radius, Math::Vector3& contact, Math::Vector3& normal, float& time) noexcept {
+    const auto nearest=Math::Vector3{0.0F,std::clamp(start.y,-halfSeg,halfSeg),0.0F};
+    const auto delta=end-start;
+    const auto offset=start-nearest;
+    if (Math::LengthSquared(offset)<radius*radius) {
+        const float distance=Math::Length(offset);
+        if (distance<=1.0e-6F) return false;
+        normal=offset*(1.0F/distance);
+        if (Math::Dot(delta,normal)>=0.0F) return false;
+        contact=nearest+normal*(radius+1.0e-4F); time=0.0F; return true;
+    }
+    float best=2.0F;
+    const float a=delta.x*delta.x+delta.z*delta.z;
+    const float b=start.x*delta.x+start.z*delta.z;
+    const float c=start.x*start.x+start.z*start.z-radius*radius;
+    const float disc=b*b-a*c;
+    if (a>1.0e-12F && c>=0.0F && b<0.0F && disc>=0.0F) {
+        const float t=(-b-std::sqrt(disc))/a;
+        const auto hit=start+delta*t;
+        if (t>=0.0F && t<=1.0F && std::abs(hit.y)<=halfSeg) {
+            best=t; normal=Math::Normalize(Math::Vector3{hit.x,0.0F,hit.z});
+            contact=hit+normal*1.0e-4F;
+        }
+    }
+    for (const float y : {-halfSeg,halfSeg}) {
+        Math::Vector3 hit{}, n{}; float t{};
+        if (SweepSphereEntry(start,end,{0.0F,y,0.0F},radius,hit,n,t) && t<best) {
+            best=t; contact=hit; normal=n;
+        }
+    }
+    if (best>1.0F) return false;
+    time=best;
+    return true;
+}
+
+struct CollisionEntry {
+    float time=2.0F;
+    Math::Vector3 point{}, normal{};
+    const VfxColliderVolume* collider=nullptr;
+};
+[[nodiscard]] CollisionEntry FindCollisionEntry(const Math::Vector3& start, const Math::Vector3& end,
+    float radius, float dt, std::span<const VfxColliderVolume> colliders) noexcept {
+    CollisionEntry best;
+    for (const auto& col : colliders) {
+        if (!Math::IsFinite(col.center)||!Math::IsFinite(col.velocity)) continue;
+        const auto from=start-(col.center-col.velocity*dt), to=end-col.center;
+        Math::Vector3 hit{}, normal{}; float time{}; bool found=false;
+        if (col.kind==VfxColliderShapeKind::Sphere) {
+            found=SweepSphereEntry(from,to,{},std::max(0.001F,col.radius)+radius,hit,normal,time);
+        } else {
+            const auto inv=Math::Conjugate(col.rotation);
+            const auto a=Math::RotateVector(inv,from), b=Math::RotateVector(inv,to);
+            if (col.kind==VfxColliderShapeKind::Box) {
+                const Math::Vector3 ext{std::max(0.001F,col.halfExtents.x)+radius,
+                    std::max(0.001F,col.halfExtents.y)+radius,std::max(0.001F,col.halfExtents.z)+radius};
+                found=SweepBoxEntry(a,b,ext,hit,normal,time);
+            } else if (col.kind==VfxColliderShapeKind::Capsule) {
+                found=SweepCapsuleEntry(a,b,std::max(0.0F,col.height*0.5F-col.radius),
+                    std::max(0.001F,col.radius)+radius,hit,normal,time);
+            }
+            if (found) { hit=Math::RotateVector(col.rotation,hit); normal=Math::RotateVector(col.rotation,normal); }
+        }
+        if (found && time<best.time) best={time,col.center+hit,normal,&col};
+    }
+    return best;
+}
+
+[[nodiscard]] std::uint32_t CollisionSpawnCapacity(const ParticleProgram& program,
+    std::uint8_t quality, std::uint32_t capacity) noexcept {
+    const bool collides=std::any_of(program.particleUpdateOps.begin(),program.particleUpdateOps.end(),
+        [](const auto& op){return op.type==Asset::ParticleModuleType::CollisionPhysics;});
+    constexpr std::uint32_t limits[]{2000U,8000U,16384U};
+    return collides ? std::min(capacity,limits[std::min<std::uint8_t>(quality,2U)]) : capacity;
 }
 
 constexpr std::size_t kInitialParticleStorageReserve = 128U;
@@ -147,6 +336,9 @@ void ReserveParticleStateStorage(const ParticleProgram& program, VfxEmitterState
         state.spawnY.reserve(reserveCount);
         state.spawnZ.reserve(reserveCount);
     }
+    if (HasVfxAttribute(mask, VfxAttributeBit::SpawnOrientation)) {
+        state.spawnOrientation.reserve(reserveCount);
+    }
 
     const bool needsCollisionScratch = std::any_of(
         program.particleUpdateOps.begin(), program.particleUpdateOps.end(),
@@ -203,6 +395,7 @@ void ResetEmitterStateArrays(const ParticleProgram& program,
     state.spawnX.clear();
     state.spawnY.clear();
     state.spawnZ.clear();
+    state.spawnOrientation.clear();
     state.id.clear();
     state.seed.clear();
     state.accX.clear();
@@ -281,6 +474,9 @@ void SwapRemoveParticleAt(VfxEmitterState& state,
         removeFrom(state.spawnX);
         removeFrom(state.spawnY);
         removeFrom(state.spawnZ);
+    }
+    if (HasVfxAttribute(mask, VfxAttributeBit::SpawnOrientation)) {
+        removeFrom(state.spawnOrientation);
     }
 
     --state.liveCount;
@@ -386,6 +582,19 @@ void PushSpawnedParticle(const std::size_t emitterIndex,
                 if (ns != 0.0F) {
                     localVel += sample.normal * ns;
                 }
+                break;
+            }
+            case Asset::ParticleModuleType::SpawnTransform: {
+                const auto offset=EvaluateCompiledVectorInput(op.vecA,&rng,parameters);
+                const auto axis=EvaluateCompiledVectorInput(op.vecB,&rng,parameters);
+                const float angle=EvaluateCompiledFloatInput(op.floatA,0.0F,&rng,program.curveTables,parameters);
+                Math::Quaternion q;
+                if (Math::IsFinite(axis) && Math::LengthSquared(axis)>1.0e-8F && std::isfinite(angle) &&
+                    Math::TryMakeAxisAngle(Math::Normalize(axis),std::remainder(angle,360.0F)*Math::kPi/180.0F,q)) {
+                    localPos=Math::RotateVector(q,localPos);
+                    localVel=Math::RotateVector(q,localVel);
+                }
+                if(Math::IsFinite(offset)) localPos+=offset;
                 break;
             }
             case Asset::ParticleModuleType::InitialVelocity:
@@ -507,6 +716,9 @@ void PushSpawnedParticle(const std::size_t emitterIndex,
         state.spawnX.push_back(finalPos.x);
         state.spawnY.push_back(finalPos.y);
         state.spawnZ.push_back(finalPos.z);
+    }
+    if (HasVfxAttribute(mask, VfxAttributeBit::SpawnOrientation)) {
+        state.spawnOrientation.push_back(owner.rotation);
     }
 
     ++state.liveCount;
@@ -659,11 +871,23 @@ void UpdateLiveBounds(const ParticleProgram& program,
 
 } // namespace
 
+bool IsVfxColliderMoving(const VfxColliderVolume& col) noexcept {
+    return (Math::IsFinite(col.velocity)&&Math::LengthSquared(col.velocity)>=1e-6F)||
+           (Math::IsFinite(col.angularVelocity)&&Math::LengthSquared(col.angularVelocity)>=1e-6F);
+}
+Math::Vector3 VfxColliderSurfaceVelocity(const VfxColliderVolume& col,const Math::Vector3& p) noexcept {
+    const auto linear=Math::IsFinite(col.velocity)?col.velocity:Math::Vector3{};
+    const auto angular=Math::IsFinite(col.angularVelocity)&&Math::IsFinite(p)&&Math::IsFinite(col.center)
+        ? Math::Cross(col.angularVelocity,p-col.center):Math::Vector3{};
+    return BoundedVector(linear+angular,60.F);
+}
+
 bool VfxInstance::Initialize(const Asset::ParticleSystemAsset& system,
                                    const VfxOwner& initialOwner,
                                    const std::uint32_t instanceSeed,
                                    const VfxCompileContext& compileContext,
-                                   std::vector<ParticleCompileMessage>* const outMessages) {
+                                   std::vector<ParticleCompileMessage>* const outMessages,
+                                   const std::span<const Asset::ParticleUserParameter> initialOverrides) {
     if (outMessages != nullptr) {
         outMessages->clear();
     }
@@ -707,12 +931,10 @@ bool VfxInstance::Initialize(const Asset::ParticleSystemAsset& system,
 
     m_emitters = std::move(compiledEmitters);
     m_simulationOwnership.Reset(m_emitters.size());
-    for (std::size_t idx = 0U; idx < m_emitters.size(); ++idx) {
-        // GPU-target emitters must never be silently advanced by the CPU. Until the GPU
-        // backend completes migration and takes ownership, keep them unavailable.
-        if (m_emitters[idx].program.target == Asset::ParticleSimTarget::Gpu) {
-            (void)m_simulationOwnership.MarkUnavailable(idx);
-        }
+    for (auto& emitter : m_emitters) {
+        emitter.backendSelectionPending=emitter.program.target!=Asset::ParticleSimTarget::Cpu;
+        emitter.backendStatus=emitter.backendSelectionPending
+            ? "CPU (GPU selection pending)" : "CPU (authored)";
     }
     for (EmitterRuntime& emitter : m_emitters) {
         ReserveParticleStateStorage(emitter.program, emitter.state);
@@ -726,6 +948,7 @@ bool VfxInstance::Initialize(const Asset::ParticleSystemAsset& system,
             });
         const bool hasPosition = HasVfxAttribute(emitter.program.attributeMask, VfxAttributeBit::Position);
         for (const VfxParticleUpdateOp& op : emitter.program.particleUpdateOps) {
+            emitter.hasFluidFlow |= op.type == Asset::ParticleModuleType::FluidFlow;
             if (op.type == Asset::ParticleModuleType::KillByBounds && hasPosition) {
                 emitter.killBoundsOps.push_back(&op);
             } else if (op.type == Asset::ParticleModuleType::EventOnDeath && op.intA > 0 &&
@@ -752,6 +975,7 @@ bool VfxInstance::Initialize(const Asset::ParticleSystemAsset& system,
         m_parameterIndices.emplace(system.parameters[idx].name, idx);
     }
     m_parameters = m_defaultParameters;
+    ApplyParameterValues(initialOverrides);
     m_initialized = true;
 
     VfxOwner safeInitialOwner = initialOwner;
@@ -761,6 +985,7 @@ bool VfxInstance::Initialize(const Asset::ParticleSystemAsset& system,
 }
 
 void VfxInstance::Reset(const VfxOwner& initialOwner) {
+    m_gpuSubEmitScratch.clear();
     VfxOwner safeOwner = initialOwner;
     Math::Quaternion normalizedRotation;
     if (!Math::IsFinite(safeOwner.position) || !Math::IsFinite(safeOwner.velocity) ||
@@ -778,8 +1003,11 @@ void VfxInstance::Reset(const VfxOwner& initialOwner) {
     m_lastOwnerPos = safeOwner.position;
     for (EmitterRuntime& emitter : m_emitters) {
         ResetEmitterStateArrays(emitter.program, emitter.state, safeOwner);
+        emitter.fluidFlow.Reset();
+        emitter.gpuFluidCells=0U;
     }
 
+    AssignFluidFieldBudget(safeOwner.qualityLevel == 0U ? 0U : safeOwner.fluidFieldBudget);
     if (m_initialized && m_warmUpSeconds > 0.0F) {
         float remaining = m_warmUpSeconds;
         while (remaining > 1e-6F) {
@@ -799,6 +1027,7 @@ void VfxInstance::Kill() noexcept {
     m_stopped = true;
     m_killed = true;
     for (EmitterRuntime& emitter : m_emitters) {
+        emitter.fluidFlow.Reset();
         emitter.state.completed = true;
         emitter.state.liveCount = 0U;
         emitter.state.posX.clear();
@@ -831,6 +1060,7 @@ void VfxInstance::Kill() noexcept {
         emitter.state.spawnX.clear();
         emitter.state.spawnY.clear();
         emitter.state.spawnZ.clear();
+        emitter.state.spawnOrientation.clear();
         emitter.state.id.clear();
         emitter.state.seed.clear();
         emitter.state.liveBounds = Math::Aabb{};
@@ -841,7 +1071,8 @@ void VfxInstance::Kill() noexcept {
 void VfxInstance::Tick(const float dt,
                              const VfxOwner& owner,
                              const float externalSpawnScale,
-                             const std::span<const VfxColliderVolume> sceneColliders) {
+                             const std::span<const VfxColliderVolume> sceneColliders,
+                             const SubstepHook& beforeSubstep) {
     if (!m_initialized || m_killed || !std::isfinite(dt) ||
         !Math::IsFinite(owner.position) || !Math::IsFinite(owner.velocity)) {
         return;
@@ -852,6 +1083,7 @@ void VfxInstance::Tick(const float dt,
         return;
     }
     safeOwner.rotation = normalizedRotation;
+    AssignFluidFieldBudget(safeOwner.qualityLevel == 0U ? 0U : safeOwner.fluidFieldBudget);
     const float safeExternalSpawnScale =
         std::isfinite(externalSpawnScale) ? std::max(0.0F, externalSpawnScale) : 0.0F;
     const bool ownsProfileFrame = m_profilingEnabled && !m_profileFrameActive;
@@ -887,6 +1119,7 @@ void VfxInstance::Tick(const float dt,
         VfxOwner stepOwner = safeOwner;
         stepOwner.position = LerpVec3(frameStartPos, safeOwner.position, endFrac);
         const Math::Vector3 prevStepPos = LerpVec3(frameStartPos, safeOwner.position, startFrac);
+        if (beforeSubstep) beforeSubstep(*this,subDt,stepOwner,safeExternalSpawnScale);
         StepSingleSubstep(subDt, prevStepPos, stepOwner, safeExternalSpawnScale, sceneColliders);
     }
     m_lastOwnerPos = safeOwner.position;
@@ -964,6 +1197,15 @@ bool VfxInstance::SetParameterInt(const std::string_view name, const std::int32_
     return true;
 }
 
+void VfxInstance::ApplyParameterValues(const std::span<const Asset::ParticleUserParameter> values) noexcept {
+    for(const auto& value:values) {
+        if(!Math::IsFinite(value.value) || !std::isfinite(value.alpha))continue;
+        const auto it=m_parameterIndices.find(value.name);
+        if(it==m_parameterIndices.end() || m_parameters[it->second].type!=value.type)continue;
+        m_parameters[it->second]=ConvertParameter(value);
+    }
+}
+
 void VfxInstance::ClearParameterOverrides() noexcept {
     m_parameters = m_defaultParameters;
 }
@@ -1033,6 +1275,71 @@ std::size_t VfxInstance::GetLiveCount() const noexcept {
     return total;
 }
 
+std::size_t VfxInstance::GetBudgetParticleCount() const noexcept {
+    std::size_t total=0U;
+    for (std::size_t i=0;i<m_emitters.size();++i) {
+        const auto* ownership=m_simulationOwnership.TryGet(i);
+        total+=ownership!=nullptr && ownership->CanSimulateGpu()
+             ? m_emitters[i].gpuReservedCapacity : m_emitters[i].state.liveCount;
+    }
+    return total;
+}
+
+std::size_t VfxInstance::GetGpuReservedSlots() const noexcept {
+    std::size_t total=0U;
+    for(std::size_t i=0;i<m_emitters.size();++i){
+        const auto* owner=m_simulationOwnership.TryGet(i);
+        if(owner&&owner->CanSimulateGpu())total+=m_emitters[i].gpuReservedCapacity;
+    }
+    return total;
+}
+std::size_t VfxInstance::GetBudgetHeadroom() const noexcept {
+    const auto used=GetBudgetParticleCount();
+    return used<m_budgetLimit?m_budgetLimit-used:0U;
+}
+bool VfxInstance::CanReserveGpuCapacity(std::size_t i,std::size_t capacity) const noexcept {
+    const auto* owner=m_simulationOwnership.TryGet(i);
+    if(!owner||!owner->CanSimulateCpu()||i>=m_emitters.size())return false;
+    const auto other=GetBudgetParticleCount()-m_emitters[i].state.liveCount;
+    return other<=m_budgetLimit&&capacity<=m_budgetLimit-other;
+}
+
+std::string_view VfxInstance::GetEmitterBackendStatus(std::size_t i) const noexcept {
+    return i<m_emitters.size() ? std::string_view(m_emitters[i].backendStatus) : std::string_view{};
+}
+bool VfxInstance::NeedsEmitterBackendSelection(std::size_t i) const noexcept {
+    return i<m_emitters.size() && m_emitters[i].backendSelectionPending;
+}
+void VfxInstance::SetEmitterBackendStatus(std::size_t i,std::string status) {
+    if (i>=m_emitters.size()) return;
+    m_emitters[i].backendSelectionPending=false;
+    m_emitters[i].backendStatus=std::move(status);
+}
+void VfxInstance::FailGpuEmitter(std::size_t i,std::string status) {
+    if (i>=m_emitters.size()) return;
+    const auto* ownership=m_simulationOwnership.TryGet(i);
+    if (!ownership || !ownership->CanSimulateGpu()) return;
+    m_emitters[i].state.liveCount=0U;
+    m_emitters[i].gpuReservedCapacity=0U;
+    m_emitters[i].gpuFluidCells=0U;
+    m_emitters[i].state.completed=true;
+    (void)m_simulationOwnership.MarkUnavailable(i);
+    SetEmitterBackendStatus(i,std::move(status));
+}
+
+bool VfxInstance::QueueGpuSubEmits(std::size_t source,std::span<const VfxSubEmitEvent> events){
+    const auto* ownership=m_simulationOwnership.TryGet(source);
+    if(!ownership||!ownership->CanSimulateGpu()||events.size()>1024U||
+       m_gpuSubEmitScratch.size()+events.size()>4096U)return false;
+    for(const auto& ev:events){
+        if(ev.targetEmitterIndex>=m_emitters.size()||ev.targetEmitterIndex==source||
+           !ev.count||!Math::IsFinite(ev.worldPosition))return false;
+        const auto* target=m_simulationOwnership.TryGet(ev.targetEmitterIndex);
+        if(!target||!target->CanSimulateCpu())return false;
+    }
+    m_gpuSubEmitScratch.insert(m_gpuSubEmitScratch.end(),events.begin(),events.end());return true;
+}
+
 bool VfxInstance::UpdateGpuEmitterLiveCount(const std::size_t emitterIndex,
                                             const std::uint32_t liveCount,
                                             const bool spawningComplete) noexcept {
@@ -1050,6 +1357,35 @@ bool VfxInstance::UpdateGpuEmitterLiveCount(const std::size_t emitterIndex,
     return true;
 }
 
+std::size_t VfxInstance::GetFluidEmitterCount() const noexcept {
+    return static_cast<std::size_t>(std::count_if(m_emitters.begin(),m_emitters.end(),[](const auto& e){return e.program.enabled && e.hasFluidFlow && !e.state.completed;}));
+}
+std::size_t VfxInstance::GetFluidCellCount() const noexcept {
+    std::size_t count=0; for(const auto& e:m_emitters) count+=e.fluidFlow.CellCount()+e.gpuFluidCells; return count;
+}
+void VfxInstance::AssignFluidFieldBudget(std::size_t budget) noexcept {
+    budget=std::min<std::size_t>(budget,8U);
+    for(auto& emitter:m_emitters) emitter.fluidGridAllowed=false;
+    // Do not reserve shared fields for dormant emitters while live gas needs them.
+    for(bool live : {true,false}) {
+        for(auto& emitter:m_emitters) {
+            if(budget == 0U) break;
+            if(emitter.program.enabled && emitter.hasFluidFlow && !emitter.state.completed &&
+               (emitter.state.liveCount>0U)==live) {emitter.fluidGridAllowed=true;--budget;}
+        }
+    }
+    for(auto& emitter:m_emitters) if(!emitter.fluidGridAllowed){
+        if(emitter.fluidFlow.CellCount()>0U)emitter.fluidFlow.Reset();
+        emitter.gpuFluidCells=0U;
+    }
+}
+
+bool VfxInstance::IsFluidFieldAllowed(std::size_t i) const noexcept {
+    return i<m_emitters.size()&&m_emitters[i].fluidGridAllowed;
+}
+void VfxInstance::SetGpuFluidCells(std::size_t i,std::size_t cells) noexcept {
+    if(i<m_emitters.size())m_emitters[i].gpuFluidCells=cells;
+}
 const ParticleProgram& VfxInstance::GetProgram(const std::size_t emitterIndex) const {
     if (emitterIndex >= m_emitters.size()) {
         throw std::out_of_range("VfxInstance emitter index out of range");
@@ -1106,6 +1442,8 @@ void VfxInstance::StepSingleSubstep(const float dt,
                         sceneColliders, subEmits);
         }
     }
+    subEmits.insert(subEmits.end(),m_gpuSubEmitScratch.begin(),m_gpuSubEmitScratch.end());
+    m_gpuSubEmitScratch.clear();
     const Math::Quaternion invOwnerRot = Math::Conjugate(owner.rotation);
     for (const VfxSubEmitEvent& ev : subEmits) {
         if (ev.targetEmitterIndex >= m_emitters.size() || ev.count == 0U) {
@@ -1124,6 +1462,7 @@ void VfxInstance::StepSingleSubstep(const float dt,
         if (tier.maxParticlesCap > 0U) {
             maxCapacity = std::min(maxCapacity, tier.maxParticlesCap);
         }
+        maxCapacity = CollisionSpawnCapacity(target.program, quality, maxCapacity);
         const Math::Vector3 spawnOrigin =
             target.program.space == Asset::ParticleSimSpace::Local
                 ? Math::RotateVector(invOwnerRot, ev.worldPosition - owner.position)
@@ -1131,7 +1470,9 @@ void VfxInstance::StepSingleSubstep(const float dt,
         const std::size_t room = target.state.liveCount < maxCapacity
                                      ? (maxCapacity - target.state.liveCount)
                                      : 0U;
-        const std::size_t toSpawn = std::min<std::size_t>(ev.count, room);
+        const std::size_t requested=std::min<std::size_t>(ev.count,room);
+        const std::size_t toSpawn=std::min(requested,GetBudgetHeadroom());
+        m_budgetDeniedBirths+=requested-toSpawn;
         for (std::size_t s = 0U; s < toSpawn; ++s) {
             PushSpawnedParticle(ev.targetEmitterIndex, target.program, target.state,
                                 m_instanceSeed, spawnOrigin, owner, m_parameters);
@@ -1168,6 +1509,8 @@ void VfxInstance::StepEmitter(const std::size_t emitterIndex,
     if (tier.maxParticlesCap > 0U) {
         maxCapacity = std::min(maxCapacity, tier.maxParticlesCap);
     }
+
+    maxCapacity = CollisionSpawnCapacity(program, quality, maxCapacity);
 
     // ---- 1. Age & 2. Emitter Update ----
     std::uint64_t regularSpawnCount = 0ULL;
@@ -1262,8 +1605,11 @@ void VfxInstance::StepEmitter(const std::size_t emitterIndex,
                  runtime.killBoundsOps, runtime.deathEventOps, outSubEmits);
 
     // ---- 4. Particle Spawn (clamped to emitter capacity) ----
-    const std::size_t headroom =
+    const std::size_t emitterHeadroom =
         state.liveCount < maxCapacity ? static_cast<std::size_t>(maxCapacity) - state.liveCount : 0U;
+    const std::size_t headroom=std::min(emitterHeadroom,GetBudgetHeadroom());
+    m_budgetDeniedBirths+=std::min<std::uint64_t>(distanceSpawnCount+regularSpawnCount,emitterHeadroom)-
+                         std::min<std::uint64_t>(distanceSpawnCount+regularSpawnCount,headroom);
     const std::uint32_t actualDistanceSpawn = static_cast<std::uint32_t>(
         std::min<std::uint64_t>(distanceSpawnCount, static_cast<std::uint64_t>(headroom)));
     const std::size_t remainingHeadroom = headroom - actualDistanceSpawn;
@@ -1393,6 +1739,160 @@ void VfxInstance::StepEmitter(const std::size_t emitterIndex,
                     }
                     break;
                 }
+                case Asset::ParticleModuleType::FluidFlow: {
+                    if (!hasVel || !hasPos) break;
+                    const float t=std::clamp(state.emitterAge/std::max(1e-4F,m_duration),0.0F,1.0F);
+                    Math::Random rng(HashVfxSeed(EffectiveSeed(program,m_instanceSeed),stepIdx ^ op.moduleId),
+                                     static_cast<std::uint64_t>(emitterIndex));
+                    const auto eval=[&](const VfxCompiledFloatInput& input){return EvaluateCompiledFloatInput(input,t,&rng,program.curveTables,m_parameters);};
+                    const float coupling=std::clamp(eval(op.floatA),0.0F,20.0F);
+                    VfxFluidControls controls;
+                    controls.wind=BoundedVector(EvaluateCompiledVectorInput(op.vecA,&rng,m_parameters),20.0F);
+                    controls.buoyancy=std::clamp(eval(op.floatB),-10.0F,10.0F);
+                    controls.turbulence=std::clamp(eval(op.floatC),0.0F,8.0F);
+                    controls.wakeStrength=std::clamp(eval(op.floatD),0.0F,20.0F);
+                    const bool local=program.space==Asset::ParticleSimSpace::Local;
+                    const auto inverseRotation=Math::Conjugate(owner.rotation);
+                    const auto worldPos=[&](std::size_t i){const Math::Vector3 p{state.posX[i],state.posY[i],state.posZ[i]};return local?owner.position+Math::RotateVector(owner.rotation,p):p;};
+                    const auto worldVel=[&](std::size_t i){const Math::Vector3 v{state.velX[i],state.velY[i],state.velZ[i]};return local?Math::RotateVector(owner.rotation,v):v;};
+                    if(runtime.fluidGridAllowed && quality>0U) {
+                        std::array<VfxFluidSource,256U> sources{};
+                        const std::size_t samples=std::min(count,sources.size());
+                        for(std::size_t j=0;j<samples;++j) {
+                            const auto i=j*count/samples;
+                            sources[j]={worldPos(i),worldVel(i),1.0F-state.normalizedAge[i]};
+                        }
+                        const auto worldBounds=m_fixedBounds.Transform(Math::Matrix4x4::ComposeTrs(owner.position,owner.rotation,{1.0F,1.0F,1.0F}));
+                        runtime.fluidFlow.Step(dt,worldBounds,quality,controls,std::span<const VfxFluidSource>{sources.data(),samples},sceneColliders);
+                    }
+                    for(std::size_t i=0;i<count;++i) {
+                        const auto pos=worldPos(i),vel=worldVel(i);
+                        const float heat=1.0F-state.normalizedAge[i];
+                        const auto ambient=controls.wind+Math::Vector3{0.0F,controls.buoyancy*heat,0.0F};
+                        Math::Vector3 acceleration{};
+                        if(runtime.fluidFlow.CellCount()>0) {
+                            acceleration=(runtime.fluidFlow.SampleVelocity(pos,ambient)-vel)*coupling;
+                        } else {
+                            acceleration=(ambient-vel)*coupling+CurlField(pos,1.0F,state.emitterAge,0U)*(controls.turbulence*coupling*0.25F);
+                            for(const auto& col:sceneColliders) {
+                                if(!IsVfxColliderMoving(col)) continue;
+                                const float distance=ColliderSurfaceDistance(col,pos);
+                                if(distance<1.0F) acceleration+=(VfxColliderSurfaceVelocity(col,pos)-vel)*((1.0F-distance)*(1.0F-distance)*controls.wakeStrength*coupling*0.25F);
+                            }
+                        }
+                        acceleration=BoundedVector(acceleration,80.0F);
+                        if(local) acceleration=Math::RotateVector(inverseRotation,acceleration);
+                        state.accX[i]+=acceleration.x;state.accY[i]+=acceleration.y;state.accZ[i]+=acceleration.z;
+                    }
+                    break;
+                }
+                case Asset::ParticleModuleType::CurlNoise:
+                case Asset::ParticleModuleType::Wind:
+                case Asset::ParticleModuleType::Vortex:
+                case Asset::ParticleModuleType::PointAttractor:
+                case Asset::ParticleModuleType::ObjectWake: {
+                    if (!hasVel || !hasPos) break;
+                    if (op.type == Asset::ParticleModuleType::ObjectWake && sceneColliders.empty()) break;
+                    const bool local = program.space == Asset::ParticleSimSpace::Local;
+                    const auto inverseRotation = Math::Conjugate(owner.rotation);
+                    for (std::size_t i = 0; i < count; ++i) {
+                        Math::Random rng(HashVfxSeed(state.seed[i], stepIdx ^ op.moduleId),
+                                         static_cast<std::uint64_t>(emitterIndex));
+                        const float age = state.normalizedAge[i];
+                        const Math::Vector3 pos{state.posX[i], state.posY[i], state.posZ[i]};
+                        const Math::Vector3 vel{state.velX[i], state.velY[i], state.velZ[i]};
+                        const auto f = [&](const VfxCompiledFloatInput& in) {
+                            return EvaluateCompiledFloatInput(in, age, &rng, program.curveTables, m_parameters);
+                        };
+                        const auto v = [&](const VfxCompiledVectorInput& in) {
+                            return EvaluateCompiledVectorInput(in, &rng, m_parameters);
+                        };
+                        Math::Vector3 acceleration{};
+                        switch (op.type) {
+                            case Asset::ParticleModuleType::CurlNoise: {
+                                const float strength = f(op.floatA);
+                                const float freq = f(op.floatB);
+                                const float speed = f(op.floatC);
+                                acceleration = CurlField(pos, freq, state.emitterAge * speed, owner.qualityLevel) * strength;
+                                break;
+                            }
+                            case Asset::ParticleModuleType::Wind: {
+                                const auto wind = v(op.vecA);
+                                const float turbulence = f(op.floatA);
+                                acceleration = wind - vel + CurlField(pos, 1.0F, state.emitterAge, owner.qualityLevel) * turbulence;
+                                break;
+                            }
+                            case Asset::ParticleModuleType::Vortex: {
+                                auto axis = v(op.vecA);
+                                if (Math::LengthSquared(axis) <= 1.0e-8F) break;
+                                axis = Math::Normalize(axis);
+                                auto center = v(op.vecB);
+                                if (!local) {
+                                    axis = Math::RotateVector(owner.rotation, axis);
+                                    center = owner.position + Math::RotateVector(owner.rotation, center);
+                                }
+                                const auto offset = pos - center;
+                                const auto radial = offset - axis * Math::Dot(offset, axis);
+                                const float r2 = Math::LengthSquared(radial);
+                                if (r2 <= 1.0e-8F) break;
+                                const float r = std::sqrt(r2);
+                                const auto outward = radial * (1.0F / r);
+                                const auto tangent = Math::Cross(axis, outward);
+                                const float strength = std::clamp(f(op.floatA), -50.0F, 50.0F);
+                                const float pull = std::clamp(f(op.floatB), 0.0F, 50.0F);
+                                const float tangentialSpeed = Math::Dot(vel, tangent);
+                                // Approach the authored swirl speed, with centripetal acceleration
+                                // and mild radial damping so a ring does not simply fly apart.
+                                acceleration = tangent * ((strength - tangentialSpeed) * 3.0F) -
+                                    outward * (tangentialSpeed * tangentialSpeed / std::max(0.1F, r) +
+                                               pull + Math::Dot(vel, outward) * 2.0F);
+                                break;
+                            }
+                            case Asset::ParticleModuleType::PointAttractor: {
+                                auto center = v(op.vecA);
+                                if (!local) center = owner.position + Math::RotateVector(owner.rotation, center);
+                                const float strength = f(op.floatA);
+                                const float radius = std::max(0.0F, f(op.floatB));
+                                const float kill = std::max(0.0F, f(op.floatC));
+                                const auto delta = center - pos;
+                                const float distance = std::sqrt(Math::LengthSquared(delta));
+                                if (kill > 0.0F && distance <= kill) {
+                                    state.age[i] = state.lifetime[i] + 1.0F;
+                                } else if (distance > 1.0e-5F && radius > distance) {
+                                    acceleration = delta * (strength * (1.0F - distance / radius) / distance);
+                                }
+                                break;
+                            }
+                            case Asset::ParticleModuleType::ObjectWake: {
+                                const float radius = std::clamp(f(op.floatA), 0.0F, 20.0F);
+                                const float strength = std::clamp(f(op.floatB), 0.0F, 20.0F);
+                                const float cap = std::clamp(f(op.floatC), 0.0F, 100.0F);
+                                if (radius <= 0.0F || strength <= 0.0F || cap <= 0.0F) break;
+                                const auto worldPos = local ? owner.position + Math::RotateVector(owner.rotation, pos) : pos;
+                                const auto worldVel = local ? Math::RotateVector(owner.rotation, vel) : vel;
+                                Math::Vector3 wake{};
+                                // Scene snapshot is already spatially bounded per effect. Only moving
+                                // colliders produce airflow; stationary floors never add force.
+                                for (const auto& col : sceneColliders) {
+                                    if (!IsVfxColliderMoving(col)) continue;
+                                    const float distance = ColliderSurfaceDistance(col, worldPos);
+                                    if (!(distance < radius)) continue;
+                                    const float weight = 1.0F - distance / radius;
+                                    wake += (VfxColliderSurfaceVelocity(col,worldPos) - worldVel) * (weight * weight * strength);
+                                }
+                                wake = BoundedVector(wake, cap);
+                                acceleration = local ? Math::RotateVector(inverseRotation, wake) : wake;
+                                break;
+                            }
+                            default: break;
+                        }
+                        acceleration = BoundedVector(acceleration, 200.0F);
+                        state.accX[i] += acceleration.x;
+                        state.accY[i] += acceleration.y;
+                        state.accZ[i] += acceleration.z;
+                    }
+                    break;
+                }
                 case Asset::ParticleModuleType::LimitSpeed: {
                     if (!hasVel) {
                         break;
@@ -1518,6 +2018,36 @@ void VfxInstance::StepEmitter(const std::size_t emitterIndex,
             }
         }
 
+        const auto applyOrbit = [&]() {
+        if (hasPos && state.spawnX.size() == count) {
+            for (const auto& op : program.particleUpdateOps) {
+                if (op.type != Asset::ParticleModuleType::Orbit) continue;
+                for (std::size_t i = 0; i < count; ++i) {
+                    Math::Random rng(HashVfxSeed(state.seed[i], op.moduleId), static_cast<std::uint64_t>(emitterIndex));
+                    auto axis = EvaluateCompiledVectorInput(op.vecA, &rng, m_parameters);
+                    if (Math::LengthSquared(axis) <= 1.0e-8F) continue;
+                    axis = Math::Normalize(axis);
+                    if (program.space == Asset::ParticleSimSpace::World) axis = Math::RotateVector(owner.rotation, axis);
+                    const Math::Vector3 ref = std::abs(axis.y) < 0.9F ? Math::Vector3{0.0F,1.0F,0.0F} : Math::Vector3{1.0F,0.0F,0.0F};
+                    const auto right = Math::Normalize(Math::Cross(ref, axis));
+                    const auto up = Math::Cross(axis, right);
+                    const float radius = std::clamp(EvaluateCompiledFloatInput(op.floatA, state.normalizedAge[i], &rng, program.curveTables, m_parameters), 0.0F, 100.0F);
+                    const float speed = std::clamp(EvaluateCompiledFloatInput(op.floatB, state.normalizedAge[i], &rng, program.curveTables, m_parameters), -100.0F, 100.0F);
+                    const float angle = std::remainder((state.age[i] + dt) * speed, 2.0F * Math::kPi);
+                    if (!std::isfinite(angle)) continue;
+                    // Zero displacement at spawn: circle center is offset by radius.
+                    const auto displacement = (right * (std::cos(angle) - 1.0F) + up * std::sin(angle)) * radius;
+                    state.posX[i] = state.spawnX[i] + displacement.x;
+                    state.posY[i] = state.spawnY[i] + displacement.y;
+                    state.posZ[i] = state.spawnZ[i] + displacement.z;
+                    if (hasVel) {
+                        const auto velocity = (right * -std::sin(angle) + up * std::cos(angle)) * (radius * speed);
+                        state.velX[i] = velocity.x; state.velY[i] = velocity.y; state.velZ[i] = velocity.z;
+                    }
+                }
+            }
+        }
+        };
         // Integrate velocities, positions, rotations and ages.
         if (hasVel) {
             for (std::size_t i = 0U; i < count; ++i) {
@@ -1532,6 +2062,7 @@ void VfxInstance::StepEmitter(const std::size_t emitterIndex,
                     state.posZ[i] += state.velZ[i] * dt;
                 }
 
+                applyOrbit();
                 // ---- Post-integration Collision Pass (CollisionPlane & real-time Collider3D CollisionPhysics) ----
                 const bool hasSize = HasVfxAttribute(program.attributeMask, VfxAttributeBit::Size);
                 for (const VfxParticleUpdateOp& op : program.particleUpdateOps) {
@@ -1600,8 +2131,8 @@ void VfxInstance::StepEmitter(const std::size_t emitterIndex,
                     }
 
                     // Real-time CollisionPhysics against active scene Collider3D volumes (Box, Sphere, Capsule).
-                    const std::size_t collisionCount = std::min<std::size_t>(count, 16384U);
-                    for (std::size_t i = 0U; i < collisionCount; ++i) {
+                    // Spawn capacity, rather than skipping the tail, bounds collision work.
+                    for (std::size_t i = 0U; i < count; ++i) {
                         const float normAge = state.normalizedAge[i];
                         const float bounce = std::clamp(
                             EvaluateCompiledFloatInput(op.floatA, normAge, nullptr, program.curveTables,
@@ -1614,7 +2145,8 @@ void VfxInstance::StepEmitter(const std::size_t emitterIndex,
                         const float lifeLoss = std::max(
                             0.0F, EvaluateCompiledFloatInput(op.floatC, normAge, nullptr, program.curveTables,
                                                                 m_parameters));
-                        const float radius = hasSize ? std::max(0.005F, state.sizeX[i] * 0.25F) : 0.01F;
+                        const float radiusScale = std::clamp(EvaluateCompiledFloatInput(op.floatD,normAge,nullptr,program.curveTables,m_parameters),0.05F,1.0F);
+                        const float radius = hasSize ? std::max(0.005F, std::max(state.sizeX[i],state.sizeY[i]) * radiusScale) : 0.01F;
 
                         Math::Vector3 simPos{state.posX[i], state.posY[i], state.posZ[i]};
                         Math::Vector3 simVel{state.velX[i], state.velY[i], state.velZ[i]};
@@ -1622,9 +2154,25 @@ void VfxInstance::StepEmitter(const std::size_t emitterIndex,
                             isLocalSpace ? (owner.position + Math::RotateVector(owner.rotation, simPos)) : simPos;
                         Math::Vector3 worldVel =
                             isLocalSpace ? Math::RotateVector(owner.rotation, simVel) : simVel;
-
+                        const Math::Vector3 previousSimPos = hasPrev
+                            ? Math::Vector3{state.prevX[i],state.prevY[i],state.prevZ[i]} : simPos-simVel*dt;
+                        const Math::Vector3 worldStart = isLocalSpace
+                            ? prevOwnerPos + Math::RotateVector(owner.rotation, previousSimPos) : previousSimPos;
+                        auto respond = [&](const VfxColliderVolume& col,const Math::Vector3& hitNormal) {
+                            const auto relativeVel=worldVel-col.velocity;
+                            const float vDotN=Math::Dot(relativeVel,hitNormal);
+                            if (vDotN<0.0F) {
+                                const auto vNormal=hitNormal*vDotN;
+                                worldVel=col.velocity+(relativeVel-vNormal)*(1.0F-friction)-vNormal*bounce;
+                            }
+                        };
                         bool collided = false;
+                        const auto first=FindCollisionEntry(worldStart,worldPos,radius,dt,sceneColliders);
+                        if (first.collider) {
+                            worldPos=first.point; collided=true; respond(*first.collider,first.normal);
+                        }
                         for (const VfxColliderVolume& col : sceneColliders) {
+                            if (collided && killOnHit) break;
                             Math::Vector3 hitNormal{0.0F, 1.0F, 0.0F};
                             float penetration = 0.0F;
                             bool hit = false;
@@ -1636,9 +2184,6 @@ void VfxInstance::StepEmitter(const std::size_t emitterIndex,
                                     std::max(0.001F, col.halfExtents.z) + radius,
                                 };
                                 const Math::Vector3 centerDelta = worldPos - col.center;
-                                if (Math::LengthSquared(centerDelta) > Math::LengthSquared(ext)) {
-                                    continue;
-                                }
                                 const Math::Quaternion invColRot = Math::Conjugate(col.rotation);
                                 const Math::Vector3 localP = Math::RotateVector(invColRot, centerDelta);
                                 if (std::abs(localP.x) < ext.x && std::abs(localP.y) < ext.y &&
@@ -1697,12 +2242,8 @@ void VfxInstance::StepEmitter(const std::size_t emitterIndex,
                             if (hit) {
                                 collided = true;
                                 worldPos += hitNormal * penetration;
-                                const float vDotN = Math::Dot(worldVel, hitNormal);
-                                if (vDotN < 0.0F) {
-                                    const Math::Vector3 vNormal = hitNormal * vDotN;
-                                    const Math::Vector3 vTangent = worldVel - vNormal;
-                                    worldVel = vTangent * (1.0F - friction) - vNormal * bounce;
-                                }
+                                respond(col,hitNormal);
+                                if (killOnHit) break;
                             }
                         }
 
@@ -1728,6 +2269,8 @@ void VfxInstance::StepEmitter(const std::size_t emitterIndex,
                     }
                 }
             }
+        } else if (hasPos) {
+            applyOrbit();
         }
         for (const VfxParticleUpdateOp& op : program.particleUpdateOps) {
             if (op.type == Asset::ParticleModuleType::EventOnCollision && op.intA > 0 &&

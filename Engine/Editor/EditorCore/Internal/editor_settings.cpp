@@ -1429,8 +1429,8 @@ const std::vector<EditorSettingBinding>& Editor::GetSettingBindings() {
          }},
 
         // Part 2.11 Play Mode Extended
-        {Config::MakeEnumSetting(SettingKey(Id::kPlayWindowMode), 0,
-                                    {{0, "Embedded Viewport"}, {1, "Maximised Viewport"}, {2, "Separate Window"}},
+        {Config::MakeEnumSetting(SettingKey(Id::kPlayWindowMode), 1,
+                                    {{0, "Embedded Viewport"}, {1, "Maximized Viewport"}, {2, "Legacy Separate Window (Embedded)"}, {3, "Fullscreen"}},
                                     "Play Window Mode", kPlayCategory),
          [](const Editor& editor) -> SettingValue { return editor.m_extendedPreferences.playWindowMode; },
          [](Editor& editor, const SettingValue& value) {

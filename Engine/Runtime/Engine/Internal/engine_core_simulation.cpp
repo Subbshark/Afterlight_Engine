@@ -488,7 +488,14 @@ void EngineCore::SyncVfxRuntime() {
         m_vfxWorld->GetProjectRoot() != m_config.projectRootDirectory) {
         m_vfxWorld->SetProjectRoot(m_config.projectRootDirectory);
     }
+    if (m_vfxWorld->GetContentRoot() != m_config.projectContentRoot) {
+        m_vfxWorld->SetContentRoot(m_config.projectContentRoot);
+    }
 
+    if (m_renderer3D != nullptr) {
+        const auto profile = m_renderer3D->GetRendererProfileResolution().effective;
+        m_vfxWorld->SetQualityLevel(static_cast<std::uint8_t>(profile));
+    }
     const bool simulationPaused = m_simulationExecutionMode == SimulationExecutionMode::Paused;
     const float rawDeltaSeconds = m_timer != nullptr ? static_cast<float>(m_timer->GetDeltaTime()) : 0.0F;
     const float scaledDeltaSeconds =
@@ -496,7 +503,7 @@ void EngineCore::SyncVfxRuntime() {
 
     std::unordered_set<Scene::Entity> activeVfxEntities;
     m_entityManager->ForEach<Scene::ParticleEmitterComponent>(
-        [this, &activeVfxEntities, scaledDeltaSeconds](const Scene::Entity entity,
+        [this, &activeVfxEntities, scaledDeltaSeconds, rawDeltaSeconds](const Scene::Entity entity,
                                                        const Scene::ParticleEmitterComponent& component) {
             if (component.systemAssetPath.empty() || !Scene::IsParticleEmitterComponentValid(component)) {
                 return;
@@ -527,10 +534,15 @@ void EngineCore::SyncVfxRuntime() {
 
             const bool assetOrSeedChanged =
                 state.systemAssetPath != component.systemAssetPath || state.seed != component.seed;
-            if (assetOrSeedChanged && state.handle.IsValid()) {
-                static_cast<void>(m_vfxWorld->Kill(state.handle));
+            state.spawnRetrySeconds = std::max(0.0F, state.spawnRetrySeconds - std::max(0.0F, rawDeltaSeconds));
+            if (assetOrSeedChanged) state.spawnRetrySeconds = 0.0F;
+            if (assetOrSeedChanged) {
+                if (state.handle.IsValid()) {
+                    static_cast<void>(m_vfxWorld->Kill(state.handle));
+                }
                 state.handle = VFX::kInvalidVfxHandle;
                 state.wasEmitting = false;
+                state.startedOneShot = false;
             }
             state.systemAssetPath = component.systemAssetPath;
             state.seed = component.seed;
@@ -541,14 +553,30 @@ void EngineCore::SyncVfxRuntime() {
                 static_cast<std::uint64_t>(entity.index);
 
             if (shouldEmit) {
-                if (!state.handle.IsValid() || !m_vfxWorld->IsAlive(state.handle) || !state.wasEmitting) {
+                const bool alive = m_vfxWorld->IsAlive(state.handle);
+                // Natural retirement is not a new activation. A successful one-shot stays
+                // completed until the author explicitly rearms or replaces it.
+                if (!alive && state.startedOneShot && state.wasEmitting) {
+                    return;
+                }
+                if (!alive || !state.wasEmitting) {
                     if (state.handle.IsValid() && m_vfxWorld->IsAlive(state.handle)) {
                         static_cast<void>(m_vfxWorld->Kill(state.handle));
                     }
-                    state.handle =
-                        m_vfxWorld->Spawn(component.systemAssetPath, owner, attachKey, component.seed);
+                    if (state.spawnRetrySeconds <= 0.0F) {
+                        state.handle = m_vfxWorld->Spawn(component.systemAssetPath, owner, attachKey, component.seed,component.parameterOverrides);
+                        if (const auto* instance = m_vfxWorld->TryGetInstance(state.handle)) {
+                            state.startedOneShot = !instance->IsLooping();
+                        } else {
+                            state.spawnRetrySeconds = 1.0F;
+                        }
+                    }
                 } else {
                     static_cast<void>(m_vfxWorld->SetOwner(state.handle, owner));
+                    static_cast<void>(m_vfxWorld->SetAuthoredParameters(state.handle,component.parameterOverrides));
+                    if (const auto* instance = m_vfxWorld->TryGetInstance(state.handle)) {
+                        state.startedOneShot = !instance->IsLooping();
+                    }
                 }
                 state.wasEmitting = true;
             } else {
@@ -561,6 +589,8 @@ void EngineCore::SyncVfxRuntime() {
                     }
                 }
                 state.wasEmitting = false;
+                state.startedOneShot = false;
+                state.spawnRetrySeconds = 0.0F;
             }
         });
 
@@ -583,6 +613,12 @@ void EngineCore::SyncVfxRuntime() {
     m_effectAttachments.Update(*m_vfxWorld, *m_entityManager, scaledDeltaSeconds);
 
     if (!simulationPaused && scaledDeltaSeconds > 0.0F) {
+        if (m_vfxWorld->RequiresSceneInteraction()) {
+            m_vfxWorld->SetSceneColliders(m_vfxSceneInteraction.Collect(*m_entityManager, scaledDeltaSeconds));
+        } else {
+            m_vfxSceneInteraction.Reset();
+            m_vfxWorld->ClearSceneColliders();
+        }
         VFX::VfxFrameView frameView{};
         if (m_activeCamera != Scene::kInvalidEntity &&
             m_entityManager->IsAlive(m_activeCamera) &&
@@ -599,7 +635,10 @@ void EngineCore::SyncVfxRuntime() {
                     Scene::Camera3D::BuildViewProjectionMatrix(camComp, camWorld));
             }
         }
-        m_vfxWorld->Tick(scaledDeltaSeconds, frameView);
+        if (m_vfxGpuEmitterResources) m_vfxGpuEmitterResources->TickWorld(*m_vfxWorld,scaledDeltaSeconds,frameView);
+        else m_vfxWorld->Tick(scaledDeltaSeconds, frameView);
+    } else if (simulationPaused) {
+        m_vfxSceneInteraction.Reset();
     }
 }
 
@@ -1904,6 +1943,9 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep,
             });
         m_entityManager->ForEach<Scene::AnimationGraphComponent>(
             [&referenced, this](const Scene::Entity, const Scene::AnimationGraphComponent& tree) {
+                Scene::VisitAnimationGraphRuntimeClips(tree, [&referenced](Asset::AssetGuid guid) {
+                    referenced.insert(guid.value);
+                });
                 for (const Scene::AnimationGraphNode& node : tree.nodes) {
                     if (node.clip != Asset::kInvalidAssetGuid) {
                         referenced.insert(node.clip.value);

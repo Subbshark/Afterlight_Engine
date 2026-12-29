@@ -2439,6 +2439,16 @@ void MetadataPropertyWrite(const Core::TypeMetadataEntry& entry,
         std::int64_t value = 0;
         property.getValue(instance, &value);
         json[property.name] = value;
+    } else if (property.typeId == kPropertyTypeParticleParameterList) {
+        std::vector<Asset::ParticleUserParameter> values;
+        property.getValue(instance,&values);
+        if(!Asset::IsParticleParameterOverrideListValid(values))
+            throw std::runtime_error("Invalid VFX parameter override list.");
+        nlohmann::json list=nlohmann::json::array();
+        for(const auto& value:values)
+            list.push_back({{"name",value.name},{"type",static_cast<std::uint8_t>(value.type)},
+                            {"value",ToJson(value.value)},{"alpha",value.alpha}});
+        json[property.name]=std::move(list);
     } else if (property.typeId == kPropertyTypeStringList) {
         // Written exactly as the component holds it: a save/load pair that changed a value would
         // make every round-trip comparison a special case. The canonical form - no trailing
@@ -2520,6 +2530,29 @@ void MetadataPropertyRead(const Core::TypeMetadataEntry& entry,
     } else if (property.typeId == kPropertyTypeEnum) {
         const std::int64_t value = json.at(property.name).get<std::int64_t>();
         property.setValue(instance, &value);
+    } else if (property.typeId == kPropertyTypeParticleParameterList) {
+        const auto& list=json.at(property.name);
+        if(!list.is_array() || list.size()>Asset::kMaximumParticleUserParameters)
+            throw std::runtime_error("Invalid VFX parameter override list.");
+        std::vector<Asset::ParticleUserParameter> values;
+        values.reserve(list.size());
+        for(const auto& item:list) {
+            if(!item.is_object() || !item.at("name").is_string() ||
+               !item.at("type").is_number_integer() || !item.at("value").is_array() ||
+               item.at("value").size()!=3U || !item.at("alpha").is_number())
+                throw std::runtime_error("Malformed VFX parameter override.");
+            const auto type=item.at("type").get<std::int64_t>();
+            if(type<0 || type>static_cast<std::int64_t>(Asset::ParticleUserParameterType::Int))
+                throw std::runtime_error("Unknown VFX parameter type.");
+            for(const auto& part:item.at("value"))
+                if(!part.is_number())throw std::runtime_error("Invalid VFX parameter value.");
+            values.push_back({item.at("name").get<std::string>(),
+                static_cast<Asset::ParticleUserParameterType>(type),
+                Vector3FromJson(item.at("value")),item.at("alpha").get<float>()});
+        }
+        if(!Asset::IsParticleParameterOverrideListValid(values))
+            throw std::runtime_error("Invalid VFX parameter overrides.");
+        property.setValue(instance,&values);
     } else if (property.typeId == kPropertyTypeStringList) {
         std::vector<std::string> value;
         property.getValue(instance, &value);
@@ -2577,7 +2610,8 @@ void MetadataPropertyRead(const Core::TypeMetadataEntry& entry,
            typeId == kPropertyTypeVector3 || typeId == kPropertyTypeColor ||
            typeId == kPropertyTypeLinearColor || typeId == kPropertyTypeQuaternion ||
            typeId == kPropertyTypeEnum || typeId == kPropertyTypeAssetGuid ||
-           typeId == kPropertyTypeRect || typeId == kPropertyTypeStringList;
+           typeId == kPropertyTypeRect || typeId == kPropertyTypeStringList ||
+           typeId == kPropertyTypeParticleParameterList;
 }
 
 /// An entry earns a generic registration when it is a component with a C++ name, a bound factory

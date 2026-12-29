@@ -205,6 +205,9 @@ struct PoseSearchTraceFrame final {
     std::vector<PoseSearchTracePathPoint> queryPath;
     std::vector<PoseSearchTracePathPoint> continuingPath;
     std::vector<PoseSearchTracePathPoint> selectedPath;
+    ClipGuid pendingClip = 0U, unavailableClip = 0U;
+    double playingDurationSeconds = 0.0;
+    bool playingAtEnd = false;
     bool operator==(const PoseSearchTraceFrame&) const = default;
 };
 
@@ -255,6 +258,12 @@ struct StepInput final {
     std::optional<ControllerMotion> controllerMotion{};
     std::function<void(const std::array<std::array<float,4>,5>&,const std::array<Math::Vector3,3>&,
         std::uint32_t,const std::array<std::int32_t,5>&)> publishTrajectory;
+    /// An authoring evaluation has no live controller; use stationary intent, not the database mean.
+    bool preview = false;
+    bool hasPlaybackStatus = false;
+    ClipGuid pendingClip = 0U, unavailableClip = 0U;
+    double playingDurationSeconds = 0.0;
+    bool playingAtEnd = false;
 };
 
 /// What the node asks the graph to play.

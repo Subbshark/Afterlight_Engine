@@ -1112,6 +1112,43 @@ void Renderer3D::RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity
             vfxZeroToOneDepth ? 1.0F : 2.0F,
             vfxZeroToOneDepth ? 0.0F : -1.0F,
         };
+        m_impl->vfxFrameContext.scatteringAmbient = ambientColor;
+        m_impl->vfxFrameContext.graphTimeSeconds = m_impl->graphTimeSeconds;
+        m_impl->vfxFrameContext.smokeGridResolution = effectiveProfile == Platform::RendererProfile::Compatibility ? 8U :
+            effectiveProfile == Platform::RendererProfile::Mobile ? 12U : 16U;
+        m_impl->vfxFrameContext.smokeRaySteps = effectiveProfile == Platform::RendererProfile::Compatibility ? 4U :
+            effectiveProfile == Platform::RendererProfile::Mobile ? 6U : 8U;
+        auto& volume=m_impl->vfxFrameContext;
+        volume.volumeRaySteps=effectiveProfile==Platform::RendererProfile::Compatibility?0U:
+            effectiveProfile==Platform::RendererProfile::Mobile?4U:8U;
+        if(volume.volumeRaySteps>0U && shadowsReady && shadowCaster!=nullptr) {
+            volume.volumeShadowCount=static_cast<std::uint32_t>(cascadeCount);
+            volume.volumeShadowDirection=shadowCaster->direction;
+            volume.volumeShadowSplits={cascadeSplits[0],cascadeSplits[1],cascadeSplits[2]};
+            volume.volumeShadowOpacity=std::isfinite(shadowOpacity)?std::clamp(shadowOpacity,0.F,1.F):1.F;
+            // The light-space depth comparison uses a small bounded NDC bias,
+            // not a material normal offset on this participating medium.
+            volume.volumeShadowBias=std::clamp(shadowBias*0.001F,0.00008F,0.002F);
+            for(std::size_t i=0;i<activeCascadeCount && i<3U;++i) {
+                volume.volumeShadowMaps[i]=m_impl->shadowMapTargets[i];
+                volume.volumeShadowMatrices[i]=lightSpaceMatrices[i];
+            }
+        }
+        // Preserve a stable directional base and one local contribution on Low.
+        m_impl->vfxFrameContext.scatteringLightBudget = effectiveProfile == Platform::RendererProfile::ForwardPlus ? 4U : 2U;
+        for (const LightData& light : lights) {
+            auto& context = m_impl->vfxFrameContext;
+            if (context.scatteringLightCount >= context.scatteringLights.size()) break;
+            if (!(light.intensity > 0.0F)) continue;
+            auto& out = context.scatteringLights[context.scatteringLightCount++];
+            out.position = light.position;
+            out.direction = light.direction;
+            out.color = {light.color.r,light.color.g,light.color.b};
+            out.intensity = light.intensity;
+            out.range = light.range;
+            out.directional = light.type == Scene::LightType::Directional;
+            out.coneCos = light.type == Scene::LightType::Spot ? std::cos(Math::DegToRad(light.spotAngleDegrees)) : -1.0F;
+        }
         m_impl->lastFrameDiagnostics.vfxBatchesExtracted =
             m_impl->vfxDrawListForFrame->stats.batchesExtracted +
             m_impl->vfxDrawListForFrame->stats.meshBatchesExtracted;
@@ -1123,10 +1160,21 @@ void Renderer3D::RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity
             m_impl->vfxDrawListForFrame->stats.meshInstancesTruncated;
         m_impl->vfxSpriteRenderer.PrepareFrameBatches(
             m_impl->renderDevice, *m_impl->vfxDrawListForFrame, m_impl->vfxFrameContext);
+        const std::size_t heatBudget=effectiveProfile==Platform::RendererProfile::Compatibility?32U:
+            effectiveProfile==Platform::RendererProfile::Mobile?64U:128U;
+        const float heatStrength=effectiveProfile==Platform::RendererProfile::Compatibility?0.65F:
+            effectiveProfile==Platform::RendererProfile::Mobile?0.85F:1.0F;
+        const auto& heat=m_impl->vfxDrawListForFrame->heatCandidates;
+        m_impl->vfxHeatRenderer.Prepare(m_impl->renderDevice,
+            projectionInvertible?std::span<const VfxHeatInstance>(heat):std::span<const VfxHeatInstance>{},
+            m_impl->vfxFrameContext,heatBudget,heatStrength);
+        m_impl->lastFrameDiagnostics.vfxInstancesExtracted+=heat.size();
+        if (!heat.empty()) ++m_impl->lastFrameDiagnostics.vfxBatchesExtracted;
     } else if (!capturingProbe) {
         m_impl->vfxFrameContext = VfxSpriteFrameContext{};
         m_impl->vfxSpriteRenderer.PrepareFrameBatches(
             m_impl->renderDevice, VfxDrawList{}, m_impl->vfxFrameContext);
+        m_impl->vfxHeatRenderer.Prepare(m_impl->renderDevice,{},m_impl->vfxFrameContext,0U,0.0F);
     }
 
     RenderGraph& renderGraph = m_impl->renderGraph;
@@ -1360,6 +1408,8 @@ void Renderer3D::RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity
                         },
                         &m_impl->lastFrameDiagnostics.vfxInstancesDrawn,
                         &m_impl->lastFrameDiagnostics.vfxGpuIndirectDrawCallsRecorded);
+                m_impl->lastFrameDiagnostics.vfxMaterialGraphDrawCallsRecorded=m_impl->vfxSpriteRenderer.GetGraphDrawCalls();
+                m_impl->lastFrameDiagnostics.vfxVolumeDrawCallsRecorded=m_impl->vfxSpriteRenderer.GetVolumeDrawCalls();
             }
             // WP3: the occlusion proxies go last, after every opaque writer of this pass, so a
             // zero-sample bracket means "behind everything that was drawn this frame".
@@ -1642,19 +1692,8 @@ void Renderer3D::RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity
                 waterDraws.push_back(WaterDrawEntry{modelMatrix, water});
             });
     }
-    if (!waterDraws.empty() && m_impl->EnsureWaterGridMesh() &&
-        m_impl->EnsureWaterBackdropTarget()) {
-        const RenderGraphResourceHandle waterBackdropResource =
-            renderGraph.ImportTexture(m_impl->waterBackdropTarget, "WaterBackdrop");
-        const bool canCopyColor =
-            m_impl->taaResolveProgram != nullptr && m_impl->taaResolveProgram->IsValid();
-        if (canCopyColor) {
-            const std::array<RenderGraphResourceUse, 2U> copyResources{
-                RenderGraphResourceUse{colorResource, RenderGraphResourceAccess::Read},
-                RenderGraphResourceUse{waterBackdropResource, RenderGraphResourceAccess::Write}};
-            renderGraph.AddPass(
-                "WaterBackdropCopy", copyResources,
-                [this](ICommandBuffer& commandBuffer) {
+    RenderGraphResourceHandle waterBackdropResource{};
+    const auto recordBackdropCopy = [this](ICommandBuffer& commandBuffer) {
                     RenderPassDesc passDesc;
                     passDesc.colorAttachment = m_impl->waterBackdropTarget;
                     passDesc.depthAttachment = kInvalidTextureHandle;
@@ -1682,8 +1721,20 @@ void Renderer3D::RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity
                         commandBuffer.BindSampler(m_impl->shadowPointSampler, 2U);
                     }
                     commandBuffer.Draw(3);
-                    commandBuffer.EndRenderPass();
-                });
+                    commandBuffer.EndRenderPass();};
+    if (!waterDraws.empty() && m_impl->EnsureWaterGridMesh() &&
+        m_impl->EnsureWaterBackdropTarget()) {
+        waterBackdropResource=renderGraph.ImportTexture(m_impl->waterBackdropTarget, "SceneBackdrop");
+        const bool canCopyColor =
+            m_impl->taaResolveProgram != nullptr && m_impl->taaResolveProgram->IsValid();
+        if (canCopyColor) {
+            const std::array<RenderGraphResourceUse, 3U> copyResources{
+                RenderGraphResourceUse{colorResource, RenderGraphResourceAccess::Read},
+                RenderGraphResourceUse{depthResource, RenderGraphResourceAccess::Read},
+                RenderGraphResourceUse{waterBackdropResource, RenderGraphResourceAccess::Write}};
+            renderGraph.AddPass(
+                "WaterBackdropCopy", copyResources,
+                recordBackdropCopy);
         }
         const std::array<RenderGraphResourceUse, 3U> waterResources{
             RenderGraphResourceUse{waterBackdropResource, RenderGraphResourceAccess::Read},
@@ -1846,14 +1897,55 @@ void Renderer3D::RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity
 
 
 
+    // Heat reads a fresh resolved scene backdrop, never the active color attachment.
+    if (!capturingProbe && m_impl->vfxHeatRenderer.HasVisibleHeat() &&
+        m_impl->taaResolveProgram != nullptr && m_impl->taaResolveProgram->IsValid() &&
+        m_impl->EnsureWaterBackdropTarget()) {
+        if (!waterBackdropResource.IsValid())
+            waterBackdropResource=renderGraph.ImportTexture(m_impl->waterBackdropTarget,"SceneBackdrop");
+        const std::array<RenderGraphResourceUse,3U> copyResources{
+            RenderGraphResourceUse{colorResource,RenderGraphResourceAccess::Read},
+            RenderGraphResourceUse{depthResource,RenderGraphResourceAccess::Read},
+            RenderGraphResourceUse{waterBackdropResource,RenderGraphResourceAccess::Write}};
+        renderGraph.AddPass("HeatBackdropCopy",copyResources,recordBackdropCopy);
+        const std::array<RenderGraphResourceUse,3U> heatResources{
+            RenderGraphResourceUse{waterBackdropResource,RenderGraphResourceAccess::Read},
+            RenderGraphResourceUse{depthResource,RenderGraphResourceAccess::Read},
+            RenderGraphResourceUse{colorResource,RenderGraphResourceAccess::Write}};
+        renderGraph.AddPass("VfxHeatDistortion",heatResources,[this](ICommandBuffer& commandBuffer){
+            RenderPassDesc passDesc;
+            passDesc.colorAttachment=m_impl->colorTarget;
+            passDesc.depthAttachment=kInvalidTextureHandle;
+            passDesc.colorLoadOp=LoadOp::Load;
+            commandBuffer.BeginRenderPass(passDesc);
+            const auto particles=m_impl->vfxHeatRenderer.Record(commandBuffer,m_impl->vfxFrameContext,
+                m_impl->waterBackdropTarget,m_impl->clampLinearSampler,m_impl->shadowPointSampler);
+            if (particles>0U) {
+                m_impl->lastFrameDiagnostics.vfxPassRecorded=true;
+                ++m_impl->lastFrameDiagnostics.vfxDrawCallsRecorded;
+                m_impl->lastFrameDiagnostics.vfxInstancesDrawn+=particles;
+                if (m_impl->renderDevice.GetBackendName()=="OpenGL") ++m_impl->lastFrameDiagnostics.glDrawCallsIssued;
+            }
+            commandBuffer.EndRenderPass();
+        });
+    }
+
     if (!capturingProbe &&
         m_impl->vfxSpriteRenderer.HasTranslucentBatches() &&
         m_impl->vfxSpriteRenderer.AreTranslucentProgramsReady()) {
-        const std::array<RenderGraphResourceUse, 2U> vfxPassResources{
-            RenderGraphResourceUse{depthResource, RenderGraphResourceAccess::Read},
-            RenderGraphResourceUse{colorResource, RenderGraphResourceAccess::Write}};
+        std::array<RenderGraphResourceUse, 2U+kShadowCascadeCount> vfxPassResources{};
+        std::size_t vfxResourceCount=0U;
+        vfxPassResources[vfxResourceCount++]={depthResource,RenderGraphResourceAccess::Read};
+        vfxPassResources[vfxResourceCount++]={colorResource,RenderGraphResourceAccess::Write};
+        const auto isVolume=[](const auto& b){return b.lighting==3&&b.facing<=1&&b.blend!=2;};
+        const bool hasVolume=m_impl->vfxDrawListForFrame&&
+            (std::ranges::any_of(m_impl->vfxDrawListForFrame->batches,isVolume)||
+             std::ranges::any_of(m_impl->vfxDrawListForFrame->gpuSpriteBatches,
+                [&](const auto& b){return isVolume(b.appearance);}));
+        if(hasVolume)for(std::size_t i=0;i<m_impl->vfxFrameContext.volumeShadowCount&&i<shadowResources.size();++i)
+            if(shadowResources[i].IsValid())vfxPassResources[vfxResourceCount++]={shadowResources[i],RenderGraphResourceAccess::Read};
         renderGraph.AddPass(
-            "VfxParticles", vfxPassResources,
+            "VfxParticles", std::span(vfxPassResources).first(vfxResourceCount),
             [this](ICommandBuffer& commandBuffer) {
                 RenderPassDesc passDesc;
                 passDesc.colorAttachment = m_impl->colorTarget;
@@ -1871,6 +1963,8 @@ void Renderer3D::RenderFrame(Scene::IEntityManager& entityManager, Scene::Entity
                         &m_impl->lastFrameDiagnostics.vfxRibbonDrawCallsRecorded,
                         &m_impl->lastFrameDiagnostics.vfxGpuIndirectDrawCallsRecorded);
                 m_impl->lastFrameDiagnostics.vfxDrawCallsRecorded += translucentDraws;
+                m_impl->lastFrameDiagnostics.vfxMaterialGraphDrawCallsRecorded=m_impl->vfxSpriteRenderer.GetGraphDrawCalls();
+                m_impl->lastFrameDiagnostics.vfxVolumeDrawCallsRecorded=m_impl->vfxSpriteRenderer.GetVolumeDrawCalls();
                 if (m_impl->renderDevice.GetBackendName() == "OpenGL") {
                     m_impl->lastFrameDiagnostics.glDrawCallsIssued += translucentDraws;
                 }

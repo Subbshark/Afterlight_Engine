@@ -224,6 +224,39 @@ MaterialGraphAsset CreateDefaultPbrMaterialGraph() {
     return graph;
 }
 
+MaterialGraphAsset CreateDefaultVfxMaterialGraph() {
+    MaterialGraphAsset graph;
+    graph.name="VfxFlow";graph.settings.blend=MaterialGraphBlend::Additive;graph.settings.unlit=true;graph.settings.twoSided=true;
+    using K=MaterialGraphNodeKind;
+    const auto node=[&](K kind,const char* label,float x,float y,std::vector<float> defaults={},
+                        std::array<float,4> value={1,1,1,1},const char* parameter="") {
+        MaterialGraphNode n;n.id=static_cast<std::uint32_t>(graph.nodes.size()+1);n.kind=kind;n.label=label;n.posX=x;n.posY=y;
+        n.inputDefaults=std::move(defaults);n.value=value;n.parameterName=parameter;graph.nodes.push_back(std::move(n));return graph.nodes.back().id;
+    };
+    const auto wire=[&](std::uint32_t from,std::uint32_t to,std::uint32_t pin=0,std::uint32_t out=0){graph.links.push_back({from,out,to,pin});};
+    const auto uv=node(K::UvCoord,"Particle UV",0,0);
+    const auto time=node(K::Time,"Flow Clock",0,180);
+    const auto speed=node(K::ConstantFloat,"Flow Speed",0,340,{}, {0.42F,0,0,0},"FlowSpeed");
+    const auto advance=node(K::Multiply,"Scroll",210,180);wire(time,advance);wire(speed,advance,1);
+    const auto offset=node(K::Combine,"Flow Along U",420,180);wire(advance,offset);
+    const auto freqX=node(K::ConstantFloat,"Flow Density U",0,500,{}, {3.0F,0,0,0},"TilingU");
+    const auto freqY=node(K::ConstantFloat,"Flow Density V",0,660,{}, {6.0F,0,0,0},"TilingV");
+    const auto tiling=node(K::Combine,"Anisotropic Tiling",210,515);wire(freqX,tiling);wire(freqY,tiling,1);
+    const auto tiled=node(K::Multiply,"Tile UV",420,0);wire(uv,tiled);wire(tiling,tiled,1);
+    const auto shifted=node(K::Add,"Animated UV",630,0);wire(tiled,shifted);wire(offset,shifted,1);
+    const auto noise=node(K::SimplexNoise,"Energy Body",850,0,{0,1.F});wire(shifted,noise);
+    const auto detail=node(K::SimplexNoise,"Detail Turbulence",850,220,{0,3.6F});wire(shifted,detail);
+    const auto mixed=node(K::Lerp,"Layered Noise",1070,0,{0,1,0.36F});wire(noise,mixed);wire(detail,mixed,1);
+    const auto threshold=node(K::ConstantFloat,"Dissolve",850,440,{}, {0.12F,0,0,0},"Dissolve");
+    const auto feather=node(K::ConstantFloat,"Feather",850,600,{}, {0.64F,0,0,0},"Feather");
+    const auto mask=node(K::Smoothstep,"Soft Dissolve",1290,260);wire(threshold,mask);wire(feather,mask,1);wire(mixed,mask,2);
+    const auto brightness=node(K::Lerp,"Bright Threads",1290,0,{0.36F,1.65F,0.5F});wire(mixed,brightness,2);
+    const auto power=node(K::ConstantFloat,"Emission",1070,500,{}, {0.45F,0,0,0},"Emission");
+    const auto glow=node(K::Multiply,"Animated Glow",1500,170);wire(mixed,glow);wire(power,glow,1);
+    const auto out=node(K::PbrOutput,"VFX Surface",1710,0);wire(brightness,out,0);wire(glow,out,3);wire(mask,out,4);
+    return graph;
+}
+
 bool IsMaterialGraphValid(const MaterialGraphAsset& graph, std::string* why) {
     const auto fail = [why](std::string message) {
         if (why != nullptr) {

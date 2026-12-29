@@ -466,6 +466,15 @@ void BlueprintGraph::clear() {
   touch();
 }
 
+bool BlueprintGraph::setNodePosition(int id, Vec2 position) {
+  auto* node = nodeById(id);
+  if (!node || !std::isfinite(position.x) || !std::isfinite(position.y)) return false;
+  if (node->pos.x == position.x && node->pos.y == position.y) return false;
+  node->pos = position;
+  invalidate();
+  return true;
+}
+
 void BlueprintGraph::addNode(BlueprintNode node) {
   if (node.id == 0) node.id = nextId();
   for (auto& p : node.inputs) if (p.type == PT::Exec && p.name == "Exec") p.hideLabel = true;

@@ -911,6 +911,7 @@ void PropertyGrid::setFilter(std::string query) {
   m_query = std::move(query);
   updatePresentation();
   relayout();
+  invalidate();
 }
 bool PropertyGrid::categoryExpanded(int i) const {
   return i >= 0 && size_t(i) < m_cats.size() && m_cats[size_t(i)].expanded;
@@ -975,6 +976,8 @@ void PropertyGrid::arrange(Rect r) {
   const bool stack = stacked(r.w);
   float lw = stack ? r.w : labelW(r.w), y = r.y;
   for (auto& c : m_cats) {
+    c.header = {};
+    for(auto& row:c.rows) row.rect = {};
     if (!c.shown) { c.header = {}; continue; }
     if (matte()) y += 2.f;
     else if (m_sectionCards) y += 7.f;
@@ -1016,6 +1019,7 @@ void PropertyGrid::paint(Canvas& c) {
   const bool cards = m_sectionCards || editor_surface::enabled();
   for (auto& cat : m_cats) {
     if (!cat.shown) continue;
+    const bool expanded = cat.open;
     if (matte()) {
       const float d = indent(cat);
       const Rect h = cat.header;
@@ -1034,9 +1038,10 @@ void PropertyGrid::paint(Canvas& c) {
       c.textIn(*t.semibold,{h.x+22.f,h.y,std::max(0.f,h.w-28.f),h.h},label,t.textBright,HAlign::Left,true);
     } else if (cards) {
       Rect card = cat.header;
-      if (cat.expanded && !cat.rows.empty()) card.h = cat.rows.back().rect.bottom() - card.y;
+      if (expanded) for (const auto& row:cat.rows)
+        if(row.editor->visible()) card.h=std::max(card.h,row.rect.bottom()-card.y);
       const bool nested = cat.name.find(" / ") != std::string::npos;
-      const bool open = cat.expanded && !cat.rows.empty();
+      const bool open = expanded && !cat.rows.empty();
       const bool hot = Application::exists() && m_hovered &&
                        cat.header.contains(Application::get().mousePos());
       const bool dark = t.panel.luminance() < 0.5f;
@@ -1063,16 +1068,16 @@ void PropertyGrid::paint(Canvas& c) {
       drawIcon(c, inspectorSectionIcon(cat.name), {cat.header.x + 9.f, centerY - 8.f, 16.f, 16.f},
                t.textDim);
       if (cat.header.w >= 58.f) {
-        drawIcon(c, cat.expanded ? Icon::ChevronDown : Icon::ChevronRight,
+        drawIcon(c, expanded ? Icon::ChevronDown : Icon::ChevronRight,
                  {cat.header.right() - 23.f, centerY - 7.f, 14.f, 14.f}, t.textDim);
         c.textIn(*t.semibold, {cat.header.x + 33.f, cat.header.y,
                              std::max(0.f, cat.header.w - 61.f), cat.header.h},
-                 cat.name, cat.expanded ? t.textBright : t.text);
+                 cat.name, expanded ? t.textBright : t.text);
       }
     } else {
       c.fillRect(cat.header, t.header);
       c.fillRect({cat.header.x, cat.header.bottom() - 1, cat.header.w, 1}, t.border);
-      drawIcon(c, cat.expanded ? Icon::TriDown : Icon::TriRight, {cat.header.x + 6, cat.header.y + 6, 14, 14}, t.textDim);
+      drawIcon(c, expanded ? Icon::TriDown : Icon::TriRight, {cat.header.x + 6, cat.header.y + 6, 14, 14}, t.textDim);
       const Icon sectionIcon = inspectorSectionIcon(cat.name);
       const bool showIcon = sectionIcon != Icon::None && cat.header.w >= 80.f;
       if (showIcon)
@@ -1138,6 +1143,7 @@ bool PropertyGrid::onMouseDown(const MouseEvent& e) {
   float lw = labelW(m_rect.w);
   for (auto& c : m_cats) {
     if (c.shown && c.header.contains(e.pos)) {
+      if (!m_query.empty()) return true;
       c.expanded = !c.expanded;
       remember(c);
       applyVisibility();

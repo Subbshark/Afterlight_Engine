@@ -20,6 +20,7 @@
 #include <optional>
 #include <numbers>
 #include <unordered_map>
+#include <utility>
 
 #include "time_pose_contract.h"
 #include "animation_clip_asset.h"
@@ -291,6 +292,9 @@ public:
                 state.externalClip = {};
                 state.externalTimeSeconds = 0.0;
                 state.externalStarted = false;
+                state.externalPending.reset();
+                state.externalPendingSeconds = 0.0F;
+                state.externalUnavailableClip = {};
                 state.externalFromClip = {};
                 state.externalPlantedSettle = false;
                 state.blendAtSet = false;
@@ -410,6 +414,26 @@ public:
             }
             return input;
         }
+        const auto assetFor = [&](Asset::AssetGuid guid) -> const Asset::AnimationClipAsset* {
+            return guid.value != 0U && m_clips ? m_clips(guid) : nullptr;
+        };
+        const auto playable = [&](const Asset::AnimationClipAsset* clip) {
+            return clip && std::isfinite(clip->durationSeconds) && clip->durationSeconds > 0.0 &&
+                (m_skeleton ? clip->IsSkeletal() : !clip->samples.empty());
+        };
+        // A previously unavailable asset may have been imported or reloaded.
+        if (state.externalUnavailableClip.value && playable(assetFor(state.externalUnavailableClip)))
+            state.externalUnavailableClip = {};
+        context.hasPlaybackStatus = true;
+        if (state.externalPending) context.pendingClip = state.externalPending->clip;
+        context.unavailableClip = state.externalUnavailableClip;
+        if (state.externalStarted) {
+            if (const auto* active = assetFor(state.externalClip); playable(active)) {
+                context.playingDurationSeconds = active->durationSeconds;
+                context.playingAtEnd = !state.externalLoop && (state.externalSpeed >= 0.F
+                    ? state.externalTimeSeconds >= active->durationSeconds : state.externalTimeSeconds <= 0.0);
+            }
+        }
         if (m_liveOwner != kInvalidEntity) context.controllerMotion = m_controllerMotion;
         if (linked && m_controllerMotion && m_controllerMotion->grounded && m_liveOwner != kInvalidEntity) {
             context.publishTrajectory = [&](const auto& samples,const auto& past,std::uint32_t count,const auto& stages) {
@@ -433,7 +457,39 @@ public:
             bool started = true;
             return PlayClip(clip, speed, loop, at, started, 0.0F, 0.0F, std::nullopt);
         };
-        if (const std::optional<AnimationExternalPlayback> next = instance->Step(context)) {
+        // Queue external requests until their asset is playable. A duplicate request
+        // for the pending GUID does not reset its entry time or timeout.
+        if (const auto command = instance->Step(context); command &&
+            std::isfinite(command->timeSeconds) && command->timeSeconds >= 0.0 &&
+            std::isfinite(command->speed) && std::isfinite(command->fadeSeconds) && command->fadeSeconds >= 0.F) {
+            if (command->rateOnly) {
+                if (state.externalPending && command->clip == state.externalPending->clip && command->speed >= 0.F)
+                    state.externalPending->speed = command->speed;
+                if (state.externalClip.value && command->clip == state.externalClip && command->speed >= 0.F)
+                    state.externalSpeed = command->speed;
+            } else if (!state.externalPending || state.externalPending->clip != command->clip) {
+                state.externalPending = *command;
+                state.externalPendingSeconds = 0.0F;
+            }
+        }
+        std::optional<AnimationExternalPlayback> ready;
+        if (state.externalPending) {
+            const auto* incoming = assetFor(state.externalPending->clip);
+            if (!state.externalPending->clip.value || playable(incoming)) {
+                ready = std::exchange(state.externalPending, std::nullopt);
+                state.externalPendingSeconds = 0.0F;
+            } else {
+                state.externalPendingSeconds += std::max(0.0F, deltaSeconds);
+                // Resolver's null alone cannot distinguish permanent failure from loading.
+                // Report an unavailable request after a bounded wait; preserve the active pose.
+                if (incoming || state.externalPendingSeconds >= 5.0F) {
+                    state.externalUnavailableClip = state.externalPending->clip;
+                    state.externalPending.reset();
+                    state.externalPendingSeconds = 0.0F;
+                }
+            }
+        }
+        if (const auto& next = ready) {
             if (next->rateOnly) {
                 if (state.externalClip.value != 0U && next->clip == state.externalClip &&
                     std::isfinite(next->speed) && next->speed >= 0.0F) {

@@ -12,6 +12,7 @@
 #include "posedrive_stop_distance.h"
 #include "posedrive_start_distance.h"
 #include "../Modules/Runtime/Internal/posedrive_movement_pivot.h"
+#include "../Modules/Runtime/Internal/staged_trajectory_search.h"
 #include "posedrive_movement_turn.h"
 #include "../Modules/Runtime/Internal/posedrive_explicit_turn.h"
 #include "posedrive_test_clip.h"
@@ -539,7 +540,7 @@ TEST(PoseDriveAutoMovement, SwingSearchPublishesTheFiveSamplesItRanked) {
     left->bones.front().samples.back().pose.position.x=6.F;
     right->bones.front().samples.back().pose.position.x=-6.F;
     auto schema=TrajectorySchema();
-    schema.channels.front().offsetsSeconds={.067F,.133F,.233F,.367F,.5F};
+    schema.channels.back().offsetsSeconds={.067F,.133F,.233F,.367F,.5F};
     auto db=std::make_shared<PoseDatabase>();
     ASSERT_TRUE(BuildPoseDatabase(schema,std::vector<BuildClip>{{left.get(),true,0,{}},{right.get(),true,0,{}}},
         BuildOptions{},*db).IsOk());
@@ -556,7 +557,7 @@ TEST(PoseDriveAutoMovement, SwingSearchPublishesTheFiveSamplesItRanked) {
         f.input.publishTrajectory=[&](const auto& points,const auto&,std::uint32_t,const auto& rows){
             published=true; selected=rows[0];
             for (std::size_t i=0;i<points.size();++i) {
-                EXPECT_NEAR(points[i][0],schema.channels.front().offsetsSeconds[i],1.e-6F);
+                EXPECT_NEAR(points[i][0],schema.channels.back().offsetsSeconds[i],1.e-6F);
                 EXPECT_GT(points[i][1]*-side,0.F);
                 EXPECT_GT(points[i][2],0.F);
                 EXPECT_FLOAT_EQ(points[i][3],0.F);
@@ -576,11 +577,137 @@ TEST(PoseDriveAutoMovement, SwingSearchPublishesTheFiveSamplesItRanked) {
     }
 }
 
+TEST(PoseDriveSwingRanking, DenseFarRowsCannotDiscardTheBestWholeTrajectory) {
+    const std::array<float,5> query{};
+    const std::array<std::vector<std::uint32_t>,5> slots{{{0},{1},{2},{3},{4}}};
+    const auto result=StagedSearch::Search(65U,query,slots,[](std::uint32_t row,std::span<float> values) {
+        std::ranges::fill(values,0.F);
+        if (row<64U) values[0]=2.F;
+        else values[4]=.1F;
+        return true;
+    },[](std::uint32_t){return 0.F;});
+    ASSERT_TRUE(result.stages[0]);
+    EXPECT_EQ(result.stages[0]->row,0U);
+    ASSERT_TRUE(result.Winner());
+    EXPECT_EQ(result.Winner()->row,64U);
+    EXPECT_NEAR(result.Winner()->score,.01F,1.e-6F);
+}
+
+TEST(PoseDriveSwingRanking, SparseBankFallsBackAndSteadyLoopsHavePriorityWithinHeading) {
+    const std::array<float,5> query{};
+    const std::array<std::vector<std::uint32_t>,5> slots{{{0},{1},{2},{3},{4}}};
+    EXPECT_EQ(StagedSearch::DirectionPriority(1,1,1,1,true,true),0U);
+    EXPECT_EQ(StagedSearch::DirectionPriority(1,1,1,1,true,false),2U);
+    EXPECT_EQ(StagedSearch::DirectionPriority(1,-1,1,1,true,true),6U);
+    EXPECT_EQ(StagedSearch::DirectionPriority(0,0,1,1,false,true),4U);
+    EXPECT_FALSE(StagedSearch::DeceleratingEntry(0,0,.1F,0,.5F,0,1.F,.1F,0,2));
+    EXPECT_TRUE(StagedSearch::DeceleratingEntry(0,.3F,.1F,0,.6F,0,.61F,.1F,0,2));
+    EXPECT_EQ(StagedSearch::DirectionPriority(0,1,0,1,false,false,true),1U);
+    const auto read=[](std::uint32_t row,std::span<float> values) {
+        std::ranges::fill(values,static_cast<float>(row));
+        return true;
+    };
+    const auto preferred=StagedSearch::Search(3U,query,slots,read,[](std::uint32_t){return 0.F;},
+        [](std::uint32_t row,std::span<const float>){return 4U-row;});
+    ASSERT_TRUE(preferred.Winner());
+    EXPECT_EQ(preferred.Winner()->row,2U);
+    EXPECT_EQ(preferred.priority,2U); // no preferred tier 0 exists: still returns a valid row
+}
+
+TEST(PoseDriveSwingRanking, SettledExactDiagonalBeatsCheaperAdjacentLoop) {
+    const std::array<float,5> query{};
+    const std::array<std::vector<std::uint32_t>,5> slots{{{0},{1},{2},{3},{4}}};
+    const auto rank=[](std::uint32_t row,std::span<const float>) {
+        // The cheaper neighboring loop is 22.5 degrees off intent.
+        return row==0U ? StagedSearch::DirectionPriority(-.9238795F,-.3826834F,-1,-1,true,true) :
+            StagedSearch::DirectionPriority(-1,-1,-1,-1,true,true);
+    };
+    EXPECT_EQ(rank(0U,{}),1U);
+    EXPECT_EQ(rank(1U,{}),0U);
+    EXPECT_EQ(StagedSearch::DirectionPriority(-.9238795F,-.3826834F,-1,-1,false,true),0U);
+    const auto read=[](std::uint32_t row,std::span<float> values) {
+        std::ranges::fill(values,static_cast<float>(row));
+        return true;
+    };
+    const auto precise=StagedSearch::Search(2U,query,slots,read,[](std::uint32_t){return 0.F;},rank);
+    ASSERT_TRUE(precise.Winner());
+    EXPECT_EQ(precise.Winner()->row,1U);
+    const auto fallback=StagedSearch::Search(1U,query,slots,read,[](std::uint32_t){return 0.F;},rank);
+    ASSERT_TRUE(fallback.Winner());
+    EXPECT_EQ(fallback.Winner()->row,0U);
+}
+
+TEST(PoseDriveAutoMovement, SwingRanksEightDirectionsBeforeIdleOrOppositeTravel) {
+    SKIP_WITHOUT_RUST();
+    auto schema=TrajectorySchema();
+    schema.channels.back().offsetsSeconds={.067F,.133F,.233F,.367F,.5F};
+    FeatureChannel facing;
+    facing.id="facing";
+    facing.kind=ChannelKind::TrajectoryFacing;
+    facing.offsetsSeconds=schema.channels.back().offsetsSeconds;
+    schema.channels.push_back(facing);
+    constexpr std::array<Math::Vector3,8> directions{{
+        {0,0,1}, {1,0,1}, {1,0,0}, {1,0,-1},
+        {0,0,-1}, {-1,0,-1}, {-1,0,0}, {-1,0,1}}};
+    std::vector<std::shared_ptr<PlainClip>> sources;
+    std::vector<BuildClip> clips;
+    std::vector<LibraryClip> bindings;
+    const auto add=[&](const std::string& id, Math::Vector3 direction, bool loop, ClipGuid guid) {
+        const float magnitude=std::max(1.F,std::hypot(direction.x,direction.z));
+        direction.x*=3.F/magnitude; direction.z*=3.F/magnitude;
+        auto clip=MakeClip(id,direction.z);
+        clip->bones.front().samples.back().pose.position.x=3.F*direction.x;
+        sources.push_back(clip);
+        clips.push_back({clip.get(),loop,0,{}});
+        bindings.push_back({id,guid});
+    };
+    add("stationary",{},true,1U);
+    for (std::size_t i=0;i<directions.size();++i) {
+        // Deliberately insert one-shot copies first so ties cannot be solved by row order.
+        add("one shot "+std::to_string(i),directions[i],false,20U+i);
+        add("loop "+std::to_string(i),directions[i],true,40U+i);
+    }
+    auto db=std::make_shared<PoseDatabase>();
+    ASSERT_TRUE(BuildPoseDatabase(schema,clips,BuildOptions{},*db).IsOk());
+    for (const auto heading:{Math::Vector3{0,0,-1},Math::Vector3{1,0,0},Math::Vector3{0,0,1}}) {
+        for (std::size_t i=0;i<directions.size();++i) {
+            AutoMovementFixture f;
+            ASSERT_TRUE(f.library->Add("moves",db,bindings).IsOk());
+            f.input.deltaSeconds=f.sample.seconds=1.F/60.F;
+            f.sample.source=42; f.sample.grounded=true;
+            f.sample.forward=heading; f.sample.right={-heading.z,0.F,heading.x};
+            const auto node=CreatePoseSearchNode({Text("database","moves"),Text("movement.input","Auto (Player Controller)"),
+                NodeSetting{"trajectory.swing",SettingKind::Bool,1.F,{}},Number("searchInterval",0.F)},f.library,SearchSettings{});
+            ASSERT_TRUE(node);
+            const auto world=[&](const Math::Vector3 local) {
+                const float scale=3.F/std::hypot(local.x,local.z);
+                return Math::Vector3{scale*(-f.sample.right.x*local.x+heading.x*local.z),0.F,
+                                     scale*(-f.sample.right.z*local.x+heading.z*local.z)};
+            };
+            const auto wanted=world(directions[i]);
+            auto play=f.Step(*node,{},wanted);
+            ASSERT_TRUE(play);
+            EXPECT_TRUE(play->clip==20U+i || play->clip==40U+i) << "cold heading "<<i;
+            f.input.playingTimeSeconds=.25F;
+            play=f.Step(*node,wanted,wanted);
+            if (play) EXPECT_EQ(play->clip,40U+i) << "steady heading "<<i;
+            EXPECT_EQ(f.input.playingClip,40U+i);
+            f.input.playingTimeSeconds=.4F;
+            EXPECT_FALSE(f.Step(*node,wanted,wanted)) << "do not restart the aligned loop";
+            const auto j=(i+4)%directions.size();
+            const auto opposite=world(directions[j]);
+            play=f.Step(*node,wanted,opposite);
+            ASSERT_TRUE(play);
+            EXPECT_TRUE(play->clip==20U+j || play->clip==40U+j) << "reversal heading "<<j;
+        }
+    }
+}
+
 TEST(PoseDriveAutoMovement, EndedSwingLeaderCannotHideAnEligibleClip) {
     SKIP_WITHOUT_RUST();
     const auto a=MakeClip("contact a",2.F), b=MakeClip("contact b",2.F);
     auto schema=TrajectorySchema();
-    schema.channels.front().offsetsSeconds={.067F,.133F,.233F,.367F,.5F};
+    schema.channels.back().offsetsSeconds={.067F,.133F,.233F,.367F,.5F};
     auto db=std::make_shared<PoseDatabase>();
     ASSERT_TRUE(BuildPoseDatabase(schema,std::vector<BuildClip>{{a.get(),false,0,{}},{b.get(),false,0,{}}},
         BuildOptions{},*db).IsOk());
@@ -671,6 +798,86 @@ TEST(PoseDriveAutoMovement, CommittedDirectionWakesOneSearchWithoutReplayingCont
     f.sample.position.x+=2.F;
     for (int i=0;i<4;++i) EXPECT_FALSE(f.Step(*node,right,left));
     EXPECT_EQ(node->Searches(),initial+2U);
+}
+
+TEST(PoseDriveAutoMovement, ActualSourceEndIsNotTheLastIndexedFutureSample) {
+    SKIP_WITHOUT_RUST();
+    Fixture fixture;
+    fixture.schema = TrajectorySchema(); // one-second future window removes the source tail from search
+    ASSERT_TRUE(fixture.Build(Native::Quantization::Float32, false));
+    auto library = std::make_shared<PoseDatabaseLibrary>();
+    ASSERT_TRUE(library->Add("moves", fixture.database, fixture.bindings).IsOk());
+    // This schema has trajectory samples only, so bind the predictor rather than
+    // the root-velocity channel used by Standard().
+    auto node = CreatePoseSearchNode({Text("database", "moves"), Text("predict.velocity", "move"),
+        Number("predict.halflife", 0.F), Number("searchInterval", .1F),
+        Number("minimumSwitch", 0.F), Number("blend", 0.F)}, library, SearchSettings{});
+    ASSERT_TRUE(node);
+    StepInput in;
+    in.deltaSeconds = .1F;
+    in.vectorParameter = [](const std::string&, Math::Vector3& out) { out = {0, 0, 2}; return true; };
+    const auto first = node->Step(in);
+    ASSERT_TRUE(first) << node->Explain();
+    EXPECT_EQ(first->clip, kFastGuid);
+    in.playing = true;
+    in.playingClip = first->clip;
+    in.hasPlaybackStatus = true;
+    in.playingDurationSeconds = 3.0;
+    in.playingTimeSeconds = 2.5; // later than indexed tail, but still physically playing
+    EXPECT_FALSE(node->Step(in));
+    in.playingTimeSeconds = 3.0;
+    in.playingAtEnd = true;
+    const auto replacement = node->Step(in);
+    ASSERT_TRUE(replacement) << node->Explain();
+    EXPECT_EQ(replacement->clip, kSlowGuid);
+    EXPECT_EQ(node->LastDecision().reason, PoseSearchReason::ClipEnded);
+}
+
+TEST(PoseDriveAutoMovement, AuthoringPreviewStartsAtStationaryLoopAndKeepsSearchCadence) {
+    SKIP_WITHOUT_RUST();
+    const auto still = MakeClip("still", 0.F);
+    const auto transition = MakeClip("transition", 1.F);
+    const auto moving = MakeClip("moving", 2.F);
+    const std::vector<BuildClip> clips{{still.get(), true, 1U, {}},
+        {transition.get(), false, 2U, {}}, {moving.get(), true, 1U, {}}};
+    auto db = std::make_shared<PoseDatabase>();
+    ASSERT_TRUE(BuildPoseDatabase(TrajectorySchema(), clips, BuildOptions{}, *db).IsOk());
+    const std::vector<LibraryClip> bindings{{"still", 100U}, {"transition", 101U}, {"moving", 102U}};
+    auto library = std::make_shared<PoseDatabaseLibrary>();
+    ASSERT_TRUE(library->Add("preview", db, bindings).IsOk());
+    auto node = CreatePoseSearchNode({Text("database", "preview"), Text("movement.input", "Auto (Player Controller)"),
+        Number("searchInterval", .15F)}, library, SearchSettings{});
+    ASSERT_TRUE(node);
+    StepInput in;
+    in.preview = true;
+    in.deltaSeconds = .02F;
+    const auto initial = node->Step(in);
+    ASSERT_TRUE(initial);
+    EXPECT_EQ(initial->clip, 100U);
+    EXPECT_TRUE(initial->loop);
+    in.playing = true;
+    in.playingClip = initial->clip;
+    in.playingTimeSeconds = initial->timeSeconds;
+    const auto searches = node->Searches();
+    for (int i = 0; i < 7; ++i) {
+        in.playingTimeSeconds += in.deltaSeconds;
+        EXPECT_FALSE(node->Step(in));
+        EXPECT_EQ(node->Searches(), searches);
+    }
+    in.playingTimeSeconds += in.deltaSeconds;
+    EXPECT_FALSE(node->Step(in));
+    EXPECT_EQ(node->Searches(), searches + 1U);
+
+    // A hard authored tag restriction outranks the loop preference.
+    node = CreatePoseSearchNode({Text("database", "preview"), Text("movement.input", "Auto (Player Controller)"),
+        Text("requireTags", "run")}, library, SearchSettings{});
+    ASSERT_TRUE(node);
+    in.playing = false;
+    in.playingClip = 0;
+    const auto restricted = node->Step(in);
+    ASSERT_TRUE(restricted);
+    EXPECT_EQ(restricted->clip, 101U);
+    EXPECT_FALSE(restricted->loop);
 }
 
 TEST(PoseDriveAutoMovement, ColdLocomotionSelectionKeepsItsEntryFrameUntilTheClipLoads) {

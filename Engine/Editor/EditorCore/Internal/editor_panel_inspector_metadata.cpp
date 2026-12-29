@@ -787,6 +787,14 @@ bool Editor::SetSelectedComponentProperty(const TypeMetadataEntry& entry,
         return false;
     }
     property.setValue(instance, newValue);
+    // A placement's overrides belong to the assigned asset; changing it is
+    // one atomic edit, including clearing those previous values.
+    if(entry.typeIndex==std::type_index(typeid(Scene::ParticleEmitterComponent)) &&
+       property.name=="systemAssetPath") {
+        auto& current=*static_cast<Scene::ParticleEmitterComponent*>(instance);
+        const auto& old=*static_cast<const Scene::ParticleEmitterComponent*>(before.Get());
+        if(current.systemAssetPath!=old.systemAssetPath)current.parameterOverrides.clear();
+    }
     // The named bone picker changes the addressing mode too. An index already stored by the Add
     // Object tool or typed by the author would otherwise continue to win over the new name.
     const bool pickedAttachmentBone =

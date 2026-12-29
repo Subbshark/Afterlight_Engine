@@ -2045,6 +2045,40 @@ TEST(EngineCoreTest, InputSystem_ReachableAndFunctionalAfterInit) {
     engine.Shutdown();
 }
 
+TEST(EngineCoreTest, PlayerPointerLook_EditorOwnershipDropsReleasedAndReacquiredCursorDelta) {
+    EngineCore engine(MakeTestConfig());
+    engine.Init();
+    ASSERT_TRUE(engine.Load());
+    auto& entities = engine.GetServices().GetEntityManager();
+    auto& graph = engine.GetServices().GetSceneGraph();
+    auto& input = engine.GetServices().GetInputSystem();
+    const auto player = entities.CreateEntity();
+    graph.AttachTransform(entities, player, Scene::TransformComponent{});
+    Scene::ApplyPlayer3DObjectDefinition(entities, player, Scene::Player3DObjectDefinition{});
+    bool captured = false;
+    engine.SetPlayerPointerLookProvider([&] { return captured; });
+    const auto pitch = [&] { return entities.GetComponent<Scene::PlayerComponent>(player).pitchDegrees; };
+    input.SetMousePosition({0, 100});
+    engine.TickFrame();
+    EXPECT_FLOAT_EQ(pitch(), 0);
+    captured = true;
+    input.SetMousePosition({0, 300});
+    engine.TickFrame();
+    EXPECT_FLOAT_EQ(pitch(), 0);
+    input.SetMousePosition({0, 310});
+    engine.TickFrame();
+    EXPECT_NEAR(pitch(), -1.2F, 0.001F);
+    captured = false;
+    input.SetMousePosition({0, 500});
+    engine.TickFrame();
+    EXPECT_NEAR(pitch(), -1.2F, 0.001F);
+    engine.SetPlayerPointerLookProvider({});
+    input.SetMousePosition({0, 510});
+    engine.TickFrame();
+    EXPECT_NEAR(pitch(), -2.4F, 0.001F);
+    engine.Shutdown();
+}
+
 TEST(EngineCoreTest, ExtendedInputServices_ReachableAndUpdatedThroughEngineCore) {
     EngineCore engine(MakeTestConfig());
     engine.Init();
@@ -2994,9 +3028,13 @@ TEST(EngineCoreTest, MontageSequencer_NotifiesPlayEffectsOnABoneAndTheStateEffec
     // A trail that would play for ever and a puff that ends by itself.
     Asset::ParticleSystemAsset trail = VFX::CreateParticleTemplate(VFX::ParticleTemplateKind::Sparks);
     trail.looping = true;
+    ASSERT_FALSE(trail.emitters.empty());
+    trail.emitters.front().name = "MontageTrail";
     ASSERT_TRUE(Asset::SaveParticleSystemAsset(trail, content / "Trail.avfx"));
     Asset::ParticleSystemAsset puff = VFX::CreateParticleTemplate(VFX::ParticleTemplateKind::Sparks);
     puff.looping = false;
+    ASSERT_FALSE(puff.emitters.empty());
+    puff.emitters.front().name = "MontagePuff";
     puff.duration = 0.1F;
     ASSERT_TRUE(Asset::SaveParticleSystemAsset(puff, content / "Puff.asset"));
 
@@ -3070,16 +3108,23 @@ TEST(EngineCoreTest, MontageSequencer_NotifiesPlayEffectsOnABoneAndTheStateEffec
         playedOnce = playedOnce || player.IsPlaying();
         engine.GetVfxWorld().CollectActiveInstances(active);
         hadLiveParticles = hadLiveParticles || engine.GetVfxWorld().GetStats().totalLiveParticles != 0U;
-        if (player.IsPlaying() && player.playback.time > 0.12 && player.playback.time < 0.3) {
-            sawTrailInside = sawTrailInside || !active.empty();
-            for (const VFX::VfxActiveInstanceRef& instance : active) {
+        // Observe the named effects, not any active emitter in a narrow wall-clock window.
+        // A slow frame can cross the entire original 30 ms observation interval.
+        for (const VFX::VfxActiveInstanceRef& instance : active) {
+            if (instance.instance == nullptr || instance.instance->GetEmitterCount() == 0U) {
+                continue;
+            }
+            const auto& name = instance.instance->GetProgram(0U).emitterName;
+            if (name == "MontagePuff" && player.IsPlaying() && player.playback.time >= 0.05) {
+                sawPuffAtStart = true;
+            }
+            if (name == "MontageTrail" && player.IsPlaying() &&
+                player.playback.time >= 0.1 && player.playback.time <= 0.35) {
+                sawTrailInside = true;
                 trailOnTheHand = trailOnTheHand ||
                                  (instance.owner != nullptr && std::abs(instance.owner->position.x - 2.5F) < 0.02F &&
                                   std::abs(instance.owner->position.y) < 0.02F);
             }
-        }
-        if (player.IsPlaying() && player.playback.time > 0.06 && player.playback.time < 0.09) {
-            sawPuffAtStart = sawPuffAtStart || !active.empty();
         }
         if (playedOnce && !player.IsPlaying()) {
             break;
@@ -6619,13 +6664,16 @@ void AppendPngChunk(std::vector<std::uint8_t>& out,
 
 TEST(EngineCoreTest, VfxRuntime_ParticleEmitterWithSystemAssetPathSpawnsInVfxWorldNotLegacyRuntime) {
     const std::filesystem::path scratchDir = AE::Tests::MakeTestCaseDirectory("engine_vfx_emitter_sync");
-    const std::filesystem::path sparksPath = scratchDir / "Sparks.aefx";
+    const std::filesystem::path contentRoot = scratchDir / "CustomContent";
+    ASSERT_TRUE(std::filesystem::create_directories(contentRoot));
+    const std::filesystem::path sparksPath = contentRoot / "Sparks.aefx";
     const Asset::ParticleSystemAsset sparksAsset =
         VFX::CreateParticleTemplate(VFX::ParticleTemplateKind::Sparks);
     ASSERT_TRUE(Asset::SaveParticleSystemAsset(sparksAsset, sparksPath));
 
     EngineConfig config = MakeTestConfig();
     config.projectRootDirectory = scratchDir;
+    config.projectContentRoot = contentRoot;
     EngineCore engine(config);
     engine.Init();
     ASSERT_TRUE(engine.Load());
@@ -6666,6 +6714,91 @@ TEST(EngineCoreTest, VfxRuntime_ParticleEmitterWithSystemAssetPathSpawnsInVfxWor
     engine.TickFrame();
     EXPECT_EQ(engine.GetVfxWorld().GetStats().activeInstanceCount, 0U);
 
+    engine.Shutdown();
+}
+
+TEST(EngineCoreTest, VfxRuntime_AuthoredPlacementParametersReachGameWithoutRespawn) {
+    const auto root=AE::Tests::MakeTestCaseDirectory("engine-vfx-params");
+    const auto content=root/"Content";ASSERT_TRUE(std::filesystem::create_directories(content));
+    auto system=VFX::CreateParticleTemplate(VFX::ParticleTemplateKind::Empty);
+    system.warmUpSeconds=.1F;
+    using Type=Asset::ParticleUserParameterType;
+    system.parameters.push_back({"BirthRate",Type::Float,{20,0,0},1});
+    auto& rate=system.emitters[0].emitterUpdate[0].floats["Rate"];
+    rate.kind=Asset::ParticleValueKind::UserParameter;rate.parameter="BirthRate";rate.scale=1;
+    ASSERT_TRUE(Asset::SaveParticleSystemAsset(system,content/"Shared.asset"));
+    EngineConfig config=MakeTestConfig();config.projectRootDirectory=root;config.projectContentRoot=content;
+    EngineCore engine(config);engine.Init();ASSERT_TRUE(engine.Load());
+    auto& em=engine.GetServices().GetEntityManager();
+    auto& graph=engine.GetServices().GetSceneGraph();
+    const auto a=em.CreateEntity(),b=em.CreateEntity();
+    for(auto e:{a,b})graph.AttachTransform(em,e,Scene::TransformComponent{});
+    Scene::ParticleEmitterComponent inherited{};inherited.systemAssetPath="Shared.asset";
+    em.AddComponent<Scene::ParticleEmitterComponent>(a,inherited);
+    auto changed=inherited;changed.parameterOverrides={{"BirthRate",Type::Float,{80,0,0},1}};
+    em.AddComponent<Scene::ParticleEmitterComponent>(b,changed);
+    engine.TickFrame();
+    std::vector<VFX::VfxActiveInstanceRef> refs;
+    engine.GetVfxWorld().CollectActiveInstances(refs);ASSERT_EQ(refs.size(),2U);
+    const auto key=(static_cast<std::uint64_t>(b.generation)<<32U)|b.index;
+    const auto selected=std::find_if(refs.begin(),refs.end(),[&](const auto& ref){return ref.attachEntityKey==key;});
+    ASSERT_NE(selected,refs.end());
+    const auto handle=selected->handle;
+    EXPECT_FLOAT_EQ(selected->instance->GetParameters()[0].vector.x,80.F);
+    em.GetComponent<Scene::ParticleEmitterComponent>(b).parameterOverrides.clear();
+    engine.TickFrame();
+    ASSERT_TRUE(engine.GetVfxWorld().IsAlive(handle));
+    EXPECT_FLOAT_EQ(engine.GetVfxWorld().TryGetInstance(handle)->GetParameters()[0].vector.x,20.F);
+    engine.Shutdown();
+}
+
+TEST(EngineCoreTest, VfxRuntime_OneShotDoesNotRespawnUntilRearmed) {
+    const auto root = AE::Tests::MakeTestCaseDirectory("engine_vfx_one_shot");
+    const auto content = root / "Content";
+    ASSERT_TRUE(std::filesystem::create_directories(content));
+    const auto oneShot = VFX::CreateParticleTemplate(VFX::ParticleTemplateKind::CinderRings);
+    ASSERT_TRUE(Asset::SaveParticleSystemAsset(oneShot, content / "OneShot.aefx"));
+    ASSERT_TRUE(Asset::SaveParticleSystemAsset(oneShot, content / "Other.aefx"));
+    EngineConfig config = MakeTestConfig();
+    config.projectRootDirectory = root;
+    config.projectContentRoot = content;
+    EngineCore engine(config);
+    engine.Init();
+    ASSERT_TRUE(engine.Load());
+    auto& entities = engine.GetServices().GetEntityManager();
+    auto& graph = engine.GetServices().GetSceneGraph();
+    const auto e = entities.CreateEntity();
+    graph.AttachTransform(entities, e, Scene::TransformComponent{});
+    Scene::ParticleEmitterComponent component{};
+    component.systemAssetPath = "OneShot.aefx";
+    component.emitting = true;
+    component.autoPlay = true;
+    entities.AddComponent<Scene::ParticleEmitterComponent>(e, component);
+    engine.TickFrame();
+    auto& world = engine.GetVfxWorld();
+    ASSERT_EQ(world.GetStats().activeInstanceCount, 1U);
+    const auto finish = [&]() {
+        for (int i = 0; i < 75; ++i) world.Tick(0.1F);
+        EXPECT_EQ(world.GetStats().activeInstanceCount, 0U);
+        for (int i = 0; i < 4; ++i) {
+            engine.TickFrame();
+            EXPECT_EQ(world.GetStats().activeInstanceCount, 0U);
+        }
+    };
+    finish();
+    entities.GetComponent<Scene::ParticleEmitterComponent>(e).emitting = false;
+    engine.TickFrame();
+    entities.GetComponent<Scene::ParticleEmitterComponent>(e).emitting = true;
+    engine.TickFrame();
+    EXPECT_EQ(world.GetStats().activeInstanceCount, 1U);
+    finish();
+    entities.GetComponent<Scene::ParticleEmitterComponent>(e).seed++;
+    engine.TickFrame();
+    EXPECT_EQ(world.GetStats().activeInstanceCount, 1U);
+    finish();
+    entities.GetComponent<Scene::ParticleEmitterComponent>(e).systemAssetPath = "Other.aefx";
+    engine.TickFrame();
+    EXPECT_EQ(world.GetStats().activeInstanceCount, 1U);
     engine.Shutdown();
 }
 
@@ -6881,6 +7014,157 @@ TEST(EngineCoreTest, AlphaSmokeCaptureFixtureCompilesAndSpawns) {
     EXPECT_GT(instance.GetLiveCount(), 0U);
 }
 
+TEST(EngineCoreTest, WindowedMode_VfxMaterialGraphFlowAndDissolveReachSpriteAndBeamPixels) {
+    const auto root=AE::Tests::MakeTestCaseDirectory("vfx_graph_windowed");
+    const auto content=root/"Content";
+    ASSERT_TRUE(std::filesystem::create_directories(content));
+    EngineConfig config=MakeTestConfig();
+    config.headless=false;config.windowWidth=240;config.windowHeight=180;
+    config.renderTargetWidth=240;config.renderTargetHeight=180;config.vsyncEnabled=false;
+    config.windowGlVersionMajor=4;config.windowGlVersionMinor=5;
+    config.projectRootDirectory=root;config.projectContentRoot=content;
+    config.assetDatabaseFilePath=root/"graph_test.aeassetdb";
+    config.backgroundColor={0.02F,0.025F,0.035F,1.F};
+    config.shaderCompilationMode=ShaderCompilationMode::SynchronousOnDemand;
+    const auto graphPath=content/"Flow.ashd",materialPath=content/"Flow.astd";
+    ASSERT_TRUE(Asset::SaveMaterialGraphAsset(Asset::CreateDefaultVfxMaterialGraph(),graphPath));
+    EngineCore engine(config);engine.Init();
+    if(!engine.GetServices().GetWindowManager().IsValid())GTEST_SKIP()<<"Requires actual windowed OpenGL";
+    ASSERT_TRUE(engine.Load());
+    auto& services=engine.GetServices();auto& db=services.GetAssetDatabase();
+    Asset::MaterialAsset material;material.kind=Asset::MaterialKind::Shader;material.shaderGraph=db.Register(graphPath);
+    material.graphParameters["Dissolve"]={0.F,0,0,0};
+    material.graphParameters["Feather"]={0.35F,0,0,0};
+    ASSERT_TRUE(Asset::SaveMaterialAsset(material,materialPath));
+    const auto matGuid=db.Register(materialPath);
+    auto system=VFX::CreateParticleTemplate(VFX::ParticleTemplateKind::Empty);
+    system.duration=20.F;system.looping=false;
+    auto& em=system.emitters.front();em.maxParticles=2;em.emitterUpdate.clear();
+    auto burst=Asset::MakeDefaultParticleModule(17U,Asset::ParticleModuleType::SpawnBurst);burst.ints["Count"]=1;em.emitterUpdate.push_back(burst);
+    for(auto& m:em.particleSpawn)if(m.type==Asset::ParticleModuleType::InitialLifetime)m.floats["Lifetime"]=MakeConstFloatInput(20.F);
+    auto size=Asset::MakeDefaultParticleModule(18U,Asset::ParticleModuleType::InitialSize);
+    size.floats["Size"]=MakeConstFloatInput(1.5F);em.particleSpawn.push_back(size);
+    em.render.front().strings["Material"]="Flow.astd";em.render.front().ints["Blend"]=0;
+    auto beam=Asset::MakeDefaultParticleModule(19U,Asset::ParticleModuleType::BeamRenderer);
+    beam.strings["Material"]="Flow.astd";beam.vectors["Axis"]=MakeConstVectorInput({1,0,0});beam.floats["Length"]=MakeConstFloatInput(1.8F);
+    em.render.push_back(beam);
+    ASSERT_TRUE(Asset::SaveParticleSystemAsset(system,content/"FlowTest.aefx"));
+    auto& mgr=services.GetEntityManager();auto& scene=services.GetSceneGraph();
+    const auto camera=mgr.CreateEntity();scene.AttachTransform(mgr,camera,Scene::TransformComponent{});
+    mgr.AddComponent<Scene::CameraComponent>(camera);engine.SetActiveCamera(camera);
+    const auto entity=mgr.CreateEntity();Scene::TransformComponent tf{};tf.localPosition={-0.65F,0,-4.F};
+    scene.AttachTransform(mgr,entity,tf);Scene::ParticleEmitterComponent emitter{};emitter.systemAssetPath="FlowTest.aefx";emitter.emitting=true;emitter.autoPlay=true;
+    mgr.AddComponent<Scene::ParticleEmitterComponent>(entity,emitter);
+    scene.Update(mgr);
+    std::vector<unsigned char> pixels(240U*180U*4U);
+    engine.SetPostRenderCallback([&]{
+        glFinish();glReadBuffer(GL_BACK);glReadPixels(0,0,240,180,GL_RGBA,GL_UNSIGNED_BYTE,pixels.data());
+    });
+    const auto countBright=[&](){std::size_t result=0;for(std::size_t i=0;i<pixels.size();i+=4)
+        if(pixels[i]>100||pixels[i+1]>100||pixels[i+2]>100)++result;return result;};
+    for(int frame=0;frame<30;++frame){engine.TickFrame();if(frame==2)engine.GetVfxWorld().Tick(0.07F);}
+    const auto visible=services.GetRenderer3D().GetLastFrameDiagnostics();
+    EXPECT_GE(visible.vfxMaterialGraphDrawCallsRecorded,2U);
+    const auto bright=countBright();EXPECT_GT(bright,300U);
+    // Changing only the material's named parameters must dissolve the already
+    // live geometry. The original particle system and graph are untouched.
+    material.graphParameters["Dissolve"]={1.1F,0,0,0};
+    material.graphParameters["Feather"]={1.5F,0,0,0};
+    ASSERT_TRUE(Asset::SaveMaterialAsset(material,materialPath));
+    services.GetAssetManager().Reload(matGuid,db);
+    for(int frame=0;frame<120 && services.GetAssetManager().GetLoadState(matGuid)==Asset::AssetLoadState::Loading;++frame) {
+        engine.TickFrame();std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    ASSERT_EQ(services.GetAssetManager().GetLoadState(matGuid),Asset::AssetLoadState::Loaded);
+    for(int frame=0;frame<30;++frame)engine.TickFrame();
+    EXPECT_GE(services.GetRenderer3D().GetLastFrameDiagnostics().vfxMaterialGraphDrawCallsRecorded,2U);
+    EXPECT_LT(countBright(),bright/5U);
+    engine.SetPostRenderCallback({});engine.Shutdown();
+}
+
+static void VerifyVfxVolumeLightingRespondsToOpaqueShadowAndLowFallback(bool gpu,bool colored) {
+    const auto root=AE::Tests::MakeTestCaseDirectory("vfx_volume_windowed");
+    const auto content=root/"Content";
+    ASSERT_TRUE(std::filesystem::create_directories(content));
+    EngineConfig config=MakeTestConfig();
+    config.headless=false;config.windowWidth=240;config.windowHeight=180;
+    config.renderTargetWidth=240;config.renderTargetHeight=180;config.vsyncEnabled=false;
+    config.windowGlVersionMajor=4;config.windowGlVersionMinor=5;
+    config.projectRootDirectory=root;config.projectContentRoot=content;
+    config.assetDatabaseFilePath=root/"volume_test.aeassetdb";
+    config.backgroundColor={0.02F,0.025F,0.035F,1.F};
+    if(colored)config.ambientColor={0.08F,0.55F,0.55F};
+    config.requestedRendererProfile=Platform::RendererProfile::ForwardPlus;
+    config.shaderCompilationMode=ShaderCompilationMode::SynchronousOnDemand;
+    EngineCore engine(config);engine.Init();
+    if(!engine.GetServices().GetWindowManager().IsValid())GTEST_SKIP()<<"Requires actual windowed OpenGL";
+    ASSERT_TRUE(engine.Load());
+    auto& services=engine.GetServices();auto& mgr=services.GetEntityManager();auto& scene=services.GetSceneGraph();
+    services.GetRenderer3D().SetRendererProfile(Platform::RendererProfile::ForwardPlus);
+    auto system=VFX::CreateParticleTemplate(VFX::ParticleTemplateKind::Empty);
+    system.duration=40.F;system.looping=false;
+    auto& em=system.emitters.front();em.maxParticles=2;em.emitterUpdate.clear();
+    em.target=gpu?Asset::ParticleSimTarget::Auto:Asset::ParticleSimTarget::Cpu;
+    auto burst=Asset::MakeDefaultParticleModule(17U,Asset::ParticleModuleType::SpawnBurst);
+    burst.ints["Count"]=1;em.emitterUpdate.push_back(burst);
+    for(auto& m:em.particleSpawn)if(m.type==Asset::ParticleModuleType::InitialLifetime)m.floats["Lifetime"]=MakeConstFloatInput(40.F);
+    auto size=Asset::MakeDefaultParticleModule(18U,Asset::ParticleModuleType::InitialSize);
+    size.floats["Size"]=MakeConstFloatInput(2.0F);em.particleSpawn.push_back(size);
+    auto color=Asset::MakeDefaultParticleModule(19U,Asset::ParticleModuleType::InitialColor);
+    color.colors["Color"]=MakeConstColorInput(Math::Color{0.65F,0.65F,0.65F},0.85F);em.particleSpawn.push_back(color);
+    auto& sprite=em.render.front();sprite.ints["Lighting"]=3;sprite.ints["Blend"]=1;sprite.ints["Facing"]=0;
+    sprite.floats["VolumeDensity"]=MakeConstFloatInput(2.2F);
+    sprite.floats["VolumeShadowStrength"]=MakeConstFloatInput(1.F);
+    sprite.floats["VolumeAnisotropy"]=MakeConstFloatInput(0.F);
+    ASSERT_TRUE(Asset::SaveParticleSystemAsset(system,content/"VolumeTest.aefx"));
+    const auto camera=mgr.CreateEntity();scene.AttachTransform(mgr,camera,Scene::TransformComponent{});
+    mgr.AddComponent<Scene::CameraComponent>(camera);engine.SetActiveCamera(camera);
+    const auto entity=mgr.CreateEntity();Scene::TransformComponent tf{};tf.localPosition={0,0,-4.F};
+    scene.AttachTransform(mgr,entity,tf);Scene::ParticleEmitterComponent emitter{};emitter.systemAssetPath="VolumeTest.aefx";
+    emitter.emitting=true;emitter.autoPlay=true;mgr.AddComponent<Scene::ParticleEmitterComponent>(entity,emitter);
+    const auto light=mgr.CreateEntity();Scene::TransformComponent lt{};Math::Quaternion rot{};
+    ASSERT_TRUE(Math::TryMakeEuler(Math::Vector3{0.F,1.5707963F,0.F},rot));lt.localRotation=rot;
+    scene.AttachTransform(mgr,light,lt);Scene::LightComponent sun{};sun.intensity=1.5F;
+    if(colored)sun.color=Math::Color{1.F,0.F,0.F};
+    mgr.AddComponent<Scene::LightComponent>(light,sun);
+    const auto blocker=mgr.CreateEntity();Scene::TransformComponent bt{};bt.localPosition={2.8F,5.F,-4.F};
+    bt.localScale={0.9F,2.6F,2.6F};scene.AttachTransform(mgr,blocker,bt);
+    mgr.AddComponent<Scene::PrimitiveMeshComponent>(blocker,Scene::PrimitiveMeshComponent{Scene::PrimitiveMeshKind::Cube,Math::Vector3{0.2F,0.2F,0.2F}});
+    scene.Update(mgr);
+    std::vector<unsigned char> pixels(240U*180U*4U);
+    engine.SetPostRenderCallback([&]{glFinish();glReadBuffer(GL_BACK);glReadPixels(0,0,240,180,GL_RGBA,GL_UNSIGNED_BYTE,pixels.data());});
+    const auto centerLuminance=[&](){double sum=0.0;for(int y=76;y<104;++y)for(int x=106;x<134;++x){const auto i=static_cast<std::size_t>((y*240+x)*4);sum+=pixels[i]+pixels[i+1]+pixels[i+2];}return sum/(28.0*28.0*3.0);};
+    for(int frame=0;frame<30;++frame){engine.TickFrame();if(frame==2)engine.GetVfxWorld().Tick(0.07F);}
+    EXPECT_GE(services.GetRenderer3D().GetLastFrameDiagnostics().vfxVolumeDrawCallsRecorded,1U);
+    if(gpu){EXPECT_GE(services.GetRenderer3D().GetLastFrameDiagnostics().vfxGpuIndirectDrawCallsRecorded,1U);}
+    const auto centerChannel=[&](int c){double sum=0;for(int y=76;y<104;++y)for(int x=106;x<134;++x)sum+=pixels[(y*240+x)*4+c];return sum/(28.0*28.0);};
+    const double lit=centerLuminance();EXPECT_GT(lit,20.0);
+    const double litRed=centerChannel(0),litGreen=centerChannel(1),litBlue=centerChannel(2);
+    bt.localPosition={2.8F,0.F,-4.F};
+    scene.SetLocalTransform(mgr,blocker,bt);scene.Update(mgr);
+    EXPECT_NEAR(mgr.GetComponent<Scene::WorldTransformComponent>(blocker).worldPosition.y,0.F,1e-5F);
+    for(int frame=0;frame<15;++frame)engine.TickFrame();
+    EXPECT_GE(services.GetRenderer3D().GetLastFrameDiagnostics().vfxVolumeDrawCallsRecorded,1U);
+    const double shadowed=centerLuminance();
+    if(colored){
+        EXPECT_LT(centerChannel(0),litRed*.9);
+        EXPECT_NEAR(centerChannel(1),litGreen,2.0);
+        EXPECT_NEAR(centerChannel(2),litBlue,2.0);
+    }else EXPECT_LT(shadowed,lit*0.9);
+    services.GetRenderer3D().SetRendererProfile(Platform::RendererProfile::Compatibility);
+    for(int frame=0;frame<15;++frame)engine.TickFrame();
+    EXPECT_EQ(services.GetRenderer3D().GetLastFrameDiagnostics().vfxVolumeDrawCallsRecorded,0U);
+    EXPECT_GT(services.GetRenderer3D().GetLastFrameDiagnostics().vfxDrawCallsRecorded,0U);
+    EXPECT_GT(centerLuminance(),10.0);
+    engine.SetPostRenderCallback({});engine.Shutdown();
+}
+
+TEST(EngineCoreTest, WindowedMode_VfxVolumeLightingRespondsToOpaqueShadowAndLowFallback) {
+    VerifyVfxVolumeLightingRespondsToOpaqueShadowAndLowFallback(false,false);
+}
+TEST(EngineCoreTest, WindowedMode_VfxGpuVolumeShadowsOnlyTheColoredKey) {
+    VerifyVfxVolumeLightingRespondsToOpaqueShadowAndLowFallback(true,true);
+}
 TEST(EngineCoreTest, WindowedMode_VfxSpritesRenderAdditiveAlphaSoftAndTemplateLevelWithScreenshots) {
     const std::filesystem::path scratchDir = AE::Tests::MakeTestCaseDirectory("engine_vfx_windowed_v3a");
     constexpr std::uint32_t kWinW = 320U;

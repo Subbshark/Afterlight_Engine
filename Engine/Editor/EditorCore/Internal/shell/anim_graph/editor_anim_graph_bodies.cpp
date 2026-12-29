@@ -241,7 +241,7 @@ std::string EditorAnimGraphPanel::Summary(const Node& node) {
                 if (field.kind != Scene::AnimationExternalField::Kind::Choice || field.label.empty()) continue;
                 const auto value = Scene::AnimationExternalText(node, field);
                 if (!value.empty() && value != "(none)")
-                    return field.label + ": " + value;
+                    return field.label + ": " + field.ChoiceLabel(value);
             }
             return node.externalType;
         }
@@ -950,7 +950,7 @@ prism::Ref<prism::Widget> EditorAnimGraphPanel::BuildBody(const Node& node) {
                         }
                         for (const std::string& choice : choices) {
                             values.push_back(choice);
-                            items.push_back(choice);
+                            items.push_back(field.ChoiceLabel(choice));
                             if (choice == current) {
                                 selected = static_cast<int>(items.size()) - 1;
                             }

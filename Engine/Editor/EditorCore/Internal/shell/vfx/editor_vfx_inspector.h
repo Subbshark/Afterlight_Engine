@@ -12,6 +12,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace AE::Editor {
@@ -152,6 +153,16 @@ private:
     bool m_draggingTangent = false;
     ValueRange m_dragRange{};
 };
+
+/// Asset-valued descriptor fields use picker controls rather than editable text pins.
+[[nodiscard]] bool IsVfxAssetSlot(std::string_view name) noexcept;
+/// Assign a validated editor choice to a descriptor asset slot, preserving authored values.
+[[nodiscard]] bool AssignVfxAssetSlot(Asset::ParticleModule& module,
+                                      std::string_view slot, std::string_view path);
+[[nodiscard]] prism::Ref<prism::Widget> BuildVfxAssetSlot(
+    Editor& editor, std::size_t emitterIndex, std::uint32_t moduleId,
+    std::string_view slot, const std::function<void()>& onAssetMutated,
+    bool inGraph = false);
 
 /// Builds the right-hand Inspector content for the selected module (`selectedModuleId != 0`),
 /// the selected emitter (`selectedEmitterIndex`), and the particle system settings.

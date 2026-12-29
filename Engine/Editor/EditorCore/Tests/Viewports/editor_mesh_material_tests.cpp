@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Westward Studio. All Rights Reserved.
 
+#include <algorithm>
 #include <array>
 #include <filesystem>
 #include <optional>
@@ -11,6 +12,7 @@
 #include "Support/test_scratch.h"
 #include "ae_file_envelope.h"
 #include "asset_database.h"
+#include "asset_type_registry.h"
 #include "editor.h"
 #include "editor_details.h"
 #include "engine_core.h"
@@ -18,6 +20,8 @@
 #include "material_graph_asset.h"
 #include "mesh_component.h"
 #include "primitive_mesh_component.h"
+#include "particle_system_asset.h"
+#include "vfx_templates.h"
 #include "scene_object_type.h"
 #include "shader_asset.h"
 #include "prism/Views.h"
@@ -25,6 +29,7 @@
 namespace AE::Editor::Tests {
 
 struct MaterialEditorAccess final {
+    static auto ParticlePickerSpec() { return EditorDetails::PickerSpecFor({".particle-system"}); }
     static Asset::AssetGuid PublishPicked(EditorDetails& details, const std::filesystem::path& path) {
         return details.PublishPicked(path);
     }
@@ -55,6 +60,38 @@ namespace {
     config.shaderSourceRealDirectory = ::AE::Tests::RepositoryRoot() / "Engine/Runtime/RHI/Shader/built_in";
     config.shaderSourceMountPrefix = "shaders";
     return config;
+}
+
+TEST(EditorMeshMaterialTest, ParticlePickerListsCanonicalAndGenericVfxAndFiltersOtherKinds) {
+    const auto spec = MaterialEditorAccess::ParticlePickerSpec();
+    const auto canonical = Asset::CanonicalAssetExtensionForKind(Asset::AssetKind::ParticleSystem);
+    ASSERT_TRUE(canonical.has_value());
+    const std::string suffix = "." + std::string(*canonical);
+    EXPECT_NE(std::find(spec.listed.begin(), spec.listed.end(), suffix), spec.listed.end());
+    EXPECT_NE(std::find(spec.listed.begin(), spec.listed.end(), ".asset"), spec.listed.end());
+    EXPECT_EQ(spec.listed, spec.loadable);
+    ASSERT_EQ(spec.assetKinds.size(), 1U);
+    EXPECT_EQ(spec.assetKinds.front(), Asset::AssetKind::ParticleSystem);
+
+    const auto scratch = ::AE::Tests::MakeTestCaseDirectory("particle_picker_native_kind");
+    const auto stock = scratch / ("Stock" + suffix);
+    const auto generic = scratch / "Generic.asset";
+    const auto unrelated = scratch / "Unrelated.asset";
+    const auto mislabeled = scratch / ("Mislabeled" + suffix);
+    const auto system = VFX::CreateParticleTemplate(VFX::ParticleTemplateKind::Fire);
+    ASSERT_TRUE(Asset::SaveParticleSystemAsset(system, stock));
+    ASSERT_TRUE(Asset::SaveParticleSystemAsset(system, generic));
+    const std::vector payload{std::byte{1}};
+    ASSERT_TRUE(Asset::WriteAeFile(unrelated, Asset::AssetKind::Animation, payload));
+    ASSERT_TRUE(Asset::WriteAeFile(mislabeled, Asset::AssetKind::Animation, payload));
+    FilePickerRequest request;
+    request.extensions = spec.loadable;
+    request.requiredAssetKind = spec.assetKinds.front();
+    EXPECT_TRUE(request.MatchesRequiredAssetKind(stock));
+    EXPECT_TRUE(request.MatchesRequiredAssetKind(generic));
+    EXPECT_FALSE(request.MatchesRequiredAssetKind(unrelated));
+    EXPECT_FALSE(request.MatchesRequiredAssetKind(mislabeled));
+    EXPECT_FALSE(request.MatchesRequiredAssetKind(scratch / ("Missing" + suffix)));
 }
 
 TEST(EditorMeshMaterialTest, MaterialGoesOnTheShapeOrTheModelAndAnEmptyMeshRefusesIt) {

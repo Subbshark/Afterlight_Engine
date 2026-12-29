@@ -59,6 +59,8 @@
 #include "i_timer.h"
 #include "i_window_manager.h"
 
+namespace AE::Render { class VfxGpuEmitterResourceStore; }
+
 namespace AE::VFX {
 class VfxWorld;
 } // namespace AE::VFX
@@ -201,6 +203,8 @@ public:
     [[nodiscard]] Window::IWindowManager& GetWindowManager() const noexcept;
 
     void SetVfxWorld(VFX::VfxWorld* vfxWorld) noexcept;
+    void SetVfxGpuResources(Render::VfxGpuEmitterResourceStore* resources) noexcept { m_vfxGpuResources=resources; }
+    [[nodiscard]] Render::VfxGpuEmitterResourceStore* TryGetVfxGpuResources() const noexcept { return m_vfxGpuResources; }
     /// The plugins the engine found at start (null in a bare services object).
     void SetPluginManager(Plugins::PluginManager* manager) noexcept { m_pluginManager = manager; }
     [[nodiscard]] Plugins::PluginManager* TryGetPluginManager() const noexcept { return m_pluginManager; }
@@ -264,6 +268,7 @@ private:
     Save::ICheckpointManager* m_checkpointManager;
     Window::IWindowManager* m_windowManager;
     VFX::VfxWorld* m_vfxWorld = nullptr;
+    Render::VfxGpuEmitterResourceStore* m_vfxGpuResources = nullptr;
     Plugins::PluginManager* m_pluginManager = nullptr;
 };
 

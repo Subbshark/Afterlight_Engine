@@ -2474,6 +2474,10 @@ TEST_F(SceneSerializerTest, CaptureThenRestore_ParticleEmitterPreservesVfxFields
     component.systemAssetPath = "VFX/VFX_Fountain.aefx";
     component.autoPlay = false;
     component.seed = 918273U;
+    using Type=Asset::ParticleUserParameterType;
+    component.parameterOverrides={{"Amount",Type::Float,{2.5F,0,0},1},
+        {"Direction",Type::Vector,{1,2,3},1},{"Glow",Type::Color,{2,.5F,.25F},.6F},
+        {"Enabled",Type::Bool,{1,0,0},1},{"Count",Type::Int,{5,0,0},1}};
     entityManager.AddComponent<ParticleEmitterComponent>(source, component);
 
     const std::optional<SceneSnapshot> snapshot =
@@ -2490,6 +2494,27 @@ TEST_F(SceneSerializerTest, CaptureThenRestore_ParticleEmitterPreservesVfxFields
     EXPECT_EQ(restored.systemAssetPath, "VFX/VFX_Fountain.aefx");
     EXPECT_FALSE(restored.autoPlay);
     EXPECT_EQ(restored.seed, 918273U);
+    EXPECT_EQ(restored.parameterOverrides,component.parameterOverrides);
+}
+
+TEST(ParticleEmitterComponent, AuthoredParameterOverridesRejectMalformedValues) {
+    ParticleEmitterComponent component{};
+    component.systemAssetPath="Test.asset";
+    using Type=Asset::ParticleUserParameterType;
+    component.parameterOverrides={{"Rate",Type::Float,{1,0,0},1}};
+    EXPECT_TRUE(IsParticleEmitterComponentValid(component));
+    component.parameterOverrides.push_back(component.parameterOverrides.front());
+    EXPECT_FALSE(IsParticleEmitterComponentValid(component));
+    component.parameterOverrides.resize(1);
+    component.parameterOverrides[0].value.x=std::numeric_limits<float>::quiet_NaN();
+    EXPECT_FALSE(IsParticleEmitterComponentValid(component));
+    component.parameterOverrides[0]={"Count",Type::Int,{1.5F,0,0},1};
+    EXPECT_FALSE(IsParticleEmitterComponentValid(component));
+    component.parameterOverrides[0]={"Flag",Type::Bool,{2,0,0},1};
+    EXPECT_FALSE(IsParticleEmitterComponentValid(component));
+    component.parameterOverrides[0]={"Count",Type::Int,{3,0,0},1};
+    component.systemAssetPath.clear();
+    EXPECT_FALSE(IsParticleEmitterComponentValid(component));
 }
 
 TEST_F(SceneSerializerTest, Restore_InvalidParticlePayload_RollsBackCreatedEntities) {

@@ -19,8 +19,21 @@
 #include "editor.h"
 #include "editor_vfx_graph.h"
 #include "editor_vfx_inspector.h"
+#include "editor_vfx_preview.h"
 #include "engine_core.h"
 #include "particle_system_asset.h"
+#include "hierarchy_component.h"
+#include "name_component.h"
+#include "scene_object_registry.h"
+#include "scene_component_metadata.h"
+#include "material_graph_asset.h"
+#include "material_asset.h"
+#include "texture_asset.h"
+#include "vfx_flipbook.h"
+#include "prism/Views.h"
+#include "prism/Layouts.h"
+#include "i_asset_database.h"
+#include "i_project_file_index.h"
 #include "vfx_templates.h"
 #include "prism/BlueprintGraph.h"
 #include "prism/ColorPicker.h"
@@ -32,9 +45,9 @@ using Asset::ParticleModuleType;
 using Asset::ParticleSystemAsset;
 using VFX::ParticleTemplateKind;
 
-constexpr std::array<ParticleTemplateKind, 5> kAllTemplates{
+constexpr std::array<ParticleTemplateKind, 9> kAllTemplates{
     ParticleTemplateKind::Empty, ParticleTemplateKind::Fountain, ParticleTemplateKind::Sparks,
-    ParticleTemplateKind::Fire, ParticleTemplateKind::Smoke};
+    ParticleTemplateKind::Fire, ParticleTemplateKind::Smoke, ParticleTemplateKind::SpillFire, ParticleTemplateKind::HeatHaze, ParticleTemplateKind::CinderRings, ParticleTemplateKind::AstralRupture};
 
 [[nodiscard]] Core::EngineConfig MakeVfxEditorTestConfig() {
     Core::EngineConfig config{};
@@ -61,6 +74,123 @@ TEST(VfxParticleDebuggerTest, ParticleIdLookupTracksSwapMovedSlotsAndRespectsLiv
     EXPECT_FALSE(FindVfxParticleIndexById({}, 8U, 11U).has_value());
     const std::vector<std::uint32_t> afterSwapRemove{11U, 99U, 7U};
     EXPECT_EQ(FindVfxParticleIndexById(afterSwapRemove, 3U, 99U), std::optional<std::size_t>{1U});
+}
+
+TEST(VfxEditorAssetSlotTest, TypedSlotsPreserveCustomReferencesAndConfigureBuiltinSprites) {
+    auto sys=VFX::CreateParticleTemplate(ParticleTemplateKind::Fire);
+    ASSERT_FALSE(sys.emitters.empty());
+    auto& emitter=sys.emitters.front();
+    const auto it=std::find_if(emitter.render.begin(),emitter.render.end(),
+        [](const auto& m){return m.type==ParticleModuleType::SpriteRenderer;});
+    ASSERT_NE(it,emitter.render.end());
+    EXPECT_TRUE(AssignVfxAssetSlot(*it,"Material","Materials/Fire.astd"));
+    EXPECT_TRUE(AssignVfxAssetSlot(*it,"Texture",VFX::kFireFlipbookPath));
+    EXPECT_EQ(it->ints.at("Rows"),VFX::kBuiltinFlipbookGrid);
+    EXPECT_EQ(it->ints.at("Columns"),VFX::kBuiltinFlipbookGrid);
+    EXPECT_FALSE(AssignVfxAssetSlot(*it,"Material",VFX::kFireFlipbookPath));
+    EXPECT_FALSE(AssignVfxAssetSlot(*it,"Mesh","Mesh.asset"));
+    EXPECT_TRUE(AssignVfxAssetSlot(*it,"Texture","Textures/Spark.asset"));
+    EXPECT_EQ(it->ints.at("Rows"),1);
+    EXPECT_EQ(it->ints.at("Columns"),1);
+    EXPECT_EQ(it->ints.at("FrameBlend"),0);
+    EXPECT_EQ(it->strings.at("Material"),"Materials/Fire.astd");
+    ::AE::Tests::HeadlessPrismTestHost uiHost;
+    ASSERT_TRUE(uiHost.Init(600,400));
+    prism::BlueprintGraph graph;
+    BuildEmitterGraph(sys,0,graph);
+    const auto* node=graph.findNode(static_cast<int>(it->id));
+    ASSERT_NE(node,nullptr);
+    EXPECT_GT(node->bodyH,0.F);
+    EXPECT_TRUE(std::none_of(node->inputs.begin(),node->inputs.end(),
+        [](const auto& pin){return IsVfxAssetSlot(pin.name);}));
+    Asset::ParticleEmitterAsset extracted;
+    ASSERT_TRUE(ExtractEmitterFromGraph(graph,sys,0,extracted));
+    ASSERT_EQ(extracted.render.size(),emitter.render.size());
+    EXPECT_EQ(extracted.render.front().strings,emitter.render.front().strings);
+    auto duplicate=*node;
+    duplicate.id=123456;
+    graph.addNode(duplicate);
+    ASSERT_TRUE(ExtractEmitterFromGraph(graph,sys,0,extracted));
+    const auto copy=std::find_if(extracted.detached.begin(),extracted.detached.end(),
+        [](const auto& m){return m.id==123456U;});
+    ASSERT_NE(copy,extracted.detached.end());
+    EXPECT_EQ(copy->strings.at("Material"),"Materials/Fire.astd");
+    EXPECT_EQ(copy->strings.at("Texture"),"Textures/Spark.asset");
+}
+
+TEST(VfxEditorAssetSlotTest, ParameterSearchPreservesCollapseStateAndHidesNonmatches) {
+    ::AE::Tests::HeadlessPrismTestHost uiHost;
+    ASSERT_TRUE(uiHost.Init(600,400));
+    auto grid=prism::make<prism::PropertyGrid>();
+    auto a=prism::make<prism::Label>("A"), b=prism::make<prism::Label>("B");
+    const int simulation=grid->addCategory("Simulation",false);
+    const int emitter=grid->addCategory("Emitter");
+    grid->addRow(simulation,"Max Particles",a);
+    grid->addRow(emitter,"Name",b);
+    EXPECT_FALSE(a->visible()); EXPECT_TRUE(b->visible());
+    grid->setFilter("PARTICLES");
+    EXPECT_TRUE(a->visible()); EXPECT_FALSE(b->visible());
+    const auto narrow=grid->measure({250.F,500.F});
+    grid->arrange({0,0,250.F,narrow.y});
+    grid->setFilter("xyz");EXPECT_FALSE(a->visible());EXPECT_FALSE(b->visible());
+    EXPECT_LT(grid->measure({250.F,500.F}).y,narrow.y);
+    grid->setFilter("");EXPECT_FALSE(a->visible());EXPECT_TRUE(b->visible());
+}
+
+TEST(VfxEditorAssetSlotTest, InspectorScrollMeasuresAgainstActualColumnWidth) {
+    ::AE::Tests::HeadlessPrismTestHost uiHost;
+    ASSERT_TRUE(uiHost.Init(1280,720));
+    auto scroll=prism::make<prism::ScrollBox>();
+    scroll->setFitContentWidth(true);
+    auto grid=prism::make<prism::PropertyGrid>();
+    grid->setStackNarrow(true);
+    const int cat=grid->addCategory("Material");
+    auto field=prism::make<prism::Label>("Fire material");
+    grid->addRow(cat,"Material",field);
+    for(int i=0;i<20;++i)grid->addRow(cat,"Setting",prism::make<prism::Label>("Value"));
+    scroll->setContent(grid);
+    scroll->measure({1280.F,720.F}); // Parent Box initially offers the whole window.
+    scroll->arrange({1000.F,0.F,280.F,300.F});
+    EXPECT_LT(field->rect().right(),1280.F);
+    EXPECT_GT(field->rect().w,50.F);
+    scroll->setScrollOffset({300.F,500.F});
+    scroll->arrange({1000.F,0.F,200.F,300.F});
+    EXPECT_EQ(scroll->scrollOffset().x,0.F);
+    EXPECT_GT(scroll->scrollOffset().y,0.F);
+    EXPECT_LT(field->rect().right(),1200.F);
+    EXPECT_GT(field->rect().w,100.F);
+}
+
+TEST(VfxEditorGraphTest, GeneratedAndTidiedGraphsSeparateMeasuredNodeBounds) {
+    ::AE::Tests::HeadlessPrismTestHost uiHost;
+    ASSERT_TRUE(uiHost.Init(600,400));
+    auto sys=VFX::CreateParticleTemplate(ParticleTemplateKind::Fire);
+    auto check=[](const prism::BlueprintGraph& graph) {
+        for(const auto& a:graph.nodes())for(const auto& b:graph.nodes()) {
+            if(a.id>=b.id)continue;
+            EXPECT_FALSE(a.pos.x<b.pos.x+b.size.x && b.pos.x<a.pos.x+a.size.x &&
+                         a.pos.y<b.pos.y+b.size.y && b.pos.y<a.pos.y+a.size.y)
+                << a.title << " / " << b.title;
+        }
+    };
+    prism::BlueprintGraph graph;
+    BuildEmitterGraph(sys,0,graph);
+    check(graph);
+    const auto wireCount=graph.wires().size();
+    auto& render=sys.emitters.front().render.front();
+    render.graphX=80.F;render.graphY=80.F;
+    BuildEmitterGraph(sys,0,graph);
+    auto* renderer=graph.findNode(static_cast<int>(render.id));
+    ASSERT_NE(renderer,nullptr);
+    EXPECT_FLOAT_EQ(renderer->pos.x,80.F);
+    EXPECT_FLOAT_EQ(renderer->pos.y,80.F);
+    auto* chain=graph.findNode(kVfxStageNodeRender);
+    ASSERT_NE(chain,nullptr);
+    ASSERT_TRUE(graph.setNodePosition(chain->id,renderer->pos));
+    EXPECT_TRUE(TidyVfxGraph(graph));
+    check(graph);
+    EXPECT_EQ(wireCount,graph.wires().size());
+    EXPECT_FALSE(TidyVfxGraph(graph));
 }
 
 TEST(VfxEditorGraphTest, BuildThenExtract_RoundTripsEveryTemplateEmitter) {
@@ -408,6 +538,37 @@ protected:
     std::filesystem::path m_dir;
 };
 
+TEST(VfxEditorMaterialTest, FlowMaterialCreationIsUniqueAndListedInNativePicker) {
+    const auto root=::AE::Tests::MakeTestCaseDirectory("vfx-flow-editor");
+    auto config=MakeVfxEditorTestConfig();config.projectRootDirectory=root;
+    config.projectContentRoot=root/"Content";config.assetDatabaseFilePath=root/"catalog.aeassetdb";
+    ASSERT_TRUE(std::filesystem::create_directories(config.projectContentRoot));
+    Core::EngineCore engine(config);engine.Init();ASSERT_TRUE(engine.Load());
+    Editor editor(engine.GetServices(),"flow-test.aescene");editor.Init();
+    const auto content=engine.GetServices().GetProjectFileIndex().GetContentRoot();
+    const auto path=editor.CreateParticleSystemAsset(content,"FlowTest",ParticleTemplateKind::Empty);
+    ASSERT_FALSE(path.empty());ASSERT_TRUE(editor.OpenVfxEditor(path));
+    const auto first=editor.CreateVfxFlowMaterial(),second=editor.CreateVfxFlowMaterial();
+    ASSERT_FALSE(first.empty());ASSERT_FALSE(second.empty());EXPECT_NE(first,second);
+    Asset::MaterialAsset material;ASSERT_TRUE(Asset::LoadMaterialAsset(content/first,material));
+    EXPECT_TRUE(Asset::MaterialUsesShaderGraph(material));
+    Asset::MaterialGraphAsset graph;
+    ASSERT_TRUE(Asset::LoadMaterialGraphAsset(engine.GetServices().GetAssetDatabase().Resolve(material.shaderGraph),graph));
+    EXPECT_TRUE(Asset::CompileMaterialGraphToGlsl(graph).ok);
+    Asset::TextureAsset tex; tex.width=tex.height=1U;
+    tex.pixels={std::byte{0xff},std::byte{0xff},std::byte{0xff},std::byte{0xff}};
+    ASSERT_TRUE(Asset::SaveTextureAsset(tex,content/"Spark.asset"));
+    ASSERT_TRUE(engine.GetServices().GetProjectFileIndex().Refresh(engine.GetServices().GetAssetDatabase()));
+    const auto textureChoices=editor.ListVfxAssetChoices(Asset::AssetKind::Texture);
+    EXPECT_NE(std::find(textureChoices.begin(),textureChoices.end(),"Spark.asset"),textureChoices.end());
+    EXPECT_EQ(std::find(textureChoices.begin(),textureChoices.end(),path.filename().string()),textureChoices.end());
+    EXPECT_EQ(std::find(textureChoices.begin(),textureChoices.end(),first),textureChoices.end());
+    const auto choices=editor.ListVfxMaterialChoices();
+    EXPECT_NE(std::find(choices.begin(),choices.end(),first),choices.end());
+    EXPECT_NE(std::find(choices.begin(),choices.end(),second),choices.end());
+    editor.Shutdown();engine.Shutdown();
+}
+
 TEST_F(VfxEditorSessionTest, CreateFromTemplate_WritesCanonicalParticleAssetThatOpens) {
     const std::filesystem::path path = CreateSparks();
     ASSERT_FALSE(path.empty());
@@ -435,6 +596,21 @@ TEST_F(VfxEditorSessionTest, AssetTableOpenRequest_LoadsAndCompilesWithoutBlocki
     ASSERT_NE(m_editor->VfxEditSessionPtr(), nullptr);
     EXPECT_EQ(m_editor->VfxEditSessionPtr()->path, path);
     EXPECT_TRUE(m_editor->VfxEditSessionPtr()->previewHandle.IsValid());
+}
+
+TEST_F(VfxEditorSessionTest, PreviewSeparatesSimulationOwnershipFromIndirectRendering) {
+    ASSERT_TRUE(m_editor->OpenVfxEditor(CreateSparks()));
+    auto* session = m_editor->VfxEditSessionPtr();
+    ASSERT_NE(session, nullptr);
+    // CPU-uploaded sprites may use indirect rendering too. Do not label it GPU simulation.
+    session->lastGpuDrawCalls = 1U;
+    session->lastGraphDrawCalls = 3U;
+    session->lastVolumeDrawCalls = 2U;
+    const auto stats = FormatVfxPreviewStatsText(*m_editor);
+    EXPECT_NE(stats.find("\nCPU:"), std::string::npos);
+    EXPECT_NE(stats.find("Indirect draws: 1"), std::string::npos);
+    EXPECT_NE(stats.find("Graph draws: 3 | Volume draws: 2"), std::string::npos);
+    EXPECT_EQ(stats.find("GPU draws:"), std::string::npos);
 }
 
 TEST_F(VfxEditorSessionTest, PlaybackControls_StartStoppedAndStopResetsPlayhead) {
@@ -495,6 +671,65 @@ TEST_F(VfxEditorSessionTest, EditUndoRedoSave_TracksDirtyStateAndPersists) {
     EXPECT_FLOAT_EQ(reloaded.emitters[0].emitterUpdate[0].floats["Rate"].constant, 321.0F);
 
     EXPECT_FALSE(m_editor->EditVfxSystem([](ParticleSystemAsset&) {})) << "a no-op edit is not an edit";
+}
+
+TEST_F(VfxEditorSessionTest, SpriteAtlasPickerUndoRedoRestoresTextureAndGridTogether) {
+    const auto path=CreateSparks();
+    ASSERT_TRUE(m_editor->OpenVfxEditor(path));
+    const auto makeTexture=[&](const std::string& name) {
+        Asset::TextureAsset t; t.width=2U; t.height=4U;
+        t.pixels.resize(32U,std::byte{0xff});
+        const auto file=m_dir/name;
+        EXPECT_TRUE(Asset::SaveTextureAsset(t,file));
+        return file.generic_string();
+    };
+    const auto authored=makeTexture("Atlas.asset");
+    const auto custom=makeTexture("Static.asset");
+    const auto findSprite=[](ParticleSystemAsset& sys)->Asset::ParticleModule& {
+        return *std::find_if(sys.emitters.front().render.begin(),sys.emitters.front().render.end(),
+            [](const auto& mod){return mod.type==ParticleModuleType::SpriteRenderer;});
+    };
+    ASSERT_TRUE(m_editor->EditVfxSystem([&](ParticleSystemAsset& sys) {
+        auto& m=findSprite(sys);
+        EXPECT_TRUE(AssignVfxAssetSlot(m,"Texture",authored));
+        m.ints["Rows"]=2; m.ints["Columns"]=4; m.ints["FrameBlend"]=0;
+    }));
+    const auto before=findSprite(m_editor->VfxEditSessionPtr()->system);
+    ASSERT_TRUE(m_editor->EditVfxSystem([&](ParticleSystemAsset& sys) {
+        EXPECT_TRUE(AssignVfxAssetSlot(findSprite(sys),"Texture",VFX::kFireFlipbookPath));
+    }));
+    const auto builtin=findSprite(m_editor->VfxEditSessionPtr()->system);
+    EXPECT_EQ(builtin.ints.at("Rows"),VFX::kBuiltinFlipbookGrid);
+    EXPECT_EQ(builtin.ints.at("FrameBlend"),1);
+    ASSERT_TRUE(m_editor->UndoVfxEdit());
+    EXPECT_EQ(findSprite(m_editor->VfxEditSessionPtr()->system),before);
+    ASSERT_TRUE(m_editor->RedoVfxEdit());
+    EXPECT_EQ(findSprite(m_editor->VfxEditSessionPtr()->system),builtin);
+    ASSERT_TRUE(m_editor->EditVfxSystem([&](ParticleSystemAsset& sys) {
+        EXPECT_TRUE(AssignVfxAssetSlot(findSprite(sys),"Texture",custom));
+    }));
+    const auto after=findSprite(m_editor->VfxEditSessionPtr()->system);
+    EXPECT_EQ(after.ints.at("Rows"),1);
+    EXPECT_EQ(after.ints.at("Columns"),1);
+    EXPECT_EQ(after.ints.at("FrameBlend"),0);
+    ASSERT_TRUE(m_editor->UndoVfxEdit());
+    EXPECT_EQ(findSprite(m_editor->VfxEditSessionPtr()->system),builtin);
+    ASSERT_TRUE(m_editor->RedoVfxEdit());
+    ASSERT_TRUE(m_editor->SaveVfxEditor());
+    ParticleSystemAsset saved; ASSERT_TRUE(Asset::LoadParticleSystemAsset(path,saved));
+    // The canonical asset writer omits descriptor-default values. Compare
+    // their effective values, not the sparse serialized maps.
+    const auto& reloaded=findSprite(saved);
+    const auto* desc=Asset::FindParticleModuleDescriptor(reloaded.type);
+    ASSERT_NE(desc,nullptr);
+    const auto effectiveInt=[&](const std::string& key) {
+        const auto it=reloaded.ints.find(key);
+        return it==reloaded.ints.end()?desc->defaultInts.at(key):it->second;
+    };
+    EXPECT_EQ(reloaded.strings.at("Texture"),after.strings.at("Texture"));
+    EXPECT_EQ(effectiveInt("Rows"),after.ints.at("Rows"));
+    EXPECT_EQ(effectiveInt("Columns"),after.ints.at("Columns"));
+    EXPECT_EQ(effectiveInt("FrameBlend"),after.ints.at("FrameBlend"));
 }
 
 TEST_F(VfxEditorSessionTest, ScrubbingIsDeterministic) {

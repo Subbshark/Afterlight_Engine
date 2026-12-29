@@ -84,6 +84,7 @@
 #include "shader_program.h"
 #include "ui_runtime.h"
 #include "vfx_sprite_renderer.h"
+#include "vfx_heat_renderer.h"
 #include "hiz_occlusion.h"
 #include "mesh_skin_compute.h"
 #include "terrain_3d.h"
@@ -2246,8 +2247,18 @@ struct Renderer3D::Impl {
     Renderer3D::LevelPreviewOptions levelPreview{};
     Renderer3D::LevelPreviewResult lastLevelPreview{};
     VfxSpriteRenderer vfxSpriteRenderer;
+    VfxHeatRenderer vfxHeatRenderer;
     VfxSpriteFrameContext vfxFrameContext{};
     std::unordered_map<Asset::AssetGuid, Asset::AssetHandle<Asset::MaterialAsset>> vfxMaterialHandles;
+    struct VfxGraphCacheEntry final {
+        Asset::AssetGuid graphGuid{};
+        std::shared_ptr<const VfxMaterialGraphData> graph;
+        std::vector<VfxGraphParameterValue> parameters;
+        std::uint64_t lastUse=0;
+    };
+    std::unordered_map<Asset::AssetGuid,VfxGraphCacheEntry> vfxGraphMaterials;
+    std::uint64_t vfxGraphUse=0;
+
     std::unordered_map<Asset::AssetGuid, Asset::AssetHandle<Asset::MeshAsset>> vfxMeshHandles;
     std::unordered_set<Asset::AssetGuid> vfxReferencedTextureGuids;
 
@@ -3006,6 +3017,53 @@ struct Renderer3D::Impl {
         }
     }
 
+    void PopulateVfxGraphAppearance(Asset::AssetGuid materialGuid,const Asset::MaterialAsset& mat,
+                                  VfxResolvedBatchAppearance& appearance) {
+        if (!Asset::MaterialUsesShaderGraph(mat)) return;
+        auto it=vfxGraphMaterials.find(materialGuid);
+        if(it==vfxGraphMaterials.end()) {
+            // Cache both valid and invalid graph revisions. A graph or material
+            // reload invalidates this record; do not repeatedly open files in a draw.
+            constexpr std::size_t maxCachedMaterials=128;
+            if(vfxGraphMaterials.size()>=maxCachedMaterials){
+                const auto oldest=std::min_element(vfxGraphMaterials.begin(),vfxGraphMaterials.end(),
+                    [](const auto& a,const auto& b){return a.second.lastUse<b.second.lastUse;});
+                vfxGraphMaterials.erase(oldest);
+            }
+            VfxMaterialGraphData compiled;
+            Asset::MaterialGraphAsset graph;
+            const auto path=assetDatabase.Resolve(mat.shaderGraph);
+            if(path.empty() || !Asset::LoadMaterialGraphAsset(path,graph))
+                compiled.error="VFX graph asset missing or unreadable";
+            else compiled=CompileVfxMaterialGraph(graph);
+            VfxGraphCacheEntry entry;
+            entry.graphGuid=mat.shaderGraph;
+            entry.graph=std::make_shared<VfxMaterialGraphData>(std::move(compiled));
+            entry.parameters=ResolveVfxGraphParameters(*entry.graph,mat.graphParameters);
+            if(!entry.graph->IsValid())AE_WARNING("Renderer3D: VFX Material Graph {}: {} (using ordinary particle material)",
+                static_cast<unsigned long long>(materialGuid.value),entry.graph->error);
+            it=vfxGraphMaterials.emplace(materialGuid,std::move(entry)).first;
+        }
+        it->second.lastUse=++vfxGraphUse;
+        if (!it->second.graph || !it->second.graph->IsValid())return;
+        for(std::size_t i=0;i<it->second.graph->textureSlots.size();++i){
+            const auto& slot=it->second.graph->textureSlots[i];
+            Asset::AssetGuid guid{};
+            if(const auto own=mat.graphTextures.find(slot.name);own!=mat.graphTextures.end())guid=own->second;
+            else if(slot.name=="Albedo")guid=mat.albedoTexture;
+            else if(slot.name=="Emissive")guid=mat.emissiveTexture;
+            else if(slot.name=="Normal")guid=mat.normalTexture;
+            else if(slot.name=="Roughness" || slot.name=="Metallic")guid=mat.metallicRoughnessTexture;
+            else if(slot.name=="Occlusion")guid=mat.aoTexture;
+            if(guid!=Asset::kInvalidAssetGuid)vfxReferencedTextureGuids.insert(guid);
+            const auto texture=ResolveTextureGpuHandle(guid,fallbackWhiteTexture);
+            if(!texture.has_value())return;  // ordinary particle remains visible while graph textures load
+            appearance.graphTextures[i]=*texture;
+        }
+        appearance.graph=it->second.graph;
+        appearance.graphParameters=it->second.parameters;
+    }
+
     [[nodiscard]] VfxResolvedBatchAppearance ResolveVfxBatchAppearance(
         const std::string_view texturePath,
         const std::string_view materialPath) {
@@ -3055,6 +3113,7 @@ struct Renderer3D::Impl {
                             }
                             result.albedoTexture = *matTex;
                         }
+                        PopulateVfxGraphAppearance(matGuid,*mat,result);
                     }
                 }
             }
@@ -3090,6 +3149,8 @@ struct Renderer3D::Impl {
         // A shader asset has no cache entry of its own, but every material built from it does.
         // A material graph is the same shape of dependency: its compiled snippet is baked into the
         // cached program, so a graph edit invalidates every material that assigned it.
+        for (const auto& entry:vfxGraphMaterials)
+            if(entry.first==guid || entry.second.graphGuid==guid)return true;
         for (const auto& entry : materialCache) {
             if (entry.second.vertexShaderGuid == guid || entry.second.fragmentShaderGuid == guid ||
                 entry.second.assignedGraphGuid == guid) {
@@ -3107,6 +3168,10 @@ struct Renderer3D::Impl {
             skyTextureEnabled = false;
         }
         vfxMaterialHandles.erase(guid);
+        const auto erased=std::erase_if(vfxGraphMaterials,[guid](const auto& entry){
+            return entry.first==guid || entry.second.graphGuid==guid;
+        });
+        if(erased>0)vfxSpriteRenderer.InvalidateGraphPrograms();
         vfxMeshHandles.erase(guid);
         const auto meshIt = meshCache.find(guid);
         if (meshIt != meshCache.end()) {
@@ -3195,9 +3260,12 @@ struct Renderer3D::Impl {
     /// the last-known-good one and reported the diagnostic). Re-invalidating here is what makes the
     /// caches observe the bytes that were just loaded.
     void OnAssetLoadCompleted(const Asset::AssetLoadCompletedEvent& event) {
-        if (reloadsInFlight.erase(event.guid) == 0U) {
-            return; // A first load, not a reload: nothing cached under this GUID could be stale.
+        if (reloadsInFlight.erase(event.guid) == 0U && !vfxGraphMaterials.contains(event.guid)) {
+            return; // No pending reload or previously resolved VFX graph material.
         }
+        // Direct AssetManager::Reload does not announce AssetReloadedEvent. A
+        // cached VFX material may still contain the previous parameter values
+        // or graph GUID; observe the successful payload replacement here too.
         if (!event.success) {
             // The manager only reaches this branch with the last-known-good payload still
             // installed, so everything the caches were built from is still current. Dropping them
@@ -3736,7 +3804,12 @@ struct Renderer3D::Impl {
         }
 
         const Asset::MaterialAsset* const material = materialHandle.TryGet();
-        const bool validMaterial = material != nullptr && Asset::IsMaterialAssetValid(*material);
+        // A newly assigned asset may still be loading. Do not assert or cache a failed
+        // preparation while the CPU payload is unavailable; the next frame can retry.
+        if (material == nullptr) {
+            return nullptr;
+        }
+        const bool validMaterial = Asset::IsMaterialAssetValid(*material);
         AE_ASSERT(validMaterial);
         if (!validMaterial) {
             AE_ERROR("Renderer3D: invalid material payload skipped before GPU uniform preparation");

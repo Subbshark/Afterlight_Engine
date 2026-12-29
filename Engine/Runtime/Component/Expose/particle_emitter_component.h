@@ -6,6 +6,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <vector>
+
+#include "particle_system_asset.h"
 
 namespace AE::Scene {
 
@@ -27,6 +30,8 @@ struct ParticleEmitterComponent final {
     std::string systemAssetPath{};
     bool autoPlay = true;
     std::uint32_t seed = 0U;
+    /// Authored per-instance values; an absent entry inherits the asset default.
+    std::vector<Asset::ParticleUserParameter> parameterOverrides;
 };
 
 [[nodiscard]] bool IsParticleEmitterComponentValid(

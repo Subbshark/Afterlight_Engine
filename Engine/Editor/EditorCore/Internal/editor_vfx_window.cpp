@@ -3,9 +3,12 @@
 #include "editor.h"
 
 #include "collider_component.h"
+#include "ae_file_envelope.h"
 #include "document_scene.h"
 #include "engine_services.h"
 #include "i_asset_database.h"
+#include "material_asset.h"
+#include "material_graph_asset.h"
 #include "i_renderer_3d.h"
 #include "i_project_file_index.h"
 #include "i_scene_graph.h"
@@ -29,53 +32,6 @@ namespace {
 
 constexpr float kVfxStepSeconds = 1.0F / 30.0F;
 constexpr int kVfxThumbnailSize = 128;
-
-[[nodiscard]] std::vector<VFX::VfxColliderVolume> CollectSceneVfxColliders(
-    Scene::IEntityManager& em) {
-    std::vector<VFX::VfxColliderVolume> colliders;
-    for (auto entry : em.View<Scene::ColliderComponent>()) {
-        const Scene::ColliderComponent& col = entry.Get<Scene::ColliderComponent>();
-        if (col.disabled) {
-            continue;
-        }
-        Math::Vector3 pos{};
-        Math::Quaternion rot{};
-        Math::Vector3 scale{1.0F, 1.0F, 1.0F};
-        if (em.HasComponent<Scene::TransformComponent>(entry.entity)) {
-            const Scene::TransformComponent& tf = em.GetComponent<Scene::TransformComponent>(entry.entity);
-            pos = tf.localPosition;
-            rot = tf.localRotation;
-            scale = tf.localScale;
-        }
-        const Math::Vector3 absScale{
-            std::max(Scene::kMinimumColliderWorldScale, std::abs(scale.x)),
-            std::max(Scene::kMinimumColliderWorldScale, std::abs(scale.y)),
-            std::max(Scene::kMinimumColliderWorldScale, std::abs(scale.z)),
-        };
-
-        VFX::VfxColliderVolume volume{};
-        volume.center = pos;
-        volume.rotation = rot;
-        if (col.shapeType == Scene::ColliderShapeType::Sphere) {
-            volume.kind = VFX::VfxColliderShapeKind::Sphere;
-            volume.radius = col.radius * std::max({absScale.x, absScale.y, absScale.z});
-        } else if (col.shapeType == Scene::ColliderShapeType::Capsule ||
-                   col.shapeType == Scene::ColliderShapeType::Cylinder) {
-            volume.kind = VFX::VfxColliderShapeKind::Capsule;
-            volume.radius = col.radius * std::max(absScale.x, absScale.z);
-            volume.height = col.height * absScale.y;
-        } else {
-            volume.kind = VFX::VfxColliderShapeKind::Box;
-            volume.halfExtents = Math::Vector3{
-                col.halfExtents.x * absScale.x,
-                col.halfExtents.y * absScale.y,
-                col.halfExtents.z * absScale.z,
-            };
-        }
-        colliders.push_back(volume);
-    }
-    return colliders;
-}
 
 void PopulateVfxDarkStudioScene(Core::EngineServices& services) {
     Scene::IEntityManager& em = services.GetEntityManager();
@@ -159,11 +115,12 @@ void PopulateVfxDarkStudioScene(Core::EngineServices& services) {
 /// Runs a compile over every emitter that will play. Returns true when nothing errored.
 [[nodiscard]] bool CompileSystem(const Asset::ParticleSystemAsset& system,
                                     const std::optional<std::size_t>& solo,
-                                    const std::filesystem::path& projectRoot,
+                                    const std::filesystem::path& contentRoot,
                                     std::vector<VFX::ParticleCompileMessage>& outMessages) {
     outMessages.clear();
     VFX::VfxCompileContext context;
-    context.projectRoot = projectRoot;
+    context.projectRoot = contentRoot.parent_path();
+    context.contentRoot = contentRoot;
     if (system.emitters.empty()) {
         outMessages.push_back({VFX::ParticleCompileMessage::Severity::Warning, 0U,
                                "The system has no emitters."});
@@ -302,7 +259,8 @@ bool Editor::OpenVfxEditor(const std::filesystem::path& absolutePath) {
     session->savedSystem = system;
     session->loop = system.looping;
     m_vfxEdit = std::move(session);
-    m_vfxEdit->previewWorld.SetProjectRoot(m_services->GetProjectFileIndex().GetSnapshot().contentRoot.parent_path());
+    m_vfxEdit->previewWorld.SetProjectRoot(m_services->GetProjectFileIndex().GetContentRoot().parent_path());
+    m_vfxEdit->previewWorld.SetContentRoot(m_services->GetProjectFileIndex().GetContentRoot());
     static_cast<void>(CompileVfxEditor());
     m_contentStatusMessage = "Opened " + absolutePath.filename().string() + " in the Particle System Editor.";
     return true;
@@ -382,7 +340,8 @@ bool Editor::RequestOpenVfxEditor(const std::filesystem::path& absolutePath) {
             session->loop = payload->system.looping;
             m_vfxEdit = std::move(session);
             m_vfxEdit->previewWorld.SetProjectRoot(
-                m_services->GetProjectFileIndex().GetSnapshot().contentRoot.parent_path());
+                m_services->GetProjectFileIndex().GetContentRoot().parent_path());
+            m_vfxEdit->previewWorld.SetContentRoot(m_services->GetProjectFileIndex().GetContentRoot());
             static_cast<void>(RequestCompileVfxEditor());
             m_contentStatusMessage = "Opened " + absolutePath.filename().string() +
                 " in the Particle System Editor.";
@@ -429,6 +388,8 @@ void Editor::CloseVfxEditor() {
     }
     m_vfxOpenPath.reset();
     if (m_vfxEdit != nullptr) {
+        m_vfxEdit->vfxDrawList.Clear();
+        m_vfxEdit->gpuStore.reset();
         m_vfxEdit->previewWorld.ClearAllInstances();
     }
     if (m_vfxScene != nullptr && m_documentSceneClosing) {
@@ -505,7 +466,7 @@ bool Editor::CompileVfxEditor() {
         session.compileRequest = 0U;
     }
     session.compileGeneration = ++m_vfxCompileGeneration;
-    const std::filesystem::path projectRoot = session.previewWorld.GetProjectRoot();
+    const std::filesystem::path projectRoot = session.previewWorld.GetContentRoot();
     const bool ok = CompileSystem(session.system, session.soloEmitter, projectRoot, session.compileMessages);
     if (ok) {
         session.lastGoodSystem = session.system;
@@ -547,7 +508,7 @@ bool Editor::RequestCompileVfxEditor() {
     const auto payload = std::make_shared<CompilePayload>();
     payload->system = session.system;
     const std::optional<std::size_t> solo = session.soloEmitter;
-    const std::filesystem::path projectRoot = session.previewWorld.GetProjectRoot();
+    const std::filesystem::path projectRoot = session.previewWorld.GetContentRoot();
     const std::filesystem::path documentPath = session.path;
     const std::uint64_t generation = ++m_vfxCompileGeneration;
     session.compileGeneration = generation;
@@ -647,6 +608,9 @@ void Editor::RestartVfxPreview() {
     if (!session.fixedSeed) {
         seed = ++session.restartCounter + 1U;
     }
+    session.previewWorld.SetQualityLevel(static_cast<std::uint8_t>(GetRendererProfileResolution().effective));
+    session.vfxDrawList.Clear();
+    session.gpuStore.reset();
     session.previewWorld.ClearAllInstances();
     session.previewWorld.ClearCache();
     session.previewHandle = VFX::kInvalidVfxHandle;
@@ -676,12 +640,16 @@ void Editor::SetVfxPlayhead(const double seconds) {
     session.restartCounter = counter;
     if (m_vfxScene != nullptr) {
         session.previewWorld.SetSceneColliders(
-            CollectSceneVfxColliders(m_vfxScene->GetServices().GetEntityManager()));
+            session.sceneInteraction.Collect(m_vfxScene->GetServices().GetEntityManager(), 0.0F));
     }
     double time = 0.0;
     while (time + 1.0e-9 < target && session.previewHandle.IsValid()) {
         const double step = std::min(static_cast<double>(kVfxStepSeconds), target - time);
-        session.previewWorld.Tick(static_cast<float>(step));
+        if (m_vfxScene && !session.gpuStore) {
+            session.gpuStore=std::make_unique<Render::VfxGpuEmitterResourceStore>(m_vfxScene->GetServices().GetRenderDevice());
+        }
+        if (session.gpuStore) session.gpuStore->TickWorld(session.previewWorld,static_cast<float>(step));
+        else session.previewWorld.Tick(static_cast<float>(step));
         time += step;
     }
     session.playhead = target;
@@ -698,12 +666,20 @@ void Editor::TickVfxEditor(const double deltaSeconds) {
     }
     if (m_vfxScene != nullptr) {
         session.previewWorld.SetSceneColliders(
-            CollectSceneVfxColliders(m_vfxScene->GetServices().GetEntityManager()));
+            session.sceneInteraction.Collect(m_vfxScene->GetServices().GetEntityManager(), static_cast<float>(std::clamp(deltaSeconds, 0.0, 0.1))));
     }
+    session.previewWorld.SetQualityLevel(static_cast<std::uint8_t>(GetRendererProfileResolution().effective));
     const double dt = std::clamp(deltaSeconds, 0.0, 0.1) * std::clamp(session.speed, 0.01, 16.0);
     static_cast<void>(session.previewWorld.SetProfilingEnabled(session.previewHandle, session.profilingEnabled));
     const auto begin = std::chrono::steady_clock::now();
-    session.previewWorld.Tick(static_cast<float>(dt));
+    if (m_vfxScene && !session.gpuStore) {
+        session.gpuStore=std::make_unique<Render::VfxGpuEmitterResourceStore>(m_vfxScene->GetServices().GetRenderDevice());
+    }
+    if (session.gpuStore) {
+        session.gpuStore->SetProfilingEnabled(session.profilingEnabled);
+        session.gpuStore->TickWorld(session.previewWorld,static_cast<float>(dt));
+    }
+    else session.previewWorld.Tick(static_cast<float>(dt));
     const double elapsedMs =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count();
     session.lastVfxTickCpuMs = elapsedMs;
@@ -818,7 +794,11 @@ std::uint64_t Editor::RenderVfxPreview(const Math::Vector2& size, Math::Vector2&
     Render::ParticleRenderBridge::ExtractVfx(session.previewWorld, session.vfxDrawList,
                                                    extractCameraEye,
                                                    extractCameraForward);
-    session.lastInstancesDrawn = session.vfxDrawList.stats.instancesExtracted;
+    if (session.gpuStore) session.gpuStore->AppendWorldDrawBatches(session.previewWorld,session.vfxDrawList);
+    session.lastInstancesDrawn = 0U;
+    session.lastGpuDrawCalls = 0U;
+    session.lastGraphDrawCalls = 0U;
+    session.lastVolumeDrawCalls = 0U;
     Render::IRenderer3D& renderer = services.GetRenderer3D();
     renderer.SetVfxDrawList(&session.vfxDrawList);
 
@@ -832,9 +812,84 @@ std::uint64_t Editor::RenderVfxPreview(const Math::Vector2& size, Math::Vector2&
         renderer.SetVfxDrawList(nullptr);
         throw;
     }
+    // Report actual renderer submissions, including heat, rather than CPU sprite extraction.
+    if (texture!=0U) {
+        const auto& diagnostics=renderer.GetLastFrameDiagnostics();
+        session.lastInstancesDrawn=diagnostics.vfxInstancesDrawn;
+        session.lastGpuDrawCalls=diagnostics.vfxGpuIndirectDrawCallsRecorded;
+        session.lastGraphDrawCalls=diagnostics.vfxMaterialGraphDrawCallsRecorded;
+        session.lastVolumeDrawCalls=diagnostics.vfxVolumeDrawCallsRecorded;
+    }
     m_services = previous;
     renderer.SetVfxDrawList(nullptr);
     return texture;
+}
+
+std::vector<std::string> Editor::ListVfxMaterialChoices() const {
+    return ListVfxAssetChoices(Asset::AssetKind::Material);
+}
+
+std::vector<std::string> Editor::ListVfxAssetChoices(const Asset::AssetKind kind) const {
+    std::vector<std::string> result;
+    if (m_services == nullptr || (kind != Asset::AssetKind::Material &&
+        kind != Asset::AssetKind::Texture && kind != Asset::AssetKind::Mesh)) return result;
+    const auto snapshot = m_services->GetProjectFileIndex().GetSnapshot();
+    for (const auto& entry : snapshot.entries) {
+        if (entry.kind != Asset::ProjectFileEntryKind::File) continue;
+        const auto full=snapshot.contentRoot/entry.relativePath;
+        const auto ext=LowerExtension(entry.relativePath);
+        const bool legacy=(kind==Asset::AssetKind::Material && (ext==".aemat"||ext==".aematerial")) ||
+            (kind==Asset::AssetKind::Texture && ext==".aetex") || (kind==Asset::AssetKind::Mesh && ext==".aemodel");
+        const auto header=legacy ? Asset::ReadAeFileHeader(full) : std::nullopt;
+        if (Asset::ExpectedAssetKindForPath(full) == kind || (header && header->assetType==kind))
+            result.push_back(entry.relativePath.generic_string());
+    }
+    std::sort(result.begin(), result.end());
+    result.erase(std::unique(result.begin(), result.end()), result.end());
+    return result;
+}
+std::string Editor::CreateVfxFlowMaterial() {
+    if(m_services==nullptr||!m_vfxEdit||!IsAuthoringCommandAllowed())return {};
+    const auto content=m_services->GetProjectFileIndex().GetContentRoot();
+    const auto folder=m_vfxEdit->path.parent_path();
+    std::error_code error;
+    const auto relFolder=std::filesystem::relative(folder,content,error);
+    if(error||relFolder.is_absolute()||(!relFolder.empty()&&*relFolder.begin()==".."))return {};
+    std::filesystem::path matPath,graphPath;
+    for(int i=0;i<10000;++i){
+        const std::string stem=i?"M_VfxFlow_"+std::to_string(i):"M_VfxFlow";
+        matPath=folder/(stem+".astd");graphPath=folder/(stem+".ashd");
+        const bool matExists=std::filesystem::exists(matPath,error);if(error)return {};
+        const bool graphExists=std::filesystem::exists(graphPath,error);if(error)return {};
+        if(!matExists&&!graphExists)break;
+        matPath.clear();
+    }
+    if(matPath.empty())return {};
+    auto graph=Asset::CreateDefaultVfxMaterialGraph();graph.name=matPath.stem().string();
+    if(!Asset::SaveMaterialGraphAsset(graph,graphPath))return {};
+    auto& db=m_services->GetAssetDatabase();
+    Asset::MaterialAsset material{};
+    material.kind=Asset::MaterialKind::Shader;material.useCustomShaderCode=true;
+    material.shaderGraph=db.Register(graphPath);
+    if(material.shaderGraph==Asset::kInvalidAssetGuid||!Asset::SaveMaterialAsset(material,matPath)){
+        m_contentStatusMessage="Could not create VFX Flow Material";
+        return {};
+    }
+    static_cast<void>(db.Register(matPath));
+    if(!db.Save())m_contentStatusMessage="VFX material created, but asset catalog save failed.";
+    m_projectFileSnapshotInitialized=false;RefreshProjectFileIndex();
+    return std::filesystem::relative(matPath,content,error).generic_string();
+}
+bool Editor::OpenVfxMaterialGraph(const std::string_view materialPath) {
+    if(m_services==nullptr||materialPath.empty())return false;
+    const auto content=m_services->GetProjectFileIndex().GetContentRoot();
+    const std::filesystem::path path{materialPath};
+    Asset::MaterialAsset material;
+    if(!Asset::LoadMaterialAsset(path.is_absolute()?path:content/path,material)||
+       !Asset::MaterialUsesShaderGraph(material)) {
+        m_contentStatusMessage="Selected VFX material has no active Shader Graph.";return false;
+    }
+    return OpenMaterialGraphEditor(m_services->GetAssetDatabase().Resolve(material.shaderGraph));
 }
 
 std::filesystem::path Editor::CreateParticleSystemAsset(const std::filesystem::path& directory,

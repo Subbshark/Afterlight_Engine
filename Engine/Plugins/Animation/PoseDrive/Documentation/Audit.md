@@ -1169,3 +1169,236 @@ Final Linux Debug gate: 7,222 passed, zero failures, and 106 skipped.
 The AEditor build and all five handoff checks passed. Manual visual
 confirmation covers the flat opaque test floor; it does not verify all
 render backends, transparent materials, or Editor frame rate.
+
+## 22. Playback reliability and authoring workflow (design before implementation)
+
+Baseline: master at 757ce8f648b2957b41ca5321011efb35b097976a. A supplied
+compiled database has 491 searchable clips and 64,129 rows; each of three
+stationary loops has 300 distinct sampled times and feature rows. An
+unbound normalized-zero startup search ranks stop clips, because zero
+is the normalized feature mean, not stationary input. This does not
+establish the cause of the reported live one-frame/rapid reset symptom.
+
+Design: the host's existing preview/live owner distinction lets the
+search use physical stationary root trajectory, facing and velocity for
+cold authoring preview; explicit bindings retain precedence. Use actual
+normalization, not an assumed zero feature vector. Prefer eligible
+looping sources in a stationary preview, falling back to the ordinary
+query if there are no eligible loops; never require clip names or alter
+authored clip rules. A progressing preview keeps its continuing row and
+clock rather than re-seeking as idle pose variation changes. The live
+controller path retains its direction, history and authored motion
+edges. Loss of a live controller wakes one search; subsequent absent
+samples obey the configured interval without perpetual resets.
+
+The native graph must not replace a valid visible animation or start
+its fade before a newly requested asset is ready. A pending selection
+is scoped to the node, may be superseded, and retains the original
+entry position until readiness; the outgoing clock still advances.
+Reject malformed playback requests without destroying the last good
+state. Distinguish a not-yet-loaded asset from an invalid skeletal
+asset; expose honest playback state to the search through an appended,
+size-checked versioned SDK field where needed. Actual clip end/time
+must be separated from the tail of the searchable database window.
+Preserve the existing transition, controller, and ribbon behavior;
+test missing/slow assets, stationary cold entry, continuing loop
+clock, invalid requests and non-loop completion using the host path.
+No claim of gameplay resolution until actual Editor/Play verification.
+
+### Entity Editor simplification
+
+Remove the PoseDrive-only entity-session registration that adds Pose
+Database and Pose Router tabs to every Entity Editor and restores editor
+sidecars. Keep registered typed database/router assets and their
+standalone editor windows accessible through Asset Editor. Leave old
+sidecar files untouched; no runtime asset data is deleted or migrated.
+Remove only the now-unused entity-tab workspace glue. Verify plugin
+registration has no entity-session contribution while asset creation
+and standalone editor actions remain registered.
+### Standalone Pose Schema ownership and Pose Database setup
+
+The database editor currently duplicates the schema inspector and channel editing; editing a linked schema silently forks it into an embedded schema. New databases will instead start unassigned, persist the standalone Pose Schema asset GUID, and report the missing assignment until a schema is selected. Old databases with an explicit embedded schema remain readable/buildable. The database shows those values read-only and offers an explicit lossless “Extract legacy schema” action (create an independent asset without overwriting an existing asset; link it only after indexing is confirmed); undo restores the prior embedded configuration. Schema assets are edited only in their own editor. Referenced schema changes are reloaded for preparation and validated against retained clip tags; never silently discard unknown clip tags. Assignment, library and clips, then build are ordered setup requirements with actionable errors. Database ID is not schema ID. Statistics distinguish authored enabled clips/copies from actual on-disk index rows, clips and dimensions; dirty/input changes never claim that stale data is current. Preserve existing snapshots, database paths/IDs, per-clip rules, build settings, and generated runtime database compatibility. Host asset payload serialization/cooking must retain the new schema GUID and include the linked schema in asset dependencies. Tests cover new unassigned and old embedded documents, reversible schema linking, saved edits to reused schemas, tag validation, standalone roundtrip and cooker dependency. No existing authored schema or library is automatically modified.
+
+A further native residency defect was found during implementation: after
+64 cached animation assets, the runtime cache scans authored graph Clip
+and blend-point IDs but omits dynamically selected external clips and
+host clips. Preserve active, outgoing, pending and unavailable (retry)
+references while the respective graph owns them; otherwise cache pruning
+can repeatedly drop a clip or cancel its asynchronous load. Test dynamic
+references independently of the authored clip fields.
+
+### Runtime database provenance gate
+
+Use the same document parser as authoring to resolve the assigned schema
+and animation library without loading animation samples on the runtime
+scan. Require a valid assigned or legacy schema, and compare it to the
+baked schema. Compare enabled clip IDs, looping/mirror/speed variants and
+row tag masks to the authored library/rules. Include schema and library
+file stamps in the reload key. If the replacement is inconsistent, drop
+the stale runtime entry and explain which stage needs rebuilding; never
+advertise it as Ready. Runtime-only requirements and categories can
+still change without rebaking when the index metadata is consistent.
+This is a metadata provenance gate, not a resampling/verification of
+all source clip bytes; a full persisted expected build signature is a
+separate future extension.
+
+Implementation status (local, uncommitted): standalone Schema assignment
+and legacy extraction, streamlined database setup/status, removal of
+PoseDrive's Entity Editor tabs, stationary startup/preview cadence,
+actual host source-end status (Graph service v19), delayed incoming
+playback and request validation, dynamic clip residency, preview retry,
+runtime metadata provenance and trace duration/readiness are implemented.
+The controller-driven movement path and existing five-stage trajectory
+remain in use. Advanced automatic warping, final skeletal history,
+velocity-aware inertialization and runtime mirroring are still separate
+quality work. Category masks intentionally cannot combine with an
+explicit requireAnyTags; CheckMovement rejects that configuration, so
+an apparent overwrite is not a demonstrated reachable defect.
+
+Verification so far: 51 PoseDrive Rust tests passed; targeted C++ syntax
+checks passed for the native graph, plugin bridge, search, database
+loader, schema/database editor and new test translation units. Full
+Linux Debug build and actual Editor verification are pending. The
+original Windows freeze has not yet been reproduced on the supplied
+project because the exact one-idle asset set is not available here.
+
+### Searchable schema bone picker
+
+The standalone Schema editor can use a skeletal animation's exact rest
+bone names as an authoring reference without storing that clip as a
+schema dependency. When opened from a Pose Database, suggest its current
+preview or first enabled readable clip; standalone use offers a
+searchable project animation reference. Root, joint and second-joint
+fields select exact names from a searchable menu (case-insensitive
+substring in the existing search-menu control), not typed guesses.
+For example, a query for part of an authored bone name finds the actual
+full name. Retain legacy authored names until the author explicitly
+selects a replacement, and validate the reference using the same joint
+resolution as the builder. An invalid or missing reference must not
+invent a bone, change schema data, or report the full database ready.
+The reference is editor-only, so the schema remains reusable across
+compatible clip libraries. Test exact choices, duplicate/empty names,
+and actual reference rig resolution; manual GUI confirmation follows
+successful Editor build.
+
+### Database picker display identity
+
+A database descriptor retains its authored runtime ID after the asset is
+renamed; a graph choice was displaying that ID as if it were the asset
+name. Both graph nodes must show the current asset filename (without
+extension), keeping the saved runtime ID unchanged. Expose an optional
+label alongside each choice's stored value in the graph field
+description (graph service v20, no new binary callbacks); old hosts
+receive the existing value-only format. Use the loaded asset's path and
+disambiguate equal display names with paths. The collapsed graph card
+uses the same label. The graph stores the actual ID, never the display
+name, so renames do not invalidate existing graphs or router links.
+The picker continues to list only successfully loaded databases.
+Test the renamed built descriptor and graph field round trip; native
+Editor confirmation remains a separate check. This is not a migration
+of legacy IDs or a change to pose selection.
+
+### Local verification (2026-12-26)
+
+- Linux Debug AETests built and linked. First complete run: 7,257
+  passed, 103 skipped, one failed test. The new source-end test had
+  bound a root-velocity parameter to a trajectory-only schema; the
+  fixture was corrected to use the actual trajectory predictor, and
+  its original end/continuation assertions passed. Full rerun: 7,255
+  passed, 106 skipped, zero failures (7,361 tests). The skipped set
+  includes unavailable renderer/device and real-rig cases; no claim
+  of Vulkan or Windows validation. Rust unit tests: 51 passed.
+- Linux Debug AEditor built successfully. All five Handoff checks
+  passed, including 36 build-tool tests. No remote changes.
+- Actual native Editor, on a copied 75-clip mannequin QA project:
+  extracted the old embedded schema into a standalone asset, chose it
+  from the database, opened the independent schema window, and searched
+  the actual reference rig for "hips". The picker offered the exact
+  authored joint; selected it, then canceled the root change so that
+  the motion root remained intact. Built and loaded 75 clips, first
+  2,191 poses and 27 dimensions across seven feature channels. Entity editor no longer contained the database/router
+  workspaces. The existing trajectory-to-motion-matching-to-output
+  graph evaluated a changing pose in authoring preview.
+- Initial actual Game Play trace selected the stationary idle, advanced
+  its clock, periodically searched, and kept the continuing pose. A
+  later replay revealed occasional stop-clip switches because the old
+  QA descriptor had **zero** explicit loop rules, even for its idle
+  clip. This was corrected in the copied project's native database UI:
+  selected 22 authored locomotion/idle loops, marked them as looping,
+  and rebuilt (75 clips, 2,499 poses, 27 dimensions). Other clips kept
+  their one-shot metadata; no name-derived engine rule was introduced.
+  On the next actual Play, the frozen replay retained one idle clip
+  across its entire displayed ~10-second window, with no switches;
+  the live trace reported zero root-velocity/trajectory-position cost,
+  repeated searches, and an advancing two-second loop clock.
+- Renamed the actual database asset to LocomotionQA using the editor,
+  rebuilt its sidecar, preserving its stored ID and existing graph
+  selection. Both Motion Matching and Pose Search drop-downs displayed
+  LocomotionQA; the latter was inspected as an unsaved temporary node
+  and discarded. The original graph's gameplay ran after rename
+  without rebinding. File rename does not automatically move baked
+  sidecar files; rebuilding the renamed asset is currently required.
+- Actual continuous gameplay was recorded with W, diagonal reversals,
+  S, and releases, using the existing five-stage trajectory. The
+  software-rendered cloud Editor has variable and low frame rate; the
+  recording is not a proof of production frame pacing, all clip
+  coverage, or every transition's visual quality. The user’s Windows
+  project and original retargeted walk/idle assets were not available
+  locally. The 75-clip QA bank is not the user's 491-clip index. The
+  larger audit roadmap remains open, and authored loops still need
+  correct metadata; the system must not pretend a one-shot is a loop.
+
+### Local follow-up: directional winner reliability (design before implementation)
+
+The recovered QA bank is a single bank (75 clips, 2,191 baked rows before correcting the saved loop metadata). Its cooked data contains all eight planar headings. Replaying the actual five-slot scorer on those rows at 5 m/s shows correct broad direction at steady speed, but unclassified deck one-shots can win during steady travel; from zero actual speed on the first input tick, all eight headings choose the stationary idle. A first search may therefore be internally consistent yet visually wrong. The live user bank is not available. Do not infer a broken coordinate sign from clip names.
+
+For unbound grounded controller Swing, use the measured desired direction in the same baked frame as the feature row. Decode the farthest authored trajectory position using its stored normalization. Rank eligible rows by directional compatibility before staged narrowing: within 30 degrees, then positive projection, then an unrestricted fallback. While actual velocity is settled along the desired direction, prefer authored looping rows within each directional tier. Keep the same five search stages, authored weights and continuity cost within a tier. Do not change explicit bindings, traversal, dedicated movement context, blocked motion, or no-input searches. No candidate is permanently excluded when sparse data cannot satisfy the preferred tier. Treat a continuing row in an inferior tier as a direction override, while retaining same-asset restart protection and normal cost hysteresis within the same tier. On a confirmed input turn, use the existing urgent prediction response for Swing too. Keep the actual controller velocity as the current root feature. For the non-Swing automatic predictor, keep facing separate from travel unless an explicit facing parameter is supplied. Add tests for all eight authored headings, actor-yaw invariance, cold starts, opposite-direction continuation, sparse fallback, and forward-facing strafe. These are source and fixture checks, not evidence of the user's Windows project.
+
+The staged shortlist also has a concrete row-density failure: 64 rows with perfect far-slot costs can hide row 65 even when its complete weighted feature score is much better. Preserve the five scoring stages, but discard a row only if its partial score is already worse than the best complete cost in the preferred compatibility tier. The partial score is a lower bound when continuity and penalty are nonnegative. This retains genuine challengers through the narrowing stages and gives a deterministic final minimum instead of a fixed row quota. Add a dense-row counterexample and a sparse-fallback test. No change to trajectory drawing or authored weights.
+
+The native offline bank probe exposed a second issue after heading compatibility: from rest, six diagonal/lateral/rear direction cases still preferred a decelerating Stop row. The authored five offsets already describe this: a start grows projected velocity from the first interval to the final interval, while a stop loses it. When actual speed is near rest and intent is moving, prefer a row whose final interval maintains or increases forward projection relative to the first. A decelerating row remains an explicit fallback in its directional tier. Steady travel still prefers authored loops; braking and zero-input behavior are unchanged.
+
+#### Native Play follow-up: exact steady diagonal (design)
+
+The manually rebuilt one-bank fixture contains 75 clips, 2,499 poses and
+27 dimensions. Its native live trace selected exact authored travel
+headings for W, W+A, W+D, A, D, S and S+A. S+D retained row 1002
+(heading -112.5 degrees, 22.5 degrees from the -135-degree intent)
+although the lower-cost candidate row 1098 was exactly -135 degrees.
+Both were in the original 30-degree compatibility tier, so ordinary
+continuation hysteresis prevented the correction. Refine steady-only
+compatibility into a tight 15-degree loop tier and a 30-degree loop
+fallback tier, then similarly ranked one-shots, positive-projection
+fallback and unrestricted fallback. Keep the broad cold/turning tier,
+so starts and pivots can still preserve momentum. A weak continuing
+tier can no longer hold a neighboring diagonal over an available exact
+steady loop. Test that the tight loop wins, including a lower-cost
+neighbor, and that sparse banks still retain their nearest valid
+option. No clip names or fixed animation mappings participate.
+
+#### Directional verification (2026-12-26)
+
+- Linux Debug AETests rebuilt. Focused Swing ranking / automatic movement
+  suites: 23 passed. Full fresh executable run: 7,076 passed, 289 skipped,
+  zero failures (7,365 tests), exit 0. Linux Debug AEditor rebuilt.
+  All five Handoff checks passed (36 build-tool tests, panel includes,
+  math boundary, vocabulary, and editor colors).
+- Cold reopened the manually authored 75-clip project after the native
+  database build (22 genuine loop rules, 2,499 rows, 27 dimensions).
+  Actual WASD inputs, no generated graph or simulated playback. Live
+  trace and cooked row decoding verified the selected far-sample travel
+  headings after each input settled:
+  W row 259 = 0°, WA 1117 = +45°, WD 438 = -45°, D 927 = -90°,
+  SD 1048 = -135°, S 2 = 180°, SA 85 = +135°, A 644 = +90°.
+  All eight matched the expected heading to within 0.01 degrees.
+  The SD follow-up now selected the exact backward-right loop rather
+  than the 22.5-degree neighbor. Release returned to the continuing idle
+  with zero root velocity and near-zero trajectory cost.
+- Recorded 22.625 seconds of actual native Editor Play with all eight
+  directions, a repeated forward diagonal zigzag and release; separate
+  live trace screenshots show the actual selected rows. These are
+  steady selection observations of the recovered 75-clip QA fixture,
+  not assurances of perfect every-frame transitions, zero foot slide,
+  or coverage of the user's separate Windows retargeted animation bank.
+  The recording is 1280x720 at 24 fps capture; software-rendered engine
+  frame pacing is variable. No Windows validation, no remote writes.

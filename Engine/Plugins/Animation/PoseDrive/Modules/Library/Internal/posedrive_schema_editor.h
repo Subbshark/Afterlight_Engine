@@ -13,7 +13,8 @@ namespace AE::PoseDrive {
 class SchemaEditor final : public std::enable_shared_from_this<SchemaEditor> {
 public:
     explicit SchemaEditor(std::string path);
-    [[nodiscard]] bool Start();
+    [[nodiscard]] bool Start(AssetId preferredReference = 0U);
+    bool SetReferenceClip(AssetId clip);
     [[nodiscard]] const std::string& Error() const noexcept { return m_error; }
     [[nodiscard]] bool Dirty() const noexcept { return m_document.IsDirty(); }
     [[nodiscard]] ae::Widget Body(bool toolbar);
@@ -27,6 +28,11 @@ private:
     [[nodiscard]] ae::Widget BuildToolbar();
     [[nodiscard]] ae::Widget BuildChannels();
     [[nodiscard]] ae::Widget BuildGroups();
+    struct BoneField final { ae::Widget button; std::string value; };
+    [[nodiscard]] std::shared_ptr<BoneField> MakeBoneField(const std::string& value);
+    void ShowReferenceMenu(ae::Widget anchor);
+    void ShowBoneMenu(const std::shared_ptr<BoneField>& field);
+    void RefreshReference();
     void EditSettings();
     void EditChannel(int row);
     void RemoveChannel(int row);
@@ -42,10 +48,13 @@ private:
     std::function<void(bool)> m_onDirty;
     bool m_shownDirty = false, m_closeAsked = false;
     ae::Widget m_save, m_undo, m_redo, m_status, m_summary, m_pages;
+    ae::Widget m_referenceButton, m_referenceHint;
+    std::shared_ptr<const PoseClip> m_referenceClip;
+    std::string m_referencePath;
     ae::Widget m_channelEdit, m_channelRemove, m_groupEdit, m_groupRemove, m_groupEmpty, m_channelEmpty;
     ae::Table m_channels, m_groups;
     std::uint64_t m_revision = 1U, m_shownRevision = 0U;
 };
-[[nodiscard]] bool OpenSchemaInWindow(const std::string& path);
+[[nodiscard]] bool OpenSchemaInWindow(const std::string& path, AssetId preferredReference = 0U);
 void ShutdownSchemaEditor();
 } // namespace AE::PoseDrive

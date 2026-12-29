@@ -13,7 +13,8 @@ public class PackModule : ModuleRules
             "Engine",
             "Platform",
             "Asset",
-            "Scene"
+            "Scene",
+            "VFX"
         });
 
         ExcludedFiles.AddRange(new string[] {

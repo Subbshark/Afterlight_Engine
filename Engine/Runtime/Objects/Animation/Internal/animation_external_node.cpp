@@ -93,6 +93,15 @@ float Decimal(const std::string_view text, const float fallback) {
 
 } // namespace
 
+std::string AnimationExternalField::ChoiceLabel(std::string_view value) const {
+    if (choiceLabels.size() == choices.size()) {
+        for (std::size_t i = 0; i < choices.size(); ++i) {
+            if (choices[i] == value && !choiceLabels[i].empty()) return choiceLabels[i];
+        }
+    }
+    return std::string(value);
+}
+
 std::vector<AnimationExternalField> ParseAnimationExternalFields(const std::string_view text) {
     constexpr std::size_t kFixedColumns = 9U;
     constexpr std::size_t kMaximumChoices = 256U;
@@ -118,7 +127,7 @@ std::vector<AnimationExternalField> ParseAnimationExternalFields(const std::stri
             field.kind = AnimationExternalField::Kind::Text;
         } else if (column[0] == "hidden") {
             field.kind = AnimationExternalField::Kind::Hidden;
-        } else if (column[0] == "choice") {
+        } else if (column[0] == "choice" || column[0] == "labeled-choice") {
             field.kind = AnimationExternalField::Kind::Choice;
         } else {
             continue;
@@ -145,9 +154,12 @@ std::vector<AnimationExternalField> ParseAnimationExternalFields(const std::stri
         }
         field.defaultNumber = std::clamp(Decimal(column[7], 0.0F), field.minimum, field.maximum);
         field.defaultText = std::string{column[8]};
-        for (std::size_t i = kFixedColumns; i < column.size() && field.choices.size() < kMaximumChoices; ++i) {
+        const bool labeled = column[0] == "labeled-choice";
+        const std::size_t stride = labeled ? 2U : 1U;
+        for (std::size_t i = kFixedColumns; i + stride <= column.size() && field.choices.size() < kMaximumChoices; i += stride) {
             if (!column[i].empty()) {
                 field.choices.emplace_back(column[i]);
+                if (labeled) field.choiceLabels.emplace_back(column[i + 1U]);
             }
         }
         fields.push_back(std::move(field));

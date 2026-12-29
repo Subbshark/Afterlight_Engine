@@ -12,6 +12,7 @@
 #include "fbx_mesh_converter.h"
 #include "gltf_metadata.h"
 #include "editor.h"
+#include "editor_play_presentation.h"
 
 #include "plugin_services_runtime.h"
 #include "asset_type_registry.h"
@@ -378,7 +379,7 @@ bool Editor::EnterPlayMode() {
         }
     }
     m_workspaceBeforePlayMode = m_activeWorkspace;
-    if (m_playSwitchToGame) {
+    if (m_playSwitchToGame || ResolvePlayPresentation(m_extendedPreferences.playWindowMode, false) != PlayPresentation::Embedded) {
         m_activeWorkspace = EditorWorkspace::Game;
         SetGameMouseCaptured(true);
     }

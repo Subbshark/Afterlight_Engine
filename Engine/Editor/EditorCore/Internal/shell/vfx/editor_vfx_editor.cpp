@@ -45,6 +45,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <unordered_map>
 #include <utility>
@@ -72,6 +73,46 @@ public:
             return prism::Reply::handled();
         }
         return prism::Border::onPreviewKeyDown(e);
+    }
+};
+
+// The standard Label paints a single line. The preview has one diagnostic row per
+// emitter and a separate submission summary; keep those rows readable in the overlay.
+class VfxStatsLabel final : public prism::Label {
+public:
+    VfxStatsLabel() : prism::Label("", prism::FontRole::Mono) {}
+
+    prism::Vec2 measure(prism::Vec2 avail) override {
+        const auto& font = prism::fontFor(prism::FontRole::Mono);
+        float width = 0.0F;
+        float height = 0.0F;
+        VisitRows([&](std::string_view row) {
+            width = std::max(width, std::ceil(font.width(row)));
+            height += font.lineHeight();
+        });
+        if (std::isfinite(avail.x)) width = std::min(width, std::max(0.0F, avail.x));
+        return m_desired = constrain({width, height});
+    }
+
+    void paint(prism::Canvas& canvas) override {
+        const auto& font = prism::fontFor(prism::FontRole::Mono);
+        const auto color = enabled() ? prism::theme().textBright : prism::theme().textDisabled;
+        float y = m_rect.y;
+        VisitRows([&](std::string_view row) {
+            canvas.textIn(font, {m_rect.x, y, m_rect.w, font.lineHeight()}, row, color);
+            y += font.lineHeight();
+        });
+    }
+
+private:
+    template<class Visitor> void VisitRows(Visitor&& visit) const {
+        std::string_view remaining{text()};
+        for (;;) {
+            const auto end = remaining.find('\n');
+            visit(remaining.substr(0, end));
+            if (end == std::string_view::npos) break;
+            remaining.remove_prefix(end + 1U);
+        }
     }
 };
 
@@ -195,6 +236,7 @@ void EditorVfxEditor::Sync() {
         m_lowerPanelTitle.reset();
         m_particleDetailsLabel.reset();
         m_vfxProfiler.reset();
+        m_vfxProfileMetrics.clear();
         m_vfxProfilerTable.reset();
         m_profilerViewButton.reset();
         m_showProfiler = false;
@@ -207,6 +249,10 @@ void EditorVfxEditor::Sync() {
         m_hierarchyTree.reset();
         m_stackScroll.reset();
         m_lowerSplit.reset();
+        m_centreColumn.reset(); m_emitterWorkspace.reset(); m_graphPane.reset();m_stackPane.reset();
+        m_diagnosticsBody.reset();m_statsCard.reset();m_emittersPane.reset();m_overviewPane.reset();
+        m_graphTab.reset();m_stackTab.reset();m_graphFocusButton.reset();m_previewFocusButton.reset();
+        m_inspectorToggle.reset();m_emittersTab.reset();m_overviewTab.reset();
         m_addEmitterButton.reset();
         m_parametersScroll.reset();
         m_inspectorScroll.reset();
@@ -262,7 +308,7 @@ void EditorVfxEditor::Sync() {
                           ? (1.0 / 60.0)
                           : std::chrono::duration<double>(now - m_lastTick).count();
     m_lastTick = now;
-    session->profilingEnabled = m_showProfiler && m_vfxProfiler && !m_vfxProfiler->paused();
+    session->profilingEnabled = m_diagnosticsOpen && !m_graphFocused && !m_previewFocused && m_showProfiler && m_vfxProfiler && !m_vfxProfiler->paused();
     m_editor.TickVfxEditor(std::min(dt, 0.1));
     m_host.App().runInWindow(m_window, [this] { Refresh(); });
 }
@@ -301,13 +347,14 @@ prism::Ref<prism::Widget> EditorVfxEditor::Build() {
     auto window = prism::vbox();
     window->add(BuildTitleBar());
 
-    auto columns = prism::make<prism::Splitter>(prism::Orientation::Horizontal);
+    auto columns = prism::hbox(2.F);
+    m_graphFocused = m_previewFocused = m_inspectorHidden = m_diagnosticsOpen = m_stackView = false;
     m_leftColumn = BuildLeftColumn();
     m_rightColumn = BuildRightColumn();
-    columns->add(m_leftColumn, prism::Splitter::Pane{395.0F, 330.0F, 640.0F, false});
-    columns->add(BuildCentreColumn(), prism::Splitter::Pane{695.0F, 420.0F, 1e9F, true});
-    columns->add(m_rightColumn, prism::Splitter::Pane{350.0F, 260.0F, 600.0F, false});
-    EditorLayoutStore::Instance().BindSplitter("vfx.columns", *columns);
+    m_centreColumn = BuildCentreColumn();
+    columns->add(m_leftColumn, prism::Slot{4.1F});
+    columns->add(m_centreColumn, prism::Slot{3.6F});
+    columns->add(m_rightColumn, prism::Slot{2.3F});
     window->add(columns, prism::Slot{1.0F});
 
     auto frame = prism::make<VfxWindowFrame>();
@@ -451,14 +498,45 @@ prism::Ref<prism::Widget> EditorVfxEditor::BuildTitleBar() {
 }
 
 void EditorVfxEditor::SetGraphFocus(const bool on) {
-    for (const std::shared_ptr<prism::Widget>& panel : {m_leftColumn, m_rightColumn, m_lowerSplit}) {
-        if (panel) {
-            panel->setVisible(!on);
-        }
-    }
-    if (prism::Application::exists()) {
-        prism::Application::get().invalidateLayout();
-    }
+    m_graphFocused=on;
+    m_previewFocused=false;
+    if (m_leftColumn) m_leftColumn->setVisible(!on);
+    if (m_centreColumn) m_centreColumn->setVisible(true);
+    if (m_rightColumn) m_rightColumn->setVisible(!on && !m_inspectorHidden);
+    if (m_graphFocusButton) m_graphFocusButton->setChecked(on);
+    if (m_previewFocusButton) m_previewFocusButton->setChecked(false);
+    if (m_lowerSplit) m_lowerSplit->setVisible(!on);
+    if (on) SetStackView(false);
+    if (prism::Application::exists()) prism::Application::get().invalidateLayout();
+}
+
+void EditorVfxEditor::SetPreviewFocus(const bool on) {
+    m_previewFocused=on;
+    m_graphFocused=false;
+    if (m_leftColumn) m_leftColumn->setVisible(true);
+    if (m_centreColumn) m_centreColumn->setVisible(!on);
+    if (m_rightColumn) m_rightColumn->setVisible(!on && !m_inspectorHidden);
+    if (m_emitterWorkspace) m_emitterWorkspace->setVisible(!on);
+    if (m_graphFocusButton) m_graphFocusButton->setChecked(false);
+    if (m_previewFocusButton) m_previewFocusButton->setChecked(on);
+    if (m_lowerSplit) m_lowerSplit->setVisible(true);
+    if (prism::Application::exists()) prism::Application::get().invalidateLayout();
+}
+
+void EditorVfxEditor::SetStackView(const bool stack) {
+    m_stackView=stack;
+    if (m_graphPane) m_graphPane->setVisible(!stack);
+    if (m_stackPane) m_stackPane->setVisible(stack);
+    if (m_graphTab) m_graphTab->setChecked(!stack);
+    if (m_stackTab) m_stackTab->setChecked(stack);
+    if (prism::Application::exists()) prism::Application::get().invalidateLayout();
+}
+
+void EditorVfxEditor::SetDiagnosticsOpen(const bool open) {
+    m_diagnosticsOpen=open;
+    if (m_diagnosticsBody) m_diagnosticsBody->setVisible(open);
+    if (!open) m_showProfiler=false;
+    if (prism::Application::exists()) prism::Application::get().invalidateLayout();
 }
 
 prism::Ref<prism::Widget> EditorVfxEditor::BuildToolbar() {
@@ -503,10 +581,19 @@ prism::Ref<prism::Widget> EditorVfxEditor::BuildToolbar() {
         }
     };
     row->add(m_boundsButton, CentreSlot());
-    auto focus = ToolButton(prism::Icon::LayoutFull, "Focus: the graph fills the window (side panels and compile results hidden)", "Focus");
-    focus->setCheckable(true);
-    focus->onToggle = [this](const bool on) { SetGraphFocus(on); };
-    row->add(focus, CentreSlot());
+    m_graphFocusButton = ToolButton(prism::Icon::LayoutFull, "Focus on the particle graph", "Graph Focus");
+    m_graphFocusButton->setCheckable(true);
+    m_graphFocusButton->onToggle = [this](const bool on) { if(m_emitterWorkspace) m_emitterWorkspace->setVisible(true); SetGraphFocus(on); };
+    row->add(m_graphFocusButton, CentreSlot());
+    m_inspectorToggle=ToolButton(prism::Icon::None,"Show or hide Inspector","Inspector");
+    m_inspectorToggle->setCheckable(true);
+    m_inspectorToggle->setChecked(true);
+    m_inspectorToggle->onToggle=[this](const bool on){
+        m_inspectorHidden=!on;
+        if(m_rightColumn) m_rightColumn->setVisible(on && !m_graphFocused && !m_previewFocused);
+        if(prism::Application::exists()) prism::Application::get().invalidateLayout();
+    };
+    row->add(m_inspectorToggle,CentreSlot());
 
     m_status =prism::make<prism::Label>("", prism::FontRole::Small);
     m_status->setColor(prism::ThemeColor(&prism::Theme::textDim));
@@ -555,19 +642,28 @@ prism::Ref<prism::Widget> EditorVfxEditor::BuildLeftColumn() {
     };
     previewHeaderRow->add(zoomButton(prism::Icon::Minus, "Zoom the preview out", -1.0F), CentreSlot());
     previewHeaderRow->add(zoomButton(prism::Icon::Plus, "Zoom the preview in", 1.0F), CentreSlot());
+    auto statsToggle=ToolButton(prism::Icon::None,"Show preview simulation statistics","Stats");
+    statsToggle->setCheckable(true);
+    statsToggle->onToggle=[this](bool on){if(m_statsCard)m_statsCard->setVisible(on);};
+    previewHeaderRow->add(statsToggle,CentreSlot());
+    m_previewFocusButton=ToolButton(prism::Icon::LayoutFull,"Maximize / restore 3D Preview");
+    m_previewFocusButton->setCheckable(true);
+    m_previewFocusButton->onToggle=[this](bool on){SetPreviewFocus(on);};
+    previewHeaderRow->add(m_previewFocusButton,CentreSlot());
 
     m_viewport = prism::make<prism::EngineView>();
     m_viewport->mode = prism::EngineView::Mode::Hole;
     m_viewport->onInput = [](const prism::EngineInput&) {};
 
-    m_statsOverlayLabel = prism::make<prism::TextBlock>("", prism::FontRole::Mono);
-    m_statsOverlayLabel->setColor(prism::ThemeColor(&prism::Theme::textBright));
+    m_statsOverlayLabel = prism::make<VfxStatsLabel>();
     auto statsCard = prism::make<prism::Border>();
     statsCard->setBackground(prism::theme().popup.withAlpha(205));
     statsCard->setBorder(prism::ThemeColor(&prism::Theme::borderStrong), prism::Margin(1.0F));
     statsCard->setPadding(prism::Margin(8.0F, 5.0F, 8.0F, 5.0F));
     statsCard->setRadius(3.0F);
     statsCard->setChild(m_statsOverlayLabel);
+    m_statsCard=statsCard;
+    statsCard->setVisible(false);
 
     auto statsRow = prism::hbox();
     statsRow->setPadding(prism::Margin(8.0F, 8.0F, 8.0F, 8.0F));
@@ -662,8 +758,8 @@ prism::Ref<prism::Widget> EditorVfxEditor::BuildLeftColumn() {
     emittersHeader->add(m_addEmitterButton, CentreSlot());
 
     m_emittersScroll = prism::make<prism::ScrollBox>();
+    m_emittersScroll->setFitContentWidth(true);
     auto emittersBox = prism::vbox(0.0F);
-    emittersBox->add(MakeSectionHeader(std::move(emittersHeader)));
     emittersBox->add(m_emittersScroll, prism::Slot{1.0F});
 
     auto overviewHeader = prism::hbox(4.0F);
@@ -725,36 +821,74 @@ prism::Ref<prism::Widget> EditorVfxEditor::BuildLeftColumn() {
     overviewBox->add(MakeSectionHeader(std::move(overviewHeader)));
     overviewBox->add(m_hierarchyTree, prism::Slot{1.0F});
 
-    auto emitterWorkspace = prism::make<prism::Splitter>(prism::Orientation::Vertical);
-    emitterWorkspace->add(Panel(overviewBox), prism::Splitter::Pane{155.0F, 105.0F, 1e9F, true});
-    emitterWorkspace->add(Panel(emittersBox), prism::Splitter::Pane{155.0F, 115.0F, 1e9F, true});
-    EditorLayoutStore::Instance().BindSplitter("vfx.emitterWorkspace", *emitterWorkspace);
-
-    auto leftSplit = prism::make<prism::Splitter>(prism::Orientation::Vertical);
-    leftSplit->add(Panel(previewPane), prism::Splitter::Pane{470.0F, 280.0F, 1e9F, true});
-    leftSplit->add(emitterWorkspace, prism::Splitter::Pane{310.0F, 220.0F, 1e9F, false});
-    EditorLayoutStore::Instance().BindSplitter("vfx.left", *leftSplit);
-    return leftSplit;
+    auto emitterTabs=prism::hbox(3.F);
+    m_emittersTab=prism::make<prism::Button>("Emitters",prism::Icon::None,prism::ButtonStyle::Flat);
+    m_overviewTab=prism::make<prism::Button>("Hierarchy",prism::Icon::None,prism::ButtonStyle::Flat);
+    m_emittersTab->setCheckable(true);m_overviewTab->setCheckable(true);
+    m_emittersTab->setChecked(true);
+    m_emittersTab->onClick=[this]{m_emittersPane->setVisible(true);m_overviewPane->setVisible(false);m_emittersTab->setChecked(true);m_overviewTab->setChecked(false);};
+    m_overviewTab->onClick=[this]{m_emittersPane->setVisible(false);m_overviewPane->setVisible(true);m_emittersTab->setChecked(false);m_overviewTab->setChecked(true);};
+    emitterTabs->setPadding(prism::Margin(5.F,2.F,5.F,2.F));
+    emitterTabs->add(m_emittersTab,CentreSlot());emitterTabs->add(m_overviewTab,CentreSlot());
+    emitterTabs->add(prism::make<prism::Spacer>(),prism::Slot{1.F});
+    // Reparent the existing Add button into the compact tab bar.
+    emittersHeader->removeChild(m_addEmitterButton.get());
+    emitterTabs->add(m_addEmitterButton,CentreSlot());
+    auto emitterWorkspace=prism::vbox(0.F);
+    emitterWorkspace->add(MakeSectionHeader(emitterTabs));
+    m_emittersPane=Panel(emittersBox);m_overviewPane=Panel(overviewBox);
+    m_overviewPane->setVisible(false);
+    emitterWorkspace->add(m_emittersPane,prism::Slot{1.F});emitterWorkspace->add(m_overviewPane,prism::Slot{1.F});
+    m_emitterWorkspace=emitterWorkspace;
+    auto left=prism::vbox(2.F);
+    left->add(Panel(previewPane),prism::Slot{4.F});
+    left->add(emitterWorkspace,prism::Slot{1.F});
+    return left;
 }
 
 prism::Ref<prism::Widget> EditorVfxEditor::BuildCentreColumn() {
     // Top pane: Full Particle Graph canvas (no Split/Preview toggle).
     auto graphHeader = prism::hbox(6.0F);
     graphHeader->setPadding(prism::Margin(8.0F, 4.0F, 6.0F, 4.0F));
-    auto graphTitle = prism::make<prism::Label>("Particle Graph", prism::FontRole::Medium);
-    graphHeader->add(graphTitle, CentreSlot());
-    auto graphHint = prism::make<prism::Label>(
-        "Right-click to add modules  |  Drag wire to connect  |  Del to remove",
-        prism::FontRole::Small);
-    graphHint->setColor(prism::ThemeColor(&prism::Theme::textDim));
-    graphHeader->add(graphHint, prism::Slot{1.0F, prism::Margin(8.0F, 0.0F, 0.0F, 0.0F), prism::HAlign::Left, prism::VAlign::Center});
-    auto frameAllBtn = prism::make<prism::Button>("Frame", prism::Icon::Frame, prism::ButtonStyle::Flat);
+    m_graphTab=prism::make<prism::Button>("Particle Graph",prism::Icon::None,prism::ButtonStyle::Flat);
+    m_stackTab=prism::make<prism::Button>("Emitter Stack",prism::Icon::None,prism::ButtonStyle::Flat);
+    m_graphTab->setCheckable(true);m_stackTab->setCheckable(true);m_graphTab->setChecked(true);
+    m_graphTab->onClick=[this]{SetStackView(false);};
+    m_stackTab->onClick=[this]{SetStackView(true);};
+    graphHeader->add(m_graphTab,CentreSlot());graphHeader->add(m_stackTab,CentreSlot());
+    graphHeader->add(prism::make<prism::Spacer>(),prism::Slot{1.F});
+    auto frameAllBtn = prism::make<prism::Button>("", prism::Icon::Frame, prism::ButtonStyle::Flat);
+    frameAllBtn->setAccessName("Frame all nodes");
     frameAllBtn->setTooltip("Frame all nodes in the graph (Home)");
     frameAllBtn->onClick = [this] {
+        SetStackView(false);
         if (m_graph) {
             m_graph->frameAll();
         }
     };
+    auto tidyBtn=prism::make<prism::Button>("Tidy",prism::Icon::None,prism::ButtonStyle::Flat);
+    tidyBtn->setTooltip("Separate overlapping nodes (Undo supported)");
+    tidyBtn->onClick=[this] {
+        SetStackView(false);
+        if(m_graph && TidyVfxGraph(*m_graph)) {
+            SyncGraphToAsset();
+            m_graph->frameAll();
+        }
+    };
+    auto overviewBtn=prism::make<prism::Button>("",prism::Icon::Grid,prism::ButtonStyle::Flat);
+    overviewBtn->setTooltip("Show or hide the graph overview map");
+    overviewBtn->setAccessName("Graph overview map");
+    overviewBtn->setCheckable(true);
+    overviewBtn->setChecked(false);
+    overviewBtn->onToggle=[this](bool show) {
+        if(m_graph) {
+            auto features=m_graph->features();
+            features.minimap=show;
+            m_graph->setFeatures(features);
+        }
+    };
+    graphHeader->add(overviewBtn,CentreSlot());
+    graphHeader->add(tidyBtn,CentreSlot());
     graphHeader->add(frameAllBtn, CentreSlot());
 
     m_graph = prism::make<prism::BlueprintGraph>();
@@ -762,6 +896,7 @@ prism::Ref<prism::Widget> EditorVfxEditor::BuildCentreColumn() {
     prism::BlueprintGraph::Features graphFeatures = m_graph->features();
     graphFeatures.toolbar = false;
     graphFeatures.crumbs = false;
+    graphFeatures.minimap = false;
     // The VFX Editor session owns Undo/Redo, Save, and Compile; disabling PRISM's internal
     // history and host shortcuts prevents Ctrl+Z from restoring demo nodes over the emitter.
     graphFeatures.history = false;
@@ -811,7 +946,6 @@ prism::Ref<prism::Widget> EditorVfxEditor::BuildCentreColumn() {
 
     auto graphBox = prism::vbox(0.0F);
     graphBox->add(MakeSectionHeader(std::move(graphHeader)));
-    graphBox->add(m_graph, prism::Slot{1.0F});
 
     // Bottom pane: Compile Results header + diagnostics table.
     auto compileHeader = prism::hbox(6.0F);
@@ -822,7 +956,7 @@ prism::Ref<prism::Widget> EditorVfxEditor::BuildCentreColumn() {
     m_compileSummaryLabel = prism::make<prism::Label>("Ready", prism::FontRole::Small);
     m_compileSummaryLabel->setColor(prism::ThemeColor(&prism::Theme::textDim));
     compileHeader->add(m_compileSummaryLabel, CentreSlot());
-    m_diagnosticsViewButton = prism::make<prism::Button>("Diagnostics", prism::Icon::None, prism::ButtonStyle::Flat);
+    m_diagnosticsViewButton = prism::make<prism::Button>("Log", prism::Icon::None, prism::ButtonStyle::Flat);
     m_attributesViewButton = prism::make<prism::Button>("Debugger", prism::Icon::None, prism::ButtonStyle::Flat);
     m_profilerViewButton = prism::make<prism::Button>("Profiler", prism::Icon::None, prism::ButtonStyle::Flat);
     m_diagnosticsViewButton->setCheckable(true);
@@ -830,50 +964,66 @@ prism::Ref<prism::Widget> EditorVfxEditor::BuildCentreColumn() {
     m_profilerViewButton->setCheckable(true);
     m_diagnosticsViewButton->setTooltip("Show compiler diagnostics");
     m_attributesViewButton->setTooltip("Inspect and select live particles from the preview simulation");
-    m_profilerViewButton->setTooltip("Record VFX simulation CPU timing and per-emitter particle statistics");
+    m_profilerViewButton->setTooltip("Record CPU and native GPU simulation timing, event readback and budget statistics");
     m_diagnosticsViewButton->onClick = [this] {
+        if(m_diagnosticsOpen && !m_showAttributeSpreadsheet && !m_showProfiler){SetDiagnosticsOpen(false);return;}
+        SetDiagnosticsOpen(true);
         m_showAttributeSpreadsheet = false;
         m_showProfiler = false;
         if (m_compileTable) m_compileTable->setVisible(true);
         if (m_attributeTable) m_attributeTable->setVisible(false);
         if (m_particleDetailsLabel) m_particleDetailsLabel->setVisible(false);
         if (m_vfxProfiler) m_vfxProfiler->setVisible(false);
+        for (const auto& metric : m_vfxProfileMetrics) metric->setVisible(false);
         if (m_vfxProfilerTable) m_vfxProfilerTable->setVisible(false);
         if (m_lowerPanelTitle) m_lowerPanelTitle->setText("Compile Results");
+        if (m_compileSummaryLabel) m_compileSummaryLabel->setVisible(true);
         if (m_diagnosticsViewButton) m_diagnosticsViewButton->setChecked(true);
         if (m_attributesViewButton) m_attributesViewButton->setChecked(false);
         if (m_profilerViewButton) m_profilerViewButton->setChecked(false);
         RebuildCompileTable();
     };
     m_attributesViewButton->onClick = [this] {
+        if(m_diagnosticsOpen && m_showAttributeSpreadsheet){SetDiagnosticsOpen(false);return;}
+        SetDiagnosticsOpen(true);
         m_showAttributeSpreadsheet = true;
         m_showProfiler = false;
         if (m_compileTable) m_compileTable->setVisible(false);
         if (m_attributeTable) m_attributeTable->setVisible(true);
         if (m_particleDetailsLabel) m_particleDetailsLabel->setVisible(true);
         if (m_vfxProfiler) m_vfxProfiler->setVisible(false);
+        for (const auto& metric : m_vfxProfileMetrics) metric->setVisible(false);
         if (m_vfxProfilerTable) m_vfxProfilerTable->setVisible(false);
         if (m_lowerPanelTitle) m_lowerPanelTitle->setText("Particle Debugger");
+        if (m_compileSummaryLabel) m_compileSummaryLabel->setVisible(true);
         if (m_diagnosticsViewButton) m_diagnosticsViewButton->setChecked(false);
         if (m_attributesViewButton) m_attributesViewButton->setChecked(true);
         if (m_profilerViewButton) m_profilerViewButton->setChecked(false);
     };
     m_profilerViewButton->onClick = [this] {
+        if(m_diagnosticsOpen && m_showProfiler){SetDiagnosticsOpen(false);return;}
+        SetDiagnosticsOpen(true);
         m_showAttributeSpreadsheet = false;
         m_showProfiler = true;
         if (m_compileTable) m_compileTable->setVisible(false);
         if (m_attributeTable) m_attributeTable->setVisible(false);
         if (m_particleDetailsLabel) m_particleDetailsLabel->setVisible(false);
         if (m_vfxProfiler) m_vfxProfiler->setVisible(true);
+        for (const auto& metric : m_vfxProfileMetrics) metric->setVisible(true);
+        if (m_compileSummaryLabel) m_compileSummaryLabel->setVisible(false);
         if (m_vfxProfilerTable) m_vfxProfilerTable->setVisible(true);
         if (m_lowerPanelTitle) m_lowerPanelTitle->setText("VFX Profiler");
         if (m_diagnosticsViewButton) m_diagnosticsViewButton->setChecked(false);
         if (m_attributesViewButton) m_attributesViewButton->setChecked(false);
         if (m_profilerViewButton) m_profilerViewButton->setChecked(true);
     };
-    compileHeader->add(m_diagnosticsViewButton, CentreSlot());
-    compileHeader->add(m_attributesViewButton, CentreSlot());
-    compileHeader->add(m_profilerViewButton, CentreSlot());
+    // Keep all three views selectable at the lower panel's 220px minimum width.
+    // The title and compile status belong on a separate row, rather than pushing tabs offscreen.
+    auto viewSwitcher = prism::hbox(4.0F);
+    viewSwitcher->setPadding(prism::Margin(4.0F, 2.0F, 4.0F, 2.0F));
+    viewSwitcher->add(m_diagnosticsViewButton, prism::Slot{1.0F});
+    viewSwitcher->add(m_attributesViewButton, prism::Slot{1.0F});
+    viewSwitcher->add(m_profilerViewButton, prism::Slot{1.0F});
     m_diagnosticsViewButton->setChecked(true);
     m_attributesViewButton->setChecked(false);
     m_profilerViewButton->setChecked(false);
@@ -1058,11 +1208,18 @@ prism::Ref<prism::Widget> EditorVfxEditor::BuildCentreColumn() {
 
     m_vfxProfiler = prism::make<prism::Profiler>();
     m_vfxProfiler->setVisible(false);
+    m_vfxProfileMetrics.clear();
+    for (const auto* initial : {"CPU tick: —", "GPU sim: pending", "GPU sample: —", "Event readback: —", "Particle budget: —"}) {
+        auto metric = prism::make<prism::Label>(initial, prism::FontRole::Small);
+        metric->setColor(prism::ThemeColor(&prism::Theme::textDim));
+        metric->setVisible(false);
+        m_vfxProfileMetrics.push_back(std::move(metric));
+    }
 
     m_vfxProfilerTable = prism::make<prism::TableView>();
     m_vfxProfilerTable->addColumn(prism::TableColumn{"emitter", "Emitter", 150.0F, 90.0F, true, true});
-    m_vfxProfilerTable->addColumn(prism::TableColumn{"live", "Live", 70.0F});
-    m_vfxProfilerTable->addColumn(prism::TableColumn{"capacity", "Capacity", 80.0F});
+    m_vfxProfilerTable->addColumn(prism::TableColumn{"live", "CPU live", 70.0F});
+    m_vfxProfilerTable->addColumn(prism::TableColumn{"capacity", "Authored cap", 92.0F});
     m_vfxProfilerTable->addColumn(prism::TableColumn{"cpu_ms", "CPU ms", 80.0F});
     m_vfxProfilerTable->addColumn(prism::TableColumn{"cpu_share", "CPU %", 75.0F});
     m_vfxProfilerTable->cellText = [this](const int row, const int column) -> std::string {
@@ -1112,12 +1269,20 @@ prism::Ref<prism::Widget> EditorVfxEditor::BuildCentreColumn() {
     m_vfxProfilerTable->setVisible(false);
 
     auto compileBox = prism::vbox(0.0F);
+    compileBox->add(viewSwitcher);
     compileBox->add(MakeSectionHeader(std::move(compileHeader)));
-    compileBox->add(m_particleDetailsLabel);
-    compileBox->add(m_compileTable, prism::Slot{1.0F});
-    compileBox->add(m_attributeTable, prism::Slot{1.0F});
-    compileBox->add(m_vfxProfiler, prism::Slot{1.0F});
-    compileBox->add(m_vfxProfilerTable);
+    auto body=prism::vbox(0.F);
+    body->add(m_particleDetailsLabel);
+    body->add(m_compileTable, prism::Slot{1.0F});
+    body->add(m_attributeTable, prism::Slot{1.0F});
+    for (const auto& metric : m_vfxProfileMetrics) body->add(metric);
+    body->add(m_vfxProfiler, prism::Slot{1.0F});
+    body->add(m_vfxProfilerTable);
+    auto drawer=prism::make<prism::SizeBox>();
+    drawer->setHeightOverride(245.F);drawer->setContent(body);
+    m_diagnosticsBody=drawer;
+    drawer->setVisible(false);
+    compileBox->add(drawer);
 
     // The lower workspace pairs the module stack with diagnostics. Both are views over the
     // same session/asset; the graph remains authoritative for execution order and connections.
@@ -1127,20 +1292,19 @@ prism::Ref<prism::Widget> EditorVfxEditor::BuildCentreColumn() {
     stackHeader->add(prism::make<prism::Spacer>(), prism::Slot{1.0F});
     stackHeader->add(prism::make<prism::Label>("Execution order", prism::FontRole::Small), CentreSlot());
     m_stackScroll = prism::make<prism::ScrollBox>();
+    m_stackScroll->setFitContentWidth(true);
     auto stackBox = prism::vbox(0.0F);
     stackBox->add(MakeSectionHeader(std::move(stackHeader)));
     stackBox->add(m_stackScroll, prism::Slot{1.0F});
 
-    auto lowerSplit = prism::make<prism::Splitter>(prism::Orientation::Horizontal);
-    lowerSplit->add(Panel(stackBox), prism::Splitter::Pane{360.0F, 220.0F, 1e9F, false});
-    lowerSplit->add(Panel(compileBox), prism::Splitter::Pane{500.0F, 220.0F, 1e9F, true});
-
-    auto centreSplit = prism::make<prism::Splitter>(prism::Orientation::Vertical);
-    centreSplit->add(Panel(graphBox), prism::Splitter::Pane{590.0F, 300.0F, 1e9F, true});
-    m_lowerSplit = lowerSplit;
-    centreSplit->add(lowerSplit, prism::Splitter::Pane{245.0F, 170.0F, 420.0F, false});
-    EditorLayoutStore::Instance().BindSplitter("vfx.centre", *centreSplit);
-    return centreSplit;
+    m_graphPane=m_graph;
+    m_stackPane=Panel(stackBox);
+    m_stackPane->setVisible(false);
+    graphBox->add(m_graphPane,prism::Slot{1.F});
+    graphBox->add(m_stackPane,prism::Slot{1.F});
+    m_lowerSplit=Panel(compileBox);
+    graphBox->add(m_lowerSplit);
+    return Panel(graphBox);
 }
 
 prism::Ref<prism::Widget> EditorVfxEditor::BuildRightColumn() {
@@ -1151,6 +1315,7 @@ prism::Ref<prism::Widget> EditorVfxEditor::BuildRightColumn() {
     inspectorHeader->add(inspectorTitle, CentreSlot());
 
     m_inspectorScroll = prism::make<prism::ScrollBox>();
+    m_inspectorScroll->setFitContentWidth(true);
     auto inspectorBox = prism::vbox(0.0F);
     inspectorBox->add(MakeSectionHeader(std::move(inspectorHeader)));
     inspectorBox->add(m_inspectorScroll, prism::Slot{1.0F});
@@ -1177,15 +1342,15 @@ prism::Ref<prism::Widget> EditorVfxEditor::BuildRightColumn() {
     paramsHeader->add(addParamBtn, CentreSlot());
 
     m_parametersScroll = prism::make<prism::ScrollBox>();
+    m_parametersScroll->setFitContentWidth(true);
     auto paramsBox = prism::vbox(0.0F);
     paramsBox->add(MakeSectionHeader(std::move(paramsHeader)));
     paramsBox->add(m_parametersScroll, prism::Slot{1.0F});
 
-    auto rightSplit = prism::make<prism::Splitter>(prism::Orientation::Vertical);
-    rightSplit->add(Panel(inspectorBox), prism::Splitter::Pane{460.0F, 200.0F, 1e9F, true});
-    rightSplit->add(Panel(paramsBox), prism::Splitter::Pane{280.0F, 150.0F, 1e9F, false});
-    EditorLayoutStore::Instance().BindSplitter("vfx.right", *rightSplit);
-    return rightSplit;
+    auto right=prism::vbox(2.F);
+    right->add(Panel(inspectorBox),prism::Slot{4.F});
+    right->add(Panel(paramsBox),prism::Slot{1.F});
+    return right;
 }
 
 void EditorVfxEditor::ShowAddEmitterMenu(const prism::Rect anchor) {
@@ -1329,7 +1494,6 @@ void EditorVfxEditor::RebuildEmittersList() {
                         prism::Margin(1.0F));
         card->setPadding(prism::Margin(6.0F, 4.0F, 6.0F, 4.0F));
 
-        auto col = prism::vbox(3.0F);
         auto topRow = prism::hbox(4.0F);
 
         auto enToggle = prism::make<prism::CheckBox>("", emitter.enabled);
@@ -1371,20 +1535,6 @@ void EditorVfxEditor::RebuildEmittersList() {
             }
         };
         topRow->add(soloBtn, CentreSlot());
-        col->add(topRow);
-
-        auto actionsRow = prism::hbox(3.0F);
-        auto nameEdit = prism::make<prism::TextInput>(emitter.name, "Emitter name");
-        nameEdit->onCommit = [this, i](const std::string& text) {
-            if (text.empty()) {
-                return;
-            }
-            m_editor.EditVfxSystem([i, text](Asset::ParticleSystemAsset& sys) {
-                static_cast<void>(RenameVfxEmitter(sys, i, text));
-            });
-        };
-        actionsRow->add(nameEdit, prism::Slot{1.0F, {}, prism::HAlign::Fill, prism::VAlign::Center});
-
         auto upBtn = prism::make<prism::Button>("", prism::Icon::ChevronUp, prism::ButtonStyle::Flat);
         upBtn->setTooltip("Move emitter up");
         upBtn->setEnabled(i > 0U);
@@ -1488,13 +1638,11 @@ void EditorVfxEditor::RebuildEmittersList() {
             });
         };
 
-        actionsRow->add(upBtn, CentreSlot());
-        actionsRow->add(downBtn, CentreSlot());
-        actionsRow->add(dupBtn, CentreSlot());
-        actionsRow->add(delBtn, CentreSlot());
-        col->add(actionsRow);
-
-        card->setChild(col);
+        topRow->add(upBtn, CentreSlot());
+        topRow->add(downBtn, CentreSlot());
+        topRow->add(dupBtn, CentreSlot());
+        topRow->add(delBtn, CentreSlot());
+        card->setChild(topRow);
         list->add(card);
     }
 
@@ -1813,6 +1961,7 @@ void EditorVfxEditor::RebuildGraphFromAsset() {
     m_syncingGraph = true;
     m_graph->setNodeLibrary(BuildVfxGraphNodeLibrary(session->system, true));
     BuildEmitterGraph(session->system, session->selectedEmitter, *m_graph);
+    RefreshGraphAssetBodies();
     // Sync BlueprintGraph::m_lastSnapshot against the freshly rebuilt graph so future drags/edits
     // always detect a diff and emit onChanged(). Must run BEFORE ApplyVfxCompileMessagesToGraph
     // because commit() clears BlueprintGraph::m_compiled.
@@ -1822,6 +1971,32 @@ void EditorVfxEditor::RebuildGraphFromAsset() {
         m_graph->select(static_cast<int>(m_selectedModuleId));
     }
     m_syncingGraph = false;
+}
+
+void EditorVfxEditor::RefreshGraphAssetBodies() {
+    const auto* session=m_editor.VfxEditSessionPtr();
+    if (!m_graph || !session || session->selectedEmitter>=session->system.emitters.size()) return;
+    m_graph->clearNodeBodies();
+    const auto index=session->selectedEmitter;
+    const auto& em=session->system.emitters[index];
+    for(const auto* modules:{&em.emitterUpdate,&em.particleSpawn,&em.particleUpdate,&em.render,&em.detached}) {
+        for(const auto& module:*modules) {
+            const auto* desc=Asset::FindParticleModuleDescriptor(module.type);
+            if(!desc || !m_graph->findNode(static_cast<int>(module.id))) continue;
+            auto body=prism::vbox(4.F);
+            bool has=false;
+            // Prefer material, then texture, then mesh; label each slot consistently.
+            for(const auto* slot:{"Material","Texture","Mesh"}) if(desc->defaultStrings.contains(slot)) {
+                has=true;
+                body->add(BuildVfxAssetSlot(m_editor,index,module.id,slot,[this]{
+                    RebuildGraphFromAsset();
+                    RebuildInspector();
+                    RebuildCompileTable();
+                },true));
+            }
+            if(has)m_graph->setNodeBody(static_cast<int>(module.id),body);
+        }
+    }
 }
 
 void EditorVfxEditor::SyncGraphToAsset() {
@@ -1847,6 +2022,18 @@ void EditorVfxEditor::SyncGraphToAsset() {
         m_shownSystem = updated->system;
         m_shownCompileCount = updated->compileMessages.size();
         ApplyVfxCompileMessagesToGraph(*m_graph, updated->compileMessages);
+        bool missingBody=false;
+        const auto& emitter=updated->system.emitters[emitterIdx];
+        for(const auto* modules:{&emitter.emitterUpdate,&emitter.particleSpawn,&emitter.particleUpdate,&emitter.render,&emitter.detached})
+            for(const auto& module:*modules) {
+                const auto* desc=Asset::FindParticleModuleDescriptor(module.type);
+                const auto* node=m_graph->findNode(static_cast<int>(module.id));
+                if(desc && node && node->bodyH<=0.F)
+                    for(const auto& [name,value]:desc->defaultStrings)
+                        if(IsVfxAssetSlot(name))missingBody=true;
+            }
+        if(missingBody)RebuildGraphFromAsset();
+        else RefreshGraphAssetBodies();
     }
     RebuildEmittersList();
     RebuildSystemOverview();
@@ -1926,6 +2113,8 @@ void EditorVfxEditor::Refresh() {
         if (instance != nullptr) {
             prism::ProfileFrame frame;
             frame.cpuMs = static_cast<float>(std::max(0.0, session->lastVfxTickCpuMs));
+            // Timestamp results arrive asynchronously and are displayed with age below;
+            // do not attach an older GPU duration to the current CPU timeline sample.
             frame.gpuMs = -1.0F;
             frame.drawCalls = -1;
             frame.triangles = -1;
@@ -1960,13 +2149,28 @@ void EditorVfxEditor::Refresh() {
             m_vfxProfilerTable->setRowCount(emitterRows);
         }
         m_vfxProfilerTable->invalidate();
-        if (m_compileSummaryLabel) {
-            const std::size_t liveParticles = instance != nullptr ? instance->GetLiveCount() : 0U;
-            char summary[160];
-            std::snprintf(summary, sizeof(summary), "%zu particles  |  %zu emitters  |  CPU %.3f ms  |  GPU unavailable",
-                          liveParticles, emitterCount, session->lastVfxTickCpuMs);
-            m_compileSummaryLabel->setText(summary);
-            m_compileSummaryLabel->setColor(prism::ThemeColor(&prism::Theme::textDim));
+        if (m_vfxProfileMetrics.size() == 5U && (!m_vfxProfiler || !m_vfxProfiler->paused())) {
+            const auto profile = session->gpuStore ? session->gpuStore->GetProfileSample() : Render::VfxGpuProfileSample{};
+            const auto& stats = session->previewWorld.GetStats();
+            char line[128];
+            std::snprintf(line,sizeof(line),"CPU world tick: %.3f ms",session->lastVfxTickCpuMs);
+            m_vfxProfileMetrics[0]->setText(line);
+            if (profile.simulationMs >= 0.F && profile.resolvedFrame <= profile.observedFrame) {
+                std::snprintf(line,sizeof(line),"GPU simulation: %.3f ms",profile.simulationMs);
+                m_vfxProfileMetrics[1]->setText(line);
+                std::snprintf(line,sizeof(line),"%zu dispatches | %llu frame age",profile.timedDispatches,
+                    static_cast<unsigned long long>(profile.observedFrame-profile.resolvedFrame));
+                m_vfxProfileMetrics[2]->setText(line);
+            } else {
+                m_vfxProfileMetrics[1]->setText("GPU simulation: unavailable/pending");
+                m_vfxProfileMetrics[2]->setText("No complete timestamp sample");
+            }
+            std::snprintf(line,sizeof(line),"Events %.3f ms | %zu calls / %zu records",profile.eventReadbackMs,
+                profile.eventReadbacks,profile.eventRecords);
+            m_vfxProfileMetrics[3]->setText(line);
+            std::snprintf(line,sizeof(line),"Budget %zu/%zu | denied %llu",stats.chargedParticles,stats.effectiveBudget,
+                static_cast<unsigned long long>(stats.budgetDeniedBirths));
+            m_vfxProfileMetrics[4]->setText(line);
         }
     }
     if (m_attributeTable) {
@@ -2180,7 +2384,7 @@ void EditorVfxEditor::Render() {
 }
 
 void EditorVfxEditor::CollectPreviewViews(std::vector<EditorHost::ViewImage>& views) {
-    if (m_viewport && m_viewport->visible()) {
+    if (!m_graphFocused && m_viewport && m_viewport->visible()) {
         const prism::Rect rect = m_viewport->rect();
         if (rect.w >= 1.0F && rect.h >= 1.0F) {
             if (m_editor.VfxEditSessionPtr()->playing) m_host.RequestLivePreview();

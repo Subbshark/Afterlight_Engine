@@ -113,6 +113,9 @@ public:
     /// Whether any of the editor's windows (the main one or one it opened) has the keyboard focus.
     [[nodiscard]] bool IsAnyWindowFocused() const;
     void SetRoot(prism::Ref<prism::Widget> root);
+    /// Focused Play and borderless fullscreen have no interactive editor resize frame.
+    void SetMainWindowResizeSuppressed(bool suppressed);
+
 
     /// Opens a native window showing `root` (its own title bar included); returns its PRISM
     /// window id, or 0 when the window could not be made. Main context current.

@@ -2,6 +2,9 @@
 
 #include "posedrive_schema_editor.h"
 #include "posedrive_editor_io.h"
+#include "posedrive_ae_clip.h"
+#include "posedrive_feature_vector.h"
+#include "posedrive_runtime_databases.h"
 
 #include <algorithm>
 #include <array>
@@ -9,6 +12,7 @@
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
+#include <exception>
 #include <map>
 #include <string_view>
 #include <type_traits>
@@ -69,7 +73,92 @@ void Close(const std::string& path){auto i=Windows().find(path);if(i==Windows().
 } // namespace
 
 SchemaEditor::SchemaEditor(std::string path):m_path(std::move(path)),m_document(MakeEditorIo()){}
-bool SchemaEditor::Start(){auto r=m_document.Open(PathFromUtf8(m_path));if(!r.IsOk()){m_error=r.message;return false;}return true;}
+bool SchemaEditor::Start(const AssetId preferredReference) {
+    const auto result = m_document.Open(PathFromUtf8(m_path));
+    if (!result.IsOk()) { m_error = result.message; return false; }
+    if (preferredReference) static_cast<void>(SetReferenceClip(preferredReference));
+    else {
+        // For a project that exposes one animation, it is unambiguous. Otherwise
+        // let the author select the rig rather than silently guessing between rigs.
+        const auto clips = ae::ListAssets(AE_ASSET_KIND_ANIMATION);
+        if (clips.size() == 1U && clips.front().guid) static_cast<void>(SetReferenceClip(clips.front().guid));
+    }
+    return true;
+}
+
+bool SchemaEditor::SetReferenceClip(const AssetId guid) {
+    const auto path = guid ? ae::ResolveGuid(guid) : std::string{};
+    const auto clip = path.empty() ? nullptr : LoadPoseClip(path);
+    if (!clip || !clip->Skeletal() || SchemaJointChoices(clip->Bones()).empty()) {
+        SetStatus("That animation has no readable, unambiguous reference skeleton. Choose a skeletal clip.", true);
+        return false;
+    }
+    m_referenceClip = clip;
+    m_referencePath = path;
+    ++m_revision;
+    RefreshReference();
+    SetStatus("Reference rig selected. Search its bones in Settings and feature channels.");
+    return true;
+}
+
+void SchemaEditor::RefreshReference() {
+    if (m_referenceButton) {
+        m_referenceButton.Text(m_referenceClip ? "Rig: " + PathToUtf8(PathFromUtf8(m_referencePath).filename()) : "Choose reference rig")
+            .Tooltip(m_referenceClip ? m_referencePath + " (editor reference only)" : "Choose a skeletal animation to populate bone names");
+    }
+    if (!m_referenceHint) return;
+    if (!m_referenceClip) {
+        m_referenceHint.Text("Choose a reference rig to pick bone names. Opening from a database uses its animation library.").Color("dim");
+        return;
+    }
+    CompiledSchema compiled;
+    ClipRig rig;
+    std::string problem;
+    const auto& schema = m_document.Schema();
+    const auto names = SchemaJointChoices(m_referenceClip->Bones());
+    if (CompilePoseSchema(schema, compiled).IsValid() && !ResolveRig(*m_referenceClip, schema, compiled, rig, problem))
+        m_referenceHint.Text(problem).Color("error").Tooltip(problem);
+    else m_referenceHint.Text(std::to_string(names.size()) + " selectable bones · editor reference only").Color("dim")
+        .Tooltip("The database build separately validates all enabled clips.");
+}
+
+void SchemaEditor::ShowReferenceMenu(ae::Widget anchor) {
+    std::vector<ae::MenuItem> items;
+    const auto weak = weak_from_this();
+    for (const auto& file : ae::ListAssets(AE_ASSET_KIND_ANIMATION)) {
+        if (!file.guid) continue;
+        items.push_back(ae::MenuItem::Item(file.path, Guard(weak, [guid = file.guid](SchemaEditor& self) {
+            static_cast<void>(self.SetReferenceClip(guid));
+        }), "", "anim_sequence"));
+    }
+    if (items.empty()) items.push_back(ae::MenuItem::Item("Import a skeletal animation first", {}).Disabled());
+    ae::ShowSearchMenu(items, anchor, "Search reference animations");
+}
+
+std::shared_ptr<SchemaEditor::BoneField> SchemaEditor::MakeBoneField(const std::string& value) {
+    auto field = std::make_shared<BoneField>();
+    field->value = value;
+    field->button = ae::Button(value.empty() ? "Choose bone…" : value, "bone");
+    field->button.Tooltip("Search the exact bone names in the reference rig");
+    field->button.OnClick(Guard(weak_from_this(), [pick = std::weak_ptr<BoneField>(field)](SchemaEditor& self) {
+        if (auto selected = pick.lock()) self.ShowBoneMenu(selected);
+    }));
+    return field;
+}
+
+void SchemaEditor::ShowBoneMenu(const std::shared_ptr<BoneField>& field) {
+    if (!m_referenceClip) { ShowReferenceMenu(field->button); return; }
+    std::vector<ae::MenuItem> items;
+    for (const auto& name : SchemaJointChoices(m_referenceClip->Bones())) {
+        items.push_back(ae::MenuItem::Item(name, [pick = std::weak_ptr<BoneField>(field), name] {
+            if (auto selected = pick.lock()) {
+                selected->value = name;
+                selected->button.Text(name).Tooltip(name);
+            }
+        }, "", "bone"));
+    }
+    ae::ShowSearchMenu(items, field->button, "Search bones by name");
+}
 ae::Widget SchemaEditor::Toolbar(){auto toolbar=BuildToolbar();m_shownRevision=0U;Refresh();return toolbar;}
 ae::Widget SchemaEditor::Body(bool withToolbar){
     auto root = ae::VBox();
@@ -86,12 +175,17 @@ ae::Widget SchemaEditor::Body(bool withToolbar){
     settings.MinHeight(36).Tooltip("Edit the root joint, sample rate, forward axis and tag names.");
     settings.OnClick(Guard(weak, [](SchemaEditor& self) { self.EditSettings(); }));
     navigation.Add(settings, Center());
+    m_referenceButton = ae::Button("Choose reference rig", "bone");
+    m_referenceButton.MinHeight(36).OnClick(Guard(weak, [](SchemaEditor& self) { self.ShowReferenceMenu(self.m_referenceButton); }));
+    navigation.Add(m_referenceButton, Center());
     root.Add(ae::Panel().Add(navigation));
     m_pages = ae::Stack();
     m_pages.Add(BuildChannels());
     m_pages.Add(BuildGroups());
     m_pages.Selected(0);
     root.Add(m_pages, ae::Slot::Fill());
+    m_referenceHint = Label("");
+    root.Add(m_referenceHint);
     m_summary = Label("");
     root.Add(m_summary);
     m_status = Label(""); m_status.Visible(false);
@@ -157,18 +251,18 @@ ae::Widget SchemaEditor::BuildGroups(){
 }
 void SchemaEditor::EditSettings(){
     const auto schema=m_document.Schema();const auto id=ae::TextInput(schema.id,"Schema id");const auto rate=ae::TextInput(F(schema.sampleRate),"Samples per second");
-    const auto root=ae::TextInput(schema.rootJoint,"Root joint");const auto axis=ae::TextInput(F(schema.forwardAxis.x)+", "+F(schema.forwardAxis.y)+", "+F(schema.forwardAxis.z),"X, Y, Z");
+    const auto root=MakeBoneField(schema.rootJoint);const auto axis=ae::TextInput(F(schema.forwardAxis.x)+", "+F(schema.forwardAxis.y)+", "+F(schema.forwardAxis.z),"X, Y, Z");
     const auto tags=ae::TextInput(Join(schema.tags),"Comma-separated tags");auto form=ae::VBox(6);form.Padding(8);
-    form.Add(Row("Id",id));form.Add(Row("Sample rate",rate));form.Add(Row("Root joint",root));form.Add(Row("Forward axis",axis));form.Add(Row("Tags",tags));
+    form.Add(Row("Id",id));form.Add(Row("Sample rate",rate));form.Add(Row("Root joint",root->button));form.Add(Row("Forward axis",axis));form.Add(Row("Tags",tags));
     auto weak=weak_from_this();ae::ShowDialog("Schema Settings",form,{{"Cancel",false,{}},{"Apply",true,Guard(weak,[id,rate,root,axis,tags](SchemaEditor& s){
         float hz=0,x=0,y=0,z=0;auto a=Split(axis.GetText());if(!Number(rate.GetText(),hz)||a.size()!=3||!Number(a[0],x)||!Number(a[1],y)||!Number(a[2],z)){s.SetStatus("Invalid sample rate or forward axis.",true);return;}
-        s.m_document.Edit([&](PoseSchema& p){p.id=Trim(id.GetText());p.sampleRate=hz;p.rootJoint=Trim(root.GetText());p.forwardAxis=Math::Vector3{x,y,z};p.tags=Split(tags.GetText());});s.Changed();
+        s.m_document.Edit([&](PoseSchema& p){p.id=Trim(id.GetText());p.sampleRate=hz;p.rootJoint=root->value;p.forwardAxis=Math::Vector3{x,y,z};p.tags=Split(tags.GetText());});s.Changed();
     })}});
 }
 void SchemaEditor::EditChannel(int row){
     const auto& all=m_document.Schema().channels;const bool fresh=row<0||row>=static_cast<int>(all.size());FeatureChannel old;if(fresh)old.id=NextId("channel", all);else old=all[static_cast<std::size_t>(row)];
     std::vector<std::string> names;int selected=0;for(std::size_t i=0;i<Kinds.size();++i){names.emplace_back(FeatureName(Kinds[i]));if(Kinds[i]==old.kind)selected=static_cast<int>(i);}
-    const auto id=ae::TextInput(old.id,"Unique id");auto kind=ae::Combo(names,selected);const auto joint=ae::TextInput(old.joint,"Joint");const auto other=ae::TextInput(old.otherJoint,"Second joint");
+    const auto id=ae::TextInput(old.id,"Unique id");auto kind=ae::Combo(names,selected);const auto joint=MakeBoneField(old.joint);const auto other=MakeBoneField(old.otherJoint);
     const auto offsets=ae::TextInput(Offsets(old.offsetsSeconds),"Offsets in seconds");const auto weight=ae::TextInput(F(old.weight),"Weight");const auto height=ae::TextInput(F(old.height),"Foot contact height");
     const auto signal = ae::TextInput(old.signal, "Marker or curve");
     const auto horizon = ae::TextInput(F(old.horizon), "Marker horizon");
@@ -177,7 +271,7 @@ void SchemaEditor::EditChannel(int row){
     const int alignmentIndex = oldAlignment == alignments.end() ? 0 : static_cast<int>(oldAlignment - alignments.begin());
     const auto align = ae::Combo({"1", "2", "4", "8", "16"}, alignmentIndex);
     auto form = ae::VBox(5); form.Padding(8);
-    auto jointRow = Row("Joint", joint), otherRow = Row("Second joint", other), heightRow = Row("Height (m)", height);
+    auto jointRow = Row("Joint", joint->button), otherRow = Row("Second joint", other->button), heightRow = Row("Height (m)", height);
     auto signalRow = Row("Marker / curve", signal), horizonRow = Row("Horizon (s)", horizon);
     auto showFields = [jointRow, otherRow, heightRow, signalRow, horizonRow](const int index) mutable {
         if (index < 0 || index >= static_cast<int>(Kinds.size())) return;
@@ -201,10 +295,10 @@ void SchemaEditor::EditChannel(int row){
                          c.kind = Kinds[static_cast<std::size_t>(
                              std::clamp(kind.SelectedIndex(), 0, static_cast<int>(Kinds.size() - 1U)))];
                          if (ChannelKindUsesJoint(c.kind)) {
-                             c.joint = Trim(joint.GetText());
+                             c.joint = joint->value;
                          }
                          if (ChannelKindUsesOtherJoint(c.kind)) {
-                             c.otherJoint = Trim(other.GetText());
+                             c.otherJoint = other->value;
                          }
                          if (ChannelKindUsesSignal(c.kind)) {
                              c.signal = Trim(signal.GetText());
@@ -349,13 +443,21 @@ void SchemaEditor::Refresh() {
         .Tooltip("Schema: " + p.id + "  |  Root: " + p.rootJoint);
     m_save.Enabled(m_document.IsDirty() && v.IsValid()); m_undo.Enabled(m_document.CanUndo()); m_redo.Enabled(m_document.CanRedo());
     RefreshActions();
+    RefreshReference();
 }
 void SchemaEditor::Frame(){Refresh();if(m_document.IsDirty()!=m_shownDirty){m_shownDirty=m_document.IsDirty();if(m_onDirty)m_onDirty(m_shownDirty);}}
 void SchemaEditor::Changed(){SetStatus("");++m_revision;Refresh();if(m_document.IsDirty()!=m_shownDirty){m_shownDirty=m_document.IsDirty();if(m_onDirty)m_onDirty(m_shownDirty);}}
 void SchemaEditor::SetStatus(const std::string& text,bool error){if(m_status)m_status.Text(text).Visible(!text.empty()).Tooltip(text).Color(error?"error":"dim");}
-void SchemaEditor::Save(){const auto r=m_document.Save();Changed();if(!r.IsOk())SetStatus(r.message,true);}
+void SchemaEditor::Save() {
+    const auto result = m_document.Save();
+    Changed();
+    if (!result.IsOk()) { SetStatus(result.message, true); return; }
+    try { static_cast<void>(LoadProjectDatabases()); }
+    catch (const std::exception&) { SetStatus("Schema saved; runtime database validation failed. Rebuild linked databases.", true); return; }
+    SetStatus("Schema saved. Rebuild any linked databases whose schema changed.");
+}
 std::vector<ae::MenuItem> SchemaEditor::Menus(){auto w=weak_from_this();return{ae::MenuItem::Submenu("File",{ae::MenuItem::Item("Save",Guard(w,[](SchemaEditor& s){s.Save();}),"Ctrl+S","save")}),ae::MenuItem::Submenu("Edit",{ae::MenuItem::Item("Undo",Guard(w,[](SchemaEditor& s){if(s.m_document.Undo())s.Changed();}),"Ctrl+Z","undo"),ae::MenuItem::Item("Redo",Guard(w,[](SchemaEditor& s){if(s.m_document.Redo())s.Changed();}),"Ctrl+Y","redo")})};}
 void SchemaEditor::RequestClose(std::function<void()> closed){if(!Dirty()){if(closed)closed();return;}if(m_closeAsked)return;m_closeAsked=true;auto w=weak_from_this();ae::ShowDialog("Unsaved Schema",Label("Save changes before closing?"),{{"Cancel",false,Guard(w,[](SchemaEditor& s){s.m_closeAsked=false;})},{"Discard",true,Guard(w,[closed](SchemaEditor& s){s.m_closeAsked=false;if(closed)closed();})},{"Save",true,Guard(w,[closed](SchemaEditor& s){s.m_closeAsked=false;s.Save();if(!s.Dirty()&&closed)closed();})}});}
-bool OpenSchemaInWindow(const std::string& path){if(auto i=Windows().find(path);i!=Windows().end()){i->second.window.Focus();return true;}Closed().clear();auto e=std::make_shared<SchemaEditor>(path);if(!e->Start()){ae::Plugin::Log(AE_LOG_ERROR,"PoseDrive",e->Error());return false;}ae::WindowSpec s;s.title="Pose Schema - "+PathToUtf8(PathFromUtf8(path).filename());s.tabName=PathToUtf8(PathFromUtf8(path).stem());s.icon="pose_database";s.width=1180;s.height=760;s.body=e->Body(false);s.toolbar=e->Toolbar();s.menus=e->Menus();std::weak_ptr<SchemaEditor>w=e;s.onFrame=[w]{if(auto p=w.lock())p->Frame();};s.onCloseRequested=[w,path]{if(auto p=w.lock())p->RequestClose([path]{Close(path);});};auto window=ae::Window::Open(std::move(s));if(!window)return false;e->OnDirtyChanged([w,path](bool dirty){if(w.lock()){auto i=Windows().find(path);if(i!=Windows().end())i->second.window.SetDirty(dirty);}});Windows()[path]={std::move(e),window};window.Focus();return true;}
+bool OpenSchemaInWindow(const std::string& path, const AssetId preferredReference){if(auto i=Windows().find(path);i!=Windows().end()){if(preferredReference)static_cast<void>(i->second.editor->SetReferenceClip(preferredReference));i->second.window.Focus();return true;}Closed().clear();auto e=std::make_shared<SchemaEditor>(path);if(!e->Start(preferredReference)){ae::Plugin::Log(AE_LOG_ERROR,"PoseDrive",e->Error());return false;}ae::WindowSpec s;s.title="Pose Schema - "+PathToUtf8(PathFromUtf8(path).filename());s.tabName=PathToUtf8(PathFromUtf8(path).stem());s.icon="pose_database";s.width=1180;s.height=760;s.body=e->Body(false);s.toolbar=e->Toolbar();s.menus=e->Menus();std::weak_ptr<SchemaEditor>w=e;s.onFrame=[w]{if(auto p=w.lock())p->Frame();};s.onCloseRequested=[w,path]{if(auto p=w.lock())p->RequestClose([path]{Close(path);});};auto window=ae::Window::Open(std::move(s));if(!window)return false;e->OnDirtyChanged([w,path](bool dirty){if(w.lock()){auto i=Windows().find(path);if(i!=Windows().end())i->second.window.SetDirty(dirty);}});Windows()[path]={std::move(e),window};window.Focus();return true;}
 void ShutdownSchemaEditor(){for(auto& [path,w]:Windows())w.window.Close();Windows().clear();Closed().clear();}
 } // namespace AE::PoseDrive
