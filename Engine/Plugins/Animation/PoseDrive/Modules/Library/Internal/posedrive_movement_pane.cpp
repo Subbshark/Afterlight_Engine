@@ -548,6 +548,7 @@ void MovementPane::RebuildTest() {
         return row;
     };
     bool velocity = false;
+    double speedLimit = kSpeedSliderMaximum;
     std::set<std::string> numbers;
     for (const MovementCategory& category : categories) {
         velocity = velocity || category.hasSpeed || category.hasDirection;
@@ -561,6 +562,9 @@ void MovementPane::RebuildTest() {
             const MovementConditionResult parsed = ParseRequirement(requirement);
             if (parsed.problem.empty()) {
                 numbers.insert(parsed.condition.parameter);
+                if (parsed.condition.parameter == "motion.speed") {
+                    speedLimit = std::max(speedLimit, parsed.condition.max);
+                }
             }
         }
     }
@@ -569,6 +573,14 @@ void MovementPane::RebuildTest() {
         m_testBox.Add(slider("Direction", -180.0, 180.0, m_testDirection, "deg", [](MovementPane& self, const double v) { self.m_testDirection = static_cast<float>(v); }));
     }
     for (const std::string& name : numbers) {
+        if (name == "motion.speed") {
+            // The initial displayed 0 m/s must also be present before the first drag.
+            auto& speed = m_testNumbers[name];
+            speed = std::clamp(speed, 0.0, speedLimit);
+            m_testBox.Add(slider(name, 0.0, speedLimit, speed, "m/s",
+                                 [name](MovementPane& self, const double v) { self.m_testNumbers[name] = v; }));
+            continue;
+        }
         const EnvironmentRange range = IsEnvironmentName(name) ? RangeOf(name) : EnvironmentRange{0.0, 1.0};
         const auto found = m_testNumbers.find(name);
         m_testBox.Add(slider(name, range.low, range.high, found == m_testNumbers.end() ? range.low : found->second, "",
@@ -612,24 +624,32 @@ void MovementPane::UpdateTest() {
     // How many clips the made-up environment refuses.
     std::size_t refused = 0U;
     std::size_t withRequirements = 0U;
+    std::string eligible;
     for (const DocumentClip& clip : m_document.Clips()) {
         if (!clip.enabled || clip.requirements.empty()) {
             continue;
         }
         ++withRequirements;
+        const auto before = refused;
         for (const std::string& requirement : clip.requirements) {
             const MovementConditionResult parsed = ParseRequirement(requirement);
             double value = 0.0;
             if (!parsed.problem.empty() || !state.number(parsed.condition.parameter, value) || value < parsed.condition.min ||
-                value > parsed.condition.max) {
+                value > parsed.condition.max ||
+                (parsed.condition.parameter == "motion.speed" && parsed.condition.min < parsed.condition.max &&
+                 value == parsed.condition.max)) {
                 ++refused;
                 break;
             }
         }
+        if (refused == before && withRequirements - refused == 1U) {
+            eligible = clip.name;
+        }
     }
     m_testClips.Text(withRequirements == 0U ? "No clip has a requirement."
                                             : std::to_string(refused) + " of " + std::to_string(withRequirements) +
-                                                  " clips with a requirement are refused here.");
+                                                  " clips with a requirement are refused here." +
+                                                  (withRequirements - refused == 1U ? " Eligible: " + eligible : ""));
 }
 
 } // namespace AE::PoseDrive

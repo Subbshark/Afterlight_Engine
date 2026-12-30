@@ -1269,6 +1269,65 @@ TEST(PoseDriveAutoMovement, SelectsStartAndStopWithoutGraphParametersAndFollowsD
     ASSERT_TRUE(done && done->clip == 10);
 }
 
+TEST(PoseDriveAutoMovement, RestingControllerLetsAnIdleLoopPlayThroughHipSway) {
+    SKIP_WITHOUT_RUST();
+    AutoMovementFixture f;
+    auto idle = MakeClip("idle", 0.F);
+    auto& samples = idle->bones.front().samples;
+    auto sway = samples.front();
+    sway.time = 1.;
+    sway.pose.position.x = .025F;
+    samples.insert(samples.begin() + 1, sway);
+    auto hold = sway;
+    hold.time = 2.;
+    samples.insert(samples.begin() + 2, hold);
+    auto db = std::make_shared<PoseDatabase>();
+    ASSERT_TRUE(BuildPoseDatabase(MoveSchema(), std::vector<BuildClip>{{idle.get(),true,0,{}}},
+                                 BuildOptions{}, *db).IsOk());
+    ASSERT_TRUE(f.library->Add("moves", db, std::vector<LibraryClip>{{"idle",10}}).IsOk());
+    auto node = CreatePoseSearchNode({Text("database","moves"), Text("movement.input","Auto (Player Controller)"),
+        NodeSetting{"motion.context",SettingKind::Bool,1.F,{}}, Number("minimumSwitch",0.F),
+        Number("searchInterval",0.F)}, f.library, SearchSettings{});
+    ASSERT_TRUE(node);
+    f.input.deltaSeconds = f.sample.seconds = .02F;
+    f.sample.source = 42;
+    f.sample.grounded = true;
+    f.sample.forward = {0,0,1};
+    f.sample.right = {1,0,0};
+    ASSERT_TRUE(f.Step(*node, {}, {}));
+    f.input.playingTimeSeconds = .5;
+    EXPECT_FALSE(f.Step(*node, {}, {}));
+    EXPECT_EQ(node->Searches(), 2U);
+}
+
+TEST(PoseDriveAutoMovement, LoopingInPlaceGaitsWaitForInputAndRespectSpeedBands) {
+    SKIP_WITHOUT_RUST();
+    AutoMovementFixture f;
+    auto walk = MakeClip("walk", 0.F), idle = MakeClip("idle", 0.F);
+    auto db = std::make_shared<PoseDatabase>();
+    ASSERT_TRUE(BuildPoseDatabase(MoveSchema(), std::vector<BuildClip>{
+        {walk.get(),true,0,{}}, {idle.get(),true,0,{}}}, BuildOptions{}, *db).IsOk());
+    ASSERT_TRUE(f.library->Add("moves", db, std::vector<LibraryClip>{
+        {"walk",11,{"motion.speed=0.5..10"}}, {"idle",10,{"motion.speed=0..0.5"}}}).IsOk());
+    auto node = CreatePoseSearchNode({Text("database","moves"), Text("movement.input","Auto (Player Controller)"),
+        NodeSetting{"motion.context",SettingKind::Bool,1.F,{}}, Number("searchInterval",0.F)},
+        f.library, SearchSettings{});
+    ASSERT_TRUE(node);
+    f.input.deltaSeconds = f.sample.seconds = .02F;
+    f.sample.source = 42;
+    f.sample.grounded = true;
+    f.sample.forward = {0,0,1};
+    f.sample.right = {1,0,0};
+    EXPECT_FALSE(node->Step(f.input));
+    EXPECT_EQ(node->Searches(), 0U);
+    ASSERT_TRUE(f.Step(*node, {}, {}));
+    EXPECT_EQ(f.input.playingClip, 10U);
+    ASSERT_TRUE(f.Step(*node, {0,0,.5F}, {0,0,.5F}));
+    EXPECT_EQ(f.input.playingClip, 11U);
+    ASSERT_TRUE(f.Step(*node, {}, {}));
+    EXPECT_EQ(f.input.playingClip, 10U);
+}
+
 TEST(PoseDriveAutoMovement, UsesWorldSampleBasisForMirroredCutsAndRejectsBlockedOrStaleInput) {
     SKIP_WITHOUT_RUST();
     for (float sign : {-1.F,1.F}) {
@@ -2602,6 +2661,37 @@ protected:
         return settings;
     }
 };
+
+TEST_F(PredictedPathTest, FutureRootVelocityRespondsToIntentWhileStillAtRest) {
+    fixture.schema.channels.front().offsetsSeconds = {0.5F};
+    fixture.slow = MakeClip("slow", 0.F);
+    ASSERT_TRUE(fixture.Build());
+    Load();
+    MakeNode(Predicting({Text("predict.current", "now"), Number("predict.halflife", 0.1F)}));
+    current = {};
+    SetMove(0.F);
+    ASSERT_TRUE(Step());
+    EXPECT_EQ(playingClip, kSlowGuid);
+    SetMove(2.F);
+    for (int i = 0; i < 5; ++i) ASSERT_TRUE(Step());
+    EXPECT_EQ(playingClip, kFastGuid);
+}
+
+TEST_F(PredictedPathTest, GraphVelocityLeavesIdleWithOnlyRootVelocityInTheDatabase) {
+    fixture.slow = MakeClip("slow", 0.F);
+    ASSERT_TRUE(fixture.Build());
+    Load();
+    MakeNode(Predicting());
+    SetMove(0.F);
+    ASSERT_TRUE(Step());
+    EXPECT_EQ(playingClip, kSlowGuid);
+    SetMove(2.F);
+    for (int i = 0; i < 5; ++i) ASSERT_TRUE(Step());
+    EXPECT_EQ(playingClip, kFastGuid);
+    SetMove(0.F);
+    for (int i = 0; i < 5; ++i) ASSERT_TRUE(Step());
+    EXPECT_EQ(playingClip, kSlowGuid);
+}
 
 TEST_F(PredictedPathTest, TheCharacterLooksForTheClipThatLeadsWhereThePlayerIsGoing) {
     LoadTrajectoryDatabase();

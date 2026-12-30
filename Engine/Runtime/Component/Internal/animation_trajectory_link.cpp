@@ -16,6 +16,27 @@ bool HasAnimationTrajectoryWire(const AnimationGraphNode& node) noexcept {
 bool IsAnimationTrajectorySetting(std::string_view name) noexcept {
     return name=="trajectory" || name=="predict.velocity" || name=="predict.halflife" || name=="trajectory.swing";
 }
+bool UsesControllerMotion(std::span<const AnimationGraphNode> nodes) noexcept {
+    for (const auto& node : nodes) {
+        if (node.kind != AnimationGraphNodeKind::External) continue;
+        if (node.externalType == "posedrive.pose_search") {
+            for (const auto& field : node.externalParameters)
+                if (field.name == "movement.input" && field.text == "Auto (Player Controller)") return true;
+        }
+        if (!IsAnimationTrajectoryConsumer(node)) continue;
+        const auto* source = &node;
+        if (HasAnimationTrajectoryWire(node)) {
+            const auto it = std::ranges::find(nodes, node.inputs.front(), &AnimationGraphNode::id);
+            if (it == nodes.end() || !IsAnimationTrajectorySource(*it) || !it->inputs.empty()) continue;
+            source = &*it;
+        }
+        const auto& fields = source->externalParameters;
+        const auto mode = std::ranges::find(fields, "trajectory", &AnimationExternalParameter::name);
+        if (mode == fields.end() || mode->text.empty() || mode->text == "Player Controller") return true;
+    }
+    return false;
+}
+
 std::optional<AnimationGraphNode> ResolveAnimationTrajectoryWire(const AnimationGraphNode& consumer,
     std::span<const AnimationGraphNode> nodes) {
     if (!HasAnimationTrajectoryWire(consumer)) return {};

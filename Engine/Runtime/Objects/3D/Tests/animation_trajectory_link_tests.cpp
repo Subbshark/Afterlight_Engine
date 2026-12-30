@@ -49,6 +49,23 @@ AnimationGraphComponent LinkedGraph() {
     return graph;
 }
 
+TEST(AnimationTrajectoryLinkTest, ControllerClockFollowsEffectiveTrajectorySource) {
+    auto graph = LinkedGraph();
+    EXPECT_FALSE(UsesControllerMotion(graph.nodes));
+    graph.nodes[2].externalParameters.clear();
+    EXPECT_TRUE(UsesControllerMotion(graph.nodes));
+    auto& matching = graph.nodes[1];
+    matching.inputs.clear();
+    EXPECT_TRUE(UsesControllerMotion(graph.nodes));
+    matching.externalParameters[1].text = "Graph Velocity";
+    EXPECT_FALSE(UsesControllerMotion(graph.nodes));
+    matching.externalType = "posedrive.pose_search";
+    matching.externalParameters = {{"movement.input", ValueKind::Text, 0.F, "Manual"}};
+    EXPECT_FALSE(UsesControllerMotion(graph.nodes));
+    matching.externalParameters.front().text = "Auto (Player Controller)";
+    EXPECT_TRUE(UsesControllerMotion(graph.nodes));
+}
+
 TEST(AnimationTrajectoryLinkTest, LinkedSourceOverridesOnlyTrajectorySettings) {
     const AnimationGraphComponent graph = LinkedGraph();
     ASSERT_EQ(DescribeAnimationGraphProblem(graph), "");

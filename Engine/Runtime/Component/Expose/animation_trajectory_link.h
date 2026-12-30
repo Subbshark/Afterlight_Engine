@@ -13,6 +13,7 @@ inline constexpr std::string_view kAnimationTrajectoryConsumerType="posedrive.mo
 [[nodiscard]] bool IsAnimationTrajectoryConsumer(const AnimationGraphNode& node) noexcept;
 [[nodiscard]] bool HasAnimationTrajectoryWire(const AnimationGraphNode& node) noexcept;
 [[nodiscard]] bool IsAnimationTrajectorySetting(std::string_view name) noexcept;
+[[nodiscard]] bool UsesControllerMotion(std::span<const AnimationGraphNode> nodes) noexcept;
 // Null means no valid link. No simulation or evaluation of the source occurs here.
 [[nodiscard]] std::optional<AnimationGraphNode> ResolveAnimationTrajectoryWire(
     const AnimationGraphNode& consumer,std::span<const AnimationGraphNode> nodes);

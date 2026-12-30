@@ -1458,6 +1458,9 @@ private:
             }
             m_auto = {};
             m_pivot = {};
+            // A zero normalized query represents the database mean, not rest.
+            // Wait for the first real sample before starting a Motion Matching loop.
+            if (m_settings.databaseMotion && !context.preview && !context.playing) return std::nullopt;
             return Choose(context);
         }
         const auto& m = *sample;
@@ -2017,7 +2020,7 @@ private:
             FillStationaryBoot(*entry, query);
             notes = stationaryPreview ? "stationary authoring preview" : "stationary controller entry";
         }
-        FillBound(*entry, context, query, notes, {}, urgentDirection);
+        const auto locomotionVelocity = FillBound(*entry, context, query, notes, {}, urgentDirection);
         if (swing) FillSwing(database,*swing,query);
         Native::SearchFilter filter = m_filter;
         // The numbers conditions read: what the rays found, then the graph's own.
@@ -2103,6 +2106,15 @@ private:
                 return true;
             }
             for (const MovementCondition& condition : entry->clipRequirements[clip]) {
+                // Use the measured planar speed for ordinary locomotion, including
+                // in-place loops whose baked velocities are indistinguishable.
+                if (condition.parameter == "motion.speed" && locomotionVelocity &&
+                    (m_settings.databaseMotion || !m_settings.predictVelocity.empty())) {
+                    const float speed = std::hypot(locomotionVelocity->x, locomotionVelocity->z);
+                    if (!std::isfinite(speed) || speed < condition.min ||
+                        (condition.min < condition.max ? speed >= condition.max : speed > condition.max)) return false;
+                    continue;
+                }
                 double value = 0.0;
                 if (!numbers || !numbers(condition.parameter, value) || !std::isfinite(value) || value < condition.min ||
                     value > condition.max) {
@@ -2346,6 +2358,14 @@ private:
         } else if (!playingAllowed || directionExcluded) {
             decision.reason = PoseSearchReason::FilterExcludesPlaying;
             take = true;
+        } else if (m_settings.databaseMotion && m_auto.valid && m_auto.previous.grounded &&
+                   m_auto.previous.braking && Speed(m_auto.previous.actual) < .01 &&
+                   database.Sample(best->row).clip == static_cast<std::uint32_t>(playingClip) &&
+                   database.Clips()[playingClip].looping && !traversal.active) {
+            // At rest, small hip movements can make the same quiet frame win every
+            // search. Let the host advance the loop instead of seeking back to it.
+            decision.reason = PoseSearchReason::KeepCurrent;
+            decision.row = playingRow;
         } else if ((m_sinceSwitch >= m_settings.minimumSwitch ||
                     (urgentDirection && database.Sample(best->row).clip != static_cast<std::uint32_t>(playingClip))) &&
                    best->distance < currentCost * (1.0F - m_settings.minimumImprovement)) {
@@ -2874,14 +2894,17 @@ private:
         }
     }
 
-    void FillBound(const LibraryEntry& entry, const StepInput& context, std::vector<float>& query,
+    std::optional<PlanarVector> FillBound(const LibraryEntry& entry, const StepInput& context, std::vector<float>& query,
                    std::string& notes, const std::optional<Math::Vector3>& requestedExit = {},
                    bool urgentDirection = false) const {
         const PoseDatabase& database = *entry.database;
-        FillPredicted(entry, context, query, notes, requestedExit, urgentDirection);
+        auto velocity = FillPredicted(entry, context, query, notes, requestedExit, urgentDirection);
         if (m_settings.automatic && m_auto.valid) {
-            const auto velocity = DatabaseLocal(m_auto.previous,requestedExit.value_or(m_auto.previous.actual));
-            const std::array<float,3> raw{velocity.x,0.F,velocity.z};
+            const auto local = DatabaseLocal(m_auto.previous,requestedExit.value_or(m_auto.previous.actual));
+            velocity = PlanarVector{local.x, local.z};
+        }
+        if (velocity) {
+            const std::array<float,3> raw{velocity->x,0.F,velocity->z};
             const auto& channels = database.Schema().channels;
             for (const auto& span : entry.spans) {
                 if (span.kind != ChannelKind::RootVelocity) continue;
@@ -2932,6 +2955,7 @@ private:
                 }
             }
         }
+        return velocity;
     }
 
     /// Whether a traversal may be on this step: the node has rules and the graph is not saying it does not want one.
@@ -3213,11 +3237,12 @@ private:
     }
 
     /// The trajectory channels nobody bound, from what the player asks for.
-    void FillPredicted(const LibraryEntry& entry, const StepInput& context, std::vector<float>& query, std::string& notes,
+    /// Return the same graph velocity for unbound instantaneous root features.
+    std::optional<PlanarVector> FillPredicted(const LibraryEntry& entry, const StepInput& context, std::vector<float>& query, std::string& notes,
                        const std::optional<Math::Vector3>& requestedExit = {}, bool urgentDirection = false) const {
         if (m_settings.predictVelocity.empty() && m_settings.pathTarget.empty() &&
             !(m_settings.automatic && m_auto.valid)) {
-            return;
+            return std::nullopt;
         }
         const auto read = [&](const std::string& name, PlanarVector& out) {
             Math::Vector3 vector;
@@ -3240,7 +3265,7 @@ private:
             const auto velocity = DatabaseLocal(motion,motion.blocked ? motion.actual : motion.desired);
             input.desiredVelocity = {velocity.x,velocity.z};
         } else if (!WantedVelocity(context, input.desiredVelocity, notes)) {
-            return;
+            return std::nullopt;
         }
         // Without a current velocity the character is taken to be moving as asked already.
         if (!read(m_settings.predictCurrent, input.currentVelocity)) {
@@ -3257,7 +3282,8 @@ private:
         }
         const PoseDatabase& database = *entry.database;
         for (const ChannelSpan& span : entry.spans) {
-            if (span.kind != ChannelKind::TrajectoryPosition && span.kind != ChannelKind::TrajectoryFacing) {
+            if (span.kind != ChannelKind::TrajectoryPosition && span.kind != ChannelKind::TrajectoryFacing &&
+                span.kind != ChannelKind::RootVelocity) {
                 continue;
             }
             const bool bound = std::any_of(m_settings.bindings.begin(), m_settings.bindings.end(),
@@ -3270,15 +3296,24 @@ private:
             if (channel == channels.end() || span.offsetIndex >= channel->offsetsSeconds.size()) {
                 continue;
             }
-            const TrajectoryPoint point = PredictTrajectory(input, channel->offsetsSeconds[span.offsetIndex]);
+            const float offset = channel->offsetsSeconds[span.offsetIndex];
+            // History and measured velocity own past and present samples. A future
+            // sample copied from the playing row would keep asking for idle.
+            const bool velocity = span.kind == ChannelKind::RootVelocity;
+            if (velocity && offset <= 1.e-6F) continue;
+            const TrajectoryPoint point = PredictTrajectory(input, offset);
             const PlanarVector value = span.kind == ChannelKind::TrajectoryPosition ? point.position : point.facing;
-            const std::array<float, 2> raw{value.x, value.z};
+            const std::array<float, 3> raw = velocity
+                ? std::array<float, 3>{point.velocity.x, 0.F, point.velocity.z}
+                : std::array<float, 3>{value.x, value.z, 0.F};
             for (std::uint32_t d = 0U; d < span.dimensions && d < raw.size(); ++d) {
                 const std::uint32_t at = span.firstDimension + d;
                 const DatabaseDimension dimension = database.Dimension(at);
                 query[at] = ((raw[d] - dimension.mean) / dimension.std) * dimension.weight;
             }
         }
+        if (m_settings.predictVelocity.empty()) return std::nullopt;
+        return input.currentVelocity;
     }
 
     std::shared_ptr<PoseDatabaseLibrary> m_library;
