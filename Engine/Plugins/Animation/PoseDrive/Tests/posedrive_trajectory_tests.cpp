@@ -10,6 +10,18 @@
 namespace AE::PoseDrive {
 namespace {
 
+TEST(PoseDriveTrajectory, FutureVelocityAcceleratesAndBrakesWithThePath) {
+    TrajectoryInput input;
+    input.halflifeSeconds = .25F;
+    input.desiredVelocity = {-2.F, 4.F};
+    EXPECT_FLOAT_EQ(PredictTrajectory(input, 0.F).velocity.z, 0.F);
+    EXPECT_FLOAT_EQ(PredictTrajectory(input, .25F).velocity.x, -1.F);
+    EXPECT_FLOAT_EQ(PredictTrajectory(input, .25F).velocity.z, 2.F);
+    input.currentVelocity = input.desiredVelocity;
+    input.desiredVelocity = {};
+    EXPECT_FLOAT_EQ(PredictTrajectory(input, .5F).velocity.z, 1.F);
+}
+
 TEST(PoseDriveTrajectory, ASteadyVelocityIsAStraightLine) {
     TrajectoryInput input;
     input.currentVelocity = {0.0F, 2.0F};

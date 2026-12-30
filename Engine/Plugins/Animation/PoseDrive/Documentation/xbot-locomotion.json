@@ -1,0 +1,62 @@
+{
+  "channels": [
+    {
+      "id": "velocity",
+      "kind": "rootVelocity",
+      "offsets": [
+        0.0
+      ],
+      "weight": 1.0
+    },
+    {
+      "id": "left",
+      "joint": "AE_Foot_LE",
+      "kind": "jointPosition",
+      "offsets": [
+        0.0
+      ],
+      "weight": 0.5
+    },
+    {
+      "id": "right",
+      "joint": "AE_Foot_RE",
+      "kind": "jointPosition",
+      "offsets": [
+        0.0
+      ],
+      "weight": 0.5
+    },
+    {
+      "id": "path",
+      "kind": "trajectoryPosition",
+      "offsets": [
+        -0.2,
+        0.0,
+        0.2,
+        0.5
+      ],
+      "weight": 1.0
+    },
+    {
+      "id": "facing",
+      "kind": "trajectoryFacing",
+      "offsets": [
+        -0.2,
+        0.0,
+        0.2,
+        0.5
+      ],
+      "weight": 1.0
+    }
+  ],
+  "forwardAxis": [
+    0.0,
+    0.0,
+    1.0
+  ],
+  "id": "xbot-locomotion",
+  "rootJoint": "AE_Hips_CE",
+  "sampleRate": 30.0,
+  "schemaVersion": 1,
+  "tags": []
+}

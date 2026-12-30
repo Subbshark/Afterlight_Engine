@@ -1866,7 +1866,7 @@ void DatabaseEditor::EditMotionRules(std::vector<std::size_t> clips) {
     content.Padding(8.0);
     content.Add(Dim("Motion Matching searches compatible frames from these clips. No slot is needed in the graph."));
     content.Add(ae::Label("Motion phase")); content.Add(phase);
-    content.Add(ae::Label("Speed band")); content.Add(speed);
+    content.Add(ae::Label("Speed band (m/s, upper limit excluded)")); content.Add(speed);
     content.Add(ae::Label("Searchable entry window (clip seconds)")); content.Add(entry);
     content.Add(ae::Label("Pivot angle (− left, + right)")); content.Add(angle);
     ae::ShowDialog("Motion Matching · Motion Rule",content,{{"Cancel",false,{}},
@@ -1884,7 +1884,7 @@ void DatabaseEditor::EditMotionRules(std::vector<std::size_t> clips) {
                 rules.push_back(std::move(text));
                 return true;
             };
-            if ((selected && !speed.GetText().empty() && !band("motion.speed",speed.GetText())) ||
+            if ((!speed.GetText().empty() && !band("motion.speed",speed.GetText())) ||
                 (selected && !entry.GetText().empty() && !band("motion.entry",entry.GetText()))) {
                 self.SetStatus("Use an increasing nonnegative min..max band in the units shown.",true);
                 return;

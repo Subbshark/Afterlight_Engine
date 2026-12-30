@@ -218,14 +218,32 @@ or graph parameters to drive the three movement actions.
   physics step. Set both left/right clips and the authored release time.
   This simple preset is for side cuts. For a full angle range use **Movement Turn Profiles** below.
 
-Use a **Physics** Animation Driver on the stock Player's rig with gameplay
-movement active and root motion not applied to the controller. Auto targets
+During gameplay, Motion Matching with Player Controller input and Pose Search Auto run on the physics clock even when the driver is set to Frame. This applies to the whole graph. Use the stock Player rig with gameplay movement active and root motion not applied to the controller. Auto targets
 flat static ground. A missing controller sample, airborne/blocked movement,
 or a discontinuity won't start an Auto clip. Custom controllers may continue
 using **Manual**. Existing graphs stay in Manual until explicitly switched;
 switching back restores their saved manual settings. The node shows invalid
 clip/curve settings and reports the controller status while playing.
 The Auto input needs a Graph v9 engine and matching PoseDrive plugin.
+
+### Looping idle and locomotion
+
+Loop controls repetition. For in-place clips with similar baked motion, use
+**Motion Rule → None / locomotion → Speed band** to separate clips. For example,
+set idle to `0..0.5` and walk to `0.5..3` (metres per second). At 0.5 only
+walk qualifies. Cover the full speed range, including sprint, and use **Save + Build**.
+Player Controller uses measured planar speed. Graph Velocity uses the local
+velocity parameter. Clips without a band remain eligible at every speed.
+
+The [Xbot example schema](Documentation/xbot-locomotion.json) samples the
+controller path and facing at −0.2, 0, 0.2 and 0.5 seconds. Adapt the hip and
+foot joint names to your rig. The example uses a looping run at `3..15` m/s,
+with sequencer autoplay and root motion off. In-place clips can still have
+high path costs because their roots travel less than the controller.
+
+In Play, record a **Live Trace** while holding and releasing forward. In
+**Full Replay**, enable **Trajectories** and check both the predicted query
+and actual travel alongside the Idle → Run → Idle clip timeline.
 
 ### Movement Turn Profiles (0° to 180°)
 

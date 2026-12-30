@@ -33,6 +33,8 @@ struct TrajectoryPoint final {
     PlanarVector position;
     /// Which way it faces: a unit vector in the current frame.
     PlanarVector facing{0.0F, 1.0F};
+    /// Derivative of position in the same frame, in metres per second.
+    PlanarVector velocity;
 };
 
 // Following a path: the player (or the game's AI) gives a place to go, and the velocity the character should have is

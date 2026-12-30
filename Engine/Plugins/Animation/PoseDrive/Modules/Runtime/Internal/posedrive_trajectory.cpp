@@ -27,6 +27,7 @@ TrajectoryPoint PredictTrajectory(const TrajectoryInput& input, const float seco
     }
     TrajectoryPoint point;
     if (seconds <= 0.0F) {
+        point.velocity = input.currentVelocity;
         point.position = PlanarVector{input.currentVelocity.x * seconds, input.currentVelocity.z * seconds};
         return point;
     }
@@ -40,6 +41,7 @@ TrajectoryPoint PredictTrajectory(const TrajectoryInput& input, const float seco
     }
     const PlanarVector& wanted = input.desiredVelocity;
     const PlanarVector delta{input.currentVelocity.x - wanted.x, input.currentVelocity.z - wanted.z};
+    point.velocity = {wanted.x + delta.x * remaining, wanted.z + delta.z * remaining};
     point.position = PlanarVector{wanted.x * seconds + delta.x * travelled, wanted.z * seconds + delta.z * travelled};
 
     PlanarVector toward = input.desiredFacing;

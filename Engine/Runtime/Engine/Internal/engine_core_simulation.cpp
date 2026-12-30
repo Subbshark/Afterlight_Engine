@@ -11,6 +11,7 @@
 
 
 #include "engine_core.h"
+#include "animation_trajectory_link.h"
 
 #include "blueprint_asset.h"
 #include "blueprint_graph_lowering.h"
@@ -1313,13 +1314,17 @@ void EngineCore::SyncAnimation(const float deltaSeconds, const bool physicsStep,
             !m_entityManager->HasComponent<Scene::AnimationGraphComponent>(entity)) {
             continue;
         }
-        const Scene::AnimationDriverComponent mixer = mixerOf(entity);
-        if (mixer.processCallback != callback) {
-            continue;
-        }
-        Scene::AnimationGraphComponent& tree = m_entityManager->GetComponent<Scene::AnimationGraphComponent>(entity);
+        auto mixer = mixerOf(entity);
+        auto& tree = m_entityManager->GetComponent<Scene::AnimationGraphComponent>(entity);
         const Scene::Entity liveOwner = m_simulationExecutionMode == SimulationExecutionMode::Running
                                             ? entity : Scene::kInvalidEntity;
+        // Controller samples live for one fixed step. Choose the same clock on both passes
+        // so the frame pass cannot step the graph again with a missing sample.
+        if (liveOwner != Scene::kInvalidEntity && mixer.processCallback == Scene::AnimationProcessCallback::Frame &&
+            mixer.rootMotion != Scene::AnimationRootMotionMode::ApplyToTarget && Scene::UsesControllerMotion(tree.nodes)) {
+            mixer.processCallback = Scene::AnimationProcessCallback::Physics;
+        }
+        if (mixer.processCallback != callback) continue;
         // Parameters fed from the character: the Character Controller on the tree's target or an
         // object above the tree (the character it sits in), searched up.
         const Scene::CharacterAnimationMotion* controllerMotion = nullptr;
