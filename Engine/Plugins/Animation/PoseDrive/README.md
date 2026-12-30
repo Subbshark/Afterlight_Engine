@@ -235,6 +235,16 @@ walk qualifies. Cover the full speed range, including sprint, and use **Save + B
 Player Controller uses measured planar speed. Graph Velocity uses the local
 velocity parameter. Clips without a band remain eligible at every speed.
 
+The [Xbot example schema](Documentation/xbot-locomotion.json) samples the
+controller path and facing at −0.2, 0, 0.2 and 0.5 seconds. Adapt the hip and
+foot joint names to your rig. The example uses a looping run at `3..15` m/s,
+with sequencer autoplay and root motion off. In-place clips can still have
+high path costs because their roots travel less than the controller.
+
+In Play, record a **Live Trace** while holding and releasing forward. In
+**Full Replay**, enable **Trajectories** and check both the predicted query
+and actual travel alongside the Idle → Run → Idle clip timeline.
+
 ### Movement Turn Profiles (0° to 180°)
 
 Use the same Pose Search Auto setup. Under **Walk Turn Profiles**,
